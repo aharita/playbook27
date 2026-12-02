@@ -1,0 +1,717 @@
+<article id="day-25" tabindex="-1" data-part="3" data-nav="Day 25 · Transactional Outbox &amp; Debezium CDC" data-time="~60 min (80/20)" class="space-y-10">
+  <header class="space-y-3 measure">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 25 of 90 · Part III: Transactions, Consensus &amp; Stateful Design · ~48 min reading + ~12 min coding</p>
+    <h2 class="day-heading font-bold">Event-Driven Reliability: The Transactional Outbox Pattern, Debezium CDC &amp; Solving Dual-Write Corruption</h2>
+    <p class="text-[var(--muted-foreground)]">
+      Eliminate the #1 silent data-corruption bug in event-driven microservices: collapse cross-system dual writes into one local PostgreSQL ACID transaction via the Transactional Outbox, choose cleanly between <code class="inline-code">SKIP LOCKED</code> polling and Debezium <code class="inline-code">pgoutput</code> WAL CDC, close the At-Least-Once loop with Consumer Inbox deduplication, and extend yesterday's Trie with recursive wildcard DFS (LC #211).
+    </p>
+  </header>
+
+  <section class="nutshell-box measure space-y-2.5">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Dual writes corrupt state silently in BOTH orderings:</strong> Committing Postgres before Kafka leaks permanent ghost records on a crash; publishing to Kafka before Postgres triggers phantom charges when the database aborts.</li>
+      <li><strong class="text-[var(--foreground)]">Transactional Outbox reduces distributed atomicity to ONE local ACID transaction:</strong> Insert the domain row and an <code class="inline-code">outbox_events</code> row in the same Postgres commit so both persist or neither exists.</li>
+      <li><strong class="text-[var(--foreground)]">Match relay mechanics to real throughput:</strong> Use <code class="inline-code">SELECT ... FOR UPDATE SKIP LOCKED</code> polling below ~100 events/sec; graduate to Debezium <code class="inline-code">pgoutput</code> WAL CDC for 10–50ms latency and zero polling load—guarded by <code class="inline-code">max_slot_wal_keep_size</code> and daily partitions.</li>
+      <li><strong class="text-[var(--foreground)]">Pair Outbox with a Consumer-Side Inbox table:</strong> Outbox + CDC guarantees <em>At-Least-Once</em> delivery; every consumer persists <code class="inline-code">event_id</code> inside a local <code class="inline-code">UNIQUE</code> <code class="inline-code">processed_inbox</code> table atomically with its business write.</li>
+      <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Stateful Design #5 — <em>Design Add and Search Words Data Structure</em> (LC #211, Python), adding bounded DFS wildcard <code class="inline-code">.</code> branching to yesterday's Trie.</li>
+    </ul>
+  </section>
+
+  <!-- SECTION 1 -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">1. The Dual-Write Problem: The #1 Silent Data-Corruption Bug in Microservices</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        A <strong class="text-[var(--foreground)]">dual write</strong> occurs whenever one request handler mutates two independent state stores without a shared atomic coordinator—such as committing a checkout row in PostgreSQL and calling <code class="inline-code">kafka.publish("OrderCreated")</code>, invalidating Redis, or indexing into Elasticsearch. In staging, both network calls succeed in 12ms and tests stay green. In production, Kubernetes evicts pods with <code class="inline-code">SIGKILL</code>, Kafka leaders rotate during upgrades, and Postgres aborts transactions on deadlocks or serialization conflicts. Without a unified atomic boundary, <strong class="text-[var(--foreground)]">every ordering of those two calls breaks consistency</strong>:
+      </p>
+      <ul class="list-disc pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]">Failure Mode A — DB Commit First, Broker Publish Second (Lost Event / Ghost Record):</strong> Postgres commits <code class="inline-code">order #42</code>, then the container gets <code class="inline-code">OOMKill</code>ed or Kafka times out on leader election before the event leaves the socket. Postgres retains the order permanently and the buyer sees "Order Confirmed," yet fulfillment, billing, and notifications never hear about it. Because the pod died, in-memory retry loops die with it.</li>
+        <li><strong class="text-[var(--foreground)]">Failure Mode B — Broker Publish First, DB Commit Second (Phantom Side Effect):</strong> Reversing the order makes things worse. Kafka durably appends <code class="inline-code">OrderCreated</code> and the payment service charges the customer's card 15ms later; meanwhile Postgres rolls back on a <code class="inline-code">UNIQUE</code> race, deferred foreign key, or <code class="inline-code">SERIALIZABLE</code> conflict (<code class="inline-code">40001</code>, Day 21). Committed Kafka events cannot be retracted once consumed—leaving a real charge for an order that does not exist in the source database.</li>
+      </ul>
+      <p>
+        Two instincts routinely fail in design reviews. First, compensating <code class="inline-code">try/catch</code> blocks ("if Kafka fails, delete the DB row; if DB fails, publish <code class="inline-code">OrderCancelled</code>") merely push the dual-write crash window one hop deeper because the compensation call itself can crash mid-flight. Second, classical XA Two-Phase Commit (Day 22) blocks indefinitely on coordinator failure, multiplies round-trip lock duration, and is unsupported by Kafka, Redis, OpenSearch, and SaaS APIs.
+      </p>
+      <div class="callout-warn text-sm">
+        <p><strong class="text-[var(--foreground)]">Principal Engineer Rule:</strong> Never dismiss a "2-millisecond crash window." At 5,000 writes/sec across rolling Kubernetes deployments, a 2ms race triggers silent cross-service drift every week—turning roadmap sprints into manual SQL reconciliation drills.</p>
+      </div>
+    </div>
+
+    <!-- Figure 25.1: Dual-Write Failure Matrix -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 228" class="w-full h-auto" role="img" aria-labelledby="fig251-title fig251-desc">
+        <title id="fig251-title">Figure 25.1: The Dual-Write Failure Matrix — Both Execution Orderings Silently Corrupt State</title>
+        <desc id="fig251-desc">Side-by-side comparison of the two dual-write failure modes. Left panel (Mode A: DB Commit First, then Broker): Step 1 commits order #42 in Postgres, then pod crashes or network drops before Step 2 Kafka publish, producing a permanent lost event where fulfillment never fires. Right panel (Mode B: Broker Publish First, then DB): Step 1 publishes OrderCreated to Kafka where downstream consumers charge the card, then Step 2 Postgres transaction aborts or deadlocks, creating an irreversible phantom side effect with zero database record.</desc>
+
+        <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">THE DUAL-WRITE FAILURE MATRIX · BOTH ORDERINGS SILENTLY CORRUPT STATE</text>
+        <line x1="330" y1="28" x2="330" y2="216" stroke="var(--border)" stroke-width="1.2" stroke-dasharray="4 4" />
+
+        <!-- LEFT: MODE A -->
+        <text x="165" y="42" text-anchor="middle" fill="var(--error)" font-size="10" font-weight="700">MODE A: DB COMMIT FIRST &rarr; BROKER SECOND</text>
+
+        <rect x="16" y="54" width="118" height="44" rx="6" fill="color-mix(in srgb, var(--success) 13%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+        <text x="75" y="73" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="700">1. Postgres TX</text>
+        <text x="75" y="88" text-anchor="middle" fill="var(--foreground)" font-size="9">COMMIT order #42</text>
+
+        <line x1="134" y1="76" x2="152" y2="76" stroke="var(--error)" stroke-width="1.6" />
+        <rect x="152" y="61" width="38" height="30" rx="5" fill="color-mix(in srgb, var(--error) 20%, var(--card))" stroke="var(--error)" stroke-width="1.5" />
+        <text x="171" y="74" text-anchor="middle" fill="var(--error)" font-size="8.5" font-weight="700">CRASH</text>
+        <text x="171" y="85" text-anchor="middle" fill="var(--error)" font-size="8">OOM!</text>
+        <line x1="190" y1="76" x2="206" y2="76" stroke="var(--error)" stroke-width="1.4" stroke-dasharray="3 2" />
+
+        <rect x="206" y="54" width="110" height="44" rx="6" fill="color-mix(in srgb, var(--error) 8%, var(--card))" stroke="var(--error)" stroke-width="1.4" stroke-dasharray="4 2" />
+        <text x="261" y="73" text-anchor="middle" fill="var(--error)" font-size="9.5" font-weight="700">2. Kafka Publish</text>
+        <text x="261" y="88" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">NEVER SENT!</text>
+
+        <rect x="16" y="114" width="300" height="98" rx="8" fill="color-mix(in srgb, var(--error) 9%, var(--card))" stroke="var(--error)" stroke-width="1.3" />
+        <text x="28" y="134" fill="var(--error)" font-size="10" font-weight="700">RESULT: LOST EVENT (PERMANENT GHOST ROW)</text>
+        <text x="28" y="154" fill="var(--foreground)" font-size="9.5">&bull; Source DB says order #42 is CONFIRMED.</text>
+        <text x="28" y="172" fill="var(--foreground)" font-size="9.5">&bull; Fulfillment &amp; ledger never receive event.</text>
+        <text x="28" y="190" fill="var(--muted-foreground)" font-size="9">&bull; In-memory retries die with the evicted pod.</text>
+
+        <!-- RIGHT: MODE B -->
+        <text x="495" y="42" text-anchor="middle" fill="var(--warning)" font-size="10" font-weight="700">MODE B: BROKER FIRST &rarr; DB COMMIT SECOND</text>
+
+        <rect x="344" y="54" width="118" height="44" rx="6" fill="color-mix(in srgb, var(--warning) 14%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
+        <text x="403" y="73" text-anchor="middle" fill="var(--warning)" font-size="9.5" font-weight="700">1. Kafka Publish</text>
+        <text x="403" y="88" text-anchor="middle" fill="var(--foreground)" font-size="9">Event live in 15ms</text>
+
+        <line x1="462" y1="76" x2="480" y2="76" stroke="var(--error)" stroke-width="1.6" />
+        <rect x="480" y="61" width="38" height="30" rx="5" fill="color-mix(in srgb, var(--error) 20%, var(--card))" stroke="var(--error)" stroke-width="1.5" />
+        <text x="499" y="74" text-anchor="middle" fill="var(--error)" font-size="8.5" font-weight="700">ABORT</text>
+        <text x="499" y="85" text-anchor="middle" fill="var(--error)" font-size="8">40001</text>
+        <line x1="518" y1="76" x2="534" y2="76" stroke="var(--error)" stroke-width="1.4" stroke-dasharray="3 2" />
+
+        <rect x="534" y="54" width="110" height="44" rx="6" fill="color-mix(in srgb, var(--error) 8%, var(--card))" stroke="var(--error)" stroke-width="1.4" stroke-dasharray="4 2" />
+        <text x="589" y="73" text-anchor="middle" fill="var(--error)" font-size="9.5" font-weight="700">2. Postgres TX</text>
+        <text x="589" y="88" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">ROLLED BACK!</text>
+
+        <rect x="344" y="114" width="300" height="98" rx="8" fill="color-mix(in srgb, var(--warning) 10%, var(--card))" stroke="var(--warning)" stroke-width="1.3" />
+        <text x="356" y="134" fill="var(--warning)" font-size="10" font-weight="700">RESULT: PHANTOM DOWNSTREAM CHARGE</text>
+        <text x="356" y="154" fill="var(--foreground)" font-size="9.5">&bull; Billing consumer already charged the card.</text>
+        <text x="356" y="172" fill="var(--foreground)" font-size="9.5">&bull; Source DB holds ZERO record of order #42.</text>
+        <text x="356" y="190" fill="var(--muted-foreground)" font-size="9">&bull; Committed Kafka events cannot be retracted.</text>
+      </svg>
+      <figcaption><strong>Figure 25.1.</strong> Both dual-write orderings fail symmetrically: without a shared atomic boundary, crashing or rolling back between systems guarantees either silent lost events or irreversible phantom side effects.</figcaption>
+    </figure>
+  </section>
+
+  <!-- SECTION 2 -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">2. The Transactional Outbox Pattern &amp; Relay Mechanics Compared</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        The <strong class="text-[var(--foreground)]">Transactional Outbox Pattern</strong> eliminates dual writes by removing the message broker from the synchronous write path completely. Inside <strong class="text-[var(--foreground)]">one local PostgreSQL ACID transaction</strong>, your service writes both the domain mutation (e.g., <code class="inline-code">INSERT INTO orders</code>) and an immutable event row into a co-located <code class="inline-code">outbox_events</code> table. PostgreSQL's single WAL commit guarantees strict all-or-nothing durability: if the transaction rolls back, the outbox row vanishes; if it commits, both domain state and outbound notification survive any pod crash or Kafka outage.
+      </p>
+      <p>
+        Every column in <code class="inline-code">outbox_events</code> serves an architectural contract: <code class="inline-code">event_id UUID</code> (prefer <code class="inline-code">UUIDv7</code> for sequential B-Tree locality and downstream deduplication), <code class="inline-code">aggregate_type</code> (routes to the Kafka topic), <code class="inline-code">aggregate_id</code> (becomes the Kafka partition key so all events for one order preserve strict FIFO order), <code class="inline-code">event_type</code> plus <code class="inline-code">schema_version</code>, the serialized <code class="inline-code">payload JSONB</code> (or Protobuf bytes), and W3C <code class="inline-code">traceparent</code> so OpenTelemetry traces stay connected across asynchronous hops.
+      </p>
+      <p>
+        A decoupled <strong class="text-[var(--foreground)]">Message Relay</strong> then forwards committed outbox rows to Kafka. Two relay architectures dominate production systems, with a clear engineering crossover point:
+      </p>
+      <ol class="list-decimal pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]">Polling Publisher (<code class="inline-code">SELECT ... FOR UPDATE SKIP LOCKED</code>):</strong> Background workers poll <code class="inline-code">WHERE published_at IS NULL ORDER BY created_at LIMIT 100 FOR UPDATE SKIP LOCKED</code>, publish the batch, and set <code class="inline-code">published_at = NOW()</code>. It adds zero extra infrastructure and works on every SQL database, making it ideal below ~100 events/sec. Beyond that threshold, empty polls waste primary CPU/IOPS, marking <code class="inline-code">published_at</code> creates heavy PostgreSQL MVCC dead-tuple churn, latency floors at the poll interval (100ms–1s), and multiple concurrent workers can publish same-entity events out of order if Worker 1 pauses on GC while Worker 2 races ahead.</li>
+        <li><strong class="text-[var(--foreground)]">Log-Based CDC via Debezium (<code class="inline-code">pgoutput</code> WAL Tailing):</strong> Enable <code class="inline-code">wal_level = logical</code> on PostgreSQL and attach Debezium to a logical replication slot. Debezium reads committed WAL records sequentially—firing <strong class="text-[var(--foreground)]">zero polling SQL queries</strong>—passes inserts through its built-in <strong class="inline-code">Outbox Event Router SMT</strong> (<code class="inline-code">io.debezium.transforms.outbox.EventRouter</code>) to route by <code class="inline-code">aggregate_type</code> and partition by <code class="inline-code">aggregate_id</code>, and delivers to Kafka in <strong class="text-[var(--foreground)]">10–50ms</strong> in strict commit order.</li>
+      </ol>
+      <p>
+        How do you prevent <code class="inline-code">outbox_events</code> from growing unbounded under Debezium? Some teams <code class="inline-code">INSERT</code> and immediately <code class="inline-code">DELETE</code> the outbox row inside the same transaction (the WAL still emits the <code class="inline-code">INSERT</code> while keeping the table tiny, though high write rates still trigger <code class="inline-code">autovacuum</code> pressure). The cleanest high-scale pattern keeps <code class="inline-code">outbox_events</code> strictly <strong class="text-[var(--foreground)]">append-only across daily PostgreSQL range partitions</strong> (<code class="inline-code">PARTITION BY RANGE (created_at)</code>): zero row updates, zero vacuum storms, an instant 7-day replay window, and O(1) space reclamation via <code class="inline-code">DROP TABLE</code>.
+      </p>
+    </div>
+
+    <!-- Figure 25.2: Transactional Outbox + Debezium Architecture -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 226" class="w-full h-auto" role="img" aria-labelledby="fig252-title fig252-desc">
+        <title id="fig252-title">Figure 25.2: Transactional Outbox + Debezium WAL CDC End-to-End Architecture</title>
+        <desc id="fig252-desc">Left-to-right reliable event pipeline. Order API opens one local PostgreSQL ACID transaction writing both the orders row and the outbox_events row atomically. Postgres appends the commit to its logical WAL. Debezium streams the WAL via pgoutput, transforms rows through the Outbox Event Router SMT, and publishes keyed messages to Kafka. Downstream consumers process each event atomically alongside a local UNIQUE processed_inbox table.</desc>
+
+        <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">TRANSACTIONAL OUTBOX + DEBEZIUM WAL CDC · END-TO-END RELIABLE PIPELINE</text>
+
+        <!-- 1. App Service -->
+        <rect x="14" y="58" width="80" height="66" rx="7" fill="color-mix(in srgb, var(--chart-2) 12%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+        <text x="54" y="83" text-anchor="middle" fill="var(--chart-2)" font-size="9.5" font-weight="700">Order API</text>
+        <text x="54" y="99" text-anchor="middle" fill="var(--foreground)" font-size="8.5">No Kafka call</text>
+        <text x="54" y="113" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">on hot path!</text>
+
+        <line x1="94" y1="91" x2="108" y2="91" stroke="var(--primary)" stroke-width="1.5" />
+        <polygon points="108,87 114,91 108,95" fill="var(--primary)" />
+
+        <!-- 2. Local ACID TX Box -->
+        <rect x="116" y="34" width="152" height="114" rx="8" fill="color-mix(in srgb, var(--success) 8%, var(--card))" stroke="var(--success)" stroke-width="1.6" stroke-dasharray="5 3" />
+        <text x="192" y="50" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="700">1 LOCAL POSTGRES TX</text>
+        <rect x="126" y="58" width="132" height="36" rx="5" fill="var(--content)" stroke="var(--border)" />
+        <text x="192" y="74" text-anchor="middle" fill="var(--foreground)" font-size="9" font-weight="600">INSERT orders</text>
+        <text x="192" y="88" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">Domain state row</text>
+        <rect x="126" y="102" width="132" height="36" rx="5" fill="color-mix(in srgb, var(--success) 15%, var(--card))" stroke="var(--success)" />
+        <text x="192" y="118" text-anchor="middle" fill="var(--success)" font-size="9" font-weight="700">INSERT outbox_events</text>
+        <text x="192" y="132" text-anchor="middle" fill="var(--foreground)" font-size="8">Atomic with orders!</text>
+
+        <line x1="268" y1="91" x2="282" y2="91" stroke="var(--chart-3)" stroke-width="1.5" />
+        <polygon points="282,87 288,91 282,95" fill="var(--chart-3)" />
+
+        <!-- 3. Postgres WAL -->
+        <rect x="290" y="58" width="72" height="66" rx="7" fill="color-mix(in srgb, var(--chart-3) 12%, var(--card))" stroke="var(--chart-3)" stroke-width="1.4" />
+        <text x="326" y="81" text-anchor="middle" fill="var(--chart-3)" font-size="9.5" font-weight="700">PG WAL</text>
+        <text x="326" y="96" text-anchor="middle" fill="var(--foreground)" font-size="8.5">Logical Slot</text>
+        <text x="326" y="110" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">pgoutput</text>
+
+        <line x1="362" y1="91" x2="376" y2="91" stroke="var(--primary)" stroke-width="1.5" />
+        <polygon points="376,87 382,91 376,95" fill="var(--primary)" />
+
+        <!-- 4. Debezium -->
+        <rect x="384" y="58" width="80" height="66" rx="7" fill="color-mix(in srgb, var(--primary) 13%, var(--card))" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="424" y="81" text-anchor="middle" fill="var(--primary)" font-size="9.5" font-weight="700">Debezium</text>
+        <text x="424" y="96" text-anchor="middle" fill="var(--foreground)" font-size="8.5">Outbox SMT</text>
+        <text x="424" y="110" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">10–50ms lag</text>
+
+        <line x1="464" y1="91" x2="478" y2="91" stroke="var(--warning)" stroke-width="1.5" />
+        <polygon points="478,87 484,91 478,95" fill="var(--warning)" />
+
+        <!-- 5. Kafka -->
+        <rect x="486" y="58" width="64" height="66" rx="7" fill="color-mix(in srgb, var(--warning) 13%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
+        <text x="518" y="81" text-anchor="middle" fill="var(--warning)" font-size="9.5" font-weight="700">Kafka</text>
+        <text x="518" y="96" text-anchor="middle" fill="var(--foreground)" font-size="8.5">Topic</text>
+        <text x="518" y="110" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">key=agg_id</text>
+
+        <line x1="550" y1="91" x2="562" y2="91" stroke="var(--success)" stroke-width="1.5" />
+        <polygon points="562,87 568,91 562,95" fill="var(--success)" />
+
+        <!-- 6. Consumer + Inbox -->
+        <rect x="570" y="34" width="76" height="114" rx="8" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="608" y="50" text-anchor="middle" fill="var(--success)" font-size="9" font-weight="700">Consumer</text>
+        <rect x="576" y="58" width="64" height="36" rx="4" fill="var(--content)" stroke="var(--primary)" />
+        <text x="608" y="74" text-anchor="middle" fill="var(--primary)" font-size="8.5" font-weight="700">Inbox</text>
+        <text x="608" y="87" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.5">UNIQUE id</text>
+        <rect x="576" y="102" width="64" height="36" rx="4" fill="var(--content)" stroke="var(--border)" />
+        <text x="608" y="118" text-anchor="middle" fill="var(--foreground)" font-size="8.5" font-weight="600">State</text>
+        <text x="608" y="131" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.5">1 local TX</text>
+
+        <!-- Bottom Guarantee Strip -->
+        <rect x="14" y="164" width="632" height="50" rx="7" fill="var(--content)" stroke="var(--border)" />
+        <text x="330" y="184" text-anchor="middle" fill="var(--foreground)" font-size="9.5" font-weight="600">Producer Atomicity: 1 Postgres WAL fsync commits BOTH orders + outbox (zero dual-write race)</text>
+        <text x="330" y="202" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">End-to-End Guarantee: At-Least-Once CDC Relay + Consumer Inbox Dedup = Effective Exactly-Once Processing</text>
+      </svg>
+      <figcaption><strong>Figure 25.2.</strong> Keeping Kafka off the synchronous request path decouples API availability from broker outages while preserving strict commit atomicity via Postgres WAL.</figcaption>
+    </figure>
+
+    <!-- Figure 25.3: Polling Relay vs Log-Based CDC -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 226" class="w-full h-auto" role="img" aria-labelledby="fig253-title fig253-desc">
+        <title id="fig253-title">Figure 25.3: Polling Relay (SKIP LOCKED) vs. Log-Based CDC (WAL Tailing) Latency and DB Load Comparison</title>
+        <desc id="fig253-desc">Two-column comparison. Left panel shows Polling Publisher using SELECT FOR UPDATE SKIP LOCKED every 250ms against outbox_events, incurring 100-1000ms latency, continuous read queries, and MVCC dead-tuple churn from UPDATE/DELETE cycles. Right panel shows Debezium Log-Based CDC tailing PostgreSQL WAL sequentially via pgoutput, delivering 10-50ms end-to-end latency with zero polling queries against the table while requiring replication-slot disk monitoring.</desc>
+
+        <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">RELAY MECHANICS: POLLING (SKIP LOCKED) VS. LOG-BASED CDC (WAL TAILING)</text>
+        <line x1="330" y1="28" x2="330" y2="216" stroke="var(--border)" stroke-width="1.2" stroke-dasharray="4 4" />
+
+        <!-- LEFT: POLLING -->
+        <text x="165" y="42" text-anchor="middle" fill="var(--warning)" font-size="10" font-weight="700">1. POLLING RELAY (FOR UPDATE SKIP LOCKED)</text>
+
+        <rect x="18" y="54" width="116" height="50" rx="6" fill="color-mix(in srgb, var(--warning) 12%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
+        <text x="76" y="74" text-anchor="middle" fill="var(--warning)" font-size="9.5" font-weight="700">Relay Workers</text>
+        <text x="76" y="90" text-anchor="middle" fill="var(--foreground)" font-size="8.5">Poll every 250ms</text>
+
+        <line x1="134" y1="71" x2="176" y2="71" stroke="var(--warning)" stroke-width="1.4" />
+        <polygon points="176,67 182,71 176,75" fill="var(--warning)" />
+        <text x="157" y="65" text-anchor="middle" fill="var(--warning)" font-size="7.5" font-family="monospace">SELECT</text>
+        <line x1="182" y1="88" x2="140" y2="88" stroke="var(--error)" stroke-width="1.4" stroke-dasharray="3 2" />
+        <polygon points="140,84 134,88 140,92" fill="var(--error)" />
+        <text x="157" y="100" text-anchor="middle" fill="var(--error)" font-size="7.5" font-family="monospace">UPDATE</text>
+
+        <rect x="184" y="54" width="132" height="50" rx="6" fill="var(--content)" stroke="var(--border)" />
+        <text x="250" y="73" text-anchor="middle" fill="var(--foreground)" font-size="9.5" font-weight="600">outbox_events</text>
+        <text x="250" y="88" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">Row locks + MVCC churn</text>
+
+        <!-- Latency Bar -->
+        <text x="18" y="128" fill="var(--foreground)" font-size="9" font-weight="600">End-to-End Latency: 100ms–1,000ms</text>
+        <rect x="18" y="135" width="298" height="14" rx="4" fill="var(--content)" stroke="var(--border)" />
+        <rect x="18" y="135" width="214" height="14" rx="4" fill="color-mix(in srgb, var(--warning) 45%, var(--card))" stroke="var(--warning)" />
+
+        <!-- DB Load Bar -->
+        <text x="18" y="168" fill="var(--foreground)" font-size="9" font-weight="600">Primary DB Load: High (polls + autovacuum)</text>
+        <rect x="18" y="175" width="298" height="14" rx="4" fill="var(--content)" stroke="var(--border)" />
+        <rect x="18" y="175" width="232" height="14" rx="4" fill="color-mix(in srgb, var(--error) 40%, var(--card))" stroke="var(--error)" />
+
+        <text x="165" y="210" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">Zero extra infra · Best below ~100 events/sec</text>
+
+        <!-- RIGHT: DEBEZIUM CDC -->
+        <text x="495" y="42" text-anchor="middle" fill="var(--success)" font-size="10" font-weight="700">2. LOG-BASED CDC (DEBEZIUM + PGOUTPUT WAL)</text>
+
+        <rect x="346" y="54" width="132" height="50" rx="6" fill="color-mix(in srgb, var(--chart-3) 12%, var(--card))" stroke="var(--chart-3)" stroke-width="1.4" />
+        <text x="412" y="73" text-anchor="middle" fill="var(--chart-3)" font-size="9.5" font-weight="700">Postgres WAL</text>
+        <text x="412" y="88" text-anchor="middle" fill="var(--foreground)" font-size="8">Sequential append-only</text>
+
+        <line x1="478" y1="79" x2="520" y2="79" stroke="var(--success)" stroke-width="1.8" />
+        <polygon points="520,75 526,79 520,83" fill="var(--success)" />
+        <text x="502" y="71" text-anchor="middle" fill="var(--success)" font-size="7.5" font-family="monospace">STREAM</text>
+
+        <rect x="528" y="54" width="116" height="50" rx="6" fill="color-mix(in srgb, var(--success) 13%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+        <text x="586" y="73" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="700">Debezium CDC</text>
+        <text x="586" y="88" text-anchor="middle" fill="var(--foreground)" font-size="8.5">Zero SQL polls!</text>
+
+        <!-- Latency Bar -->
+        <text x="346" y="128" fill="var(--foreground)" font-size="9" font-weight="600">End-to-End Latency: 10ms–50ms (push-driven)</text>
+        <rect x="346" y="135" width="298" height="14" rx="4" fill="var(--content)" stroke="var(--border)" />
+        <rect x="346" y="135" width="44" height="14" rx="4" fill="color-mix(in srgb, var(--success) 48%, var(--card))" stroke="var(--success)" />
+
+        <!-- DB Load Bar -->
+        <text x="346" y="168" fill="var(--foreground)" font-size="9" font-weight="600">Primary DB Load: Minimal (sequential WAL read)</text>
+        <rect x="346" y="175" width="298" height="14" rx="4" fill="var(--content)" stroke="var(--border)" />
+        <rect x="346" y="175" width="54" height="14" rx="4" fill="color-mix(in srgb, var(--success) 48%, var(--card))" stroke="var(--success)" />
+
+        <text x="495" y="210" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">Sustains 50K+ events/s · Guard WAL slot disk cap!</text>
+      </svg>
+      <figcaption><strong>Figure 25.3.</strong> Polling maximizes Day-1 simplicity, whereas Debezium eliminates empty-poll IOPS and row-lock contention by streaming PostgreSQL's sequential WAL directly.</figcaption>
+    </figure>
+
+    <div tabindex="0" role="region" aria-labelledby="t251-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t251-cap">Table 25.1. Outbox Relay Options Compared — Polling Publisher vs. Debezium CDC vs. Temporal Workflow.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Relay Option</th>
+            <th scope="col">Latency &amp; Scale</th>
+            <th scope="col">Primary DB Impact</th>
+            <th scope="col">Ops &amp; Ordering Trade-Off</th>
+            <th scope="col">Best Fit</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Polling (<code class="inline-code">SKIP LOCKED</code>)</th>
+            <td data-label="Latency">100ms–1s; fits &le; 100–300 events/s</td>
+            <td data-label="DB Impact">Continuous scans + MVCC dead-tuple churn</td>
+            <td data-label="Trade-Off">Minimal ops; multi-worker batches can reorder same-key events</td>
+            <td data-label="Best Fit">Early-stage apps, serverless DBs without logical replication</td>
+          </tr>
+          <tr>
+            <th scope="row">Debezium WAL CDC</th>
+            <td data-label="Latency">10–50ms; 10K–50K+ events/s</td>
+            <td data-label="DB Impact">Zero SQL polls; sequential WAL + slot disk cap</td>
+            <td data-label="Trade-Off">Strict WAL order; requires Kafka Connect, slot limits &amp; heartbeats</td>
+            <td data-label="Best Fit">High-scale microservices, checkout/ledger fan-out</td>
+          </tr>
+          <tr>
+            <th scope="row">Temporal Workflow</th>
+            <td data-label="Latency">20–200ms/step; durable timers &amp; retries</td>
+            <td data-label="DB Impact">Workflow history stored outside OLTP DB</td>
+            <td data-label="Trade-Off">Native saga compensations; heavier than pub/sub for 1-to-N fan-out</td>
+            <td data-label="Best Fit">Multi-step orchestrations with external APIs &amp; human timeouts</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- SECTION 3 -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">3. The Consumer-Side Inbox Pattern, Production Guardrails &amp; Code Blueprint</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Never claim in a Staff design interview that Transactional Outbox plus Debezium produces magical <em>End-to-End Exactly-Once</em> delivery across networks. It guarantees strictly <strong class="text-[var(--foreground)]">At-Least-Once</strong> delivery. Suppose Debezium streams <code class="inline-code">event_id = E42</code> from Postgres WAL and writes it to Kafka; right before Debezium checkpoints its Kafka Connect offset (or advances Postgres's <code class="inline-code">confirmed_flush_lsn</code>), the worker crashes. On restart, Debezium replays from its last checkpoint and publishes <code class="inline-code">E42</code> a second time. Likewise, a downstream consumer can commit its local business update and crash before committing its Kafka consumer offset, causing Kafka to redeliver <code class="inline-code">E42</code>.
+      </p>
+      <p>
+        To achieve <strong class="text-[var(--foreground)]">Effective Exactly-Once Processing</strong>, pair the Producer Outbox with a <strong class="text-[var(--foreground)]">Consumer-Side Inbox</strong> table (<code class="inline-code">processed_inbox</code>) keyed by <code class="inline-code">PRIMARY KEY (event_id)</code> inside the consumer's own database. Within one local ACID transaction, execute <code class="inline-code">INSERT INTO processed_inbox (event_id) VALUES ($1) ON CONFLICT (event_id) DO NOTHING RETURNING event_id</code>. Zero rows returned means <code class="inline-code">E42</code> was already processed—skip all business mutations and commit the Kafka offset safely. One row returned means apply the state mutation inside that exact same transaction and commit both atomically. When calling external third-party APIs (Stripe, email, webhooks) that cannot share your database transaction, forward <code class="inline-code">event_id</code> directly as the provider's <code class="inline-code">Idempotency-Key</code> header so retries deduplicate end-to-end.
+      </p>
+      <p>
+        Running Debezium in production also demands guarding two notorious PostgreSQL operational traps alongside the schema and ordering controls in Table 25.2. First, <strong class="text-[var(--foreground)]">never leave <code class="inline-code">max_slot_wal_keep_size = -1</code></strong>: if Kafka Connect stays down over a holiday weekend, Postgres pins every WAL segment indefinitely until the primary volume hits 100% disk and panics the cluster. Cap <code class="inline-code">max_slot_wal_keep_size</code> (e.g., 20 GB) and alert below 40% via <code class="inline-code">pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn)</code>. Second, enable Debezium's <strong class="text-[var(--foreground)]"><code class="inline-code">heartbeat.interval.ms</code> + <code class="inline-code">heartbeat.action.query</code></strong>: if <code class="inline-code">outbox_events</code> is idle while sibling tables write gigabytes of WAL, Postgres cannot advance the replication slot until Debezium acknowledges a newer LSN on a monitored table—a periodic 1-row heartbeat write prevents silent WAL buildup.
+      </p>
+    </div>
+
+    <!-- Figure 25.4: Consumer Inbox Deduplication -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 224" class="w-full h-auto" role="img" aria-labelledby="fig254-title fig254-desc">
+        <title id="fig254-title">Figure 25.4: At-Least-Once Duplicate Delivery Neutralized by Consumer Inbox UNIQUE(event_id) Atomic Transaction</title>
+        <desc id="fig254-desc">Two-lane execution diagram showing Delivery 1 and Duplicate Replay 2 of event_id E42. In Lane 1, consumer opens a local ACID transaction, inserts E42 into processed_inbox returning 1 row, credits wallet +$50, and commits both—then crashes before committing Kafka offset. In Lane 2, Kafka redelivers E42; INSERT INTO processed_inbox hits PRIMARY KEY conflict returning 0 rows, safely skipping the wallet credit and committing the Kafka offset with zero double-charge.</desc>
+
+        <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">CONSUMER-SIDE INBOX: NEUTRALIZING AT-LEAST-ONCE DUPLICATES ATOMICALLY</text>
+
+        <!-- LANE 1: FIRST DELIVERY -->
+        <rect x="14" y="42" width="102" height="54" rx="6" fill="color-mix(in srgb, var(--chart-2) 12%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+        <text x="65" y="63" text-anchor="middle" fill="var(--chart-2)" font-size="9.5" font-weight="700">Delivery #1</text>
+        <text x="65" y="80" text-anchor="middle" fill="var(--foreground)" font-size="9" font-family="monospace">id: E42</text>
+
+        <line x1="116" y1="69" x2="132" y2="69" stroke="var(--primary)" stroke-width="1.5" />
+        <polygon points="132,65 138,69 132,73" fill="var(--primary)" />
+
+        <rect x="140" y="32" width="346" height="74" rx="8" fill="color-mix(in srgb, var(--success) 9%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="313" y="48" text-anchor="middle" fill="var(--success)" font-size="9" font-weight="700">CONSUMER LOCAL ACID TRANSACTION (COMMITS BOTH)</text>
+        <rect x="150" y="56" width="158" height="40" rx="5" fill="var(--content)" stroke="var(--success)" />
+        <text x="229" y="72" text-anchor="middle" fill="var(--foreground)" font-size="8.5" font-family="monospace">INSERT inbox(E42)</text>
+        <text x="229" y="87" text-anchor="middle" fill="var(--success)" font-size="8.5" font-weight="700">OK &rarr; 1 row returned</text>
+
+        <line x1="308" y1="76" x2="320" y2="76" stroke="var(--success)" stroke-width="1.4" />
+        <polygon points="320,72 326,76 320,80" fill="var(--success)" />
+
+        <rect x="326" y="56" width="150" height="40" rx="5" fill="var(--content)" stroke="var(--success)" />
+        <text x="401" y="72" text-anchor="middle" fill="var(--foreground)" font-size="8.5" font-family="monospace">credit wallet +$50</text>
+        <text x="401" y="87" text-anchor="middle" fill="var(--success)" font-size="8.5" font-weight="700">COMMIT ATOMICALLY</text>
+
+        <line x1="486" y1="69" x2="500" y2="69" stroke="var(--error)" stroke-width="1.5" />
+        <polygon points="500,65 506,69 500,73" fill="var(--error)" />
+
+        <rect x="508" y="42" width="138" height="54" rx="6" fill="color-mix(in srgb, var(--error) 12%, var(--card))" stroke="var(--error)" stroke-width="1.4" stroke-dasharray="4 2" />
+        <text x="577" y="63" text-anchor="middle" fill="var(--error)" font-size="9.5" font-weight="700">Crash Pre-Ack!</text>
+        <text x="577" y="80" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">Kafka offset NOT saved</text>
+
+        <!-- Divider -->
+        <line x1="14" y1="118" x2="646" y2="118" stroke="var(--border)" stroke-width="1" stroke-dasharray="4 4" />
+
+        <!-- LANE 2: DUPLICATE REPLAY -->
+        <rect x="14" y="140" width="102" height="54" rx="6" fill="color-mix(in srgb, var(--warning) 13%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
+        <text x="65" y="161" text-anchor="middle" fill="var(--warning)" font-size="9.5" font-weight="700">Replay #2</text>
+        <text x="65" y="178" text-anchor="middle" fill="var(--foreground)" font-size="9" font-family="monospace">id: E42</text>
+
+        <line x1="116" y1="167" x2="132" y2="167" stroke="var(--warning)" stroke-width="1.5" />
+        <polygon points="132,163 138,167 132,171" fill="var(--warning)" />
+
+        <rect x="140" y="130" width="346" height="74" rx="8" fill="color-mix(in srgb, var(--primary) 9%, var(--card))" stroke="var(--primary)" stroke-width="1.5" />
+        <text x="313" y="146" text-anchor="middle" fill="var(--primary)" font-size="9" font-weight="700">SAME ATOMIC GUARD DETECTS DUPLICATE INSTANTLY</text>
+        <rect x="150" y="154" width="158" height="40" rx="5" fill="color-mix(in srgb, var(--warning) 14%, var(--card))" stroke="var(--warning)" />
+        <text x="229" y="170" text-anchor="middle" fill="var(--foreground)" font-size="8.5" font-family="monospace">INSERT inbox(E42)</text>
+        <text x="229" y="185" text-anchor="middle" fill="var(--warning)" font-size="8.5" font-weight="700">CONFLICT &rarr; 0 rows!</text>
+
+        <line x1="308" y1="174" x2="320" y2="174" stroke="var(--muted-foreground)" stroke-width="1.4" stroke-dasharray="3 2" />
+        <polygon points="320,170 326,174 320,178" fill="var(--muted-foreground)" />
+
+        <rect x="326" y="154" width="150" height="40" rx="5" fill="var(--content)" stroke="var(--border)" stroke-dasharray="3 2" />
+        <text x="401" y="170" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">Wallet credit</text>
+        <text x="401" y="185" text-anchor="middle" fill="var(--primary)" font-size="8.5" font-weight="700">SKIPPED (Safe No-Op)</text>
+
+        <line x1="486" y1="167" x2="500" y2="167" stroke="var(--success)" stroke-width="1.5" />
+        <polygon points="500,163 506,167 500,171" fill="var(--success)" />
+
+        <rect x="508" y="140" width="138" height="54" rx="6" fill="color-mix(in srgb, var(--success) 14%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="577" y="161" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="700">Offset Committed</text>
+        <text x="577" y="178" text-anchor="middle" fill="var(--foreground)" font-size="8.5">Zero double-credit!</text>
+      </svg>
+      <figcaption><strong>Figure 25.4.</strong> Always use atomic <code class="inline-code">INSERT ... ON CONFLICT (event_id) DO NOTHING RETURNING event_id</code> rather than a racy <code class="inline-code">SELECT EXISTS</code> pre-check.</figcaption>
+    </figure>
+
+    <div tabindex="0" role="region" aria-labelledby="t252-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t252-cap">Table 25.2. Outbox Production Failure Modes &amp; Guardrails.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Failure Mode</th>
+            <th scope="col">Production Trigger</th>
+            <th scope="col">Mandatory Guardrail</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">WAL Slot Disk Bloat</th>
+            <td data-label="Trigger">Stalled Debezium pins WAL forever when <code class="inline-code">max_slot_wal_keep_size = -1</code></td>
+            <td data-label="Guardrail">Cap <code class="inline-code">max_slot_wal_keep_size</code> (e.g., 20 GB); alert on <code class="inline-code">pg_wal_lsn_diff</code> + enable <code class="inline-code">heartbeat.action.query</code></td>
+          </tr>
+          <tr>
+            <th scope="row">Outbox Table Bloat</th>
+            <td data-label="Trigger">Row-by-row <code class="inline-code">DELETE</code> cleanups cause MVCC bloat and vacuum stalls</td>
+            <td data-label="Guardrail">Range-partition <code class="inline-code">outbox_events</code> daily (<code class="inline-code">PARTITION BY RANGE</code>) and reclaim old days via O(1) <code class="inline-code">DROP TABLE</code></td>
+          </tr>
+          <tr>
+            <th scope="row">Ordering Key Drift</th>
+            <td data-label="Trigger">Keying Kafka by <code class="inline-code">event_id</code> scatters entity lifecycle events across partitions</td>
+            <td data-label="Guardrail">Set Kafka key strictly to <code class="inline-code">aggregate_id</code> in Debezium <code class="inline-code">EventRouter</code> SMT; avoid mid-flight partition resizes</td>
+          </tr>
+          <tr>
+            <th scope="row">Schema Evolution Break</th>
+            <td data-label="Trigger">Tailing internal entity tables directly couples consumers to column renames</td>
+            <td data-label="Guardrail">Keep <code class="inline-code">outbox_events</code> as an anti-corruption contract; validate Avro/Protobuf via Schema Registry + <code class="inline-code">schema_version</code></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 25.1 · db/migrations/025_outbox_inbox.sql — Partitioned Outbox &amp; Consumer Inbox Schema (PostgreSQL)</p>
+<pre class="book-code"><code class="language-sql">-- Producer side: append-only daily range-partitioned outbox (zero vacuum storms)
+CREATE TABLE outbox_events (
+  event_id        UUID        NOT NULL,
+  aggregate_type  TEXT        NOT NULL, -- Routes to Kafka topic via Debezium EventRouter SMT
+  aggregate_id    TEXT        NOT NULL, -- Kafka partition key (strict per-entity FIFO order)
+  event_type      TEXT        NOT NULL,
+  schema_version  SMALLINT    NOT NULL DEFAULT 1,
+  payload         JSONB       NOT NULL,
+  traceparent     TEXT,                 -- W3C OpenTelemetry trace context across CDC hop
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (created_at, event_id)
+) PARTITION BY RANGE (created_at);
+
+CREATE TABLE outbox_events_2026_12_02 PARTITION OF outbox_events
+  FOR VALUES FROM ('2026-12-02 00:00:00+00') TO ('2026-12-03 00:00:00+00');
+
+-- Consumer side: atomic idempotency ledger co-located in consumer's local PostgreSQL DB
+CREATE TABLE processed_inbox (
+  event_id     UUID        PRIMARY KEY,
+  consumer     TEXT        NOT NULL,
+  processed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);</code></pre>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 25.2 · src/events/outbox-inbox.ts — Atomic Producer Outbox &amp; Consumer Inbox Dedup (TypeScript + SQL)</p>
+<pre class="book-code"><code class="language-typescript">import { randomUUID } from "node:crypto";
+import type { Pool } from "pg";
+
+export interface OrderCreatedPayload {
+  orderId: string;
+  customerId: string;
+  amountCents: number;
+}
+
+/** Producer: 1 local ACID TX commits domain row + outbox row (ZERO broker call). */
+export async function createOrderAtomic(
+  db: Pool,
+  input: OrderCreatedPayload,
+  traceparent?: string
+): Promise&lt;{ eventId: string }&gt; {
+  const client = await db.connect();
+  const eventId = randomUUID(); // Prefer UUIDv7 in production for sequential B-Tree inserts
+  try {
+    await client.query("BEGIN");
+    await client.query(
+      `INSERT INTO orders (id, customer_id, amount_cents, status)
+       VALUES ($1, $2, $3, 'CONFIRMED')`,
+      [input.orderId, input.customerId, input.amountCents]
+    );
+    await client.query(
+      `INSERT INTO outbox_events
+         (event_id, aggregate_type, aggregate_id, event_type, schema_version, payload, traceparent)
+       VALUES ($1, 'order', $2, 'OrderCreated', 1, $3::jsonb, $4)`,
+      [eventId, input.orderId, JSON.stringify(input), traceparent ?? null]
+    );
+    await client.query("COMMIT");
+    return { eventId };
+  } catch (err) {
+    await client.query("ROLLBACK");
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+/** Consumer: Neutralizes At-Least-Once duplicates inside the exact same business TX. */
+export async function handleOrderCreatedIdempotent(
+  db: Pool,
+  eventId: string,
+  payload: OrderCreatedPayload
+): Promise&lt;"APPLIED" | "DUPLICATE_SKIPPED"&gt; {
+  const client = await db.connect();
+  try {
+    await client.query("BEGIN");
+    const guard = await client.query&lt;{ event_id: string }&gt;(
+      `INSERT INTO processed_inbox (event_id, consumer)
+       VALUES ($1, 'loyalty-ledger')
+       ON CONFLICT (event_id) DO NOTHING
+       RETURNING event_id`,
+      [eventId]
+    );
+    if (guard.rowCount === 0) {
+      await client.query("COMMIT"); // Replay detected; caller safely commits Kafka offset
+      return "DUPLICATE_SKIPPED";
+    }
+    const points = Math.floor(payload.amountCents / 100);
+    await client.query(
+      `UPDATE loyalty_accounts
+       SET points_balance = points_balance + $1, updated_at = NOW()
+       WHERE customer_id = $2`,
+      [points, payload.customerId]
+    );
+    await client.query("COMMIT");
+    return "APPLIED";
+  } catch (err) {
+    await client.query("ROLLBACK"); // Rolls back inbox guard too so Kafka retry re-runs cleanly
+    throw err;
+  } finally {
+    client.release();
+  }
+}</code></pre>
+    </div>
+  </section>
+
+  <!-- SECTION 4: 20% CODING BLOCK -->
+  <section class="space-y-5 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-2.5">
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~12 Minutes</p>
+      <h3 class="section-heading font-bold">4. Stateful Design #5: Wildcard Trie DFS (<code class="inline-code">Design Add and Search Words Data Structure</code>, LC #211)</h3>
+      <p class="text-[var(--muted-foreground)]">
+        Yesterday you built a classic Trie (<code class="inline-code">Implement Trie</code>, LC #208) for <code class="inline-code">O(L)</code> prefix routing. Today's follow-up (<strong class="text-[var(--foreground)]">LC #211, <code class="inline-code">WordDictionary</code></strong>) mirrors wildcard topic matchers and glob ACL routers: <code class="inline-code">search(word)</code> allows <code class="inline-code">.</code> wildcards matching any single lowercase letter.
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        <code class="inline-code">addWord(word)</code> stays identical <code class="inline-code">O(L)</code> insertion. For <code class="inline-code">search(word)</code>, pair an <strong class="text-[var(--foreground)]">iterative fast-path on literal letters</strong> with <strong class="text-[var(--foreground)]">bounded recursive DFS on <code class="inline-code">.</code></strong>: advance directly through <code class="inline-code">curr.children[ch]</code> until hitting a dot, then iterate strictly across existing <code class="inline-code">curr.children.values()</code> (skipping empty slots instead of scanning all 26 letters!) and short-circuit immediately on the first match via <code class="inline-code">any(...)</code>.
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        Guard two classic edge cases: always return <code class="inline-code">curr.is_end</code> when the loop finishes (returning <code class="inline-code">True</code> falsely matches prefixes like <code class="inline-code">"ba"</code> against <code class="inline-code">"bad"</code>), and state exact bounds—<code class="inline-code">O(L)</code> time / <code class="inline-code">O(1)</code> stack on exact queries, and <code class="inline-code">O(min(M, 26<sup>w</sup> &times; L))</code> worst-case with <code class="inline-code">w</code> wildcards across <code class="inline-code">M</code> total Trie nodes.
+      </p>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 25.3 · Python — Wildcard Trie With Iterative Fast-Path &amp; Bounded Recursive DFS (LC #211 WordDictionary)</p>
+<pre class="book-code"><code class="language-python">class TrieNode:
+    __slots__ = ("children", "is_end")
+
+    def __init__(self) -&gt; None:
+        self.children: dict[str, TrieNode] = {}
+        self.is_end: bool = False
+
+
+class WordDictionary:
+    """
+    Invariant:
+      - Every root-to-node path spells a prefix of at least one added word.
+      - `node.is_end` is True iff that exact root-to-node word was inserted.
+      - `dfs(start, curr)` runs iteratively on literal chars and recurses ONLY
+        on '.' across existing `curr.children.values()` with early short-circuit.
+    Edge cases:
+      - Prefix-only query ("ba" when only "bad" stored) -&gt; False via `curr.is_end`.
+      - All-dot query ("...") -&gt; True iff any stored word has exact length 3.
+      - Empty Trie or empty string query -&gt; cleanly returns False.
+    Time: addWord O(L) | search O(L) exact, O(min(M, 26^w * L)) with w wildcards.
+    Space: O(M) Trie nodes; O(w) recursion depth (stack frame only on '.').
+    """
+
+    def __init__(self) -&gt; None:
+        self.root = TrieNode()
+
+    def addWord(self, word: str) -&gt; None:
+        curr = self.root
+        for ch in word:
+            nxt = curr.children.get(ch)
+            if nxt is None:
+                nxt = TrieNode()
+                curr.children[ch] = nxt
+            curr = nxt
+        curr.is_end = True
+
+    def search(self, word: str) -&gt; bool:
+        n = len(word)
+
+        def dfs(start: int, curr: TrieNode) -&gt; bool:
+            for i in range(start, n):
+                ch = word[i]
+                if ch == ".":
+                    return any(dfs(i + 1, child) for child in curr.children.values())
+                nxt = curr.children.get(ch)
+                if nxt is None:
+                    return False
+                curr = nxt
+            return curr.is_end
+
+        return dfs(0, self.root)</code></pre>
+    </div>
+
+    <!-- Figure 25.5: LC #211 Wildcard Trie DFS Dry-Run -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 248" class="w-full h-auto" role="img" aria-labelledby="fig255-title fig255-desc">
+        <title id="fig255-title">Figure 25.5: LC #211 Wildcard Trie DFS Branching Tree Searching "b.d" Across ["bad", "dad", "mad", "bat"]</title>
+        <desc id="fig255-desc">Left panel draws a Trie storing words bad, dad, mad, and bat. Searching "b.d": at index 0 literal 'b' directly selects node 'b' and prunes subtrees 'd' and 'm'. At index 1 wildcard '.' iterates existing children of 'b' (visiting 'a' without testing 25 empty letters). At index 2 literal 'd' picks terminal child 'd*' (is_end=True) over sibling 't*' and returns True immediately. Right panel traces each DFS step and notes how ".ad" branches across {'b','d','m'} and short-circuits on the first hit.</desc>
+
+        <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">LC #211 WILDCARD TRIE DFS · words = ["bad", "dad", "mad", "bat"] · search("b.d")</text>
+
+        <!-- Depth level markers on left -->
+        <text x="16" y="112" fill="var(--primary)" font-size="9" font-family="monospace" font-weight="700">i=0 'b'</text>
+        <text x="16" y="166" fill="var(--warning)" font-size="9" font-family="monospace" font-weight="700">i=1 '.'</text>
+        <text x="16" y="220" fill="var(--success)" font-size="9" font-family="monospace" font-weight="700">i=2 'd'</text>
+
+        <!-- Edges from root (196, 52) -->
+        <line x1="184" y1="62" x2="118" y2="96" stroke="var(--primary)" stroke-width="2.2" />
+        <line x1="196" y1="68" x2="196" y2="92" stroke="var(--border)" stroke-width="1.3" stroke-dasharray="3 2" />
+        <line x1="208" y1="62" x2="274" y2="96" stroke="var(--border)" stroke-width="1.3" stroke-dasharray="3 2" />
+
+        <!-- Edges level 1 -> level 2 -->
+        <line x1="108" y1="124" x2="108" y2="146" stroke="var(--warning)" stroke-width="2.2" />
+        <line x1="196" y1="124" x2="196" y2="146" stroke="var(--border)" stroke-width="1.2" opacity="0.55" />
+        <line x1="284" y1="124" x2="284" y2="146" stroke="var(--border)" stroke-width="1.2" opacity="0.55" />
+
+        <!-- Edges level 2 -> level 3 -->
+        <line x1="98" y1="175" x2="76" y2="201" stroke="var(--success)" stroke-width="2.4" />
+        <line x1="118" y1="175" x2="140" y2="201" stroke="var(--border)" stroke-width="1.3" stroke-dasharray="3 2" />
+        <line x1="196" y1="178" x2="196" y2="200" stroke="var(--border)" stroke-width="1.2" opacity="0.55" />
+        <line x1="284" y1="178" x2="284" y2="200" stroke="var(--border)" stroke-width="1.2" opacity="0.55" />
+
+        <!-- Root node -->
+        <circle cx="196" cy="52" r="16" fill="var(--content)" stroke="var(--foreground)" stroke-width="1.5" />
+        <text x="196" y="55" text-anchor="middle" fill="var(--foreground)" font-size="9.5" font-weight="700" font-family="monospace">root</text>
+
+        <!-- Level 1 nodes -->
+        <circle cx="108" cy="108" r="16" fill="color-mix(in srgb, var(--primary) 20%, var(--card))" stroke="var(--primary)" stroke-width="2" />
+        <text x="108" y="112" text-anchor="middle" fill="var(--primary)" font-size="11" font-weight="700" font-family="monospace">b</text>
+
+        <circle cx="196" cy="108" r="15" fill="var(--content)" stroke="var(--border)" opacity="0.55" />
+        <text x="196" y="112" text-anchor="middle" fill="var(--muted-foreground)" font-size="10.5" font-family="monospace">d</text>
+
+        <circle cx="284" cy="108" r="15" fill="var(--content)" stroke="var(--border)" opacity="0.55" />
+        <text x="284" y="112" text-anchor="middle" fill="var(--muted-foreground)" font-size="10.5" font-family="monospace">m</text>
+
+        <!-- Level 2 nodes -->
+        <circle cx="108" cy="162" r="16" fill="color-mix(in srgb, var(--warning) 20%, var(--card))" stroke="var(--warning)" stroke-width="2" />
+        <text x="108" y="166" text-anchor="middle" fill="var(--warning)" font-size="11" font-weight="700" font-family="monospace">a</text>
+
+        <circle cx="196" cy="162" r="15" fill="var(--content)" stroke="var(--border)" opacity="0.45" />
+        <text x="196" y="166" text-anchor="middle" fill="var(--muted-foreground)" font-size="10.5" font-family="monospace">a</text>
+
+        <circle cx="284" cy="162" r="15" fill="var(--content)" stroke="var(--border)" opacity="0.45" />
+        <text x="284" y="166" text-anchor="middle" fill="var(--muted-foreground)" font-size="10.5" font-family="monospace">a</text>
+
+        <!-- Level 3 terminal nodes -->
+        <circle cx="70" cy="216" r="17" fill="color-mix(in srgb, var(--success) 24%, var(--card))" stroke="var(--success)" stroke-width="2.2" />
+        <text x="70" y="220" text-anchor="middle" fill="var(--success)" font-size="11" font-weight="700" font-family="monospace">d*</text>
+
+        <circle cx="146" cy="216" r="15" fill="var(--content)" stroke="var(--error)" stroke-dasharray="3 2" opacity="0.7" />
+        <text x="146" y="220" text-anchor="middle" fill="var(--error)" font-size="10.5" font-family="monospace">t*</text>
+
+        <circle cx="196" cy="216" r="15" fill="var(--content)" stroke="var(--border)" opacity="0.4" />
+        <text x="196" y="220" text-anchor="middle" fill="var(--muted-foreground)" font-size="10" font-family="monospace">d*</text>
+
+        <circle cx="284" cy="216" r="15" fill="var(--content)" stroke="var(--border)" opacity="0.4" />
+        <text x="284" y="220" text-anchor="middle" fill="var(--muted-foreground)" font-size="10" font-family="monospace">d*</text>
+
+        <!-- Right DFS Trace Panel -->
+        <rect x="330" y="34" width="316" height="200" rx="8" fill="var(--content)" stroke="var(--border)" />
+        <text x="344" y="55" fill="var(--primary)" font-size="10" font-weight="700">DFS EXECUTION TRACE · search("b.d")</text>
+
+        <text x="344" y="77" fill="var(--primary)" font-size="9.5" font-family="monospace">1. i=0 'b': exact child['b'] &rarr; HIT</text>
+        <text x="356" y="92" fill="var(--muted-foreground)" font-size="8.5">(Prunes 'd' &amp; 'm' subtrees immediately)</text>
+
+        <text x="344" y="114" fill="var(--warning)" font-size="9.5" font-family="monospace">2. i=1 '.': iterate children.values()</text>
+        <text x="356" y="129" fill="var(--muted-foreground)" font-size="8.5">&rarr; recurses into child 'a' (skips 25 empty)</text>
+
+        <text x="344" y="151" fill="var(--success)" font-size="9.5" font-family="monospace">3. i=2 'd': exact child['d'] &rarr; HIT!</text>
+        <text x="356" y="166" fill="var(--muted-foreground)" font-size="8.5">(Ignores sibling 't*' completely)</text>
+
+        <text x="344" y="188" fill="var(--success)" font-size="9.5" font-weight="700" font-family="monospace">4. i=3: node['d'].is_end == True &rarr; TRUE!</text>
+
+        <rect x="342" y="199" width="292" height="26" rx="5" fill="color-mix(in srgb, var(--chart-2) 12%, var(--card))" stroke="var(--chart-2)" />
+        <text x="488" y="216" text-anchor="middle" fill="var(--chart-2)" font-size="8.5" font-weight="600">search(".ad"): branches {'b','d','m'} &rarr; short-circuits on 'b'!</text>
+      </svg>
+      <figcaption><strong>Figure 25.5.</strong> Pairing iterative literal traversal with <code class="inline-code">any(dfs(...))</code> over <code class="inline-code">curr.children.values()</code> keeps exact lookups zero-recursion and short-circuits wildcard search immediately on the first match.</figcaption>
+    </figure>
+  </section>
+
+  <!-- SECTION 5: RAPID RETENTION CHECK -->
+  <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
+    <h3 class="section-heading font-bold">5. 3-Minute Rapid Retention Check</h3>
+    <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Why does publishing to Kafka first and committing Postgres second fail just as badly as DB-first?</strong> Downstream consumers act on the committed Kafka message immediately (charging cards or shipping items), so if Postgres subsequently aborts on a constraint or deadlock, you get irreversible phantom side effects with no database record.</li>
+      <li><strong class="text-[var(--foreground)]">When do you upgrade from <code class="inline-code">SKIP LOCKED</code> polling to Debezium CDC, and what Postgres setting stops weekend WAL disk outages?</strong> Upgrade past ~100–300 events/sec or when sub-50ms latency and strict ordering matter; cap <code class="inline-code">max_slot_wal_keep_size</code> (plus configure Debezium heartbeats) so a stalled replication slot never fills primary disk to 100%.</li>
+      <li><strong class="text-[var(--foreground)]">Why does Outbox + Debezium still require a Consumer-Side Inbox table?</strong> Crashes before LSN checkpoints or consumer offset commits guarantee At-Least-Once redelivery; inserting <code class="inline-code">event_id</code> into a local <code class="inline-code">UNIQUE</code> <code class="inline-code">processed_inbox</code> table inside the consumer's ACID transaction safely neutralizes duplicates.</li>
+      <li><strong class="text-[var(--foreground)]">In LC #211, why iterate <code class="inline-code">curr.children.values()</code> on <code class="inline-code">.</code> instead of <code class="inline-code">'a'..'z'</code>, and what breaks if you omit <code class="inline-code">curr.is_end</code>?</strong> Iterating <code class="inline-code">values()</code> skips absent subtrees in <code class="inline-code">O(actual_children)</code> time instead of 26 probes per dot, and omitting <code class="inline-code">curr.is_end</code> falsely accepts partial prefixes like <code class="inline-code">"ba"</code> when only <code class="inline-code">"bad"</code> exists.</li>
+    </ol>
+  </section>
+
+  <section class="refs-box measure space-y-2 text-sm text-[var(--muted-foreground)]">
+    <h3 class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">Optional Further Reading</h3>
+    <ul class="list-disc pl-5 space-y-1">
+      <li><a href="https://microservices.io/patterns/data/transactional-outbox.html" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Microservices.io — Pattern: Transactional Outbox</a> — Canonical specification of local outbox persistence and relay trade-offs.</li>
+      <li><a href="https://debezium.io/documentation/reference/stable/transformations/outbox-event-router.html" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Debezium Documentation — Outbox Event Router SMT</a> — Production Kafka Connect configuration for routing <code class="inline-code">aggregate_type</code> topics and <code class="inline-code">aggregate_id</code> partition keys.</li>
+      <li><a href="https://www.postgresql.org/docs/current/runtime-config-replication.html" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">PostgreSQL Official Docs — Replication Runtime Configuration</a> — Authoritative reference for <code class="inline-code">wal_level = logical</code>, logical replication slots, and <code class="inline-code">max_slot_wal_keep_size</code>.</li>
+    </ul>
+  </section>
+
+  <label class="day-complete-box">
+    <input type="checkbox" class="day-done-check" data-day="25" />
+    <span class="day-done-body space-y-0.5">
+      <span class="day-done-title block font-semibold text-sm">Mark Day 25 Complete</span>
+      <span class="block text-xs text-[var(--muted-foreground)]">Completed dual-write failure modes, Transactional Outbox, SKIP LOCKED vs. Debezium WAL CDC, Consumer Inbox deduplication, and LC #211.</span>
+    </span>
+  </label>
+</article>

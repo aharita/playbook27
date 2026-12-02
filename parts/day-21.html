@@ -1,0 +1,736 @@
+<article id="day-21" tabindex="-1" data-part="3" data-nav="Day 21 · Isolation Levels &amp; Write Skew" data-time="~60 min (80/20)" class="space-y-10">
+  <header class="space-y-3 measure">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 21 of 90 · Part III: Transactions, Consensus &amp; Stateful Design · ~48 min reading + ~12 min coding</p>
+    <h2 class="day-heading font-bold">ACID Isolation Levels Deep Dive: Read Committed, Snapshot Isolation (MVCC), Phantom Reads &amp; Write Skew</h2>
+    <p class="text-[var(--muted-foreground)]">
+      Open Part III by dismantling the biggest myth in relational databases: why ACID's "I" is rarely Serializable by default, how MVCC Snapshot Isolation still falls to Write Skew and Phantom Reads, how Postgres SSI, CockroachDB, and Google Cloud Spanner enforce serializability in 2026, and how to build a strict <code class="inline-code">O(1)</code> LRU Cache from scratch.
+    </p>
+  </header>
+
+  <section class="nutshell-box measure space-y-2.5">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Default ACID isolation is weak:</strong> PostgreSQL, Oracle, and SQL Server default to <code class="inline-code">READ COMMITTED</code>, preventing dirty reads/writes while permitting Read Skew, Lost Updates, Phantoms, and Write Skew.</li>
+      <li><strong class="text-[var(--foreground)]">Snapshot Isolation (MVCC) still allows Write Skew:</strong> Readers never block writers and writers never block readers, yet two transactions checking an overlapping premise and updating <em>disjoint</em> rows silently break cross-row invariants.</li>
+      <li><strong class="text-[var(--foreground)]">Phantoms break row-level <code class="inline-code">FOR UPDATE</code>:</strong> When validating the <em>absence</em> of rows (room bookings), zero rows exist to lock—fix via a parent lock row, GiST exclusion constraints, or <code class="inline-code">SERIALIZABLE</code>.</li>
+      <li><strong class="text-[var(--foreground)]">2026 Serializability uses three distinct designs:</strong> Postgres SSI tracks non-blocking <code class="inline-code">SIREAD</code> locks and aborts rw-cycles (<code class="inline-code">40001</code>); CockroachDB defaults to distributed <code class="inline-code">SERIALIZABLE</code> (MVCC + HLC + write intents); Spanner achieves External Consistency via TrueTime (<code class="inline-code">&epsilon; &lt; 7ms</code>) commit-wait + 2PL + Paxos.</li>
+      <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Stateful Design #1 — <code class="inline-code">LRU Cache</code> (LC #146) in <code class="inline-code">O(1)</code> using a hash map + sentinel doubly-linked list (no <code class="inline-code">OrderedDict</code>).</li>
+    </ul>
+  </section>
+
+  <!-- SECTION 1 -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">1. Why ACID "I" Is Rarely Serializable by Default—and the Four Foundational Anomalies</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Part II focused on moving massive traffic through storage engines, replicas, shards, and regional cells. Part III confronts an equally unforgiving problem: <strong class="text-[var(--foreground)]">concurrency correctness</strong>. Many developers assume that wrapping SQL statements in <code class="inline-code">BEGIN ... COMMIT</code> makes concurrent transactions execute as if serialized one by one. In truth, <strong class="text-[var(--foreground)]">the "I" in ACID is almost never true Serializability by default</strong>.
+      </p>
+      <p>
+        True <strong class="text-[var(--foreground)]">Serializability</strong> historically required strict Two-Phase Locking (2PL), where readers blocked writers and writers blocked readers—crushing OLTP throughput under contention. To keep latency low, PostgreSQL, Oracle, and SQL Server default to <code class="inline-code">READ COMMITTED</code>, while MySQL InnoDB defaults to <code class="inline-code">REPEATABLE READ</code>. Worse, the lock-centric 1992 ANSI SQL spec left wide ambiguities exposed by Berenson et al. (1995), meaning identical isolation names enforce materially different guarantees across engines. Every Staff Engineer and EM must diagnose four foundational weak-isolation anomalies cold:
+      </p>
+      <ol class="list-decimal pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]">Dirty Reads (Blocked by Read Committed):</strong> Transaction <code class="inline-code">T2</code> reads uncommitted data from <code class="inline-code">T1</code>, which later rolls back—causing <code class="inline-code">T2</code> to ship an order whose payment aborted or observe half of a multi-row write. PostgreSQL never permits dirty reads: requesting <code class="inline-code">READ UNCOMMITTED</code> silently behaves as <code class="inline-code">READ COMMITTED</code>.</li>
+        <li><strong class="text-[var(--foreground)]">Dirty Writes (Blocked by Read Committed):</strong> Two concurrent transactions overwrite the same rows before either commits. If Buyer A and Buyer B race to buy one listing across <code class="inline-code">listings.buyer_id</code> and <code class="inline-code">invoices.recipient_id</code>, interleaved uncommitted writes can award the item to Buyer B while billing Buyer A. Engines prevent dirty writes using exclusive row-level write locks held until commit or abort.</li>
+        <li><strong class="text-[var(--foreground)]">Non-Repeatable Reads &amp; Read Skew (Allowed by Read Committed):</strong> Suppose checking and savings each hold $500 while a transfer moves $100 from savings to checking. Because <code class="inline-code">READ COMMITTED</code> takes a fresh snapshot per statement, an audit reading checking before commit ($500) and savings after commit ($400) sees only $900—$100 vanishes into thin air. Read Skew silently corrupts financial reconciliations, multi-table invariant checks, and live backups.</li>
+        <li><strong class="text-[var(--foreground)]">Lost Updates (Allowed by Read Committed):</strong> Two workers concurrently read <code class="inline-code">stock = 10</code>, compute <code class="inline-code">9</code> in app memory, and both write <code class="inline-code">9</code>—dropping one decrement. Fix lost updates with <strong class="text-[var(--foreground)]">atomic SQL updates</strong> (<code class="inline-code">SET stock = stock - 1</code>), explicit <code class="inline-code">SELECT ... FOR UPDATE</code> locks, optimistic <strong class="text-[var(--foreground)]">Compare-And-Swap</strong> (<code class="inline-code">WHERE version = $prev</code>), or Snapshot Isolation's automatic first-committer-wins abort (<code class="inline-code">SQLSTATE 40001</code> in PostgreSQL—note that MySQL InnoDB <code class="inline-code">REPEATABLE READ</code> does <em>not</em> automatically catch lost updates on plain <code class="inline-code">SELECT</code> followed by <code class="inline-code">UPDATE</code>).</li>
+      </ol>
+    </div>
+
+    <!-- Figure 21.1: Isolation Level Anomaly Ladder / Matrix -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 232" class="w-full h-auto" role="img" aria-labelledby="fig211-title fig211-desc">
+        <title id="fig211-title">Figure 21.1: Isolation Level Anomaly Matrix — Which Concurrency Bugs Each Tier Actually Blocks</title>
+        <desc id="fig211-desc">Four-row isolation matrix comparing Read Uncommitted, Read Committed, Snapshot Isolation (PostgreSQL Repeatable Read), and Serializable (Postgres SSI, CockroachDB, Spanner) across five anomalies: Dirty Read/Write, Read Skew, Lost Update, Phantom Reads, and Write Skew. Read Committed blocks only Dirty Read/Write. Snapshot Isolation blocks Dirty Read/Write, Read Skew, Lost Updates, and read-only Phantoms in PostgreSQL, yet still allows Write Skew. Only Serializable blocks all five anomalies.</desc>
+
+        <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">ISOLATION LADDER · WHICH ANOMALIES EACH LEVEL ACTUALLY BLOCKS</text>
+
+        <!-- Column Headers -->
+        <text x="18" y="42" fill="var(--muted-foreground)" font-size="9.5" font-weight="700">ISOLATION LEVEL</text>
+        <text x="253" y="42" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5" font-weight="700">DIRTY R/W</text>
+        <text x="339" y="42" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5" font-weight="700">READ SKEW</text>
+        <text x="425" y="42" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5" font-weight="700">LOST UPD</text>
+        <text x="511" y="42" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5" font-weight="700">PHANTOMS</text>
+        <text x="602" y="42" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5" font-weight="700">WRITE SKEW</text>
+        <line x1="14" y1="50" x2="646" y2="50" stroke="var(--border)" stroke-width="1.2" />
+
+        <!-- Row 1: Read Uncommitted -->
+        <rect x="14" y="58" width="192" height="32" rx="5" fill="var(--content)" stroke="var(--border)" />
+        <text x="24" y="73" fill="var(--foreground)" font-size="10" font-weight="700">Read Uncommitted</text>
+        <text x="24" y="85" fill="var(--muted-foreground)" font-size="8.5">PG maps to Read Committed</text>
+        <rect x="214" y="58" width="78" height="32" rx="5" fill="color-mix(in srgb, var(--error) 14%, var(--card))" stroke="var(--error)" />
+        <text x="253" y="78" text-anchor="middle" fill="var(--error)" font-size="9.5" font-weight="700">ALLOW</text>
+        <rect x="300" y="58" width="78" height="32" rx="5" fill="color-mix(in srgb, var(--error) 14%, var(--card))" stroke="var(--error)" />
+        <text x="339" y="78" text-anchor="middle" fill="var(--error)" font-size="9.5" font-weight="700">ALLOW</text>
+        <rect x="386" y="58" width="78" height="32" rx="5" fill="color-mix(in srgb, var(--error) 14%, var(--card))" stroke="var(--error)" />
+        <text x="425" y="78" text-anchor="middle" fill="var(--error)" font-size="9.5" font-weight="700">ALLOW</text>
+        <rect x="472" y="58" width="78" height="32" rx="5" fill="color-mix(in srgb, var(--error) 14%, var(--card))" stroke="var(--error)" />
+        <text x="511" y="78" text-anchor="middle" fill="var(--error)" font-size="9.5" font-weight="700">ALLOW</text>
+        <rect x="558" y="58" width="88" height="32" rx="5" fill="color-mix(in srgb, var(--error) 14%, var(--card))" stroke="var(--error)" />
+        <text x="602" y="78" text-anchor="middle" fill="var(--error)" font-size="9.5" font-weight="700">ALLOW</text>
+
+        <!-- Row 2: Read Committed -->
+        <rect x="14" y="98" width="192" height="32" rx="5" fill="color-mix(in srgb, var(--warning) 10%, var(--card))" stroke="var(--warning)" />
+        <text x="24" y="113" fill="var(--foreground)" font-size="10" font-weight="700">Read Committed</text>
+        <text x="24" y="125" fill="var(--warning)" font-size="8.5" font-weight="600">PG / Oracle / MSSQL default</text>
+        <rect x="214" y="98" width="78" height="32" rx="5" fill="color-mix(in srgb, var(--success) 15%, var(--card))" stroke="var(--success)" />
+        <text x="253" y="118" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="700">BLOCK</text>
+        <rect x="300" y="98" width="78" height="32" rx="5" fill="color-mix(in srgb, var(--error) 14%, var(--card))" stroke="var(--error)" />
+        <text x="339" y="118" text-anchor="middle" fill="var(--error)" font-size="9.5" font-weight="700">ALLOW</text>
+        <rect x="386" y="98" width="78" height="32" rx="5" fill="color-mix(in srgb, var(--error) 14%, var(--card))" stroke="var(--error)" />
+        <text x="425" y="118" text-anchor="middle" fill="var(--error)" font-size="9.5" font-weight="700">ALLOW</text>
+        <rect x="472" y="98" width="78" height="32" rx="5" fill="color-mix(in srgb, var(--error) 14%, var(--card))" stroke="var(--error)" />
+        <text x="511" y="118" text-anchor="middle" fill="var(--error)" font-size="9.5" font-weight="700">ALLOW</text>
+        <rect x="558" y="98" width="88" height="32" rx="5" fill="color-mix(in srgb, var(--error) 14%, var(--card))" stroke="var(--error)" />
+        <text x="602" y="118" text-anchor="middle" fill="var(--error)" font-size="9.5" font-weight="700">ALLOW</text>
+
+        <!-- Row 3: Snapshot Isolation -->
+        <rect x="14" y="138" width="192" height="32" rx="5" fill="color-mix(in srgb, var(--chart-2) 11%, var(--card))" stroke="var(--chart-2)" />
+        <text x="24" y="153" fill="var(--foreground)" font-size="10" font-weight="700">Snapshot (MVCC)</text>
+        <text x="24" y="165" fill="var(--chart-2)" font-size="8.5" font-weight="600">PG Repeatable Read</text>
+        <rect x="214" y="138" width="78" height="32" rx="5" fill="color-mix(in srgb, var(--success) 15%, var(--card))" stroke="var(--success)" />
+        <text x="253" y="158" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="700">BLOCK</text>
+        <rect x="300" y="138" width="78" height="32" rx="5" fill="color-mix(in srgb, var(--success) 15%, var(--card))" stroke="var(--success)" />
+        <text x="339" y="158" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="700">BLOCK</text>
+        <rect x="386" y="138" width="78" height="32" rx="5" fill="color-mix(in srgb, var(--warning) 16%, var(--card))" stroke="var(--warning)" />
+        <text x="425" y="158" text-anchor="middle" fill="var(--warning)" font-size="9.5" font-weight="700">PG ONLY*</text>
+        <rect x="472" y="138" width="78" height="32" rx="5" fill="color-mix(in srgb, var(--warning) 16%, var(--card))" stroke="var(--warning)" />
+        <text x="511" y="158" text-anchor="middle" fill="var(--warning)" font-size="9.5" font-weight="700">READ ONLY*</text>
+        <rect x="558" y="138" width="88" height="32" rx="5" fill="color-mix(in srgb, var(--error) 20%, var(--card))" stroke="var(--error)" stroke-width="1.6" />
+        <text x="602" y="158" text-anchor="middle" fill="var(--error)" font-size="9.5" font-weight="700">ALLOWS!</text>
+
+        <!-- Row 4: Serializable -->
+        <rect x="14" y="178" width="192" height="32" rx="5" fill="color-mix(in srgb, var(--success) 13%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="24" y="193" fill="var(--success)" font-size="10" font-weight="700">Serializable</text>
+        <text x="24" y="205" fill="var(--foreground)" font-size="8.5">PG SSI / CRDB / Spanner</text>
+        <rect x="214" y="178" width="78" height="32" rx="5" fill="color-mix(in srgb, var(--success) 20%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+        <text x="253" y="198" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="700">BLOCK</text>
+        <rect x="300" y="178" width="78" height="32" rx="5" fill="color-mix(in srgb, var(--success) 20%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+        <text x="339" y="198" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="700">BLOCK</text>
+        <rect x="386" y="178" width="78" height="32" rx="5" fill="color-mix(in srgb, var(--success) 20%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+        <text x="425" y="198" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="700">BLOCK</text>
+        <rect x="472" y="178" width="78" height="32" rx="5" fill="color-mix(in srgb, var(--success) 20%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+        <text x="511" y="198" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="700">BLOCK</text>
+        <rect x="558" y="178" width="88" height="32" rx="5" fill="color-mix(in srgb, var(--success) 20%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+        <text x="602" y="198" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="700">BLOCK</text>
+
+        <text x="330" y="225" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.8">*PG Repeatable Read blocks Lost Updates &amp; read-only Phantoms, but write-side Phantoms (insert races) &amp; Write Skew still pass!</text>
+      </svg>
+      <figcaption><strong>Figure 21.1.</strong> Snapshot Isolation closes the Read Skew gap in <code class="inline-code">READ COMMITTED</code>, but only <code class="inline-code">SERIALIZABLE</code> (or explicit locking) blocks Write Skew and write-side Phantom inserts.</figcaption>
+    </figure>
+
+    <div tabindex="0" role="region" aria-labelledby="t211-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t211-cap">Table 21.1. ANSI SQL vs. Real-World Engine Isolation Guarantees and Production Traps.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Isolation Level</th>
+            <th scope="col">Major Engine Defaults</th>
+            <th scope="col">Prevented Anomalies</th>
+            <th scope="col">Remaining Risk &amp; Engine Trap</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row"><code class="inline-code">READ COMMITTED</code></th>
+            <td data-label="Defaults">Postgres, Oracle, MSSQL, CockroachDB (opt-in)</td>
+            <td data-label="Prevented">Dirty Reads, Dirty Writes</td>
+            <td data-label="Risk">Read Skew, Lost Updates, Phantoms, Write Skew; fresh snapshot per SQL statement.</td>
+          </tr>
+          <tr>
+            <th scope="row"><code class="inline-code">REPEATABLE READ</code> (MySQL InnoDB)</th>
+            <td data-label="Defaults">MySQL 8.4 / 9.x InnoDB default</td>
+            <td data-label="Prevented">Dirty R/W, Read Skew (plain <code class="inline-code">SELECT</code>), Locking Phantoms</td>
+            <td data-label="Risk">Allows Lost Updates &amp; Write Skew! Plain <code class="inline-code">SELECT</code> reads snapshot while <code class="inline-code">UPDATE</code> does a current read.</td>
+          </tr>
+          <tr>
+            <th scope="row"><code class="inline-code">REPEATABLE READ</code> (Postgres SI)</th>
+            <td data-label="Defaults">Opt-in Snapshot Isolation (Oracle misnames this <code class="inline-code">SERIALIZABLE</code>)</td>
+            <td data-label="Prevented">Dirty R/W, Read Skew, Lost Updates (<code class="inline-code">40001</code>), Read Phantoms</td>
+            <td data-label="Risk">Still allows Write Skew and insert-race Phantoms across disjoint rows.</td>
+          </tr>
+          <tr>
+            <th scope="row"><code class="inline-code">SERIALIZABLE</code></th>
+            <td data-label="Defaults">CockroachDB (default), Spanner (Strict), PG SSI (opt-in)</td>
+            <td data-label="Prevented">All anomalies including Write Skew &amp; write-side Phantoms</td>
+            <td data-label="Risk">Requires idempotent <code class="inline-code">40001</code> retry loops (PG/CRDB) or commit-wait / 2PL contention (Spanner).</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- SECTION 2 -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">2. Snapshot Isolation (MVCC), Write Skew &amp; Phantom Reads in PostgreSQL and MySQL InnoDB</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        To eliminate Read Skew without stalling OLTP traffic, modern databases implement <strong class="text-[var(--foreground)]">Snapshot Isolation</strong> via <strong class="text-[var(--foreground)]">Multi-Version Concurrency Control (MVCC)</strong>. Each transaction gets a monotonic <code class="inline-code">txid</code> and pins a consistent snapshot at its first query. Rather than overwriting rows in place, PostgreSQL appends new heap tuples stamped with <code class="inline-code">xmin</code>/<code class="inline-code">xmax</code> visibility bounds, while MySQL InnoDB updates clustered pages in place and chains prior versions in its undo log.
+      </p>
+      <p>
+        When transaction <code class="inline-code">txid = 100</code> scans a table, it sees strictly those tuple versions committed before <code class="inline-code">100</code> started and not yet deleted before <code class="inline-code">100</code>. That creates MVCC's defining guarantee: <strong class="text-[var(--foreground)]">readers never block writers, and writers never block readers</strong>. Long <code class="inline-code">pg_dump</code> backups and ledger audits read a frozen point-in-time view while thousands of writes commit past them (Figure 21.2). As covered on Day 11, never leave an open transaction idling: an old snapshot pins the <code class="inline-code">autovacuum</code> / undo-purge horizon and rapidly bloats hot tables unless bounded by <code class="inline-code">idle_in_transaction_session_timeout</code>.
+      </p>
+    </div>
+
+    <!-- Figure 21.2: MVCC Snapshot Isolation Timeline -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 226" class="w-full h-auto" role="img" aria-labelledby="fig212-title fig212-desc">
+        <title id="fig212-title">Figure 21.2: MVCC Snapshot Isolation Timeline — Consistent Analytics Without Blocking Live Writers</title>
+        <desc id="fig212-desc">Horizontal timeline showing three lanes. Lane 1 (Analytics Audit tx=100) opens a consistent MVCC snapshot at tx=100, reads Account A v1 ($500), and later reads Account B v1 ($500) for a consistent $1,000 sum even after tx=101 commits. Lane 2 (Live Transfer tx=101) updates A to $400 and B to $600 by appending new tuple versions xmin=101 and commits without waiting for Analytics. Lane 3 displays the MVCC tuple store retaining both v1 (xmin=50, xmax=101) and v2 (xmin=101) concurrently.</desc>
+
+        <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">MVCC SNAPSHOT ISOLATION: READERS NEVER BLOCK WRITERS, READ SKEW PREVENTED</text>
+
+        <!-- Timeline arrow -->
+        <line x1="142" y1="36" x2="636" y2="36" stroke="var(--border)" stroke-width="1.3" />
+        <polygon points="636,32 644,36 636,40" fill="var(--border)" />
+        <text x="150" y="31" fill="var(--muted-foreground)" font-size="8.5" font-family="monospace">t0</text>
+        <text x="270" y="31" fill="var(--muted-foreground)" font-size="8.5" font-family="monospace">t1</text>
+        <text x="390" y="31" fill="var(--muted-foreground)" font-size="8.5" font-family="monospace">t2</text>
+        <text x="510" y="31" fill="var(--muted-foreground)" font-size="8.5" font-family="monospace">t3</text>
+        <text x="612" y="31" fill="var(--muted-foreground)" font-size="8.5" font-family="monospace">t4 (time)</text>
+
+        <!-- Lane 1: Analytics Snapshot -->
+        <rect x="14" y="48" width="118" height="44" rx="6" fill="color-mix(in srgb, var(--chart-2) 12%, var(--card))" stroke="var(--chart-2)" />
+        <text x="73" y="67" text-anchor="middle" fill="var(--chart-2)" font-size="9.5" font-weight="700">Audit (tx=100)</text>
+        <text x="73" y="82" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">Snapshot &le; 99</text>
+
+        <line x1="142" y1="70" x2="640" y2="70" stroke="var(--chart-2)" stroke-width="1.4" stroke-dasharray="4 3" />
+        <rect x="148" y="52" width="126" height="36" rx="5" fill="color-mix(in srgb, var(--chart-2) 15%, var(--card))" stroke="var(--chart-2)" />
+        <text x="211" y="67" text-anchor="middle" fill="var(--foreground)" font-size="9" font-family="monospace">READ Acct A</text>
+        <text x="211" y="81" text-anchor="middle" fill="var(--chart-2)" font-size="9" font-weight="700">sees v1: $500</text>
+
+        <rect x="468" y="52" width="176" height="36" rx="5" fill="color-mix(in srgb, var(--success) 16%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+        <text x="556" y="67" text-anchor="middle" fill="var(--foreground)" font-size="8.8" font-family="monospace">READ Acct B (ignores 101)</text>
+        <text x="556" y="81" text-anchor="middle" fill="var(--success)" font-size="9" font-weight="700">sees v1: $500 &rarr; Sum $1,000!</text>
+
+        <!-- Lane 2: Live Transfer Writer -->
+        <rect x="14" y="104" width="118" height="44" rx="6" fill="color-mix(in srgb, var(--primary) 12%, var(--card))" stroke="var(--primary)" />
+        <text x="73" y="123" text-anchor="middle" fill="var(--primary)" font-size="9.5" font-weight="700">Transfer (tx=101)</text>
+        <text x="73" y="138" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">Move $100 A&rarr;B</text>
+
+        <rect x="256" y="108" width="156" height="36" rx="5" fill="color-mix(in srgb, var(--primary) 14%, var(--card))" stroke="var(--primary)" />
+        <text x="334" y="123" text-anchor="middle" fill="var(--foreground)" font-size="9" font-family="monospace">APPEND v2 tuples</text>
+        <text x="334" y="137" text-anchor="middle" fill="var(--primary)" font-size="8.6">A=$400, B=$600 (xmin=101)</text>
+
+        <line x1="412" y1="126" x2="426" y2="126" stroke="var(--primary)" stroke-width="1.5" />
+        <polygon points="426,122 432,126 426,130" fill="var(--primary)" />
+
+        <rect x="434" y="108" width="102" height="36" rx="5" fill="color-mix(in srgb, var(--success) 16%, var(--card))" stroke="var(--success)" />
+        <text x="485" y="124" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="700">COMMIT 101</text>
+        <text x="485" y="137" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.2">Zero wait on Audit!</text>
+
+        <!-- Lane 3: MVCC Tuple Store -->
+        <rect x="14" y="160" width="118" height="44" rx="6" fill="var(--content)" stroke="var(--border)" />
+        <text x="73" y="179" text-anchor="middle" fill="var(--foreground)" font-size="9.5" font-weight="700">MVCC Storage</text>
+        <text x="73" y="194" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">xmin / xmax rows</text>
+
+        <rect x="148" y="162" width="238" height="40" rx="5" fill="var(--content)" stroke="var(--border)" />
+        <text x="267" y="178" text-anchor="middle" fill="var(--chart-2)" font-size="8.8" font-family="monospace">Acct A v1: $500 [xmin=50, xmax=101]</text>
+        <text x="267" y="194" text-anchor="middle" fill="var(--primary)" font-size="8.8" font-family="monospace">Acct A v2: $400 [xmin=101, xmax=&infin;]</text>
+
+        <rect x="402" y="162" width="238" height="40" rx="5" fill="var(--content)" stroke="var(--border)" />
+        <text x="521" y="178" text-anchor="middle" fill="var(--chart-2)" font-size="8.8" font-family="monospace">Acct B v1: $500 [xmin=50, xmax=101]</text>
+        <text x="521" y="194" text-anchor="middle" fill="var(--primary)" font-size="8.8" font-family="monospace">Acct B v2: $600 [xmin=101, xmax=&infin;]</text>
+
+        <text x="330" y="219" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.8">Under Read Committed, Audit reads A=$500 then B=$600 ($1,100 phantom sum!). MVCC keeps v1 alive until tx=100 finishes.</text>
+      </svg>
+      <figcaption><strong>Figure 21.2.</strong> MVCC retains older tuple versions so long backups and audits avoid Read Skew without blocking live writers—until the oldest snapshot finishes and <code class="inline-code">VACUUM</code> reclaims dead tuples.</figcaption>
+    </figure>
+
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Yet <strong class="text-[var(--foreground)]">Snapshot Isolation is NOT Serializable</strong>. While PostgreSQL's <code class="inline-code">REPEATABLE READ</code> catches same-row Lost Updates via first-committer-wins, it misses any race where two concurrent transactions read an overlapping premise and then modify <strong class="text-[var(--foreground)]">disjoint rows</strong>—the notorious <strong class="text-[var(--foreground)]">Write Skew</strong> anomaly:
+      </p>
+      <ul class="list-disc pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]">Classic Write Skew — Two Doctors On Call:</strong> A hospital requires <code class="inline-code">&ge; 1</code> doctor on call for Shift #42. Currently Dr. Alice and Dr. Bob are both on call (<code class="inline-code">count = 2</code>). Both feel ill and request off-call at the exact same millisecond (Figure 21.3). Transaction <code class="inline-code">T1</code> (Alice) reads <code class="inline-code">COUNT(*) = 2 &ge; 2</code> from the snapshot and runs <code class="inline-code">UPDATE doctors SET on_call = false WHERE id = 'alice'</code>. Transaction <code class="inline-code">T2</code> (Bob) reads the same snapshot (<code class="inline-code">2 &ge; 2</code>) and updates <code class="inline-code">id = 'bob'</code>. Because <code class="inline-code">'alice'</code> and <code class="inline-code">'bob'</code> are disjoint rows, Snapshot Isolation sees zero write-write conflict and commits both—leaving <strong class="text-[var(--foreground)]">zero doctors on call!</strong> The same bug breaks combined-account overdraft limits and multi-row quota caps.</li>
+        <li><strong class="text-[var(--foreground)]">Write-Side Phantom — Meeting-Room Double-Booking:</strong> Two callers simultaneously check <code class="inline-code">SELECT COUNT(*) FROM bookings WHERE room_id = 123 AND ends_at &gt; '12:00' AND starts_at &lt; '13:00'</code>, both read <code class="inline-code">0</code>, and both <code class="inline-code">INSERT</code> a booking—creating a double-booked phantom. Unlike the doctors bug, you cannot simply slap <code class="inline-code">FOR UPDATE</code> onto the overlap query: <strong class="text-[var(--foreground)]">when the query matches zero rows, there is no existing row to lock!</strong></li>
+      </ul>
+      <p>
+        Production teams defeat Write Skew and write-side Phantoms in three clean ways: (1) lock a shared <strong class="text-[var(--foreground)]">parent anchor row</strong> (<code class="inline-code">SELECT id FROM shifts WHERE id = 42 FOR UPDATE</code> or lock <code class="inline-code">rooms.id = 123</code>) to serialize concurrent checks; (2) <strong class="text-[var(--foreground)]">materialize conflicts</strong> by pre-creating lockable time-slot rows or enforcing overlap exclusion directly inside PostgreSQL via <code class="inline-code">EXCLUDE USING gist</code>; or (3) run the transaction at true <strong class="text-[var(--foreground)]"><code class="inline-code">ISOLATION LEVEL SERIALIZABLE</code></strong>.
+      </p>
+    </div>
+
+    <!-- Figure 21.3: Write Skew Sequence Diagram -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 242" class="w-full h-auto" role="img" aria-labelledby="fig213-title fig213-desc">
+        <title id="fig213-title">Figure 21.3: Write Skew Sequence Diagram — Two Doctors Go Off-Call Simultaneously Under Snapshot Isolation</title>
+        <desc id="fig213-desc">Three-lifeline sequence diagram with T1 (Dr. Alice) on the left, Postgres MVCC Repeatable Read in the center, and T2 (Dr. Bob) on the right. Initial state has both Alice and Bob on call (count=2, rule >= 1). Both T1 and T2 query on_call count from the same snapshot and receive 2. T1 updates row id=alice to false; T2 updates disjoint row id=bob to false. Because the updated row sets do not intersect, both commits succeed, leaving zero doctors on call and breaking the application invariant.</desc>
+
+        <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">WRITE SKEW SEQUENCE · SNAPSHOT ISOLATION ALLOWS DISJOINT ROW UPDATES TO BREAK INVARIANT</text>
+
+        <!-- Actor Headers -->
+        <rect x="28" y="30" width="156" height="30" rx="6" fill="color-mix(in srgb, var(--chart-2) 13%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+        <text x="106" y="49" text-anchor="middle" fill="var(--chart-2)" font-size="10" font-weight="700">T1 · Dr. Alice</text>
+
+        <rect x="220" y="30" width="220" height="30" rx="6" fill="color-mix(in srgb, var(--primary) 12%, var(--card))" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="330" y="49" text-anchor="middle" fill="var(--primary)" font-size="10" font-weight="700">MVCC DB (Repeatable Read)</text>
+
+        <rect x="476" y="30" width="156" height="30" rx="6" fill="color-mix(in srgb, var(--warning) 13%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
+        <text x="554" y="49" text-anchor="middle" fill="var(--warning)" font-size="10" font-weight="700">T2 · Dr. Bob</text>
+
+        <!-- Vertical Lifelines -->
+        <line x1="106" y1="60" x2="106" y2="198" stroke="var(--border)" stroke-width="1.4" stroke-dasharray="4 3" />
+        <line x1="330" y1="60" x2="330" y2="198" stroke="var(--border)" stroke-width="1.4" stroke-dasharray="4 3" />
+        <line x1="554" y1="60" x2="554" y2="198" stroke="var(--border)" stroke-width="1.4" stroke-dasharray="4 3" />
+
+        <!-- Initial state badge -->
+        <rect x="206" y="66" width="248" height="20" rx="4" fill="var(--content)" stroke="var(--border)" />
+        <text x="330" y="79" text-anchor="middle" fill="var(--foreground)" font-size="8.8" font-family="monospace">Shift #42: Alice=ON, Bob=ON (rule &ge; 1)</text>
+
+        <!-- Step 1: Both SELECT COUNT(*) -->
+        <line x1="106" y1="104" x2="322" y2="104" stroke="var(--chart-2)" stroke-width="1.5" />
+        <polygon points="322,100 329,104 322,108" fill="var(--chart-2)" />
+        <text x="216" y="99" text-anchor="middle" fill="var(--foreground)" font-size="8.8" font-family="monospace">1. SELECT COUNT(*) &rarr; 2</text>
+
+        <line x1="554" y1="112" x2="338" y2="112" stroke="var(--warning)" stroke-width="1.5" />
+        <polygon points="338,108 331,112 338,116" fill="var(--warning)" />
+        <text x="444" y="107" text-anchor="middle" fill="var(--foreground)" font-size="8.8" font-family="monospace">2. SELECT COUNT(*) &rarr; 2</text>
+
+        <!-- Step 2: Both check count >= 2 -->
+        <rect x="34" y="121" width="144" height="20" rx="4" fill="var(--content)" stroke="var(--chart-2)" />
+        <text x="106" y="134" text-anchor="middle" fill="var(--chart-2)" font-size="8.8" font-weight="600">2 &ge; 2 &rarr; Safe to leave!</text>
+
+        <rect x="482" y="121" width="144" height="20" rx="4" fill="var(--content)" stroke="var(--warning)" />
+        <text x="554" y="134" text-anchor="middle" fill="var(--warning)" font-size="8.8" font-weight="600">2 &ge; 2 &rarr; Safe to leave!</text>
+
+        <!-- Step 3: Disjoint UPDATEs -->
+        <line x1="106" y1="158" x2="322" y2="158" stroke="var(--chart-2)" stroke-width="1.6" />
+        <polygon points="322,154 329,158 322,162" fill="var(--chart-2)" />
+        <text x="216" y="153" text-anchor="middle" fill="var(--foreground)" font-size="8.6" font-family="monospace">3. UPDATE id='alice' OFF</text>
+
+        <line x1="554" y1="166" x2="338" y2="166" stroke="var(--warning)" stroke-width="1.6" />
+        <polygon points="338,162 331,166 338,170" fill="var(--warning)" />
+        <text x="444" y="161" text-anchor="middle" fill="var(--foreground)" font-size="8.6" font-family="monospace">4. UPDATE id='bob' OFF</text>
+
+        <!-- Step 4: Both COMMIT -->
+        <rect x="174" y="175" width="312" height="22" rx="4" fill="color-mix(in srgb, var(--warning) 16%, var(--card))" stroke="var(--warning)" />
+        <text x="330" y="189" text-anchor="middle" fill="var(--foreground)" font-size="8.8" font-weight="700">Disjoint rows ({alice} &cap; {bob} = &empty;) &rarr; BOTH COMMIT!</text>
+
+        <!-- Outcome Banner -->
+        <rect x="18" y="206" width="624" height="28" rx="6" fill="color-mix(in srgb, var(--error) 18%, var(--card))" stroke="var(--error)" stroke-width="1.6" />
+        <text x="330" y="224" text-anchor="middle" fill="var(--error)" font-size="10" font-weight="700">RESULT: 0 DOCTORS ON CALL! · Fix via Parent SELECT FOR UPDATE or SERIALIZABLE (SSI)</text>
+      </svg>
+      <figcaption><strong>Figure 21.3.</strong> Snapshot Isolation detects write-write conflicts only on the <em>exact same row</em>; disjoint updates driven by a shared snapshot silently violate global invariants.</figcaption>
+    </figure>
+  </section>
+
+  <!-- SECTION 3 -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">3. The 2026 Reality of True Serializability: Postgres SSI vs. CockroachDB vs. Google Cloud Spanner</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        In 2026, treating <code class="inline-code">SERIALIZABLE</code> as "unusable table-locking 2PL" is an outdated reflex. Three production database architectures deliver true serializability at scale—each trading off contention aborts, clock hardware, and write latency differently:
+      </p>
+      <ul class="list-disc pl-5 space-y-2.5">
+        <li>
+          <strong class="text-[var(--foreground)]">PostgreSQL Serializable Snapshot Isolation (SSI):</strong> Built directly atop non-blocking MVCC snapshots, SSI attaches lightweight <strong class="text-[var(--foreground)]"><code class="inline-code">SIREAD</code> predicate locks</strong> to scanned rows and index pages. Crucially, <code class="inline-code">SIREAD</code> locks <em>never block</em> readers or writers; they record read dependencies so Postgres can spot a dangerous <strong class="text-[var(--foreground)]">rw-antidependency cycle</strong> (<code class="inline-code">T1 &minus;&minus;rw&rarr; T2 &minus;&minus;rw&rarr; T1</code>, where each transaction writes data matching the other's read predicate). When Bob tries to commit after Alice in Figure 21.4, Postgres aborts Bob with <strong class="text-[var(--foreground)]"><code class="inline-code">SQLSTATE 40001</code></strong>. Two key production nuances: (a) when <code class="inline-code">max_pred_locks_per_transaction</code> fills, Postgres escalates row <code class="inline-code">SIREAD</code> locks to page/table granularity, creating <strong class="text-[var(--foreground)]">false-positive <code class="inline-code">40001</code> aborts</strong>—so client retry loops are mandatory; (b) analytical jobs can pass <code class="inline-code">READ ONLY DEFERRABLE</code> to wait briefly for a provably abort-free snapshot.
+        </li>
+        <li>
+          <strong class="text-[var(--foreground)]">CockroachDB (Distributed <code class="inline-code">SERIALIZABLE</code> by Default):</strong> CockroachDB defaults to <code class="inline-code">SERIALIZABLE</code> across distributed Raft ranges (offering opt-in <code class="inline-code">READ COMMITTED</code> strictly for legacy migrations). It combines distributed MVCC, <strong class="text-[var(--foreground)]">Hybrid Logical Clocks (HLC)</strong>, provisional <strong class="text-[var(--foreground)]">Write Intents</strong> anchored to an atomic Transaction Record (committed in 1 RTT via Parallel Commits), and a per-leaseholder <strong class="text-[var(--foreground)]">Timestamp Cache</strong> tracking recent reads. When a conflict or HLC uncertainty window (<code class="inline-code">--max-offset</code>, ~250–500ms) fires, CockroachDB first attempts a transparent <strong class="text-[var(--foreground)]">read refresh</strong>; if any previously read key mutated, it returns <strong class="text-[var(--foreground)]"><code class="inline-code">SQLSTATE 40001</code></strong> for client retry.
+        </li>
+        <li>
+          <strong class="text-[var(--foreground)]">Google Cloud Spanner (External Consistency via TrueTime):</strong> Plain Serializability still permits stale real-time ordering across decoupled observers: if User A commits in New York and phones User B in Tokyo, drifted NTP clocks could assign User B an earlier timestamp. Spanner closes that gap with <strong class="text-[var(--foreground)]">External Consistency (Strict Serializability = Serializability + Linearizability)</strong>: whenever <code class="inline-code">T1</code> commits in real wall-clock time before <code class="inline-code">T2</code> starts anywhere on Earth, <code class="inline-code">T2</code> strictly gets <code class="inline-code">s2 &gt; s1</code>. Spanner pairs <strong class="text-[var(--foreground)]">Strict 2PL</strong> (wound-wait) + <strong class="inline-code">2PC</strong> + <strong class="inline-code">Paxos</strong> with <strong class="text-[var(--foreground)]">TrueTime</strong>—GPS + rubidium atomic clocks bounding clock uncertainty to <code class="inline-code">&epsilon; &lt; 7 ms</code>. After picking <code class="inline-code">s1 = TT.now().latest</code>, the coordinator holds locks through a <strong class="text-[var(--foreground)]">Commit Wait</strong> until <code class="inline-code">TT.now().earliest &gt; s1</code> (<code class="inline-code">&le; 2&epsilon;</code>, ~7–14ms). That small write wait lets <strong class="text-[var(--foreground)]">all read-only transactions run 100% lock-free</strong> globally!
+        </li>
+      </ul>
+    </div>
+
+    <!-- Figure 21.4: Postgres SSI rw-Cycle vs Spanner TrueTime Commit Wait -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 232" class="w-full h-auto" role="img" aria-labelledby="fig214-title fig214-desc">
+        <title id="fig214-title">Figure 21.4: PostgreSQL SSI rw-Antidependency Cycle Detection vs. Google Cloud Spanner TrueTime Commit Wait</title>
+        <desc id="fig214-desc">Two side-by-side panels. Left panel shows PostgreSQL SSI: T1 (Alice) and T2 (Bob) both hold non-blocking SIREAD locks on Shift #42. T1's update creates an rw-antidependency edge from T2 to T1, and T2's update creates an edge from T1 to T2, closing a dangerous rw-cycle. When T1 commits, Postgres aborts T2 with SQLSTATE 40001 so the client retries safely. Right panel shows Google Cloud Spanner TrueTime: T1 acquires 2PL locks, picks commit timestamp s1 = TT.now().latest, and sleeps through a bounded Commit Wait (<= 2 epsilon, under 14ms) until TT.now().earliest > s1 before releasing locks, mathematically guaranteeing any subsequent global transaction T2 receives s2 > s1.</desc>
+
+        <line x1="330" y1="12" x2="330" y2="222" stroke="var(--border)" stroke-width="1.2" stroke-dasharray="4 4" />
+
+        <!-- LEFT PANEL: POSTGRES SSI -->
+        <text x="166" y="20" text-anchor="middle" fill="var(--primary)" font-size="10.5" font-weight="700">POSTGRES SSI · SIREAD rw-CYCLE</text>
+
+        <rect x="20" y="36" width="114" height="44" rx="7" fill="color-mix(in srgb, var(--chart-2) 13%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+        <text x="77" y="54" text-anchor="middle" fill="var(--chart-2)" font-size="10" font-weight="700">T1 (Alice)</text>
+        <text x="77" y="70" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">SIREAD(shift=42)</text>
+
+        <rect x="198" y="36" width="114" height="44" rx="7" fill="color-mix(in srgb, var(--warning) 13%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
+        <text x="255" y="54" text-anchor="middle" fill="var(--warning)" font-size="10" font-weight="700">T2 (Bob)</text>
+        <text x="255" y="70" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">SIREAD(shift=42)</text>
+
+        <!-- Top rw arrow T1 -> T2 -->
+        <line x1="134" y1="48" x2="191" y2="48" stroke="var(--error)" stroke-width="1.6" />
+        <polygon points="191,44 198,48 191,52" fill="var(--error)" />
+        <text x="166" y="42" text-anchor="middle" fill="var(--error)" font-size="8.5" font-weight="700" font-family="monospace">rw-edge</text>
+
+        <!-- Bottom rw arrow T2 -> T1 -->
+        <line x1="198" y1="68" x2="141" y2="68" stroke="var(--error)" stroke-width="1.6" />
+        <polygon points="141,64 134,68 141,72" fill="var(--error)" />
+        <text x="166" y="82" text-anchor="middle" fill="var(--error)" font-size="8.5" font-weight="700" font-family="monospace">rw-edge</text>
+
+        <!-- Pivot / Cycle Alert -->
+        <rect x="20" y="98" width="292" height="58" rx="7" fill="color-mix(in srgb, var(--error) 14%, var(--card))" stroke="var(--error)" stroke-width="1.5" />
+        <text x="166" y="116" text-anchor="middle" fill="var(--error)" font-size="9.8" font-weight="700">DANGEROUS CYCLE (T1 &harr; T2) DETECTED!</text>
+        <text x="166" y="133" text-anchor="middle" fill="var(--foreground)" font-size="9">T1 commits OK &rarr; T2 aborted immediately</text>
+        <text x="166" y="148" text-anchor="middle" fill="var(--error)" font-size="9" font-weight="700" font-family="monospace">ERROR: SQLSTATE 40001 &rarr; Client Retries</text>
+
+        <rect x="20" y="168" width="292" height="48" rx="7" fill="var(--content)" stroke="var(--border)" />
+        <text x="166" y="187" text-anchor="middle" fill="var(--success)" font-size="9" font-weight="700">+ Non-blocking MVCC reads (no 2PL waits)</text>
+        <text x="166" y="204" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.8">- Lock escalation can trigger false 40001 aborts</text>
+
+        <!-- RIGHT PANEL: SPANNER TRUETIME -->
+        <text x="495" y="20" text-anchor="middle" fill="var(--success)" font-size="10.5" font-weight="700">SPANNER · TRUETIME COMMIT WAIT</text>
+
+        <!-- Real time axis -->
+        <line x1="350" y1="90" x2="640" y2="90" stroke="var(--border)" stroke-width="1.3" />
+        <polygon points="640,86 647,90 640,94" fill="var(--border)" />
+        <text x="634" y="83" text-anchor="end" fill="var(--muted-foreground)" font-size="8.2">real time</text>
+
+        <!-- T1 2PL + Commit Wait -->
+        <rect x="352" y="42" width="104" height="32" rx="5" fill="color-mix(in srgb, var(--primary) 15%, var(--card))" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="404" y="57" text-anchor="middle" fill="var(--primary)" font-size="9" font-weight="700">T1 (2PL+2PC)</text>
+        <text x="404" y="69" text-anchor="middle" fill="var(--foreground)" font-size="8" font-family="monospace">s1=TT.latest</text>
+
+        <rect x="456" y="42" width="76" height="32" rx="5" fill="color-mix(in srgb, var(--warning) 20%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
+        <text x="494" y="57" text-anchor="middle" fill="var(--warning)" font-size="8.8" font-weight="700">WAIT &le; 2&epsilon;</text>
+        <text x="494" y="69" text-anchor="middle" fill="var(--foreground)" font-size="8">(~7 ms)</text>
+
+        <!-- Vertical release line -->
+        <line x1="532" y1="36" x2="532" y2="128" stroke="var(--success)" stroke-width="1.5" stroke-dasharray="3 2" />
+        <text x="532" y="33" text-anchor="middle" fill="var(--success)" font-size="8.2" font-weight="700">Ack T1</text>
+
+        <!-- T2 strictly after -->
+        <rect x="542" y="98" width="98" height="30" rx="5" fill="color-mix(in srgb, var(--success) 16%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="591" y="112" text-anchor="middle" fill="var(--success)" font-size="9" font-weight="700">T2 Starts</text>
+        <text x="591" y="124" text-anchor="middle" fill="var(--foreground)" font-size="8" font-family="monospace">s2 &gt; s1 (100%)</text>
+
+        <!-- Explanation boxes -->
+        <rect x="350" y="138" width="292" height="38" rx="7" fill="color-mix(in srgb, var(--success) 12%, var(--card))" stroke="var(--success)" />
+        <text x="496" y="154" text-anchor="middle" fill="var(--success)" font-size="9.2" font-weight="700">Wait until TT.now().earliest &gt; s1</text>
+        <text x="496" y="168" text-anchor="middle" fill="var(--foreground)" font-size="8.6">GPS + Rubidium Clocks bound &epsilon; &lt; 7 ms globally</text>
+
+        <rect x="350" y="182" width="292" height="34" rx="7" fill="var(--content)" stroke="var(--border)" />
+        <text x="496" y="203" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.8">Result: External Consistency + 100% lock-free RO reads</text>
+      </svg>
+      <figcaption><strong>Figure 21.4.</strong> Postgres SSI stays non-blocking by aborting rw-cycles optimistically (<code class="inline-code">40001</code>); Spanner buys global External Consistency by trading ~7 ms of TrueTime commit-wait on writes.</figcaption>
+    </figure>
+
+    <div tabindex="0" role="region" aria-labelledby="t212-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t212-cap">Table 21.2. 2026 Production Comparison — PostgreSQL SSI vs. CockroachDB vs. Google Cloud Spanner.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Dimension</th>
+            <th scope="col">PostgreSQL (SSI)</th>
+            <th scope="col">CockroachDB</th>
+            <th scope="col">Google Cloud Spanner</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Default Isolation</th>
+            <td data-label="PostgreSQL"><code class="inline-code">READ COMMITTED</code> (<code class="inline-code">SERIALIZABLE</code> opt-in)</td>
+            <td data-label="CockroachDB"><code class="inline-code">SERIALIZABLE</code> default (opt-in <code class="inline-code">RC</code>)</td>
+            <td data-label="Spanner">External Consistency (Strict Serializability)</td>
+          </tr>
+          <tr>
+            <th scope="row">Concurrency Engine</th>
+            <td data-label="PostgreSQL">MVCC + <code class="inline-code">SIREAD</code> locks + rw-cycle detector</td>
+            <td data-label="CockroachDB">MVCC + Write Intents + Timestamp Cache</td>
+            <td data-label="Spanner">Strict 2PL (wound-wait) + 2PC + Paxos</td>
+          </tr>
+          <tr>
+            <th scope="row">Clock / Ordering</th>
+            <td data-label="PostgreSQL">Single-primary monotonic <code class="inline-code">txid</code> / LSN</td>
+            <td data-label="CockroachDB">Hybrid Logical Clocks (NTP, ~250–500ms)</td>
+            <td data-label="Spanner">TrueTime GPS + Atomic (<code class="inline-code">&epsilon; &lt; 7 ms</code>)</td>
+          </tr>
+          <tr>
+            <th scope="row">Read-Only Txn Cost</th>
+            <td data-label="PostgreSQL">Non-blocking (<code class="inline-code">DEFERRABLE</code> = 0 aborts)</td>
+            <td data-label="CockroachDB">Non-blocking MVCC (possible refresh)</td>
+            <td data-label="Spanner">100% lock-free strong or stale reads</td>
+          </tr>
+          <tr>
+            <th scope="row">Client Retry Burden</th>
+            <td data-label="PostgreSQL">Mandatory <code class="inline-code">40001</code> retry (incl. false positives)</td>
+            <td data-label="CockroachDB">Mandatory <code class="inline-code">40001</code> retry if refresh fails</td>
+            <td data-label="Spanner">SDK retries 2PL wound-wait aborts</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Shipping <code class="inline-code">SERIALIZABLE</code> without a jittered retry wrapper turns harmless conflicts into user-facing 500s—and putting external API calls (Stripe charges, emails) inside a retryable callback causes duplicate side effects whenever attempt #1 aborts with <code class="inline-code">40001</code>. Listing 21.1 shows the clean retry harness paired with both SSI and materialized-conflict SQL fixes.
+      </p>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 21.1 · src/db/serializable-tx.ts — Production Postgres / CockroachDB SQLSTATE 40001 Retry Wrapper &amp; Write-Skew Fixes (TypeScript + SQL)</p>
+<pre class="book-code"><code class="language-typescript">import type { Pool, PoolClient } from "pg";
+
+const RETRYABLE_SQLSTATES = new Set([
+  "40001", // serialization_failure (Postgres SSI / CockroachDB restart)
+  "40P01", // deadlock_detected (pessimistic lock order collision)
+]);
+
+const sleep = (ms: number) =&gt; new Promise((r) =&gt; setTimeout(r, ms));
+
+/**
+ * Runs a pure DB transaction under SERIALIZABLE isolation with full-jitter
+ * exponential backoff. NEVER call external APIs (Stripe, email, Kafka) inside `fn`—
+ * write a transactional outbox row and publish only AFTER COMMIT succeeds!
+ */
+export async function withSerializableRetry&lt;T&gt;(
+  pool: Pool,
+  fn: (client: PoolClient) =&gt; Promise&lt;T&gt;,
+  maxAttempts = 5,
+): Promise&lt;T&gt; {
+  for (let attempt = 1; attempt &lt;= maxAttempts; attempt++) {
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN TRANSACTION ISOLATION LEVEL SERIALIZABLE");
+      const result = await fn(client);
+      await client.query("COMMIT");
+      return result;
+    } catch (err: unknown) {
+      await client.query("ROLLBACK").catch(() =&gt; {});
+      const code = (err as { code?: string })?.code ?? "";
+      if (!RETRYABLE_SQLSTATES.has(code) || attempt === maxAttempts) {
+        throw err;
+      }
+      // Full-jitter backoff prevents synchronized retry storms on hot shifts
+      const capMs = Math.min(400, 20 * 2 ** (attempt - 1));
+      await sleep(Math.floor(Math.random() * capMs));
+    } finally {
+      client.release();
+    }
+  }
+  throw new Error("Unreachable: retry loop exhausted");
+}
+
+// OPTION A: Clean SSI fix for On-Call Doctor Write Skew (zero schema changes)
+export async function requestOffCallSSI(pool: Pool, shiftId: number, doctorId: string) {
+  return withSerializableRetry(pool, async (tx) =&gt; {
+    const { rows } = await tx.query&lt;{ cnt: string }&gt;(
+      `SELECT COUNT(*) AS cnt FROM doctors WHERE shift_id = $1 AND on_call = true`,
+      [shiftId],
+    );
+    if (Number(rows[0].cnt) &lt; 2) {
+      throw new Error("Policy violation: at least one doctor must stay on call");
+    }
+    await tx.query(
+      `UPDATE doctors SET on_call = false WHERE shift_id = $1 AND id = $2`,
+      [shiftId, doctorId],
+    );
+  });
+}
+
+/* OPTION B (High-Contention Read Committed Alternative — Materializing Conflicts):
+   1) On-Call Doctors: Lock the single parent row BEFORE reading counts:
+        SELECT id FROM shifts WHERE id = $1 FOR UPDATE;
+   2) Meeting-Room Phantoms (no existing row to lock!): Enforce overlap exclusion
+      directly inside PostgreSQL's GiST index (requires `CREATE EXTENSION btree_gist`):
+        ALTER TABLE room_bookings ADD CONSTRAINT no_double_booking
+        EXCLUDE USING gist (
+          room_id WITH =,
+          tstzrange(starts_at, ends_at, '[)') WITH &amp;&amp;
+        );
+*/</code></pre>
+    </div>
+  </section>
+
+  <!-- SECTION 4: 20% CODING BLOCK -->
+  <section class="space-y-5 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-2">
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~12 Minutes</p>
+      <h3 class="section-heading font-bold">4. Stateful Design #1: Strict <code class="inline-code">O(1)</code> LRU Cache (<code class="inline-code">LRU Cache</code>, LC #146)</h3>
+      <p class="text-[var(--muted-foreground)]">
+        Part III launches our <strong class="text-[var(--foreground)]">Stateful Design</strong> track with <strong class="text-[var(--foreground)]">LRU Cache (LC #146)</strong>—the exact eviction primitive behind database buffer pools. Skip Python's <code class="inline-code">collections.OrderedDict</code> shortcut: Big Tech interviewers expect you to build strict <strong class="text-[var(--foreground)]"><code class="inline-code">O(1)</code> <code class="inline-code">get()</code> and <code class="inline-code">put()</code></strong> from scratch by pairing a <strong class="text-[var(--foreground)]">Hash Map (<code class="inline-code">key &rarr; Node</code>)</strong> with a <strong class="text-[var(--foreground)]">Doubly-Linked List bounded by dummy <code class="inline-code">head</code> and <code class="inline-code">tail</code> sentinels</strong>.
+      </p>
+      <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+        <li><strong class="text-[var(--foreground)]">Dummy sentinels kill edge cases:</strong> Permanent empty <code class="inline-code">head</code> (MRU end) and <code class="inline-code">tail</code> (LRU end) guarantee every real node has non-null <code class="inline-code">prev</code> and <code class="inline-code">next</code>—making <code class="inline-code">capacity == 1</code> and empty caches completely branchless.</li>
+        <li><strong class="text-[var(--foreground)]">Store <code class="inline-code">key</code> inside <code class="inline-code">Node</code> (the #1 bug!):</strong> Evicting <code class="inline-code">lru = self.tail.prev</code> requires deleting <code class="inline-code">self.cache[lru.key]</code> in <code class="inline-code">O(1)</code>; omitting <code class="inline-code">key</code> forces an <code class="inline-code">O(n)</code> scan. Also verify that <code class="inline-code">put(existing_key, new_val)</code> updates in place and promotes to MRU <em>without</em> triggering eviction.</li>
+      </ul>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 21.2 · Python — Strict O(1) LRU Cache Using Hash Map + Sentinel Doubly-Linked List (NeetCode / LC #146)</p>
+<pre class="book-code"><code class="language-python">class Node:
+    """Doubly-linked list node storing BOTH key and val so O(1) eviction can delete cache[lru.key]."""
+    __slots__ = ("key", "val", "prev", "next")
+
+    def __init__(self, key: int = 0, val: int = 0) -&gt; None:
+        self.key = key
+        self.val = val
+        self.prev: Node | None = None
+        self.next: Node | None = None
+
+
+class LRUCache:
+    """
+    Invariant:
+      - Sentinel dummy nodes `head` (MRU side) and `tail` (LRU side) NEVER leave the list.
+      - Every live entry sits strictly between `head` and `tail`:
+            head &lt;-&gt; MRU &lt;-&gt; ... &lt;-&gt; LRU &lt;-&gt; tail
+      - `cache[k]` points to the exact Node currently linked in the list; len(cache) &lt;= capacity.
+    Time: O(1) get, O(1) put | Space: O(capacity)
+    """
+    def __init__(self, capacity: int) -&gt; None:
+        if capacity &lt;= 0:
+            raise ValueError("capacity must be positive")
+        self.cap = capacity
+        self.cache: dict[int, Node] = {}
+        self.head = Node()  # Dummy MRU sentinel
+        self.tail = Node()  # Dummy LRU sentinel
+        self.head.next = self.tail
+        self.tail.prev = self.head
+
+    def _remove(self, node: Node) -&gt; None:
+        prev_node, next_node = node.prev, node.next
+        assert prev_node is not None and next_node is not None
+        prev_node.next = next_node
+        next_node.prev = prev_node
+
+    def _insert_front(self, node: Node) -&gt; None:
+        first = self.head.next
+        assert first is not None
+        node.prev = self.head
+        node.next = first
+        self.head.next = node
+        first.prev = node
+
+    def get(self, key: int) -&gt; int:
+        node = self.cache.get(key)
+        if node is None:
+            return -1
+        # Promote accessed node to MRU position right after dummy head
+        self._remove(node)
+        self._insert_front(node)
+        return node.val
+
+    def put(self, key: int, value: int) -&gt; None:
+        if key in self.cache:
+            node = self.cache[key]
+            node.val = value
+            self._remove(node)
+            self._insert_front(node)
+            return
+
+        if len(self.cache) == self.cap:
+            # Evict true LRU node directly before dummy tail
+            lru = self.tail.prev
+            assert lru is not None and lru is not self.head
+            self._remove(lru)
+            del self.cache[lru.key]
+
+        fresh = Node(key, value)
+        self.cache[key] = fresh
+        self._insert_front(fresh)</code></pre>
+    </div>
+
+    <!-- Figure 21.5: LC #146 LRU Cache Hash Map + Doubly Linked List Pointer Visual -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 248" class="w-full h-auto" role="img" aria-labelledby="fig215-title fig215-desc">
+        <title id="fig215-title">Figure 21.5: LRU Cache (LC #146) Hash Map and Sentinel Doubly-Linked List Pointer Re-Wiring</title>
+        <desc id="fig215-desc">Top diagram shows an LRU Cache of capacity 2 after get(1) promoted key 1 to MRU: Hash Map maps key 1 to Node(1,10) and key 2 to Node(2,20). The doubly-linked list links dummy HEAD to Node(1,10) (MRU), to Node(2,20) (LRU), to dummy TAIL with bidirectional arrows. Bottom panels trace exact O(1) pointer updates on put(3,30): Step 1 removes tail.prev (Node 2) and deletes cache[2] using lru.key; Step 2 wires fresh Node(3,30) between HEAD and Node(1,10) with zero null checks.</desc>
+
+        <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">LC #146 LRU CACHE (cap = 2) · HASH MAP + SENTINEL DOUBLY-LINKED LIST</text>
+
+        <!-- Hash Map Box (Left) -->
+        <rect x="14" y="36" width="144" height="94" rx="7" fill="var(--content)" stroke="var(--border)" stroke-width="1.4" />
+        <text x="86" y="54" text-anchor="middle" fill="var(--primary)" font-size="9.5" font-weight="700">cache: dict[int, Node]</text>
+        <rect x="24" y="64" width="124" height="24" rx="4" fill="color-mix(in srgb, var(--success) 15%, var(--card))" stroke="var(--success)" />
+        <text x="86" y="80" text-anchor="middle" fill="var(--foreground)" font-size="9.2" font-family="monospace">key 1 &rarr; ptr(N1)</text>
+        <rect x="24" y="96" width="124" height="24" rx="4" fill="color-mix(in srgb, var(--error) 14%, var(--card))" stroke="var(--error)" />
+        <text x="86" y="112" text-anchor="middle" fill="var(--foreground)" font-size="9.2" font-family="monospace">key 2 &rarr; ptr(N2)</text>
+
+        <!-- Labels above DLL -->
+        <text x="336" y="42" text-anchor="middle" fill="var(--success)" font-size="8.8" font-weight="700">MRU (head.next)</text>
+        <text x="484" y="42" text-anchor="middle" fill="var(--error)" font-size="8.8" font-weight="700">LRU (tail.prev)</text>
+
+        <!-- Dummy HEAD -->
+        <rect x="180" y="52" width="66" height="44" rx="6" fill="var(--content)" stroke="var(--border)" stroke-width="1.4" stroke-dasharray="3 2" />
+        <text x="213" y="72" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5" font-weight="700">HEAD</text>
+        <text x="213" y="86" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">dummy</text>
+
+        <!-- <-> HEAD to N1 -->
+        <line x1="246" y1="68" x2="271" y2="68" stroke="var(--primary)" stroke-width="1.5" />
+        <polygon points="271,64 277,68 271,72" fill="var(--primary)" />
+        <line x1="277" y1="80" x2="252" y2="80" stroke="var(--muted-foreground)" stroke-width="1.4" />
+        <polygon points="252,76 246,80 252,84" fill="var(--muted-foreground)" />
+
+        <!-- Node N1 (MRU) -->
+        <rect x="278" y="48" width="116" height="52" rx="7" fill="color-mix(in srgb, var(--success) 16%, var(--card))" stroke="var(--success)" stroke-width="1.6" />
+        <text x="336" y="69" text-anchor="middle" fill="var(--success)" font-size="10" font-weight="700" font-family="monospace">k=1 | v=10</text>
+        <text x="336" y="87" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.2">promoted by get(1)</text>
+
+        <!-- <-> N1 to N2 -->
+        <line x1="394" y1="68" x2="419" y2="68" stroke="var(--primary)" stroke-width="1.5" />
+        <polygon points="419,64 425,68 419,72" fill="var(--primary)" />
+        <line x1="425" y1="80" x2="400" y2="80" stroke="var(--muted-foreground)" stroke-width="1.4" />
+        <polygon points="400,76 394,80 400,84" fill="var(--muted-foreground)" />
+
+        <!-- Node N2 (LRU) -->
+        <rect x="426" y="48" width="116" height="52" rx="7" fill="color-mix(in srgb, var(--error) 15%, var(--card))" stroke="var(--error)" stroke-width="1.6" />
+        <text x="484" y="69" text-anchor="middle" fill="var(--error)" font-size="10" font-weight="700" font-family="monospace">k=2 | v=20</text>
+        <text x="484" y="87" text-anchor="middle" fill="var(--error)" font-size="8.2" font-weight="600">next eviction victim</text>
+
+        <!-- <-> N2 to TAIL -->
+        <line x1="542" y1="68" x2="567" y2="68" stroke="var(--primary)" stroke-width="1.5" />
+        <polygon points="567,64 573,68 567,72" fill="var(--primary)" />
+        <line x1="573" y1="80" x2="548" y2="80" stroke="var(--muted-foreground)" stroke-width="1.4" />
+        <polygon points="548,76 542,80 548,84" fill="var(--muted-foreground)" />
+
+        <!-- Dummy TAIL -->
+        <rect x="574" y="52" width="72" height="44" rx="6" fill="var(--content)" stroke="var(--border)" stroke-width="1.4" stroke-dasharray="3 2" />
+        <text x="610" y="72" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5" font-weight="700">TAIL</text>
+        <text x="610" y="86" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">dummy</text>
+
+        <!-- Clean orthogonal pointer elbows from dict to nodes -->
+        <polyline points="148,76 168,76 168,114 336,114 336,105" fill="none" stroke="var(--success)" stroke-width="1.3" stroke-dasharray="3 2" />
+        <polygon points="332,106 336,100 340,106" fill="var(--success)" />
+        <polyline points="148,108 162,108 162,126 484,126 484,105" fill="none" stroke="var(--error)" stroke-width="1.3" stroke-dasharray="3 2" />
+        <polygon points="480,106 484,100 488,106" fill="var(--error)" />
+
+        <!-- Bottom Trace Cards for put(3, 30) -->
+        <rect x="14" y="144" width="310" height="92" rx="8" fill="color-mix(in srgb, var(--error) 10%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
+        <text x="28" y="164" fill="var(--error)" font-size="9.8" font-weight="700">ON put(3, 30) · STEP 1: EVICT LRU (O(1))</text>
+        <text x="28" y="184" fill="var(--foreground)" font-size="9" font-family="monospace">lru = tail.prev        # Node(k=2, v=20)</text>
+        <text x="28" y="201" fill="var(--foreground)" font-size="9" font-family="monospace">_remove(lru)           # N1.next &lt;-&gt; TAIL</text>
+        <text x="28" y="218" fill="var(--error)" font-size="9" font-weight="700" font-family="monospace">del cache[lru.key]     # needs lru.key!</text>
+
+        <rect x="336" y="144" width="310" height="92" rx="8" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+        <text x="350" y="164" fill="var(--success)" font-size="9.8" font-weight="700">ON put(3, 30) · STEP 2: INSERT MRU (O(1))</text>
+        <text x="350" y="184" fill="var(--foreground)" font-size="9" font-family="monospace">n3 = Node(3, 30); cache[3] = n3</text>
+        <text x="350" y="201" fill="var(--foreground)" font-size="9" font-family="monospace">first = head.next      # Node(k=1, v=10)</text>
+        <text x="350" y="218" fill="var(--success)" font-size="9" font-weight="700" font-family="monospace">HEAD &lt;-&gt; n3 &lt;-&gt; N1 &lt;-&gt; TAIL (0 null ifs!)</text>
+      </svg>
+      <figcaption><strong>Figure 21.5.</strong> Dummy <code class="inline-code">HEAD</code> and <code class="inline-code">TAIL</code> sentinels reduce every promotion, insertion, and eviction to the same 4-pointer splice with zero null-check branches.</figcaption>
+    </figure>
+  </section>
+
+  <!-- SECTION 5: RAPID RETENTION CHECK -->
+  <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
+    <h3 class="section-heading font-bold">5. 3-Minute Rapid Retention Check</h3>
+    <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Why does Postgres <code class="inline-code">REPEATABLE READ</code> still allow Write Skew, and why fails <code class="inline-code">FOR UPDATE</code> on room-booking phantoms?</strong> Snapshot Isolation aborts only when two transactions update the <em>same</em> row; Write Skew mutates disjoint rows after reading a shared snapshot. On empty overlap checks, zero rows exist to lock—fix via a parent lock row, GiST exclusion constraint, or <code class="inline-code">SERIALIZABLE</code>.</li>
+      <li><strong class="text-[var(--foreground)]">How does Postgres SSI prevent Write Skew without blocking, and why can low-contention apps still see <code class="inline-code">40001</code>?</strong> SSI attaches non-blocking <code class="inline-code">SIREAD</code> predicate locks and aborts rw-antidependency cycles with <code class="inline-code">SQLSTATE 40001</code>; memory-driven lock escalation to pages/tables can cause false positives, making idempotent retry loops mandatory.</li>
+      <li><strong class="text-[var(--foreground)]">What does Spanner's External Consistency guarantee over CockroachDB's Serializability, and how does TrueTime enforce it?</strong> If <code class="inline-code">T1</code> commits before <code class="inline-code">T2</code> begins in real wall-clock time globally, <code class="inline-code">T2</code> strictly sees <code class="inline-code">T1</code> (<code class="inline-code">s2 &gt; s1</code>). Spanner uses GPS/atomic TrueTime (<code class="inline-code">&epsilon; &lt; 7 ms</code>) and sleeps through Commit Wait until <code class="inline-code">TT.now().earliest &gt; s1</code> before releasing 2PL locks.</li>
+      <li><strong class="text-[var(--foreground)]">Why must every LRU Cache (LC #146) list <code class="inline-code">Node</code> store its <code class="inline-code">key</code> alongside its <code class="inline-code">val</code>?</strong> Evicting <code class="inline-code">lru = tail.prev</code> requires deleting <code class="inline-code">cache[lru.key]</code> in <code class="inline-code">O(1)</code>; without <code class="inline-code">lru.key</code>, locating that dictionary entry degrades to <code class="inline-code">O(n)</code>.</li>
+    </ol>
+  </section>
+
+  <section class="refs-box measure space-y-2 text-sm text-[var(--muted-foreground)]">
+    <h3 class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">Optional Further Reading</h3>
+    <ul class="list-disc pl-5 space-y-1">
+      <li><a href="https://www.postgresql.org/docs/current/transaction-iso.html" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">PostgreSQL Documentation — Transaction Isolation</a> — Canonical specification of MVCC <code class="inline-code">READ COMMITTED</code>, Snapshot <code class="inline-code">REPEATABLE READ</code>, and <code class="inline-code">SERIALIZABLE</code> (SSI).</li>
+      <li><a href="https://www.cockroachlabs.com/docs/stable/architecture/transaction-layer" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">CockroachDB Architecture — Transaction Layer</a> — Distributed MVCC, Write Intents, Hybrid Logical Clocks, Parallel Commits, and read-refresh <code class="inline-code">SERIALIZABLE</code> execution.</li>
+      <li><a href="https://cloud.google.com/spanner/docs/true-time-external-consistency" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Google Cloud Spanner — TrueTime and External Consistency</a> — How bounded GPS + atomic clocks and Commit Wait achieve strict serializability and lock-free reads.</li>
+    </ul>
+  </section>
+
+  <label class="day-complete-box">
+    <input type="checkbox" class="day-done-check" data-day="21" />
+    <span class="day-done-body space-y-0.5">
+      <span class="day-done-title block font-semibold text-sm">Mark Day 21 Complete</span>
+      <span class="block text-xs text-[var(--muted-foreground)]">Completed ACID isolation anomalies, MVCC Snapshot Isolation, Write Skew, Postgres SSI vs. CockroachDB vs. Spanner TrueTime, and LC #146 LRU Cache.</span>
+    </span>
+  </label>
+</article>

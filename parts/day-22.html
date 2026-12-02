@@ -1,0 +1,849 @@
+<article id="day-22" tabindex="-1" data-part="3" data-nav="Day 22 · Locks, CAS, SSI &amp; Deadlocks" data-time="~60 min (80/20)" class="space-y-10">
+  <header class="space-y-3 measure">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 22 of 90 · Part III: Transactions, Consensus &amp; Stateful Design · ~48 min reading + ~12 min coding</p>
+    <h2 class="day-heading font-bold">Concurrency Control: Pessimistic Locks, Optimistic CAS, Materializing Conflicts &amp; Deadlock Prevention</h2>
+    <p class="text-[var(--muted-foreground)]">
+      Turn isolation theory into production concurrency engineering: defeat lost updates via atomic SQL, row locks, optimistic CAS, and SSI; master the contention crossover curve; kill deadlocks via deterministic lock ordering; block phantom double-bookings with materialized conflicts and PostgreSQL exclusion constraints; and build an <code class="inline-code">O(1)</code> LFU Cache.
+    </p>
+  </header>
+
+  <section class="nutshell-box measure space-y-2.5">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Pick the lightest primitive that protects your invariant:</strong> Prefer atomic SQL (<code class="inline-code">SET qty = qty - 1 WHERE qty &ge; 1</code>) first, Optimistic CAS (<code class="inline-code">version</code>) under low contention, Pessimistic Row Locks on hot rows, and Serializable SSI for cross-table invariants.</li>
+      <li><strong class="text-[var(--foreground)]">Contention flips the winner between OCC and 2PL:</strong> OCC wins when conflicts stay below ~1–5% (zero lock holds across user think-time), but collapses into an <code class="inline-code">O(k&sup2;)</code> retry storm on flash-sale hot rows where pessimistic row locks (or Vitess hot-row queuing) hold a flat throughput plateau.</li>
+      <li><strong class="text-[var(--foreground)]">Master Postgres lock modes:</strong> Use <code class="inline-code">FOR UPDATE SKIP LOCKED</code> for zero-blocking transactional queues and <code class="inline-code">FOR NO KEY UPDATE</code> on parent rows so child foreign-key inserts never stall.</li>
+      <li><strong class="text-[var(--foreground)]">Eliminate circular wait &amp; phantoms structurally:</strong> Lock multi-row sets via <code class="inline-code">ORDER BY id ASC</code> to forbid deadlocks, and stop overlapping bookings using <code class="inline-code">EXCLUDE USING gist</code> or materialized slot rows.</li>
+      <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Stateful Design #2 — <code class="inline-code">O(1)</code> LFU Cache (LC #460) with dual hash maps, doubly linked frequency buckets, and an exact <code class="inline-code">min_freq</code> pointer.</li>
+    </ul>
+  </section>
+
+  <!-- SECTION 1 -->
+  <section class="space-y-4">
+    <div class="measure space-y-4 text-[var(--muted-foreground)]">
+      <h3 class="section-heading font-bold text-[var(--foreground)]">1. Lost Update Anatomy, Four Production Fixes &amp; Contention Math</h3>
+      <p>
+        Yesterday we examined MVCC snapshots and write skew. Today we tackle the #1 everyday concurrency bug in commerce and fintech: the <strong class="text-[var(--foreground)]">Lost Update</strong>. Whenever two concurrent transactions run a read-modify-write cycle—reading <code class="inline-code">qty = 10</code>, subtracting <code class="inline-code">1</code> in application code, and writing <code class="inline-code">UPDATE inventory SET qty = 9</code>—the second commit silently clobbers the first.
+      </p>
+      <p>
+        Watch out for an engine trap interviewers love to probe: <strong class="text-[var(--foreground)]">PostgreSQL <code class="inline-code">REPEATABLE READ</code> automatically catches lost updates</strong> and aborts the second writer with <code class="inline-code">SQLSTATE 40001</code>, whereas <strong class="text-[var(--foreground)]">MySQL InnoDB <code class="inline-code">REPEATABLE READ</code> silently permits lost updates</strong> on plain <code class="inline-code">SELECT</code> + <code class="inline-code">UPDATE</code>! Never trust implicit isolation defaults; explicitly choose one of four production defenses:
+      </p>
+      <ol class="list-decimal pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]">Atomic In-Place SQL:</strong> Run <code class="inline-code">UPDATE inventory SET qty = qty - 1 WHERE sku = $1 AND qty &ge; 1 RETURNING qty</code>. The engine acquires a microsecond exclusive tuple lock and checks the predicate atomically even under <code class="inline-code">READ COMMITTED</code>—zero app round-trips under lock. Break out only when logic spans multiple tables or external rules.</li>
+        <li><strong class="text-[var(--foreground)]">Pessimistic Row Locks (<code class="inline-code">SELECT ... FOR UPDATE</code> / <code class="inline-code">FOR NO KEY UPDATE</code>):</strong> Lock matching tuples on read so rival writers queue FIFO while MVCC readers stay unblocked. Guarantees zero wasted retries inside short multi-statement transactions, but risks deadlocks if unordered and starves pools if held across RPCs.</li>
+        <li><strong class="text-[var(--foreground)]">Optimistic Concurrency Control (OCC / CAS):</strong> Add a monotonic integer <code class="inline-code">version BIGINT</code> column (never rely on <code class="inline-code">updated_at</code> timestamps, which collide within milliseconds and suffer NTP skew). Read <code class="inline-code">(balance, version = 7)</code> lock-free—even across minutes of browser think-time via HTTP <code class="inline-code">ETag</code> / <code class="inline-code">If-Match</code>—then execute <code class="inline-code">UPDATE accounts SET balance = $1, version = version + 1 WHERE id = $2 AND version = 7</code>. If <code class="inline-code">rows_affected == 0</code>, retry with bounded jittered backoff or return HTTP <code class="inline-code">409 Conflict</code> / <code class="inline-code">412 Precondition Failed</code>.</li>
+        <li><strong class="text-[var(--foreground)]">Serializable Snapshot Isolation (SSI):</strong> PostgreSQL <code class="inline-code">SERIALIZABLE</code> tracks non-blocking <code class="inline-code">SIREAD</code> predicate locks and aborts rw-antidependency cycles with <code class="inline-code">40001</code>. It prevents lost updates, write skew, and phantoms—provided <em>every</em> transaction touching the invariant uses <code class="inline-code">SERIALIZABLE</code> (mixing <code class="inline-code">READ COMMITTED</code> silently breaks safety!) and callers wrap commits in idempotent retries.</li>
+      </ol>
+      <p>
+        <strong class="text-[var(--foreground)]">Why Pessimistic Locking Crushes OCC on Hot Rows:</strong> Suppose <code class="inline-code">k</code> concurrent buyers hammer one flash-sale SKU, each taking time <code class="inline-code">T</code>. Under OCC, all <code class="inline-code">k</code> read <code class="inline-code">version = 42</code> simultaneously; strictly <strong class="text-[var(--foreground)]">1</strong> commits while <strong class="text-[var(--foreground)]"><code class="inline-code">k &minus; 1</code></strong> abort with <code class="inline-code">0 rows affected</code> and retry. Effective goodput plunges as <code class="inline-code">1 / k</code> while wasted queries, dead MVCC tuples, and <code class="inline-code">XID</code> burn explode at <code class="inline-code">O(k&sup2;)</code>—an <strong class="text-[var(--foreground)]">OCC retry storm</strong> (Figure 22.1). Under pessimistic row locks, waiters serialize in memory so each transaction executes exactly once, holding a steady plateau at <code class="inline-code">1 / T<sub>lock</sub></code>. At extreme scale (thousands of buyers on one SKU), even DB lock queues saturate connection slots—so <strong class="text-[var(--foreground)]">Vitess <code class="inline-code">hot_row_protection</code></strong> queues duplicate key updates inside lightweight proxy goroutines before hitting InnoDB, or teams salt inventory across <code class="inline-code">N</code> stock buckets (Day 16). Conversely, under low contention (<code class="inline-code">&lt; 1%</code> conflict rate), OCC wins cleanly with zero lock overhead.
+      </p>
+    </div>
+
+    <!-- Figure 22.1: Contention Throughput Curve -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 250" class="w-full h-auto" role="img" aria-labelledby="fig221-title fig221-desc">
+        <title id="fig221-title">Figure 22.1: Contention Throughput Crossover — OCC/CAS vs. Pessimistic 2PL vs. Serializable SSI</title>
+        <desc id="fig221-desc">Line chart plotting effective committed throughput (Y-axis) across Low (&lt;1% conflict), Medium (5-25%), and Extreme Hot Row (flash-sale SKU) contention. OCC/CAS starts highest at low contention, crosses below Pessimistic Row Locks in medium contention, and collapses under extreme hot-row retry storms. Serializable SSI drops under high skew due to 40001 aborts. Pessimistic 2PL sustains a flat throughput plateau across extreme contention.</desc>
+
+        <text x="14" y="18" fill="var(--foreground)" font-size="10.5" font-weight="700">THROUGHPUT CROSSOVER: OCC/CAS VS. PESSIMISTIC 2PL VS. SERIALIZABLE SSI</text>
+
+        <!-- Shaded regime zones -->
+        <rect x="64" y="34" width="130" height="164" fill="color-mix(in srgb, var(--success) 7%, var(--card))" />
+        <rect x="194" y="34" width="131" height="164" fill="color-mix(in srgb, var(--warning) 7%, var(--card))" />
+        <rect x="325" y="34" width="131" height="164" fill="color-mix(in srgb, var(--error) 8%, var(--card))" />
+
+        <!-- Grid lines -->
+        <line x1="64" y1="68" x2="456" y2="68" stroke="var(--border)" stroke-width="1" stroke-dasharray="3 3" />
+        <line x1="64" y1="112" x2="456" y2="112" stroke="var(--border)" stroke-width="1" stroke-dasharray="3 3" />
+        <line x1="64" y1="156" x2="456" y2="156" stroke="var(--border)" stroke-width="1" stroke-dasharray="3 3" />
+
+        <!-- Axes -->
+        <line x1="64" y1="32" x2="64" y2="198" stroke="var(--foreground)" stroke-width="1.5" />
+        <line x1="64" y1="198" x2="458" y2="198" stroke="var(--foreground)" stroke-width="1.5" />
+
+        <!-- Y-axis labels -->
+        <text x="56" y="42" text-anchor="end" fill="var(--foreground)" font-size="9" font-weight="700">High</text>
+        <text x="56" y="115" text-anchor="end" fill="var(--muted-foreground)" font-size="8.5">Goodput</text>
+        <text x="56" y="126" text-anchor="end" fill="var(--muted-foreground)" font-size="8">(tx/sec)</text>
+        <text x="56" y="198" text-anchor="end" fill="var(--muted-foreground)" font-size="9">0</text>
+
+        <!-- X-axis regime labels -->
+        <text x="129" y="214" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="700">Low Contention</text>
+        <text x="129" y="227" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">(&lt;1% conflicts)</text>
+
+        <text x="259" y="214" text-anchor="middle" fill="var(--warning)" font-size="9.5" font-weight="700">Medium Contention</text>
+        <text x="259" y="227" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">(5–25% conflicts)</text>
+
+        <text x="390" y="214" text-anchor="middle" fill="var(--error)" font-size="9.5" font-weight="700">Extreme Hot Row</text>
+        <text x="390" y="227" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">(Flash-sale SKU)</text>
+
+        <!-- Curve 1: OCC / CAS (chart-2) -->
+        <path d="M 72 48 C 140 50, 196 58, 252 100 C 308 142, 368 180, 446 189" fill="none" stroke="var(--chart-2)" stroke-width="2.6" stroke-linecap="round" />
+
+        <!-- Curve 2: Serializable SSI (primary) -->
+        <path d="M 72 62 C 138 66, 188 80, 244 124 C 302 162, 366 174, 446 178" fill="none" stroke="var(--primary)" stroke-width="2.2" stroke-dasharray="6 3" stroke-linecap="round" />
+
+        <!-- Curve 3: Pessimistic 2PL / Row Lock (success) -->
+        <path d="M 72 86 C 142 88, 210 96, 252 100 C 318 106, 382 109, 446 112" fill="none" stroke="var(--success)" stroke-width="2.6" stroke-linecap="round" />
+
+        <!-- Crossover marker -->
+        <circle cx="252" cy="100" r="5" fill="var(--card)" stroke="var(--warning)" stroke-width="2" />
+        <rect x="210" y="69" width="84" height="19" rx="4" fill="var(--card)" stroke="var(--warning)" stroke-width="1" />
+        <text x="252" y="82" text-anchor="middle" fill="var(--warning)" font-size="8.5" font-weight="700">Crossover Point</text>
+
+        <!-- Clear annotations -->
+        <text x="390" y="99" text-anchor="middle" fill="var(--success)" font-size="8.5" font-weight="700">2PL Plateau (1/T_lock)</text>
+        <rect x="338" y="138" width="106" height="19" rx="4" fill="var(--card)" stroke="var(--error)" stroke-width="1" />
+        <text x="391" y="151" text-anchor="middle" fill="var(--error)" font-size="8.5" font-weight="700">OCC Retry Storm</text>
+
+        <!-- Right Legend Card -->
+        <rect x="472" y="34" width="176" height="202" rx="8" fill="var(--content)" stroke="var(--border)" stroke-width="1.2" />
+        <text x="484" y="54" fill="var(--foreground)" font-size="9.5" font-weight="700">STRATEGY GUIDE</text>
+
+        <line x1="484" y1="70" x2="504" y2="70" stroke="var(--chart-2)" stroke-width="2.6" />
+        <text x="510" y="73" fill="var(--chart-2)" font-size="9" font-weight="700">OCC / CAS</text>
+        <text x="484" y="87" fill="var(--muted-foreground)" font-size="8.5">Zero lock hold; ideal for</text>
+        <text x="484" y="98" fill="var(--muted-foreground)" font-size="8.5">low conflict &amp; HTTP ETags.</text>
+
+        <line x1="484" y1="116" x2="504" y2="116" stroke="var(--success)" stroke-width="2.6" />
+        <text x="510" y="119" fill="var(--success)" font-size="9" font-weight="700">Pessimistic 2PL</text>
+        <text x="484" y="133" fill="var(--muted-foreground)" font-size="8.5">FIFO lock queue eliminates</text>
+        <text x="484" y="144" fill="var(--muted-foreground)" font-size="8.5">wasted work on hot rows.</text>
+
+        <line x1="484" y1="162" x2="504" y2="162" stroke="var(--primary)" stroke-width="2.2" stroke-dasharray="5 2" />
+        <text x="510" y="165" fill="var(--primary)" font-size="9" font-weight="700">Serializable SSI</text>
+        <text x="484" y="179" fill="var(--muted-foreground)" font-size="8.5">Stops write skew; needs</text>
+        <text x="484" y="190" fill="var(--muted-foreground)" font-size="8.5">40001 retry discipline.</text>
+
+        <rect x="482" y="200" width="156" height="28" rx="5" fill="color-mix(in srgb, var(--error) 10%, var(--card))" stroke="var(--error)" stroke-width="1" />
+        <text x="560" y="213" text-anchor="middle" fill="var(--error)" font-size="8.2" font-weight="700">10K+ QPS on 1 row?</text>
+        <text x="560" y="224" text-anchor="middle" fill="var(--foreground)" font-size="8">Vitess queue or bucket salt!</text>
+      </svg>
+      <figcaption><strong>Figure 22.1.</strong> OCC/CAS wins low contention by avoiding lock-manager overhead, but collapses under hot-row retry storms where pessimistic row locks sustain a flat throughput plateau.</figcaption>
+    </figure>
+
+    <div tabindex="0" role="region" aria-labelledby="t221-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t221-cap">Table 22.1. Concurrency Control Mechanisms Comparison.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Mechanism</th>
+            <th scope="col">Locking Behavior</th>
+            <th scope="col">Sweet Spot</th>
+            <th scope="col">Primary Hazard</th>
+            <th scope="col">Best Use Cases</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Atomic SQL</th>
+            <td data-label="Locking">Microsecond lock on 1 statement</td>
+            <td data-label="Sweet Spot">High contention on 1 row</td>
+            <td data-label="Hazard">Limited to single-statement rules</td>
+            <td data-label="Use Cases">Stock decrements, quotas</td>
+          </tr>
+          <tr>
+            <th scope="row">Pessimistic 2PL</th>
+            <td data-label="Locking">Exclusive lock on read; FIFO wait</td>
+            <td data-label="Sweet Spot">Hot rows + short multi-step Tx</td>
+            <td data-label="Hazard">Deadlocks; pool starvation over RPCs</td>
+            <td data-label="Use Cases">Transfers, flash sales, queues</td>
+          </tr>
+          <tr>
+            <th scope="row">Optimistic CAS</th>
+            <td data-label="Locking">Lock-free read; version check on write</td>
+            <td data-label="Sweet Spot">Low contention (&lt;1–5%), think-time</td>
+            <td data-label="Hazard"><code class="inline-code">O(k&sup2;)</code> retry storms on hot rows</td>
+            <td data-label="Use Cases">Profiles, docs, REST <code class="inline-code">ETag</code></td>
+          </tr>
+          <tr>
+            <th scope="row">Serializable SSI</th>
+            <td data-label="Locking">Non-blocking MVCC + <code class="inline-code">SIREAD</code> graph</td>
+            <td data-label="Sweet Spot">Cross-row invariants, moderate skew</td>
+            <td data-label="Hazard"><code class="inline-code">40001</code> aborts; void if mixed w/ RC</td>
+            <td data-label="Use Cases">Shift floors, overdraft caps</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- SECTION 2 -->
+  <section class="space-y-4">
+    <div class="measure space-y-4 text-[var(--muted-foreground)]">
+      <h3 class="section-heading font-bold text-[var(--foreground)]">2. Pessimistic Locking in Practice: <code class="inline-code">SKIP LOCKED</code> Queues &amp; Postgres Lock Modes</h3>
+      <p>
+        Two PostgreSQL row-locking subtleties routinely ambush production fleets: <strong class="text-[var(--foreground)]">queue-head serialization</strong> and <strong class="text-[var(--foreground)]">foreign-key lock blocking</strong>.
+      </p>
+      <p>
+        Suppose you run a transactional job queue in Postgres (pragmatic up to ~10K jobs/sec because job enqueueing shares ACID atomicity with domain writes). A naive worker executes <code class="inline-code">SELECT id FROM jobs WHERE status = 'PENDING' ORDER BY id ASC LIMIT 1 FOR UPDATE</code>. With 50 concurrent workers, all 50 target Job #101: Worker 1 locks it while Workers 2–50 stall behind it, then wake up only to re-evaluate the predicate via <code class="inline-code">EvalPlanQual</code> and receive zero rows!
+      </p>
+      <p>
+        Appending <strong class="text-[var(--foreground)]"><code class="inline-code">FOR UPDATE SKIP LOCKED</code></strong> (Postgres 9.5+, MySQL 8.0+) solves this completely (Figure 22.2). Scanning a partial index on <code class="inline-code">WHERE status = 'PENDING'</code>, Worker 2 sees Row #101 is locked, skips it instantly, and claims #102; Worker 3 skips #101–102 and claims #103—achieving full parallel throughput with zero blocking. Because <code class="inline-code">SKIP LOCKED</code> intentionally skips locked rows (an inconsistent snapshot), use it for queues and open-slot allocators, never financial rollups.
+      </p>
+      <p>
+        <strong class="text-[var(--foreground)]">Claim-Commit-Execute (Never Hold Locks Over RPCs):</strong> Never keep a <code class="inline-code">FOR UPDATE</code> transaction open while calling Stripe or an LLM! Long transactions pin connection-pool slots and halt <code class="inline-code">autovacuum</code> from reclaiming dead MVCC tuples, causing severe table bloat. Instead, atomically claim the row (<code class="inline-code">SET status = 'IN_PROGRESS', lease_expires_at = NOW() + INTERVAL '5m'</code>), <strong class="text-[var(--foreground)]">commit in ~3ms</strong>, run the external work outside any transaction, and let a reaper reclaim expired leases if a worker crashes.
+      </p>
+      <p>
+        <strong class="text-[var(--foreground)]">Prefer <code class="inline-code">FOR NO KEY UPDATE</code> Over <code class="inline-code">FOR UPDATE</code>:</strong> Whenever a child insert references a parent key (<code class="inline-code">orders.user_id &rarr; users.id</code>), Postgres acquires an implicit <code class="inline-code">FOR KEY SHARE</code> lock on the parent row. Critically, <strong class="text-[var(--foreground)]"><code class="inline-code">FOR UPDATE</code> blocks <code class="inline-code">FOR KEY SHARE</code></strong>—so locking <code class="inline-code">accounts</code> with <code class="inline-code">FOR UPDATE</code> while adjusting a non-key <code class="inline-code">balance</code> stalls every concurrent <code class="inline-code">INSERT INTO ledger_entries</code> referencing that account! <strong class="text-[var(--foreground)]"><code class="inline-code">FOR NO KEY UPDATE</code></strong> blocks rival updates/deletes while letting child FK inserts sail straight through (Table 22.2).
+      </p>
+    </div>
+
+    <!-- Figure 22.2: SELECT FOR UPDATE SKIP LOCKED Worker Queue Diagram -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 228" class="w-full h-auto" role="img" aria-labelledby="fig222-title fig222-desc">
+        <title id="fig222-title">Figure 22.2: SELECT FOR UPDATE SKIP LOCKED Concurrent Worker Queue</title>
+        <desc id="fig222-desc">Left panel depicts the jobs table containing pending rows #101 through #105. Right panel shows three concurrent workers polling simultaneously: Worker 1 locks #101, Worker 2 skips locked #101 to claim #102 with zero blocking, and Worker 3 skips #101 and #102 to claim #103, each committing its lease transition in milliseconds.</desc>
+
+        <text x="14" y="18" fill="var(--foreground)" font-size="10.5" font-weight="700">TRANSACTIONAL QUEUE: SELECT ... LIMIT 1 FOR UPDATE SKIP LOCKED</text>
+
+        <!-- Jobs Table Card -->
+        <rect x="14" y="30" width="292" height="172" rx="8" fill="var(--content)" stroke="var(--border)" stroke-width="1.3" />
+        <text x="26" y="48" fill="var(--muted-foreground)" font-size="9" font-weight="700">JOB ID</text>
+        <text x="92" y="48" fill="var(--muted-foreground)" font-size="9" font-weight="700">STATUS</text>
+        <text x="180" y="48" fill="var(--muted-foreground)" font-size="9" font-weight="700">LOCK STATE</text>
+        <line x1="22" y1="54" x2="298" y2="54" stroke="var(--border)" stroke-width="1" />
+
+        <!-- Row 101 -->
+        <rect x="22" y="60" width="276" height="24" rx="4" fill="color-mix(in srgb, var(--chart-2) 16%, var(--card))" stroke="var(--chart-2)" stroke-width="1.2" />
+        <text x="32" y="76" fill="var(--foreground)" font-size="9.5" font-weight="700" font-family="monospace">#101</text>
+        <text x="92" y="76" fill="var(--foreground)" font-size="9">PENDING</text>
+        <text x="180" y="76" fill="var(--chart-2)" font-size="9" font-weight="700">LOCKED by Worker 1</text>
+
+        <!-- Row 102 -->
+        <rect x="22" y="88" width="276" height="24" rx="4" fill="color-mix(in srgb, var(--primary) 16%, var(--card))" stroke="var(--primary)" stroke-width="1.2" />
+        <text x="32" y="104" fill="var(--foreground)" font-size="9.5" font-weight="700" font-family="monospace">#102</text>
+        <text x="92" y="104" fill="var(--foreground)" font-size="9">PENDING</text>
+        <text x="180" y="104" fill="var(--primary)" font-size="9" font-weight="700">LOCKED by Worker 2</text>
+
+        <!-- Row 103 -->
+        <rect x="22" y="116" width="276" height="24" rx="4" fill="color-mix(in srgb, var(--success) 16%, var(--card))" stroke="var(--success)" stroke-width="1.2" />
+        <text x="32" y="132" fill="var(--foreground)" font-size="9.5" font-weight="700" font-family="monospace">#103</text>
+        <text x="92" y="132" fill="var(--foreground)" font-size="9">PENDING</text>
+        <text x="180" y="132" fill="var(--success)" font-size="9" font-weight="700">CLAIMED by Worker 3</text>
+
+        <!-- Row 104 -->
+        <rect x="22" y="144" width="276" height="24" rx="4" fill="var(--card)" stroke="var(--border)" />
+        <text x="32" y="160" fill="var(--muted-foreground)" font-size="9.5" font-family="monospace">#104</text>
+        <text x="92" y="160" fill="var(--muted-foreground)" font-size="9">PENDING</text>
+        <text x="180" y="160" fill="var(--muted-foreground)" font-size="9">Unlocked (Next)</text>
+
+        <!-- Row 105 -->
+        <rect x="22" y="172" width="276" height="24" rx="4" fill="var(--card)" stroke="var(--border)" />
+        <text x="32" y="188" fill="var(--muted-foreground)" font-size="9.5" font-family="monospace">#105</text>
+        <text x="92" y="188" fill="var(--muted-foreground)" font-size="9">PENDING</text>
+        <text x="180" y="188" fill="var(--muted-foreground)" font-size="9">Unlocked</text>
+
+        <!-- Arrows -->
+        <line x1="382" y1="54" x2="312" y2="72" stroke="var(--chart-2)" stroke-width="1.8" />
+        <polygon points="315,67 306,73 317,76" fill="var(--chart-2)" />
+
+        <line x1="382" y1="112" x2="312" y2="100" stroke="var(--primary)" stroke-width="1.8" />
+        <polygon points="316,96 306,99 314,105" fill="var(--primary)" />
+        <text x="346" y="96" text-anchor="middle" fill="var(--primary)" font-size="8" font-weight="700">skips #101</text>
+
+        <line x1="382" y1="170" x2="312" y2="128" stroke="var(--success)" stroke-width="1.8" />
+        <polygon points="317,125 306,125 313,133" fill="var(--success)" />
+        <text x="347" y="163" text-anchor="middle" fill="var(--success)" font-size="8" font-weight="700">skips #101–102</text>
+
+        <!-- Worker Boxes -->
+        <rect x="384" y="30" width="262" height="50" rx="7" fill="color-mix(in srgb, var(--chart-2) 11%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+        <text x="396" y="49" fill="var(--chart-2)" font-size="10" font-weight="700">Worker 1 · Claims #101</text>
+        <text x="396" y="66" fill="var(--foreground)" font-size="9">Sets IN_PROGRESS + 5m lease &rarr; COMMIT (3ms)</text>
+
+        <rect x="384" y="90" width="262" height="50" rx="7" fill="color-mix(in srgb, var(--primary) 11%, var(--card))" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="396" y="109" fill="var(--primary)" font-size="10" font-weight="700">Worker 2 · Claims #102 (Zero Wait)</text>
+        <text x="396" y="126" fill="var(--foreground)" font-size="9">Skips locked #101 &rarr; runs RPC outside DB Tx</text>
+
+        <rect x="384" y="150" width="262" height="50" rx="7" fill="color-mix(in srgb, var(--success) 11%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+        <text x="396" y="169" fill="var(--success)" font-size="10" font-weight="700">Worker 3 · Claims #103 (Zero Wait)</text>
+        <text x="396" y="186" fill="var(--foreground)" font-size="9">Skips #101 &amp; #102 &rarr; 100% parallel throughput</text>
+
+        <text x="330" y="219" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">Without SKIP LOCKED, Workers 2 &amp; 3 stall behind Row #101 — serializing the entire worker fleet behind one tuple.</text>
+      </svg>
+      <figcaption><strong>Figure 22.2.</strong> Combine <code class="inline-code">FOR UPDATE SKIP LOCKED</code> with a partial pending index and short claim-and-commit lease transactions so external work never pins DB locks.</figcaption>
+    </figure>
+
+    <div tabindex="0" role="region" aria-labelledby="t222-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t222-cap">Table 22.2. PostgreSQL Row Lock Modes &amp; Blocking Hazard Matrix.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Clause / Modifier</th>
+            <th scope="col">Blocks Writers?</th>
+            <th scope="col">Blocks Child FK (<code class="inline-code">FOR KEY SHARE</code>)?</th>
+            <th scope="col">Wait Policy</th>
+            <th scope="col">When to Use</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row"><code class="inline-code">FOR UPDATE</code></th>
+            <td data-label="Blocks Writers">Yes</td>
+            <td data-label="Blocks FK"><strong>Yes — Hazard!</strong></td>
+            <td data-label="Wait Policy">Waits for holder</td>
+            <td data-label="When to Use">Only when deleting rows or changing PK/unique keys</td>
+          </tr>
+          <tr>
+            <th scope="row"><code class="inline-code">FOR NO KEY UPDATE</code></th>
+            <td data-label="Blocks Writers">Yes</td>
+            <td data-label="Blocks FK"><strong>No — Safe!</strong></td>
+            <td data-label="Wait Policy">Waits for holder</td>
+            <td data-label="When to Use"><strong>Default</strong> for balances, inventory, and parent updates</td>
+          </tr>
+          <tr>
+            <th scope="row"><code class="inline-code">FOR SHARE</code></th>
+            <td data-label="Blocks Writers">Yes (allows other readers)</td>
+            <td data-label="Blocks FK">No</td>
+            <td data-label="Wait Policy">Blocks exclusive locks</td>
+            <td data-label="When to Use">Read stability; never upgrade <code class="inline-code">SHARE</code> &rarr; <code class="inline-code">UPDATE</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code class="inline-code">SKIP LOCKED</code></th>
+            <td data-label="Blocks Writers">Locks unclaimed rows</td>
+            <td data-label="Blocks FK">Matches base mode</td>
+            <td data-label="Wait Policy">Skips locked rows</td>
+            <td data-label="When to Use">Job queues, batch workers, open-seat claimers</td>
+          </tr>
+          <tr>
+            <th scope="row"><code class="inline-code">NOWAIT</code></th>
+            <td data-label="Blocks Writers">Locks if free</td>
+            <td data-label="Blocks FK">Matches base mode</td>
+            <td data-label="Wait Policy">Errors (<code class="inline-code">55P03</code>)</td>
+            <td data-label="When to Use">Fast-fail interactive locks where waiting hurts UX</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- SECTION 3 -->
+  <section class="space-y-4">
+    <div class="measure space-y-4 text-[var(--muted-foreground)]">
+      <h3 class="section-heading font-bold text-[var(--foreground)]">3. Deadlocks in Production: Coffman's Conditions, Lock Ordering &amp; Timeout Hygiene</h3>
+      <p>
+        Deadlocks occur whenever <strong class="text-[var(--foreground)]">Coffman's four conditions</strong> hold simultaneously: (1) <strong class="text-[var(--foreground)]">Mutual Exclusion</strong> (exclusive row locks), (2) <strong class="text-[var(--foreground)]">Hold and Wait</strong> (holding Row #1 while requesting Row #2), (3) <strong class="text-[var(--foreground)]">No Preemption</strong> (locks release only on commit/abort), and (4) <strong class="text-[var(--foreground)]">Circular Wait</strong> (Tx A holds #1 waiting on #2; Tx B holds #2 waiting on #1).
+      </p>
+      <p>
+        Because databases cannot drop the first three conditions without losing ACID semantics, you kill deadlocks structurally by <strong class="text-[var(--foreground)]">breaking Circular Wait with global deterministic lock ordering</strong> (Figure 22.3). In a transfer between accounts <code class="inline-code">fromId</code> and <code class="inline-code">toId</code>, lock both rows in ascending primary-key order (<code class="inline-code">SELECT ... WHERE id = ANY($1) ORDER BY id ASC FOR NO KEY UPDATE</code>). Both Tx A (<code class="inline-code">1 &rarr; 2</code>) and Tx B (<code class="inline-code">2 &rarr; 1</code>) request Account #1 first; the second arrival waits on #1 while holding <strong class="text-[var(--foreground)]">zero locks</strong>. Every wait-for edge points strictly from lower to higher ID (<code class="inline-code">u &lt; v</code>), guaranteeing a cycle-free DAG!
+      </p>
+      <p>
+        Watch three sneaky production deadlock traps: (1) <strong class="text-[var(--foreground)]">Unordered batch updates</strong> (<code class="inline-code">UPDATE items ... WHERE id = ANY($1)</code>) lock rows in arbitrary planner scan order—always pre-lock with <code class="inline-code">ORDER BY id ASC</code>; (2) <strong class="text-[var(--foreground)]">Lock-upgrade deadlocks</strong> when two transactions hold <code class="inline-code">FOR SHARE</code> on Row #1 and both try to upgrade to <code class="inline-code">FOR UPDATE</code>; and (3) <strong class="text-[var(--foreground)]">MySQL InnoDB gap-lock deadlocks</strong> under default <code class="inline-code">REPEATABLE READ</code>, where concurrent inserts into the same index gap deadlock even on distinct keys!
+      </p>
+      <p>
+        <strong class="text-[var(--foreground)]">Timeout Hygiene &amp; Victim Retries:</strong> A classic misconception is thinking Postgres <code class="inline-code">deadlock_timeout</code> (default <code class="inline-code">1s</code>) aborts queries after 1s—in truth, it is the <strong class="text-[var(--foreground)]">delay before running the wait-for-graph cycle detector</strong> to pick a victim (<code class="inline-code">SQLSTATE 40P01</code>; MySQL <code class="inline-code">1213</code>). Always pair <code class="inline-code">deadlock_timeout</code> with <code class="inline-code">lock_timeout</code> (<code class="inline-code">2s</code> on OLTP, <code class="inline-code">500ms</code> on schema migrations so an <code class="inline-code">ALTER TABLE</code> waiting behind a slow query never blocks every subsequent <code class="inline-code">SELECT</code>!) and <code class="inline-code">idle_in_transaction_session_timeout</code> (<code class="inline-code">15–30s</code>). Retry <code class="inline-code">40P01</code> and <code class="inline-code">40001</code> with capped exponential backoff plus full jitter, keeping external side effects out via the Transactional Outbox.
+      </p>
+    </div>
+
+    <!-- Figure 22.3: Deadlock Cycle vs Deterministic Sorted Lock Order -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 232" class="w-full h-auto" role="img" aria-labelledby="fig223-title fig223-desc">
+        <title id="fig223-title">Figure 22.3: Circular-Wait Deadlock Cycle vs. Deterministic Sorted Lock Order (ORDER BY id ASC)</title>
+        <desc id="fig223-desc">Left panel shows circular wait deadlock: Tx A holds Account #1 and waits for #2 while Tx B holds #2 and waits for #1, causing a 40P01 abort after deadlock_timeout. Right panel shows deterministic lock ordering (ORDER BY id ASC): both request #1 first; Tx A locks #1 then #2 and commits while Tx B waits holding zero locks, forming a cycle-free DAG.</desc>
+
+        <line x1="330" y1="12" x2="330" y2="220" stroke="var(--border)" stroke-width="1.2" stroke-dasharray="4 4" />
+
+        <!-- LEFT: DEADLOCK CYCLE -->
+        <text x="165" y="20" text-anchor="middle" fill="var(--error)" font-size="10.5" font-weight="700">UNORDERED LOCKS &rarr; DEADLOCK CYCLE</text>
+
+        <rect x="26" y="34" width="102" height="40" rx="6" fill="color-mix(in srgb, var(--chart-2) 14%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+        <text x="77" y="51" text-anchor="middle" fill="var(--chart-2)" font-size="10" font-weight="700">Tx A (1 &rarr; 2)</text>
+        <text x="77" y="65" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">Transfer $100</text>
+
+        <rect x="202" y="34" width="102" height="40" rx="6" fill="color-mix(in srgb, var(--warning) 14%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
+        <text x="253" y="51" text-anchor="middle" fill="var(--warning)" font-size="10" font-weight="700">Tx B (2 &rarr; 1)</text>
+        <text x="253" y="65" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">Transfer $50</text>
+
+        <rect x="26" y="146" width="102" height="38" rx="6" fill="var(--content)" stroke="var(--border)" stroke-width="1.4" />
+        <text x="77" y="169" text-anchor="middle" fill="var(--foreground)" font-size="10" font-weight="700">Account #1</text>
+
+        <rect x="202" y="146" width="102" height="38" rx="6" fill="var(--content)" stroke="var(--border)" stroke-width="1.4" />
+        <text x="253" y="169" text-anchor="middle" fill="var(--foreground)" font-size="10" font-weight="700">Account #2</text>
+
+        <line x1="62" y1="74" x2="62" y2="140" stroke="var(--chart-2)" stroke-width="1.8" />
+        <polygon points="58,139 62,146 66,139" fill="var(--chart-2)" />
+        <text x="54" y="114" text-anchor="end" fill="var(--chart-2)" font-size="8.5" font-weight="700">HOLDS</text>
+
+        <line x1="268" y1="74" x2="268" y2="140" stroke="var(--warning)" stroke-width="1.8" />
+        <polygon points="264,139 268,146 272,139" fill="var(--warning)" />
+        <text x="276" y="114" fill="var(--warning)" font-size="8.5" font-weight="700">HOLDS</text>
+
+        <line x1="128" y1="64" x2="200" y2="148" stroke="var(--error)" stroke-width="1.7" stroke-dasharray="4 3" />
+        <polygon points="195,148 203,152 201,143" fill="var(--error)" />
+
+        <line x1="202" y1="64" x2="130" y2="148" stroke="var(--error)" stroke-width="1.7" stroke-dasharray="4 3" />
+        <polygon points="129,143 127,152 135,148" fill="var(--error)" />
+
+        <rect x="115" y="96" width="100" height="24" rx="12" fill="color-mix(in srgb, var(--error) 18%, var(--card))" stroke="var(--error)" stroke-width="1.3" />
+        <text x="165" y="112" text-anchor="middle" fill="var(--error)" font-size="9" font-weight="700">WAITS CYCLE!</text>
+
+        <text x="165" y="203" text-anchor="middle" fill="var(--error)" font-size="9" font-weight="700">Both blocked &rarr; Postgres aborts victim (40P01)</text>
+        <text x="165" y="218" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">Detected only after deadlock_timeout (1s)</text>
+
+        <!-- RIGHT: DETERMINISTIC SORTED ORDER -->
+        <text x="495" y="20" text-anchor="middle" fill="var(--success)" font-size="10.5" font-weight="700">SORTED ORDER (ORDER BY id ASC) &rarr; DAG</text>
+
+        <rect x="352" y="34" width="128" height="44" rx="6" fill="color-mix(in srgb, var(--success) 14%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="416" y="52" text-anchor="middle" fill="var(--success)" font-size="10" font-weight="700">Tx A (1st arrival)</text>
+        <text x="416" y="68" text-anchor="middle" fill="var(--foreground)" font-size="8.5">Locks #1 &rarr; #2 &rarr; COMMIT</text>
+
+        <rect x="504" y="34" width="136" height="44" rx="6" fill="color-mix(in srgb, var(--primary) 13%, var(--card))" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="572" y="52" text-anchor="middle" fill="var(--primary)" font-size="10" font-weight="700">Tx B (2nd arrival)</text>
+        <text x="572" y="68" text-anchor="middle" fill="var(--foreground)" font-size="8.5">Waits on #1 (Holds ZERO!)</text>
+
+        <rect x="364" y="142" width="104" height="40" rx="6" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+        <text x="416" y="160" text-anchor="middle" fill="var(--foreground)" font-size="10" font-weight="700">Account #1</text>
+        <text x="416" y="174" text-anchor="middle" fill="var(--success)" font-size="8">Locked 1st</text>
+
+        <rect x="524" y="142" width="104" height="40" rx="6" fill="var(--content)" stroke="var(--border)" stroke-width="1.4" />
+        <text x="576" y="160" text-anchor="middle" fill="var(--foreground)" font-size="10" font-weight="700">Account #2</text>
+        <text x="576" y="174" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">Locked 2nd</text>
+
+        <line x1="416" y1="78" x2="416" y2="136" stroke="var(--success)" stroke-width="1.8" />
+        <polygon points="412,135 416,142 420,135" fill="var(--success)" />
+        <text x="406" y="114" text-anchor="end" fill="var(--success)" font-size="8.5" font-weight="700">1. HOLDS</text>
+
+        <line x1="468" y1="162" x2="517" y2="162" stroke="var(--success)" stroke-width="1.8" />
+        <polygon points="516,158 524,162 516,166" fill="var(--success)" />
+        <text x="496" y="154" text-anchor="middle" fill="var(--success)" font-size="8.5" font-weight="700">1 &lt; 2</text>
+
+        <line x1="552" y1="78" x2="462" y2="138" stroke="var(--primary)" stroke-width="1.7" stroke-dasharray="4 3" />
+        <polygon points="462,133 457,141 466,140" fill="var(--primary)" />
+        <text x="536" y="116" fill="var(--primary)" font-size="8.5" font-weight="700">Waits on #1</text>
+
+        <text x="495" y="203" text-anchor="middle" fill="var(--success)" font-size="9" font-weight="700">Strict lock order (#1 &lt; #2) breaks circular wait</text>
+        <text x="495" y="218" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">Tx B proceeds the instant Tx A commits (~2ms)</text>
+      </svg>
+      <figcaption><strong>Figure 22.3.</strong> Sorting lock acquisition keys ascending turns the wait-for graph into a cycle-free DAG, eliminating multi-row transfer deadlocks structurally.</figcaption>
+    </figure>
+
+    <div>
+      <p class="code-caption">Listing 22.1 · src/ledger/concurrency.ts — Deterministic Lock-Ordered Transfer &amp; OCC Versioned Update (TypeScript + PostgreSQL)</p>
+<pre class="book-code"><code class="language-typescript">import type { Pool, PoolClient } from "pg";
+
+const RETRYABLE_PG_CODES = new Set(["40001", "40P01"]); // serialization_failure, deadlock_detected
+
+async function withTxRetry&lt;T&gt;(
+  pool: Pool,
+  fn: (client: PoolClient) =&gt; Promise&lt;T&gt;,
+  maxAttempts = 4
+): Promise&lt;T&gt; {
+  for (let attempt = 1; attempt &lt;= maxAttempts; attempt++) {
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query("SET LOCAL lock_timeout = '2s'");
+      const result = await fn(client);
+      await client.query("COMMIT");
+      return result;
+    } catch (err: unknown) {
+      await client.query("ROLLBACK").catch(() =&gt; {});
+      const code = (err as { code?: string })?.code ?? "";
+      if (RETRYABLE_PG_CODES.has(code) &amp;&amp; attempt &lt; maxAttempts) {
+        const delayMs = Math.floor(Math.random() * Math.min(500, 25 * 2 ** attempt));
+        await new Promise((r) =&gt; setTimeout(r, delayMs));
+        continue;
+      }
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+  throw new Error("Exhausted transaction retries");
+}
+
+// PATTERN A: Deterministic Lock-Ordered Funds Transfer (Zero Circular Wait)
+export async function transferFunds(
+  pool: Pool,
+  fromId: string,
+  toId: string,
+  amountCents: number
+): Promise&lt;void&gt; {
+  if (fromId === toId || amountCents &lt;= 0) throw new Error("Invalid transfer");
+
+  await withTxRetry(pool, async (client) =&gt; {
+    // ORDER BY id ASC prevents circular wait; FOR NO KEY UPDATE permits child FK inserts
+    const { rows } = await client.query&lt;{ id: string; balance_cents: string }&gt;(
+      `SELECT id, balance_cents
+         FROM accounts
+        WHERE id = ANY($1::uuid[])
+        ORDER BY id ASC
+          FOR NO KEY UPDATE`,
+      [[fromId, toId]]
+    );
+    if (rows.length !== 2) throw new Error("Account not found");
+
+    const source = rows.find((r) =&gt; r.id === fromId)!;
+    if (BigInt(source.balance_cents) &lt; BigInt(amountCents)) {
+      throw new Error("Insufficient funds");
+    }
+
+    await client.query(
+      `UPDATE accounts SET balance_cents = balance_cents - $1 WHERE id = $2`,
+      [amountCents, fromId]
+    );
+    await client.query(
+      `UPDATE accounts SET balance_cents = balance_cents + $1 WHERE id = $2`,
+      [amountCents, toId]
+    );
+  });
+}
+
+// PATTERN B: Optimistic CAS Update (Low-Contention Profiles / REST ETag)
+export async function updateProfileOCC(
+  pool: Pool,
+  userId: string,
+  expectedVersion: number,
+  displayName: string
+): Promise&lt;number&gt; {
+  const res = await pool.query&lt;{ version: number }&gt;(
+    `UPDATE user_profiles
+        SET display_name = $1, version = version + 1, updated_at = NOW()
+      WHERE user_id = $2 AND version = $3
+      RETURNING version`,
+    [displayName, userId, expectedVersion]
+  );
+  if (res.rowCount === 0) throw new Error("OCC_VERSION_CONFLICT"); // Map to HTTP 409 / 412
+  return res.rows[0].version;
+}</code></pre>
+    </div>
+  </section>
+
+  <!-- SECTION 4 -->
+  <section class="space-y-4">
+    <div class="measure space-y-4 text-[var(--muted-foreground)]">
+      <h3 class="section-heading font-bold text-[var(--foreground)]">4. Solving Phantoms: Materializing Conflicts &amp; PostgreSQL Exclusion Constraints</h3>
+      <p>
+        Row locks have one hard blind spot: <strong class="text-[var(--foreground)]">you cannot lock a row that does not exist yet</strong>. Suppose Tx A books Room 101 for <code class="inline-code">[10:00, 11:30)</code> while Tx B concurrently books Room 101 for <code class="inline-code">[11:00, 12:00)</code>. Both run <code class="inline-code">SELECT id FROM bookings WHERE room_id = 101 AND during &amp;&amp; $range FOR UPDATE</code>. Because zero rows currently match, PostgreSQL acquires <strong class="text-[var(--foreground)]">zero locks</strong>—both insert and commit overlapping reservations, a classic <strong class="text-[var(--foreground)]">phantom write skew</strong> (Figure 22.4).
+      </p>
+      <p>
+        Three production patterns close this gap cleanly:
+      </p>
+      <ul class="list-disc pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]">PostgreSQL Exclusion Constraints (<code class="inline-code">EXCLUDE USING gist</code>):</strong> Enable <code class="inline-code">btree_gist</code>, store intervals in a <code class="inline-code">tstzrange</code> column, and enforce <code class="inline-code">EXCLUDE USING gist (room_id WITH =, during WITH &amp;&amp;) WHERE (status = 'CONFIRMED')</code> (Listing 22.2). Postgres enforces non-overlap directly inside the GiST index across <em>every</em> isolation level—even <code class="inline-code">READ COMMITTED</code>—throwing <code class="inline-code">SQLSTATE 23P01</code> (<code class="inline-code">exclusion_violation</code>) on conflict. Schema invariants beat isolation flags because no future backfill script can forget them!</li>
+        <li><strong class="text-[var(--foreground)]">Parent-Entity Anchor Lock:</strong> On engines without exclusion constraints (MySQL, Vitess), lock the existing parent row first (<code class="inline-code">SELECT id FROM rooms WHERE id = 101 FOR NO KEY UPDATE</code>). Bookings for Room 101 serialize safely while Rooms 102–999 run completely in parallel.</li>
+        <li><strong class="text-[var(--foreground)]">Materializing Conflicts (Pre-Populated Slot Rows):</strong> When one parent entity is too hot for a coarse lock, materialize physical rows in <code class="inline-code">room_slots(room_id, slot_start)</code> (e.g., 15-minute buckets). Lock the exact spanned slots <code class="inline-code">ORDER BY slot_start ASC</code> so a 9:00 AM booking never blocks a 2:00 PM booking—at the operational cost of pre-populating rolling future slots.</li>
+      </ul>
+    </div>
+
+    <!-- Figure 22.4: Materializing Conflicts / Postgres Exclusion Constraint -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 226" class="w-full h-auto" role="img" aria-labelledby="fig224-title fig224-desc">
+        <title id="fig224-title">Figure 22.4: Phantom Double-Booking vs. PostgreSQL EXCLUDE USING gist and Materialized Slot Locks</title>
+        <desc id="fig224-desc">Left panel shows phantom write skew: Tx A [10:00, 11:30) and Tx B [11:00, 12:00) both run SELECT FOR UPDATE on an empty schedule, acquire zero locks, and commit overlapping bookings. Right panel shows PostgreSQL EXCLUDE USING gist rejecting Tx B with SQLSTATE 23P01 inside the GiST index, alongside portable parent-row locking and materialized slot rows.</desc>
+
+        <line x1="330" y1="12" x2="330" y2="214" stroke="var(--border)" stroke-width="1.2" stroke-dasharray="4 4" />
+
+        <!-- LEFT PANEL -->
+        <text x="165" y="20" text-anchor="middle" fill="var(--error)" font-size="10.5" font-weight="700">PHANTOM BUG (NO ROW EXISTS TO LOCK)</text>
+
+        <rect x="18" y="34" width="142" height="46" rx="6" fill="var(--content)" stroke="var(--border)" />
+        <text x="89" y="51" text-anchor="middle" fill="var(--chart-2)" font-size="9.5" font-weight="700">Tx A · 10:00–11:30</text>
+        <text x="89" y="67" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">FOR UPDATE &rarr; 0 rows</text>
+
+        <rect x="170" y="34" width="142" height="46" rx="6" fill="var(--content)" stroke="var(--border)" />
+        <text x="241" y="51" text-anchor="middle" fill="var(--warning)" font-size="9.5" font-weight="700">Tx B · 11:00–12:00</text>
+        <text x="241" y="67" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">FOR UPDATE &rarr; 0 rows</text>
+
+        <line x1="28" y1="100" x2="302" y2="100" stroke="var(--border)" stroke-width="1.2" />
+        <text x="34" y="95" fill="var(--muted-foreground)" font-size="8.5" font-family="monospace">10:00</text>
+        <text x="160" y="95" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5" font-family="monospace">11:00</text>
+        <text x="296" y="95" text-anchor="end" fill="var(--muted-foreground)" font-size="8.5" font-family="monospace">12:00</text>
+
+        <rect x="34" y="110" width="184" height="22" rx="4" fill="color-mix(in srgb, var(--chart-2) 18%, var(--card))" stroke="var(--chart-2)" stroke-width="1.3" />
+        <text x="126" y="125" text-anchor="middle" fill="var(--foreground)" font-size="9" font-weight="600">Tx A: [10:00, 11:30) COMMIT</text>
+
+        <rect x="156" y="140" width="136" height="22" rx="4" fill="color-mix(in srgb, var(--warning) 18%, var(--card))" stroke="var(--warning)" stroke-width="1.3" />
+        <text x="224" y="155" text-anchor="middle" fill="var(--foreground)" font-size="9" font-weight="600">Tx B: [11:00, 12:00) COMMIT</text>
+
+        <rect x="156" y="106" width="62" height="60" rx="3" fill="color-mix(in srgb, var(--error) 18%, transparent)" stroke="var(--error)" stroke-width="1.5" stroke-dasharray="3 2" />
+        <text x="187" y="182" text-anchor="middle" fill="var(--error)" font-size="9" font-weight="700">30m OVERLAP!</text>
+        <text x="165" y="204" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">0 matching rows = 0 locks acquired under MVCC</text>
+
+        <!-- RIGHT PANEL -->
+        <text x="495" y="20" text-anchor="middle" fill="var(--success)" font-size="10.5" font-weight="700">FIX: EXCLUDE USING GIST / SLOT LOCKS</text>
+
+        <rect x="348" y="34" width="296" height="38" rx="6" fill="color-mix(in srgb, var(--primary) 11%, var(--card))" stroke="var(--primary)" stroke-width="1.3" />
+        <text x="496" y="50" text-anchor="middle" fill="var(--primary)" font-size="9" font-weight="700" font-family="monospace">EXCLUDE USING gist</text>
+        <text x="496" y="64" text-anchor="middle" fill="var(--foreground)" font-size="8.8" font-family="monospace">(room_id WITH =, during WITH &amp;&amp;)</text>
+
+        <rect x="354" y="84" width="192" height="24" rx="4" fill="color-mix(in srgb, var(--success) 18%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+        <text x="450" y="100" text-anchor="middle" fill="var(--success)" font-size="9" font-weight="700">Tx A [10:00, 11:30) &rarr; COMMIT OK</text>
+
+        <rect x="444" y="116" width="200" height="24" rx="4" fill="color-mix(in srgb, var(--error) 14%, var(--card))" stroke="var(--error)" stroke-width="1.4" stroke-dasharray="4 2" />
+        <text x="544" y="132" text-anchor="middle" fill="var(--error)" font-size="9" font-weight="700">Tx B [11:00, 12:00) &rarr; 23P01!</text>
+
+        <rect x="348" y="152" width="296" height="58" rx="7" fill="var(--content)" stroke="var(--border)" stroke-width="1.2" />
+        <text x="360" y="169" fill="var(--foreground)" font-size="9" font-weight="700">Portable Alternatives (MySQL / Non-GiST):</text>
+        <text x="360" y="185" fill="var(--muted-foreground)" font-size="8.5">&bull; Lock parent row: SELECT id FROM rooms FOR NO KEY UPDATE</text>
+        <text x="360" y="200" fill="var(--muted-foreground)" font-size="8.5">&bull; Materialize room_slots(room_id, slot_start) &amp; lock ASC</text>
+      </svg>
+      <figcaption><strong>Figure 22.4.</strong> Enforcing non-overlap inside a GiST exclusion constraint (or locking materialized slot rows) makes double-bookings impossible under every isolation level.</figcaption>
+    </figure>
+
+    <div>
+      <p class="code-caption">Listing 22.2 · db/migrations/022_room_bookings.sql — Zero-Overlap Booking Schema via PostgreSQL <code class="inline-code">EXCLUDE USING gist</code></p>
+<pre class="book-code"><code class="language-sql">CREATE EXTENSION IF NOT EXISTS btree_gist;
+
+CREATE TABLE room_bookings (
+  booking_id UUID PRIMARY KEY,
+  room_id    INT NOT NULL REFERENCES rooms(room_id),
+  during     TSTZRANGE NOT NULL,
+  status     TEXT NOT NULL CHECK (status IN ('CONFIRMED', 'CANCELLED')),
+  CHECK (NOT isempty(during)),
+  -- Prevents ANY overlapping CONFIRMED intervals for the same room_id;
+  -- concurrent conflicts raise SQLSTATE 23P01 (exclusion_violation).
+  CONSTRAINT no_overlapping_confirmed_bookings
+    EXCLUDE USING gist (
+      room_id WITH =,
+      during  WITH &amp;&amp;
+    ) WHERE (status = 'CONFIRMED')
+);</code></pre>
+    </div>
+  </section>
+
+  <!-- SECTION 5: 20% CODING BLOCK -->
+  <section class="space-y-5 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-3">
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~12 Minutes</p>
+      <h3 class="section-heading font-bold">5. Stateful Design #2: Strict <code class="inline-code">O(1)</code> LFU Cache (LC #460)</h3>
+      <p class="text-[var(--muted-foreground)]">
+        Building on Day 21's LRU Cache, <strong class="text-[var(--foreground)]">LFU Cache (LC #460)</strong> requires strict <code class="inline-code">O(1)</code> <code class="inline-code">get()</code> and <code class="inline-code">put()</code> while evicting the <em>Least Frequently Used</em> key—breaking ties via <em>Least Recently Used</em>. Heaps degrade to <code class="inline-code">O(log n)</code>. Instead, combine two hash maps (<code class="inline-code">key_to_node</code> and <code class="inline-code">freq_to_list</code> of sentinel doubly linked lists) plus a scalar <code class="inline-code">min_freq</code> pointer:
+      </p>
+      <ul class="list-disc pl-5 space-y-1.5 text-[var(--muted-foreground)]">
+        <li><strong class="text-[var(--foreground)]">Exact <code class="inline-code">min_freq += 1</code> without scanning:</strong> When promoting a node from <code class="inline-code">old_freq</code> to <code class="inline-code">old_freq + 1</code> empties bucket <code class="inline-code">min_freq</code>, the promoted node itself now occupies <code class="inline-code">old_freq + 1</code>—so <code class="inline-code">min_freq</code> strictly advances by 1!</li>
+        <li><strong class="text-[var(--foreground)]">Evict BEFORE inserting a new key:</strong> Pop the tail of <code class="inline-code">freq_to_list[min_freq]</code> <em>before</em> inserting the new node and resetting <code class="inline-code">min_freq = 1</code>, or you evict the brand-new key!</li>
+        <li><strong class="text-[var(--foreground)]">Edge cases:</strong> Guard <code class="inline-code">capacity &le; 0</code>, and update existing keys in place via <code class="inline-code">_touch()</code> without triggering eviction even when full.</li>
+      </ul>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 22.3 · Python — Strict O(1) LFU Cache With Dual Hash Maps &amp; Sentinel Frequency Lists (LC #460)</p>
+<pre class="book-code"><code class="language-python">from __future__ import annotations
+from collections import defaultdict
+
+
+class _Node:
+    __slots__ = ("key", "val", "freq", "prev", "next")
+
+    def __init__(self, key: int = 0, val: int = 0, freq: int = 1) -&gt; None:
+        self.key = key
+        self.val = val
+        self.freq = freq
+        self.prev: _Node | None = None
+        self.next: _Node | None = None
+
+
+class _DoublyLinkedList:
+    """Sentinel-guarded DLL: head.next is MRU, tail.prev is LRU (eviction target)."""
+
+    def __init__(self) -&gt; None:
+        self.head = _Node()
+        self.tail = _Node()
+        self.head.next = self.tail
+        self.tail.prev = self.head
+        self.size = 0
+
+    def push_front(self, node: _Node) -&gt; None:
+        nxt = self.head.next
+        node.prev = self.head
+        node.next = nxt
+        self.head.next = node
+        assert nxt is not None
+        nxt.prev = node
+        self.size += 1
+
+    def remove(self, node: _Node) -&gt; None:
+        assert node.prev is not None and node.next is not None
+        node.prev.next = node.next
+        node.next.prev = node.prev
+        node.prev = node.next = None
+        self.size -= 1
+
+    def pop_back(self) -&gt; _Node | None:
+        if self.size == 0:
+            return None
+        lru = self.tail.prev
+        assert lru is not None and lru is not self.head
+        self.remove(lru)
+        return lru
+
+
+class LFUCache:
+    """
+    Invariants:
+      1. Every cached key lives in `key_to_node` AND `freq_to_list[node.freq]`.
+      2. Within each bucket, head.next is MRU and tail.prev is LRU.
+      3. When non-empty, `min_freq` equals the smallest non-empty frequency bucket.
+    Time: O(1) get() and O(1) put() | Space: O(capacity)
+    """
+
+    def __init__(self, capacity: int) -&gt; None:
+        self.capacity = capacity
+        self.min_freq = 0
+        self.key_to_node: dict[int, _Node] = {}
+        self.freq_to_list: defaultdict[int, _DoublyLinkedList] = defaultdict(_DoublyLinkedList)
+
+    def _touch(self, node: _Node) -&gt; None:
+        old_freq = node.freq
+        bucket = self.freq_to_list[old_freq]
+        bucket.remove(node)
+
+        if bucket.size == 0:
+            del self.freq_to_list[old_freq]
+            if self.min_freq == old_freq:
+                self.min_freq += 1
+
+        node.freq = old_freq + 1
+        self.freq_to_list[node.freq].push_front(node)
+
+    def get(self, key: int) -&gt; int:
+        node = self.key_to_node.get(key)
+        if node is None:
+            return -1
+        self._touch(node)
+        return node.val
+
+    def put(self, key: int, value: int) -&gt; None:
+        if self.capacity &lt;= 0:
+            return
+
+        if key in self.key_to_node:
+            node = self.key_to_node[key]
+            node.val = value
+            self._touch(node)
+            return
+
+        # Evict LRU of min_freq BEFORE inserting new node (which sets min_freq = 1)
+        if len(self.key_to_node) == self.capacity:
+            evict_bucket = self.freq_to_list[self.min_freq]
+            victim = evict_bucket.pop_back()
+            if victim is not None:
+                del self.key_to_node[victim.key]
+            if evict_bucket.size == 0:
+                del self.freq_to_list[self.min_freq]
+
+        new_node = _Node(key, value, freq=1)
+        self.key_to_node[key] = new_node
+        self.freq_to_list[1].push_front(new_node)
+        self.min_freq = 1</code></pre>
+    </div>
+
+    <!-- Figure 22.5: LC #460 LFU Cache Architecture Visual -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 246" class="w-full h-auto" role="img" aria-labelledby="fig225-title fig225-desc">
+        <title id="fig225-title">Figure 22.5: LFU Cache Architecture — Dual Hash Maps, Doubly Linked Frequency Buckets &amp; min_freq Pointer (LC #460)</title>
+        <desc id="fig225-desc">Left panel shows key_to_node pointing directly to nodes C, A, and B inside the right panel's freq_to_list doubly linked buckets (freq=1 holds C, freq=2 holds MRU A and LRU B, freq=3 is empty). Bottom trace walks through get(C) promoting C so min_freq advances from 1 to 2, followed by put(D, 40) at capacity=3 evicting tail B of freq=2 and inserting D at freq=1 with min_freq reset to 1.</desc>
+
+        <text x="14" y="18" fill="var(--foreground)" font-size="10.5" font-weight="700">LC #460 LFU CACHE · DUAL HASH MAPS + DOUBLY LINKED BUCKETS (capacity = 3)</text>
+
+        <!-- Left: key_to_node Map -->
+        <rect x="14" y="32" width="154" height="142" rx="8" fill="var(--content)" stroke="var(--border)" stroke-width="1.3" />
+        <text x="91" y="50" text-anchor="middle" fill="var(--primary)" font-size="9.5" font-weight="700">key_to_node</text>
+
+        <rect x="26" y="60" width="130" height="28" rx="4" fill="color-mix(in srgb, var(--warning) 14%, var(--card))" stroke="var(--warning)" />
+        <text x="91" y="78" text-anchor="middle" fill="var(--foreground)" font-size="9.5" font-family="monospace">"C" &rarr; Node(C)</text>
+
+        <rect x="26" y="96" width="130" height="28" rx="4" fill="color-mix(in srgb, var(--chart-2) 14%, var(--card))" stroke="var(--chart-2)" />
+        <text x="91" y="114" text-anchor="middle" fill="var(--foreground)" font-size="9.5" font-family="monospace">"A" &rarr; Node(A)</text>
+
+        <rect x="26" y="132" width="130" height="28" rx="4" fill="color-mix(in srgb, var(--error) 12%, var(--card))" stroke="var(--error)" />
+        <text x="91" y="150" text-anchor="middle" fill="var(--foreground)" font-size="9.5" font-family="monospace">"B" &rarr; Node(B)</text>
+
+        <!-- min_freq box -->
+        <rect x="14" y="184" width="154" height="50" rx="8" fill="color-mix(in srgb, var(--warning) 13%, var(--card))" stroke="var(--warning)" stroke-width="1.5" />
+        <text x="91" y="203" text-anchor="middle" fill="var(--warning)" font-size="10" font-weight="700">min_freq = 1</text>
+        <text x="91" y="220" text-anchor="middle" fill="var(--foreground)" font-size="8.5">Moves 1 &rarr; 2 on get("C")</text>
+
+        <!-- Right: freq_to_list Buckets -->
+        <rect x="206" y="32" width="440" height="142" rx="8" fill="var(--content)" stroke="var(--border)" stroke-width="1.3" />
+        <text x="426" y="50" text-anchor="middle" fill="var(--primary)" font-size="9.5" font-weight="700">freq_to_list (MRU at head.next &harr; LRU at tail.prev)</text>
+
+        <!-- Bucket freq = 1 -->
+        <rect x="218" y="60" width="54" height="28" rx="4" fill="color-mix(in srgb, var(--warning) 18%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
+        <text x="245" y="78" text-anchor="middle" fill="var(--warning)" font-size="9.5" font-weight="700">f = 1*</text>
+        <line x1="272" y1="74" x2="294" y2="74" stroke="var(--warning)" stroke-width="1.4" />
+        <rect x="296" y="60" width="46" height="28" rx="4" fill="var(--card)" stroke="var(--border)" />
+        <text x="319" y="78" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5" font-family="monospace">HEAD</text>
+        <text x="352" y="78" text-anchor="middle" fill="var(--muted-foreground)" font-size="10">&harr;</text>
+        <rect x="362" y="60" width="96" height="28" rx="4" fill="color-mix(in srgb, var(--warning) 16%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
+        <text x="410" y="78" text-anchor="middle" fill="var(--foreground)" font-size="9.5" font-weight="700" font-family="monospace">C:30 (f=1)</text>
+        <text x="468" y="78" text-anchor="middle" fill="var(--muted-foreground)" font-size="10">&harr;</text>
+        <rect x="478" y="60" width="46" height="28" rx="4" fill="var(--card)" stroke="var(--border)" />
+        <text x="501" y="78" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5" font-family="monospace">TAIL</text>
+        <text x="582" y="78" text-anchor="middle" fill="var(--warning)" font-size="8.5" font-weight="700">&larr; min_freq</text>
+
+        <!-- Bucket freq = 2 -->
+        <rect x="218" y="96" width="54" height="28" rx="4" fill="color-mix(in srgb, var(--chart-2) 14%, var(--card))" stroke="var(--chart-2)" />
+        <text x="245" y="114" text-anchor="middle" fill="var(--chart-2)" font-size="9.5" font-weight="700">f = 2</text>
+        <line x1="272" y1="110" x2="294" y2="110" stroke="var(--chart-2)" stroke-width="1.4" />
+        <rect x="296" y="96" width="46" height="28" rx="4" fill="var(--card)" stroke="var(--border)" />
+        <text x="319" y="114" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5" font-family="monospace">HEAD</text>
+        <text x="352" y="114" text-anchor="middle" fill="var(--muted-foreground)" font-size="10">&harr;</text>
+        <rect x="362" y="96" width="88" height="28" rx="4" fill="color-mix(in srgb, var(--chart-2) 16%, var(--card))" stroke="var(--chart-2)" />
+        <text x="406" y="114" text-anchor="middle" fill="var(--foreground)" font-size="9" font-weight="700" font-family="monospace">A:10 (MRU)</text>
+        <text x="460" y="114" text-anchor="middle" fill="var(--muted-foreground)" font-size="10">&harr;</text>
+        <rect x="470" y="96" width="88" height="28" rx="4" fill="color-mix(in srgb, var(--error) 14%, var(--card))" stroke="var(--error)" />
+        <text x="514" y="114" text-anchor="middle" fill="var(--error)" font-size="9" font-weight="700" font-family="monospace">B:20 (LRU)</text>
+        <text x="568" y="114" text-anchor="middle" fill="var(--muted-foreground)" font-size="10">&harr;</text>
+        <rect x="578" y="96" width="46" height="28" rx="4" fill="var(--card)" stroke="var(--border)" />
+        <text x="601" y="114" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5" font-family="monospace">TAIL</text>
+
+        <!-- Bucket freq = 3 (empty) -->
+        <rect x="218" y="132" width="54" height="28" rx="4" fill="var(--card)" stroke="var(--border)" />
+        <text x="245" y="150" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">f = 3</text>
+        <line x1="272" y1="146" x2="294" y2="146" stroke="var(--border)" stroke-width="1.2" />
+        <rect x="296" y="132" width="46" height="28" rx="4" fill="var(--card)" stroke="var(--border)" />
+        <text x="319" y="150" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5" font-family="monospace">HEAD</text>
+        <text x="352" y="150" text-anchor="middle" fill="var(--muted-foreground)" font-size="10">&harr;</text>
+        <rect x="362" y="132" width="46" height="28" rx="4" fill="var(--card)" stroke="var(--border)" />
+        <text x="385" y="150" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5" font-family="monospace">TAIL</text>
+        <text x="498" y="150" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">(Deleted when empty to bound map keys)</text>
+
+        <!-- Pointers -->
+        <line x1="156" y1="74" x2="212" y2="74" stroke="var(--warning)" stroke-width="1.5" />
+        <polygon points="211,70 218,74 211,78" fill="var(--warning)" />
+
+        <line x1="156" y1="110" x2="212" y2="110" stroke="var(--chart-2)" stroke-width="1.5" />
+        <polygon points="211,106 218,110 211,114" fill="var(--chart-2)" />
+
+        <line x1="156" y1="146" x2="212" y2="118" stroke="var(--error)" stroke-width="1.4" stroke-dasharray="3 2" />
+        <polygon points="210,115 218,115 213,122" fill="var(--error)" />
+
+        <!-- Bottom Step Trace -->
+        <rect x="206" y="184" width="440" height="50" rx="8" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" stroke-width="1.3" />
+        <text x="218" y="203" fill="var(--success)" font-size="9" font-weight="700" font-family="monospace">1. get("C") &rarr; C moves f=1&rarr;f=2 (head); f=1 empty &rarr; min_freq: 1&rarr;2</text>
+        <text x="218" y="221" fill="var(--foreground)" font-size="9" font-family="monospace">2. put("D",40) &rarr; full! Evict tail(f=2)="B" (LRU) &rarr; add D@f=1, min=1</text>
+      </svg>
+      <figcaption><strong>Figure 22.5.</strong> Every operation updates strictly <code class="inline-code">O(1)</code> hash-map entries and doubly linked pointers while <code class="inline-code">min_freq</code> eliminates bucket scanning.</figcaption>
+    </figure>
+  </section>
+
+  <!-- SECTION 6: RAPID RETENTION CHECK -->
+  <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
+    <h3 class="section-heading font-bold">6. 3-Minute Rapid Retention Check</h3>
+    <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Why does Optimistic CAS collapse under a flash-sale hot row while Pessimistic Locking stays flat?</strong> When <code class="inline-code">k</code> writers read the same <code class="inline-code">version</code> concurrently, 1 commits and <code class="inline-code">k &minus; 1</code> retry (<code class="inline-code">O(k&sup2;)</code> wasted work); pessimistic row locks serialize writers FIFO in memory so each executes once at a steady <code class="inline-code">1 / T<sub>lock</sub></code> plateau.</li>
+      <li><strong class="text-[var(--foreground)]">Why choose <code class="inline-code">FOR NO KEY UPDATE</code> over <code class="inline-code">FOR UPDATE</code> on parent rows in PostgreSQL?</strong> <code class="inline-code">FOR UPDATE</code> blocks <code class="inline-code">FOR KEY SHARE</code> locks taken implicitly during child foreign-key inserts; <code class="inline-code">FOR NO KEY UPDATE</code> blocks rival updates while letting child inserts proceed unblocked.</li>
+      <li><strong class="text-[var(--foreground)]">Why can't <code class="inline-code">SELECT ... FOR UPDATE</code> stop double-booking an empty room, and how do you fix it?</strong> Zero matching rows means zero tuple locks (phantom write skew). Fix it with PostgreSQL <code class="inline-code">EXCLUDE USING gist (room_id WITH =, during WITH &amp;&amp;)</code>, a parent <code class="inline-code">rooms</code> row lock, or materialized slot rows locked ascending.</li>
+      <li><strong class="text-[var(--foreground)]">In LC #460, what breaks if you reset <code class="inline-code">min_freq = 1</code> before running eviction on a new <code class="inline-code">put()</code>?</strong> Eviction pops from <code class="inline-code">freq_to_list[min_freq]</code>, so resetting <code class="inline-code">min_freq = 1</code> first targets bucket 1 and risks evicting the newly inserted key instead of the true LFU victim!</li>
+    </ol>
+  </section>
+
+  <section class="refs-box measure space-y-2 text-sm text-[var(--muted-foreground)]">
+    <h3 class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">Optional Further Reading</h3>
+    <ul class="list-disc pl-5 space-y-1">
+      <li><a href="https://www.postgresql.org/docs/current/explicit-locking.html" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">PostgreSQL Official Docs — Explicit Locking &amp; Row Lock Modes</a> — Complete conflict matrix for <code class="inline-code">FOR UPDATE</code>, <code class="inline-code">FOR NO KEY UPDATE</code>, <code class="inline-code">SKIP LOCKED</code>, and deadlock detection.</li>
+      <li><a href="https://www.postgresql.org/docs/current/transaction-iso.html" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">PostgreSQL Official Docs — Transaction Isolation &amp; Serializable SSI</a> — Authoritative guide to MVCC anomalies, <code class="inline-code">SIREAD</code> predicate locks, and <code class="inline-code">40001</code> retries.</li>
+      <li><a href="https://www.postgresql.org/docs/current/ddl-constraints.html" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">PostgreSQL Official Docs — Constraints &amp; Exclusion Constraints</a> — Enforcing non-overlapping intervals via <code class="inline-code">EXCLUDE USING gist</code>.</li>
+    </ul>
+  </section>
+
+  <label class="day-complete-box">
+    <input type="checkbox" class="day-done-check" data-day="22" />
+    <span class="day-done-body space-y-0.5">
+      <span class="day-done-title block font-semibold text-sm">Mark Day 22 Complete</span>
+      <span class="block text-xs text-[var(--muted-foreground)]">Completed lost-update fixes, OCC vs. 2PL contention math, SKIP LOCKED &amp; lock-mode hazards, deadlock ordering, exclusion constraints, and O(1) LFU Cache (LC #460).</span>
+    </span>
+  </label>
+</article>

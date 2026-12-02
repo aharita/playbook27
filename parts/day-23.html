@@ -1,0 +1,754 @@
+<article id="day-23" tabindex="-1" data-part="3" data-nav="Day 23 · Raft Consensus &amp; Fencing Tokens" data-time="~60 min (80/20)" class="space-y-10">
+  <header class="space-y-3 measure">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 23 of 90 · Part III: Transactions, Consensus &amp; Stateful Design · ~48 min reading + ~12 min coding</p>
+    <h2 class="day-heading font-bold">Distributed Consensus (Raft &amp; Paxos), Linearizability vs. Serializability, Leader Leases &amp; Fencing Tokens</h2>
+    <p class="text-[var(--muted-foreground)]">
+      Master the fault-tolerant backbone powering Kubernetes (<code class="inline-code">etcd</code>), CockroachDB, TiKV, and Kafka KRaft (updated for 2026 research): separate linearizability from serializability, trace Raft elections and Figure 8 commit safety, defeat GC-pause split-brain writes with storage-enforced fencing tokens, serve linearizable reads via ReadIndex and LeaseGuard, and implement sparse MVCC snapshots in Python.
+    </p>
+  </header>
+
+  <section class="nutshell-box measure space-y-2.5">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Linearizability is single-object real-time recency; Serializability is multi-object transactional isolation:</strong> Never conflate them—linearizable keys still suffer cross-row write skew, while pure serializability permits stale reorderings unless paired into <em>Strict Serializability</em> (Google Spanner).</li>
+      <li><strong class="text-[var(--foreground)]">Raft enforces strong leadership via monotonic terms, randomized elections, and majority quorums (<code class="inline-code">2f + 1</code>):</strong> Always deploy odd node counts (3 or 5), use <code class="inline-code">PreVote</code> to neutralize partitioned zombies, and remember Raft's Figure 8 rule—leaders only commit prior-term entries indirectly by committing a current-term entry.</li>
+      <li><strong class="text-[var(--foreground)]">Time-based distributed locks alone cannot guarantee mutual exclusion:</strong> A stop-the-world GC pause, VM freeze, or NTP clock step lets an expired client wake up and overwrite fresh state; correctness locks require strictly monotonic <strong class="text-[var(--foreground)]">Fencing Tokens</strong> validated atomically by the storage layer itself.</li>
+      <li><strong class="text-[var(--foreground)]">Naive local reads on a Raft leader return stale data during partitions:</strong> Guarantee linearizable reads either with zero clock assumptions via <strong>ReadIndex</strong> (1 quorum heartbeat RTT, no disk write) or at <strong>0 RTT</strong> using bounded-clock leases like <strong>LeaseGuard</strong> (2025–2026 formally verified Raft leases).</li>
+      <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Stateful Design #3 — sparse per-index MVCC version chains + binary search upper bound (<em>Snapshot Array</em>, LC #1146) in <code class="inline-code">O(1)</code> <code class="inline-code">set</code>/<code class="inline-code">snap</code> and <code class="inline-code">O(log S)</code> <code class="inline-code">get</code>.</li>
+    </ul>
+  </section>
+
+  <!-- SECTION 1 -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">1. Linearizability vs. Serializability vs. Strict Serializability</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        In Big Tech Staff and Engineering Manager interviews, few conceptual mistakes sink a system design faster than using "linearizable," "serializable," and "strongly consistent" interchangeably. Although both sound like generic synonyms for "strict consistency," they specify completely orthogonal properties—one governs <strong class="text-[var(--foreground)]">real-time recency on a single object</strong>, while the other governs <strong class="text-[var(--foreground)]">isolation across multiple objects inside a transaction</strong>.
+      </p>
+      <ul class="list-disc pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]">Linearizability (Recency Guarantee on 1 Object / Register):</strong> Formalized by Herlihy and Wing, linearizability creates the illusion that only a single copy of a key exists and every read or write takes effect atomically at one instant between its invocation and its response. Crucially, it obeys <strong class="text-[var(--foreground)]">real-time wall-clock precedence</strong>: if Client A completes <code class="inline-code">PUT(role, "admin")</code> at 12:00:01 and phones Client B out-of-band to refresh at 12:00:02, Client B is mathematically guaranteed to read <code class="inline-code">"admin"</code> (or a newer value)—never stale data from a lagging replica. Yet linearizability says <em>nothing</em> about multi-key transactions: two independent linearizable keys can still race and violate a cross-key invariant such as double-booking or write skew.</li>
+        <li><strong class="text-[var(--foreground)]">Serializability (Multi-Object Transaction Isolation):</strong> The gold-standard "I" in ACID (Days 21–22). If concurrent transactions read and write multiple tables, serializability guarantees the final database state is identical to <em>some</em> sequential, one-at-a-time execution order—eliminating dirty reads, phantom reads, and write skew. Here is the subtle trap interviewers love: pure serializability makes <strong class="text-[var(--foreground)]">zero real-time recency promise</strong>! If Transaction T1 commits at 12:00:01 and Transaction T2 starts five seconds later, a purely serializable engine is legally allowed to place T2 <em>before</em> T1 in the equivalent serial order, returning pre-T1 state—totally breaking user expectations after a confirmed write!</li>
+        <li><strong class="text-[var(--foreground)]">Strict Serializability (External Consistency — Google Spanner, CockroachDB):</strong> Combines <em>both</em> guarantees simultaneously. Multi-object transactions execute in an equivalent total serial order, AND whenever Transaction T1 finishes in real time before Transaction T2 starts, T1 strictly precedes T2 in that serial order. Achieving strict serializability across geo-distributed shards is expensive because it forces coordination across both space (Raft/Paxos consensus quorums) and time (Spanner's TrueTime GPS/atomic-clock uncertainty commit-wait, or CockroachDB's hybrid logical clocks paired with consensus range leases and read refreshes).</li>
+      </ul>
+      <div class="callout-rule text-sm space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Staff Interview Litmus Test: Which Guarantee Does This Feature Actually Need?</p>
+        <p>
+          Test your requirement with two concrete failure scenarios. Ask first: <em>"If Alice finishes updating a single flag and immediately texts Bob to reload, is seeing the old value fatal?"</em> If yes—leader election locks, unique username registration, Kubernetes object revisions—you need <strong class="text-[var(--foreground)]">Linearizability</strong>. Ask second: <em>"Can two concurrent multi-row operations each read valid state yet commit an illegal combined invariant (like zero on-call doctors or negative total balance across checking + savings)?"</em> If yes, you need <strong class="text-[var(--foreground)]">Serializability</strong>. Only pay the latency and availability tax of <strong class="text-[var(--foreground)]">Strict Serializability</strong> when both real-time freshness and multi-row invariants hold simultaneously!
+        </p>
+      </div>
+    </div>
+
+    <!-- Figure 23.1: Linearizability vs Serializability vs Strict Serializability -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 228" class="w-full h-auto" role="img" aria-labelledby="fig231-title fig231-desc">
+        <title id="fig231-title">Figure 23.1: Consistency Guarantee Matrix — Linearizability vs. Serializability vs. Strict Serializability</title>
+        <desc id="fig231-desc">A 2x2 matrix with transactional scope across the top (Single-Object Ops vs Multi-Object Transactions) and real-time recency along the left (Real-Time Recency Yes vs No Real-Time Bound). Top-left is Linearizability (single-key real-time recency, e.g., etcd CAS, Raft registers). Bottom-right is Serializability (multi-object ACID isolation without real-time recency, e.g., snapshot-reordered SSI). Top-right is Strict Serializability (both guarantees combined, e.g., Google Spanner, CockroachDB). Bottom-left is Eventual, Causal, or Read Committed models.</desc>
+
+        <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">CONSISTENCY MATRIX · REAL-TIME RECENCY (LINEARIZABILITY) vs. MULTI-KEY SCOPE (SERIALIZABILITY)</text>
+
+        <!-- Column Headers -->
+        <text x="242" y="38" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5" font-weight="700">SINGLE-OBJECT OPS (1 KEY / REGISTER)</text>
+        <text x="516" y="38" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5" font-weight="700">MULTI-OBJECT TRANSACTIONS (MANY KEYS)</text>
+
+        <!-- Row Headers -->
+        <rect x="12" y="48" width="90" height="80" rx="6" fill="var(--content)" stroke="var(--border)" />
+        <text x="57" y="78" text-anchor="middle" fill="var(--foreground)" font-size="9.5" font-weight="700">REAL-TIME</text>
+        <text x="57" y="93" text-anchor="middle" fill="var(--foreground)" font-size="9.5" font-weight="700">RECENCY</text>
+        <text x="57" y="110" text-anchor="middle" fill="var(--success)" font-size="9" font-weight="700">(Enforced)</text>
+
+        <rect x="12" y="138" width="90" height="78" rx="6" fill="var(--content)" stroke="var(--border)" />
+        <text x="57" y="166" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5" font-weight="700">NO REAL-TIME</text>
+        <text x="57" y="181" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5" font-weight="700">RECENCY</text>
+        <text x="57" y="198" text-anchor="middle" fill="var(--warning)" font-size="9" font-weight="600">(Any Order)</text>
+
+        <!-- Top-Left: Linearizability -->
+        <rect x="110" y="48" width="264" height="80" rx="8" fill="color-mix(in srgb, var(--chart-2) 12%, var(--card))" stroke="var(--chart-2)" stroke-width="1.5" />
+        <text x="242" y="68" text-anchor="middle" fill="var(--chart-2)" font-size="11" font-weight="700">LINEARIZABILITY</text>
+        <text x="242" y="86" text-anchor="middle" fill="var(--foreground)" font-size="9.5">Once Write(x) returns, every Read(x) sees it</text>
+        <text x="242" y="102" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">No multi-key txn protection (write skew possible)</text>
+        <text x="242" y="118" text-anchor="middle" fill="var(--chart-2)" font-size="9" font-weight="600">etcd CAS · ZooKeeper writes · Raft register</text>
+
+        <!-- Top-Right: Strict Serializability -->
+        <rect x="384" y="48" width="264" height="80" rx="8" fill="color-mix(in srgb, var(--success) 13%, var(--card))" stroke="var(--success)" stroke-width="1.9" />
+        <text x="516" y="68" text-anchor="middle" fill="var(--success)" font-size="11" font-weight="700">STRICT SERIALIZABILITY (BOTH!)</text>
+        <text x="516" y="86" text-anchor="middle" fill="var(--foreground)" font-size="9.5">Multi-key ACID txns in real-time commit order</text>
+        <text x="516" y="102" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">Highest safety · Requires quorum + clock/lease</text>
+        <text x="516" y="118" text-anchor="middle" fill="var(--success)" font-size="9" font-weight="600">Google Spanner · CockroachDB · FoundationDB</text>
+
+        <!-- Bottom-Left: Eventual / Read Committed -->
+        <rect x="110" y="138" width="264" height="78" rx="8" fill="color-mix(in srgb, var(--warning) 10%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
+        <text x="242" y="158" text-anchor="middle" fill="var(--warning)" font-size="10.5" font-weight="700">EVENTUAL / CAUSAL / READ COMMITTED</text>
+        <text x="242" y="176" text-anchor="middle" fill="var(--foreground)" font-size="9.5">Lowest latency &amp; stays available under partition</text>
+        <text x="242" y="192" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">Stale reads + cross-row anomalies possible</text>
+        <text x="242" y="207" text-anchor="middle" fill="var(--warning)" font-size="9" font-weight="600">Async read replicas · DynamoDB eventual read</text>
+
+        <!-- Bottom-Right: Pure Serializability -->
+        <rect x="384" y="138" width="264" height="78" rx="8" fill="color-mix(in srgb, var(--primary) 11%, var(--card))" stroke="var(--primary)" stroke-width="1.5" />
+        <text x="516" y="158" text-anchor="middle" fill="var(--primary)" font-size="10.5" font-weight="700">SERIALIZABILITY (NON-STRICT)</text>
+        <text x="516" y="176" text-anchor="middle" fill="var(--foreground)" font-size="9.5">Equivalent to SOME sequential txn order</text>
+        <text x="516" y="192" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">Stops write skew, but may order T2 before T1</text>
+        <text x="516" y="207" text-anchor="middle" fill="var(--primary)" font-size="9" font-weight="600">Pure SSI · Deferred snapshot-reordered txns</text>
+      </svg>
+      <figcaption><strong>Figure 23.1.</strong> Linearizability and Serializability are independent axes. Remember the CAP theorem implication: under a network partition, a strictly linearizable system MUST reject or stall writes/reads on the minority side rather than serve stale or divergent state.</figcaption>
+    </figure>
+  </section>
+
+  <!-- SECTION 2 -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">2. How Raft Actually Works Under the Hood (and Why It Displaced Multi-Paxos)</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Whenever you deploy a Kubernetes pod, register a Kafka topic partition, or split a 512 MB range in CockroachDB or TiKV, a <strong class="text-[var(--foreground)]">replicated state machine</strong> must guarantee that every healthy replica applies the exact same sequence of commands in the exact same order—even when servers crash, packets drop, or racks isolate. Under the hood of <code class="inline-code">etcd</code>, CockroachDB (Multi-Raft), TiKV, Consul, and Kafka KRaft, that consensus engine is <strong class="text-[var(--foreground)]">Raft</strong>.
+      </p>
+      <p>
+        Why did Raft dominate modern distributed infrastructure over Leslie Lamport's earlier <strong class="text-[var(--foreground)]">Multi-Paxos</strong>? Both algorithms provide identical fault tolerance (<code class="inline-code">f</code> crash failures in a <code class="inline-code">2f + 1</code> cluster) and similar steady-state message complexity (one round trip from leader to majority). However, Single-Decree Paxos only decides one isolated value; scaling it into a production replicated log (Multi-Paxos) left log gaps, out-of-order proposals, leader election, log compaction, and cluster membership changes largely unspecified—meaning every industrial team (Google Chubby, Spanner, Cassandra) invented its own incompatible, bug-prone variant. Ongaro and Ousterhout designed Raft explicitly for <strong class="text-[var(--foreground)]">engineering auditability</strong> by enforcing a <strong class="text-[var(--foreground)]">strong leader</strong>: log entries flow strictly one way (Leader &rarr; Followers), logs never contain holes, and consensus decomposes cleanly into three mechanics:
+      </p>
+      <ol class="list-decimal pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]">Monotonic Terms &amp; Randomized Leader Election:</strong> Raft divides logical time into strictly increasing integer epochs called <strong class="text-[var(--foreground)]">Terms</strong> (<code class="inline-code">term = 1, 2, 3, ...</code>). Every server operates as a <em>Follower</em>, <em>Candidate</em>, or <em>Leader</em>. Followers expect periodic <code class="inline-code">AppendEntries</code> heartbeats from the current leader. If a follower's randomized election timeout (typically 150–300ms) expires without a heartbeat, it increments its term, votes for itself, becomes a Candidate, and broadcasts <code class="inline-code">RequestVote</code>. Randomization prevents synchronized vote-splitting livelock. Any server observing a higher term in any RPC immediately steps down to Follower, and a voter rejects any Candidate whose log is less up-to-date than its own (comparing last log term first, then log length)—guaranteeing the <strong class="text-[var(--foreground)]">Leader Completeness Property</strong> that every elected leader already holds every previously committed entry!</li>
+        <li><strong class="text-[var(--foreground)]">Log Replication &amp; the Log Matching Property:</strong> Clients send all writes to the Leader, which appends each command to its durable write-ahead log (WAL) tagged with <code class="inline-code">(term, index)</code> and broadcasts <code class="inline-code">AppendEntries(prevLogIndex, prevLogTerm, entries[], leaderCommit)</code>. Followers reject the RPC unless their local log contains an entry at <code class="inline-code">prevLogIndex</code> matching <code class="inline-code">prevLogTerm</code>. On rejection, the Leader decrements <code class="inline-code">nextIndex</code> (or jumps back by conflicting term) until their prefixes agree, then overwrites divergent uncommitted suffix entries. By induction, if two nodes agree on an entry's <code class="inline-code">(term, index)</code>, their entire preceding logs are guaranteed identical.</li>
+        <li><strong class="text-[var(--foreground)]">The Commit Rule Trap (Raft Paper Figure 8) &amp; <code class="inline-code">PreVote</code>:</strong> Once a majority of servers durably persist a <strong class="text-[var(--foreground)]">current-term</strong> entry, the Leader advances <code class="inline-code">commitIndex</code>, applies it to its state machine, and replies to the client. <strong class="text-[var(--foreground)]">Critical Subtlety:</strong> A leader must <em>never</em> commit a log entry from a <em>previous</em> term solely by observing it on a majority of servers! In the infamous Raft Figure 8 scenario, a crashed leader's old-term entry replicated on 3 of 5 nodes can still be legally overwritten by a newly elected leader carrying a higher-term entry—unless the new leader first commits at least one entry from its <em>own</em> current term (indirectly locking in all earlier entries via Log Matching). That is why production Raft engines immediately append a blank <strong class="text-[var(--foreground)]">no-op entry</strong> upon election! Similarly, every mature Raft implementation (<code class="inline-code">etcd</code>, TiKV, KRaft) enables the <strong class="text-[var(--foreground)]">PreVote</strong> extension: a partitioned node that repeatedly times out probes peers <em>before</em> incrementing its term, preventing a rejoining zombie from forcing unnecessary leader step-downs across a healthy cluster.</li>
+      </ol>
+    </div>
+
+    <!-- Figure 23.2: Raft State Machine & 5-Node Quorum Replication -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 232" class="w-full h-auto" role="img" aria-labelledby="fig232-title fig232-desc">
+        <title id="fig232-title">Figure 23.2: Raft Server State Machine &amp; 5-Node Quorum Log Replication (Tolerates f = 2 Faults)</title>
+        <desc id="fig232-desc">Left panel depicts the Raft state machine: Follower transitions to Candidate on election timeout; Candidate transitions to Leader upon collecting a majority of votes (3/5); both Candidate and Leader step down to Follower immediately upon seeing a higher term or valid new leader. Right panel illustrates a 5-node cluster (1 Leader + 4 Followers) where Leader Node 1 replicates (term=4, idx=12) via AppendEntries to healthy Followers Node 2 and Node 3 to achieve a 3/5 majority commit even while Node 4 is partitioned and Node 5 is crashed.</desc>
+
+        <line x1="306" y1="12" x2="306" y2="220" stroke="var(--border)" stroke-width="1.2" stroke-dasharray="4 4" />
+
+        <!-- LEFT: STATE MACHINE -->
+        <text x="154" y="20" text-anchor="middle" fill="var(--foreground)" font-size="10.5" font-weight="700">RAFT ROLE STATE MACHINE</text>
+
+        <!-- Follower -->
+        <rect x="14" y="48" width="112" height="48" rx="8" fill="color-mix(in srgb, var(--chart-2) 13%, var(--card))" stroke="var(--chart-2)" stroke-width="1.5" />
+        <text x="70" y="68" text-anchor="middle" fill="var(--chart-2)" font-size="10.5" font-weight="700">FOLLOWER</text>
+        <text x="70" y="84" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">Passive · Heartbeats</text>
+
+        <!-- Candidate -->
+        <rect x="182" y="48" width="112" height="48" rx="8" fill="color-mix(in srgb, var(--warning) 13%, var(--card))" stroke="var(--warning)" stroke-width="1.5" />
+        <text x="238" y="68" text-anchor="middle" fill="var(--warning)" font-size="10.5" font-weight="700">CANDIDATE</text>
+        <text x="238" y="84" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">Term++ · RequestVote</text>
+
+        <!-- Leader -->
+        <rect x="92" y="148" width="124" height="48" rx="8" fill="color-mix(in srgb, var(--success) 15%, var(--card))" stroke="var(--success)" stroke-width="1.8" />
+        <text x="154" y="168" text-anchor="middle" fill="var(--success)" font-size="10.5" font-weight="700">LEADER</text>
+        <text x="154" y="184" text-anchor="middle" fill="var(--foreground)" font-size="8.5">AppendEntries + No-op</text>
+
+        <!-- Follower -> Candidate (Timeout) -->
+        <line x1="126" y1="64" x2="174" y2="64" stroke="var(--warning)" stroke-width="1.5" />
+        <polygon points="174,60 181,64 174,68" fill="var(--warning)" />
+        <text x="154" y="57" text-anchor="middle" fill="var(--warning)" font-size="8.5" font-weight="700">Timeout</text>
+
+        <!-- Candidate -> Follower (Higher Term / Leader) -->
+        <line x1="182" y1="82" x2="134" y2="82" stroke="var(--muted-foreground)" stroke-width="1.2" stroke-dasharray="3 2" />
+        <polygon points="134,78 127,82 134,86" fill="var(--muted-foreground)" />
+        <text x="154" y="96" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">New Leader</text>
+
+        <!-- Candidate -> Leader (Majority Votes) -->
+        <line x1="236" y1="96" x2="208" y2="142" stroke="var(--success)" stroke-width="1.6" />
+        <polygon points="205,139 204,147 212,143" fill="var(--success)" />
+        <text x="252" y="126" text-anchor="middle" fill="var(--success)" font-size="8.5" font-weight="700">Majority</text>
+        <text x="252" y="137" text-anchor="middle" fill="var(--success)" font-size="8">(3 / 5 votes)</text>
+
+        <!-- Leader -> Follower (Higher Term) -->
+        <line x1="100" y1="148" x2="74" y2="102" stroke="var(--error)" stroke-width="1.4" />
+        <polygon points="71,105 71,97 78,101" fill="var(--error)" />
+        <text x="52" y="127" text-anchor="middle" fill="var(--error)" font-size="8.5" font-weight="700">Higher</text>
+        <text x="52" y="138" text-anchor="middle" fill="var(--error)" font-size="8.5" font-weight="700">Term RPC</text>
+
+        <text x="154" y="218" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.8">Jittered timeouts (150–300ms) + PreVote prevent churn</text>
+
+        <!-- RIGHT: 5-NODE QUORUM REPLICATION -->
+        <text x="483" y="20" text-anchor="middle" fill="var(--foreground)" font-size="10.5" font-weight="700">5-NODE QUORUM LOG REPLICATION (TOLERATES f = 2)</text>
+
+        <!-- Leader Node 1 -->
+        <rect x="322" y="42" width="132" height="64" rx="8" fill="color-mix(in srgb, var(--success) 15%, var(--card))" stroke="var(--success)" stroke-width="1.8" />
+        <text x="388" y="61" text-anchor="middle" fill="var(--success)" font-size="10" font-weight="700">Node 1 · LEADER</text>
+        <text x="388" y="77" text-anchor="middle" fill="var(--foreground)" font-size="9" font-family="monospace">T4 idx=12: x=9</text>
+        <text x="388" y="94" text-anchor="middle" fill="var(--success)" font-size="8.8" font-weight="700">Vote 1/5 (Self WAL)</text>
+
+        <!-- Client box below Leader -->
+        <rect x="322" y="142" width="132" height="46" rx="7" fill="color-mix(in srgb, var(--primary) 11%, var(--card))" stroke="var(--primary)" stroke-width="1.3" />
+        <text x="388" y="161" text-anchor="middle" fill="var(--primary)" font-size="9.5" font-weight="700">Client Write</text>
+        <text x="388" y="177" text-anchor="middle" fill="var(--foreground)" font-size="8.8" font-family="monospace">PUT x=9 &rarr; OK!</text>
+
+        <!-- Client <-> Leader arrows -->
+        <line x1="366" y1="142" x2="366" y2="112" stroke="var(--primary)" stroke-width="1.4" />
+        <polygon points="362,113 366,106 370,113" fill="var(--primary)" />
+        <line x1="410" y1="106" x2="410" y2="136" stroke="var(--success)" stroke-width="1.4" />
+        <polygon points="406,135 410,142 414,135" fill="var(--success)" />
+
+        <!-- Replication arrows Leader -> Followers -->
+        <line x1="454" y1="58" x2="500" y2="50" stroke="var(--success)" stroke-width="1.6" />
+        <polygon points="499,46 506,49 500,54" fill="var(--success)" />
+
+        <line x1="454" y1="74" x2="500" y2="92" stroke="var(--success)" stroke-width="1.6" />
+        <polygon points="499,88 506,94 497,95" fill="var(--success)" />
+
+        <line x1="454" y1="88" x2="500" y2="136" stroke="var(--error)" stroke-width="1.2" stroke-dasharray="3 3" />
+        <line x1="454" y1="98" x2="500" y2="178" stroke="var(--error)" stroke-width="1.2" stroke-dasharray="3 3" />
+
+        <!-- 4 Followers -->
+        <rect x="506" y="34" width="142" height="34" rx="6" fill="color-mix(in srgb, var(--success) 12%, var(--card))" stroke="var(--success)" />
+        <text x="577" y="49" text-anchor="middle" fill="var(--foreground)" font-size="9.5" font-weight="600">Node 2 · Follower</text>
+        <text x="577" y="62" text-anchor="middle" fill="var(--success)" font-size="8.5" font-weight="700">WAL fsync ACK (2/5)</text>
+
+        <rect x="506" y="77" width="142" height="34" rx="6" fill="color-mix(in srgb, var(--success) 12%, var(--card))" stroke="var(--success)" />
+        <text x="577" y="92" text-anchor="middle" fill="var(--foreground)" font-size="9.5" font-weight="600">Node 3 · Follower</text>
+        <text x="577" y="105" text-anchor="middle" fill="var(--success)" font-size="8.5" font-weight="700">WAL fsync ACK (3/5!)</text>
+
+        <rect x="506" y="120" width="142" height="34" rx="6" fill="color-mix(in srgb, var(--error) 10%, var(--card))" stroke="var(--error)" stroke-dasharray="4 3" />
+        <text x="577" y="135" text-anchor="middle" fill="var(--error)" font-size="9.5" font-weight="600">Node 4 · Partitioned</text>
+        <text x="577" y="148" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">No reply (Fault f = 1)</text>
+
+        <rect x="506" y="163" width="142" height="34" rx="6" fill="color-mix(in srgb, var(--error) 10%, var(--card))" stroke="var(--error)" stroke-dasharray="4 3" />
+        <text x="577" y="178" text-anchor="middle" fill="var(--error)" font-size="9.5" font-weight="600">Node 5 · Crashed</text>
+        <text x="577" y="191" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">Offline (Fault f = 2)</text>
+
+        <text x="483" y="218" text-anchor="middle" fill="var(--success)" font-size="8.8" font-weight="700">3 of 5 persisted &rarr; commitIndex advances to 12 immediately!</text>
+      </svg>
+      <figcaption><strong>Figure 23.2.</strong> Because every write quorum (3 nodes) and every future election quorum (3 nodes) share at least one overlapping member (pigeonhole principle), no committed log entry can ever be lost across leader transitions.</figcaption>
+    </figure>
+
+    <div tabindex="0" role="region" aria-labelledby="t231-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t231-cap">Table 23.1. Raft Quorum Fault Tolerance Math — Why Production Clusters Always Run Odd Node Counts.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Cluster Size (<code class="inline-code">N</code>)</th>
+            <th scope="col">Majority Quorum</th>
+            <th scope="col">Crash Faults (<code class="inline-code">f</code>)</th>
+            <th scope="col">Operational Guidance &amp; Latency Trade-Off</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">3 Nodes</th>
+            <td data-label="Quorum">2</td>
+            <td data-label="Faults">1</td>
+            <td data-label="Guidance">Minimum production baseline (dev/staging or small control planes). <strong class="text-[var(--foreground)]">Warning:</strong> zero safety margin during rolling OS upgrades—if 1 node is down for patching and a 2nd crashes, writes halt completely.</td>
+          </tr>
+          <tr>
+            <th scope="row">4 Nodes (Anti-Pattern!)</th>
+            <td data-label="Quorum">3</td>
+            <td data-label="Faults">1</td>
+            <td data-label="Guidance"><strong class="text-[var(--foreground)]">Strictly worse than 3 nodes!</strong> Still tolerates only <code class="inline-code">f = 1</code> failure, yet raises write quorum from 2 to 3 (higher p99 write latency) and creates symmetric 2-vs-2 network split scenarios that stall elections.</td>
+          </tr>
+          <tr>
+            <th scope="row">5 Nodes (Gold Standard)</th>
+            <td data-label="Quorum">3</td>
+            <td data-label="Faults">2</td>
+            <td data-label="Guidance">Sweet spot for production <code class="inline-code">etcd</code>, Kafka KRaft, and CockroachDB metadata ranges: survives 1 planned maintenance reboot PLUS 1 unexpected AZ/hardware failure simultaneously with fast 3-node commit latency.</td>
+          </tr>
+          <tr>
+            <th scope="row">7 Nodes</th>
+            <td data-label="Quorum">4</td>
+            <td data-label="Faults">3</td>
+            <td data-label="Guidance">Reserved for critical global multi-region control planes requiring survival of an entire region plus a secondary failure; write fan-out and Raft heartbeat bandwidth degrade throughput past 7–9 voting members (use non-voting <em>Learners</em> for extra read replicas!).</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- SECTION 3 -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">3. Martin Kleppmann's Distributed Lock Critique &amp; Monotonic Fencing Tokens</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Even teams that understand Raft deeply routinely fall into a lethal trap the moment they build a distributed lock on top of Redis, ZooKeeper, or <code class="inline-code">etcd</code>. The developer writes <code class="inline-code">acquireLock("ledger:acct-42", ttl=10s)</code>, executes a critical read-modify-write against PostgreSQL or S3, and calls <code class="inline-code">releaseLock()</code>. Because the lock carries an expiration lease (preventing a dead client from wedging the system forever), the team assumes mutual exclusion is guaranteed. <strong class="text-[var(--foreground)]">In an asynchronous distributed system, that assumption is provably false.</strong>
+      </p>
+      <p>
+        In his landmark 2016 critique <em>How to do distributed locking</em> (further codified in <em>DDIA 2nd Ed., 2026</em>), Martin Kleppmann exposed why <strong class="text-[var(--foreground)]">time-based leases alone—including multi-node Redis Redlock—fail catastrophically under process pauses and clock anomalies</strong>. Trace the exact production sequence shown in Figure 23.3:
+      </p>
+      <ol class="list-decimal pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]">Client A acquires the lock</strong> with a 10-second lease and starts preparing a state overwrite.</li>
+        <li><strong class="text-[var(--foreground)]">Client A stalls for 15 seconds</strong>—triggered by a stop-the-world JVM or Go garbage collection pause, a Linux kernel memory-compaction stall, a cloud hypervisor live migration, or delayed TCP packets queued in an overloaded switch.</li>
+        <li><strong class="text-[var(--foreground)]">At <code class="inline-code">t = 10s</code>, Client A's lease expires cleanly.</strong> Client B legitimately acquires the same lock, reads the resource, applies its update, and commits safely to PostgreSQL or object storage.</li>
+        <li><strong class="text-[var(--foreground)]">At <code class="inline-code">t = 15s</code>, Client A wakes up.</strong> Its process stack has zero awareness that 15 wall-clock seconds vanished! Believing it still holds exclusive ownership, Client A dispatches its stale write straight into storage—<strong class="text-[var(--foreground)]">silently clobbering Client B's committed work</strong>. Even checking local system time before writing fails because a pause can strike <em>after</em> the check and <em>before</em> the packet reaches the database, or an NTP daemon step can jump clocks backward/forward across nodes!</li>
+      </ol>
+      <p>
+        Redlock compounds this flaw by relying on wall-clock timing assumptions across five independent Redis primaries without consensus: an NTP jump on one node can expire a lock early and allow two clients to hold overlapping locks simultaneously, and Redis's asynchronous primary-replica failover can lose an acknowledged lock altogether.
+      </p>
+      <p>
+        <strong class="text-[var(--foreground)]">The Only Real Fix — Monotonic Fencing Tokens Validated by Storage:</strong> Whenever mutual exclusion protects data correctness, the consensus lock coordinator (<code class="inline-code">etcd</code> Raft <code class="inline-code">create_revision</code>, ZooKeeper <code class="inline-code">zxid</code>, or Chubby sequencer) MUST attach a strictly increasing integer <strong class="text-[var(--foreground)]">Fencing Token</strong> to every lock grant. Client A receives token <code class="inline-code">33</code>; after expiry, Client B receives token <code class="inline-code">34</code>. Crucially, <strong class="text-[var(--foreground)]">clients never enforce fencing—the downstream storage engine itself must persist <code class="inline-code">last_fence_token</code> and atomically reject any write carrying a token <code class="inline-code">&le; last_fence_token</code>!</strong> When zombie Client A wakes up and sends token <code class="inline-code">33</code> after Client B wrote token <code class="inline-code">34</code>, PostgreSQL rejects the stale write cleanly with zero corruption. Notice the Staff-level corollary: if you already control the PostgreSQL table, you can often bypass an external lock server entirely by pushing optimistic concurrency control (<code class="inline-code">WHERE version = $expected</code>) or advisory locks directly into the database!
+      </p>
+    </div>
+
+    <!-- Figure 23.3: Kleppmann GC-Pause Failure vs Fencing Token Rejection -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 244" class="w-full h-auto" role="img" aria-labelledby="fig233-title fig233-desc">
+        <title id="fig233-title">Figure 23.3: GC-Pause Split-Brain Write vs. Storage-Validated Monotonic Fencing Token Rejection</title>
+        <desc id="fig233-desc">Four horizontal swimlanes over time (Client A, Consensus Lock Service, Client B, Storage DB). Client A acquires lock with monotonic Fencing Token 33 (TTL 10s), then enters a 15-second stop-the-world GC pause. At t=10s the lease expires and Client B acquires the lock with Token 34, writing safely to Storage DB which records max_token = 34. At t=15s Client A wakes up and sends its delayed write carrying Token 33; Storage DB checks 33 > 34, finds false, and rejects the zombie write cleanly.</desc>
+
+        <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">GC-PAUSE SPLIT-BRAIN DEFENSE · MONOTONIC FENCING TOKEN VALIDATED BY STORAGE</text>
+
+        <!-- Lane Labels -->
+        <text x="14" y="56" fill="var(--error)" font-size="10" font-weight="700">Client A</text>
+        <text x="14" y="102" fill="var(--primary)" font-size="10" font-weight="700">Lock Service</text>
+        <text x="14" y="114" fill="var(--muted-foreground)" font-size="8.5">(etcd / Raft)</text>
+        <text x="14" y="154" fill="var(--success)" font-size="10" font-weight="700">Client B</text>
+        <text x="14" y="200" fill="var(--chart-2)" font-size="10" font-weight="700">Storage DB</text>
+        <text x="14" y="212" fill="var(--muted-foreground)" font-size="8.5">(Postgres / S3)</text>
+
+        <!-- Lifelines -->
+        <line x1="108" y1="52" x2="646" y2="52" stroke="var(--border)" stroke-width="1.3" stroke-dasharray="4 3" />
+        <line x1="108" y1="104" x2="646" y2="104" stroke="var(--border)" stroke-width="1.3" stroke-dasharray="4 3" />
+        <line x1="108" y1="150" x2="646" y2="150" stroke="var(--border)" stroke-width="1.3" stroke-dasharray="4 3" />
+        <line x1="108" y1="202" x2="646" y2="202" stroke="var(--border)" stroke-width="1.3" stroke-dasharray="4 3" />
+
+        <!-- Step 1: Client A acquires Token 33 -->
+        <line x1="146" y1="52" x2="146" y2="96" stroke="var(--primary)" stroke-width="1.5" />
+        <polygon points="142,95 146,102 150,95" fill="var(--primary)" />
+        <rect x="114" y="64" width="84" height="22" rx="4" fill="color-mix(in srgb, var(--primary) 14%, var(--card))" stroke="var(--primary)" />
+        <text x="156" y="79" text-anchor="middle" fill="var(--primary)" font-size="8.8" font-weight="700">Token = 33</text>
+
+        <!-- Step 2: Client A GC Pause bar -->
+        <rect x="210" y="36" width="244" height="32" rx="6" fill="color-mix(in srgb, var(--error) 18%, var(--card))" stroke="var(--error)" stroke-width="1.6" />
+        <text x="332" y="50" text-anchor="middle" fill="var(--error)" font-size="9.5" font-weight="700">15s STOP-THE-WORLD GC PAUSE</text>
+        <text x="332" y="63" text-anchor="middle" fill="var(--foreground)" font-size="8.2">Client A frozen; unaware lease expired!</text>
+
+        <!-- Step 3: Lease expires on Lock Service -->
+        <rect x="266" y="90" width="118" height="26" rx="5" fill="color-mix(in srgb, var(--warning) 16%, var(--card))" stroke="var(--warning)" />
+        <text x="325" y="107" text-anchor="middle" fill="var(--warning)" font-size="8.8" font-weight="700">t=10s: Lease A Expires</text>
+
+        <!-- Step 4: Client B acquires Token 34 -->
+        <line x1="414" y1="104" x2="414" y2="142" stroke="var(--success)" stroke-width="1.6" />
+        <polygon points="410,141 414,148 418,141" fill="var(--success)" />
+        <rect x="380" y="114" width="76" height="20" rx="4" fill="color-mix(in srgb, var(--success) 16%, var(--card))" stroke="var(--success)" />
+        <text x="418" y="128" text-anchor="middle" fill="var(--success)" font-size="8.8" font-weight="700">Token = 34</text>
+
+        <!-- Step 5: Client B writes to Storage with Token 34 -->
+        <line x1="468" y1="150" x2="468" y2="181" stroke="var(--success)" stroke-width="1.8" />
+        <polygon points="464,180 468,187 472,180" fill="var(--success)" />
+        <text x="476" y="172" fill="var(--success)" font-size="8.5" font-weight="700">Write(t=34)</text>
+
+        <rect x="406" y="187" width="124" height="30" rx="6" fill="color-mix(in srgb, var(--success) 16%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="468" y="200" text-anchor="middle" fill="var(--success)" font-size="9" font-weight="700">ACCEPTED (34 &gt; 0)</text>
+        <text x="468" y="212" text-anchor="middle" fill="var(--foreground)" font-size="8.3" font-family="monospace">max_token = 34</text>
+
+        <!-- Step 6: Client A resumes and sends stale write with Token 33 -->
+        <text x="524" y="45" text-anchor="middle" fill="var(--error)" font-size="8.5" font-weight="700">t=15s: Wakes up!</text>
+        <line x1="592" y1="52" x2="592" y2="181" stroke="var(--error)" stroke-width="1.9" />
+        <polygon points="588,180 592,187 596,180" fill="var(--error)" />
+        <rect x="540" y="76" width="104" height="22" rx="4" fill="color-mix(in srgb, var(--error) 14%, var(--card))" stroke="var(--error)" />
+        <text x="592" y="91" text-anchor="middle" fill="var(--error)" font-size="8.6" font-weight="700">Stale Write(t=33)</text>
+
+        <!-- Step 7: Storage rejects Token 33 -->
+        <rect x="538" y="187" width="108" height="30" rx="6" fill="color-mix(in srgb, var(--error) 20%, var(--card))" stroke="var(--error)" stroke-width="1.8" />
+        <text x="592" y="200" text-anchor="middle" fill="var(--error)" font-size="9.2" font-weight="700">REJECTED!</text>
+        <text x="592" y="212" text-anchor="middle" fill="var(--foreground)" font-size="8.3" font-family="monospace">33 &lt;= 34 (Stale)</text>
+
+        <text x="330" y="236" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">Without storage-side token checking, Client A's stale write silently overwrites Client B's committed update.</text>
+      </svg>
+      <figcaption><strong>Figure 23.3.</strong> Notice why fencing works even if the storage server itself pauses or packets reorder on the wire: storage strictly requires <code class="inline-code">incoming_token &gt; last_fence_token</code>, turning time-sensitive mutual exclusion into a deterministic monotonic comparison.</figcaption>
+    </figure>
+
+    <div tabindex="0" role="region" aria-labelledby="t232-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t232-cap">Table 23.2. Distributed Lock Use Cases — Pragmatically Separating Efficiency Locks From Correctness Locks.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Workload Scenario</th>
+            <th scope="col">Lock Category</th>
+            <th scope="col">Blast Radius of Dual Execution</th>
+            <th scope="col">Recommended Production Guardrail</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Cache Stampede Coalescing</th>
+            <td data-label="Category">Efficiency</td>
+            <td data-label="Blast Radius">Low — two workers recompute the exact same idempotent cache entry</td>
+            <td data-label="Guardrail">In-process Singleflight + single-instance Redis/Valkey <code class="inline-code">SET NX PX</code> (no fencing needed)</td>
+          </tr>
+          <tr>
+            <th scope="row">Idempotent Cron / Digest Job</th>
+            <td data-label="Category">Efficiency</td>
+            <td data-label="Blast Radius">Low — minor wasted CPU or duplicate metric scrape</td>
+            <td data-label="Guardrail">Short-TTL Redis/Valkey lease or Postgres advisory lock; skip Raft overhead</td>
+          </tr>
+          <tr>
+            <th scope="row">Financial Ledger / Payout Run</th>
+            <td data-label="Category">Correctness</td>
+            <td data-label="Blast Radius">Catastrophic — double-charges, corrupted balances, regulatory breach</td>
+            <td data-label="Guardrail">Consensus lock (<code class="inline-code">etcd</code> revision) + atomic DB fencing guard + idempotency key</td>
+          </tr>
+          <tr>
+            <th scope="row">Partition Leader File Compactor</th>
+            <td data-label="Category">Correctness</td>
+            <td data-label="Blast Radius">Severe — zombie old leader overwrites S3/Parquet manifest, causing silent data loss</td>
+            <td data-label="Guardrail">Raft/epoch fencing token + S3 conditional PUT (<code class="inline-code">If-None-Match</code> / <code class="inline-code">If-Match</code> ETag)</td>
+          </tr>
+          <tr>
+            <th scope="row">Primary Storage Volume Attach</th>
+            <td data-label="Category">Correctness</td>
+            <td data-label="Blast Radius">Severe — two hosts mount same block volume RW, shredding filesystem metadata</td>
+            <td data-label="Guardrail">SCSI Persistent Reservations / cloud volume epoch token enforced by block controller</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 23.1 · src/consensus/fenced-writer.ts — etcd Monotonic Revision Coordinator + Postgres Atomic Fencing Guard (TypeScript + SQL)</p>
+<pre class="book-code"><code class="language-typescript">import { Pool } from "pg";
+import { Etcd3 } from "etcd3";
+
+export class StaleFenceTokenError extends Error {
+  constructor(resourceId: string, token: bigint) {
+    super(`Rejected stale write for ${resourceId}: fence token ${token} superseded`);
+  }
+}
+
+/*
+-- Postgres DDL enforcing storage-side monotonicity:
+CREATE TABLE resource_state (
+  resource_id      TEXT PRIMARY KEY,
+  payload          JSONB  NOT NULL,
+  last_fence_token BIGINT NOT NULL CHECK (last_fence_token &gt; 0),
+  updated_at       TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+*/
+const FENCED_UPSERT_SQL = `
+  INSERT INTO resource_state (resource_id, payload, last_fence_token, updated_at)
+  VALUES ($1, $2::jsonb, $3::bigint, NOW())
+  ON CONFLICT (resource_id) DO UPDATE
+    SET payload          = EXCLUDED.payload,
+        last_fence_token = EXCLUDED.last_fence_token,
+        updated_at       = NOW()
+    WHERE resource_state.last_fence_token &lt; EXCLUDED.last_fence_token
+  RETURNING last_fence_token;
+`;
+
+export class FencedResourceCoordinator {
+  constructor(private readonly etcd: Etcd3, private readonly db: Pool) {}
+
+  async runFencedUpdate(
+    resourceId: string,
+    computeNextPayload: () =&gt; Promise&lt;Record&lt;string, unknown&gt;&gt;
+  ): Promise&lt;bigint&gt; {
+    const lockKey = `/locks/resource/${resourceId}`;
+    const lease = this.etcd.lease(10); // 10s Raft-backed TTL lease
+
+    try {
+      // Atomic CAS in etcd Raft: acquire only if key does not exist (create_revision == 0)
+      const tx = await this.etcd
+        .if(lockKey, "Create", "==", 0)
+        .then(this.etcd.put(lockKey).value("owner").lease(await lease.grant()))
+        .commit();
+
+      if (!tx.succeeded) {
+        throw new Error(`Lock contention on ${resourceId}; retry with jitter`);
+      }
+
+      // Raft's global cluster revision is strictly monotonic across all leader failovers
+      const fenceToken = BigInt(tx.header.revision);
+
+      // Even if a 15s GC pause hits HERE and our etcd lease expires, storage protects us!
+      const payload = await computeNextPayload();
+
+      const res = await this.db.query(FENCED_UPSERT_SQL, [
+        resourceId,
+        JSON.stringify(payload),
+        fenceToken.toString(),
+      ]);
+
+      if (res.rowCount === 0) {
+        // Another worker acquired token &gt; fenceToken and already committed to Postgres
+        throw new StaleFenceTokenError(resourceId, fenceToken);
+      }
+      return fenceToken;
+    } finally {
+      // Best-effort release; safe even if lease already expired during a pause
+      await lease.revoke().catch(() =&gt; undefined);
+    }
+  }
+}</code></pre>
+    </div>
+  </section>
+
+  <!-- SECTION 4 -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">4. Leader Leases &amp; Linearizable Reads: ReadIndex vs. LeaseGuard</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Here is a classic Principal-level interview trap: <em>"Our database replicates every write through Raft. If a client sends a <code class="inline-code">GET</code> directly to the Raft leader, is that read guaranteed to be linearizable?"</em> The sharp answer is an immediate <strong class="text-[var(--foreground)]">no</strong>.
+      </p>
+      <p>
+        Suppose Node A is elected Leader in Term 4. A rack switch hiccup partitions Node A away from the other four nodes, while leaving a client's TCP route to Node A intact. Within 300ms, the four-node majority elects Node B as Term 5 Leader and commits <code class="inline-code">x = 99</code>. Node A has received zero Term 5 RPCs—it still genuinely believes it is Leader! If Node A naively reads <code class="inline-code">x = 42</code> out of its local memory and returns it to the client, it serves <strong class="text-[var(--foreground)]">stale, pre-commit state</strong> after <code class="inline-code">x = 99</code> already completed, blatantly violating linearizability.
+      </p>
+      <p>
+        Production Raft systems solve linearizable reads through three progressively faster mechanisms, trading network latency against clock-drift assumptions:
+      </p>
+      <ul class="list-disc pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]">Log-Based Reads (Baseline — Avoid in Production):</strong> Route every <code class="inline-code">GET</code> through the Raft log as a replicated entry. Always linearizable, but abysmal under load: every read triggers WAL disk <code class="inline-code">fsync</code>, log growth, and compaction pressure.</li>
+        <li><strong class="text-[var(--foreground)]">ReadIndex (The <code class="inline-code">etcd</code> Default — 1 RTT, Zero Clock Assumptions):</strong> When a read arrives, the Leader captures its current <code class="inline-code">commitIndex</code> as <code class="inline-code">readIndex</code> (after confirming it has committed at least one entry in its own term, e.g., its startup no-op). It then broadcasts a lightweight empty heartbeat round to confirm it is still recognized by a majority. If a majority replies in the current term, no newer leader could possibly have been elected before the heartbeat started; the Leader waits until <code class="inline-code">lastApplied &ge; readIndex</code> and serves the local value! Cost: <strong class="text-[var(--foreground)]">1 network RTT, zero disk writes</strong>, completely immune to clock skew, and multiple concurrent reads can be coalesced behind a single heartbeat round (plus followers can even serve <code class="inline-code">FollowerRead</code> by fetching <code class="inline-code">readIndex</code> from the leader and waiting locally!).</li>
+        <li><strong class="text-[var(--foreground)]">Leader Leases &amp; LeaseGuard (2025–2026 Research — 0 RTT Steady-State Reads):</strong> To eliminate even that 1-RTT quorum round-trip on read-heavy workloads, a Leader can obtain a <strong class="text-[var(--foreground)]">time-bounded lease</strong> from followers: followers promise not to grant votes to any new leader until <code class="inline-code">electionTimeout</code> elapses after their last heartbeat ack. Assuming bounded monotonic clock drift (<code class="inline-code">CLOCK_MONOTONIC</code>, never wall-clock NTP!), the Leader computes a safe local deadline <code class="inline-code">leaseEnd</code> strictly earlier than follower timeout and serves linearizable reads directly from RAM in <strong class="text-[var(--foreground)]">0 RTT</strong>. Historically, ad-hoc leader leases suffered two nasty headaches: VM pause / clock-rate violations could cause subtle split-brain reads, and classic Paxos-style leases forced newly elected leaders to block <em>all</em> reads until the old leader's worst-case lease expired, turning fast failovers into multi-second read blackouts. Recent TLA+-verified research—notably <strong class="text-[var(--foreground)]">LeaseGuard</strong> (Davis &amp; Demirbas, MongoDB Distributed Systems Research, arXiv:2512.15659, 2025–2026)—decouples lease safety from blind election stalls by exploiting Raft's log-completeness invariants: steady-state reads run at <strong>0 RTT</strong>, failover serves ~99% of reads immediately without waiting out legacy leases, and removing read-vs-write quorum contention unlocked up to <strong class="text-[var(--foreground)]">10&times; higher concurrent write throughput</strong> in LogCabin benchmarks!</li>
+      </ul>
+      <div class="callout-warn text-sm space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Production Failure Warning: Clock Assumptions in Cloud VMs</p>
+        <p>
+          If your workload runs on noisy multi-tenant cloud VMs prone to multi-second hypervisor pauses or live migrations, prefer <strong class="text-[var(--foreground)]">ReadIndex</strong> (1 RTT, pure asynchronous safety) for critical metadata stores like <code class="inline-code">etcd</code>. Enable <strong class="text-[var(--foreground)]">LeaseRead / LeaseGuard</strong> only when you monitor monotonic clock-drift bounds tightly and need sub-millisecond 0-RTT reads on hot consensus ranges (as in TiKV and CockroachDB).
+        </p>
+      </div>
+    </div>
+
+    <!-- Figure 23.4: Stale Local Read vs ReadIndex & LeaseGuard -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 224" class="w-full h-auto" role="img" aria-labelledby="fig234-title fig234-desc">
+        <title id="fig234-title">Figure 23.4: Stale Local Read on a Partitioned Raft Leader vs. ReadIndex Quorum Confirm &amp; LeaseGuard</title>
+        <desc id="fig234-desc">Left panel shows a network partition isolating Old Leader A (Term 4, holding stale x=42) from the 3-node majority that elected New Leader B (Term 5, committing x=99). A client reaching Node A gets stale x=42, breaking linearizability. Right panel contrasts two safe solutions: Option A Raft ReadIndex (1 RTT quorum heartbeat check, zero disk fsync, clock-drift immune) and Option B Leader Lease / LeaseGuard (0 RTT local memory read inside a formally verified bounded monotonic lease).</desc>
+
+        <line x1="330" y1="12" x2="330" y2="200" stroke="var(--border)" stroke-width="1.2" stroke-dasharray="4 4" />
+
+        <!-- LEFT PANEL: PARTITIONED STALE READ -->
+        <text x="165" y="20" text-anchor="middle" fill="var(--error)" font-size="10.5" font-weight="700">NAIVE LOCAL READ ON PARTITIONED LEADER</text>
+
+        <!-- Old Leader A -->
+        <rect x="14" y="42" width="118" height="62" rx="7" fill="color-mix(in srgb, var(--error) 14%, var(--card))" stroke="var(--error)" stroke-width="1.6" />
+        <text x="73" y="60" text-anchor="middle" fill="var(--error)" font-size="9.5" font-weight="700">Old Leader A</text>
+        <text x="73" y="75" text-anchor="middle" fill="var(--foreground)" font-size="9" font-family="monospace">Term 4 · x = 42</text>
+        <text x="73" y="92" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.2">Still thinks it leads!</text>
+
+        <!-- Client talking to Old Leader A -->
+        <rect x="14" y="138" width="118" height="44" rx="7" fill="var(--content)" stroke="var(--error)" />
+        <text x="73" y="156" text-anchor="middle" fill="var(--foreground)" font-size="9.2" font-weight="700">Client GET(x)</text>
+        <text x="73" y="172" text-anchor="middle" fill="var(--error)" font-size="9" font-weight="700">Gets 42 (STALE!)</text>
+
+        <line x1="58" y1="138" x2="58" y2="110" stroke="var(--foreground)" stroke-width="1.3" />
+        <polygon points="54,111 58,104 62,111" fill="var(--foreground)" />
+        <line x1="88" y1="104" x2="88" y2="132" stroke="var(--error)" stroke-width="1.5" />
+        <polygon points="84,131 88,138 92,131" fill="var(--error)" />
+
+        <!-- Partition Wall -->
+        <line x1="150" y1="36" x2="150" y2="178" stroke="var(--error)" stroke-width="2" stroke-dasharray="5 4" />
+        <rect x="116" y="182" width="68" height="16" rx="4" fill="color-mix(in srgb, var(--error) 18%, var(--card))" stroke="var(--error)" />
+        <text x="150" y="193" text-anchor="middle" fill="var(--error)" font-size="8" font-weight="700">PARTITION</text>
+
+        <!-- Majority side -->
+        <rect x="168" y="42" width="148" height="140" rx="8" fill="color-mix(in srgb, var(--success) 8%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+        <text x="242" y="60" text-anchor="middle" fill="var(--success)" font-size="9.2" font-weight="700">MAJORITY QUORUM (3/5)</text>
+
+        <rect x="180" y="70" width="124" height="44" rx="6" fill="color-mix(in srgb, var(--success) 16%, var(--card))" stroke="var(--success)" />
+        <text x="242" y="88" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="700">New Leader B</text>
+        <text x="242" y="103" text-anchor="middle" fill="var(--foreground)" font-size="9" font-family="monospace">Term 5 · x = 99!</text>
+
+        <rect x="180" y="124" width="58" height="28" rx="5" fill="var(--content)" stroke="var(--success)" />
+        <text x="209" y="142" text-anchor="middle" fill="var(--foreground)" font-size="8.5" font-family="monospace">F2: 99</text>
+
+        <rect x="246" y="124" width="58" height="28" rx="5" fill="var(--content)" stroke="var(--success)" />
+        <text x="275" y="142" text-anchor="middle" fill="var(--foreground)" font-size="8.5" font-family="monospace">F3: 99</text>
+
+        <text x="242" y="170" text-anchor="middle" fill="var(--error)" font-size="8.5" font-weight="700">Linearizability violated!</text>
+
+        <!-- RIGHT PANEL: SAFE LINEARIZABLE READS -->
+        <text x="495" y="20" text-anchor="middle" fill="var(--success)" font-size="10.5" font-weight="700">SAFE LINEARIZABLE READ PROTOCOLS</text>
+
+        <!-- Option A: ReadIndex -->
+        <rect x="344" y="36" width="302" height="74" rx="8" fill="color-mix(in srgb, var(--primary) 11%, var(--card))" stroke="var(--primary)" stroke-width="1.5" />
+        <text x="356" y="54" fill="var(--primary)" font-size="9.8" font-weight="700">A. ReadIndex (etcd Default · 1 RTT · Zero Clock Risk)</text>
+
+        <rect x="356" y="64" width="82" height="24" rx="4" fill="var(--content)" stroke="var(--primary)" />
+        <text x="397" y="79" text-anchor="middle" fill="var(--foreground)" font-size="8.2">Save commitIdx</text>
+        <line x1="438" y1="76" x2="450" y2="76" stroke="var(--primary)" stroke-width="1.4" />
+        <polygon points="450,73 455,76 450,79" fill="var(--primary)" />
+
+        <rect x="456" y="64" width="88" height="24" rx="4" fill="var(--content)" stroke="var(--primary)" />
+        <text x="500" y="79" text-anchor="middle" fill="var(--foreground)" font-size="8.2">Quorum Heartbeat</text>
+        <line x1="544" y1="76" x2="556" y2="76" stroke="var(--primary)" stroke-width="1.4" />
+        <polygon points="556,73 561,76 556,79" fill="var(--primary)" />
+
+        <rect x="562" y="64" width="74" height="24" rx="4" fill="color-mix(in srgb, var(--success) 16%, var(--card))" stroke="var(--success)" />
+        <text x="599" y="79" text-anchor="middle" fill="var(--success)" font-size="8.2" font-weight="700">Return Fresh</text>
+
+        <text x="356" y="102" fill="var(--muted-foreground)" font-size="8.4">Old Leader A fails heartbeat check &rarr; discovers Term 5 &rarr; steps down!</text>
+
+        <!-- Option B: LeaseGuard / LeaseRead -->
+        <rect x="344" y="122" width="302" height="74" rx="8" fill="color-mix(in srgb, var(--success) 11%, var(--card))" stroke="var(--success)" stroke-width="1.6" />
+        <text x="356" y="140" fill="var(--success)" font-size="9.8" font-weight="700">B. Leader Lease / LeaseGuard (0 RTT · Bounded Clock)</text>
+
+        <rect x="356" y="150" width="92" height="24" rx="4" fill="var(--content)" stroke="var(--success)" />
+        <text x="402" y="165" text-anchor="middle" fill="var(--foreground)" font-size="8.2">now &lt; leaseEnd?</text>
+        <line x1="448" y1="162" x2="462" y2="162" stroke="var(--success)" stroke-width="1.4" />
+        <polygon points="462,159 467,162 462,165" fill="var(--success)" />
+
+        <rect x="468" y="150" width="168" height="24" rx="4" fill="color-mix(in srgb, var(--success) 18%, var(--card))" stroke="var(--success)" />
+        <text x="552" y="165" text-anchor="middle" fill="var(--success)" font-size="8.5" font-weight="700">Serve Locally in 0 Network RTT!</text>
+
+        <text x="356" y="188" fill="var(--muted-foreground)" font-size="8.4">LeaseGuard (2025/26): decouples failovers; ~10&times; write throughput</text>
+
+        <text x="330" y="216" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">Never assume Raft leadership alone implies linearizable local reads—confirm quorum (ReadIndex) or hold a verified lease.</text>
+      </svg>
+      <figcaption><strong>Figure 23.4.</strong> ReadIndex preserves linearizability purely asynchronously (1 network RTT, zero WAL fsync), whereas LeaseGuard eliminates the heartbeat round-trip entirely whenever monotonic clock drift stays bounded.</figcaption>
+    </figure>
+  </section>
+
+  <!-- SECTION 5: 20% CODING BLOCK -->
+  <section class="space-y-5 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-2">
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~12 Minutes</p>
+      <h3 class="section-heading font-bold">5. Stateful Design #3: Sparse MVCC Version Chains (<code class="inline-code">Snapshot Array</code>, LC #1146)</h3>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">Snapshot Array (LC #1146)</strong> is the cleanest coding-interview distillation of how real MVCC storage engines (PostgreSQL, RocksDB, CockroachDB, etcd revisions) serve historical point-in-time reads without copying terabytes of unchanged data. You must support <code class="inline-code">set(index, val)</code>, <code class="inline-code">snap() -&gt; snap_id</code>, and <code class="inline-code">get(index, snap_id) -&gt; val</code> on an integer array of length <code class="inline-code">N</code> initialized to zeros.
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        The naive trap is cloning the entire array on every <code class="inline-code">snap()</code>—burning <code class="inline-code">O(N &times; S)</code> memory and timing out immediately when <code class="inline-code">N = 50,000</code> and <code class="inline-code">S = 50,000</code>. Instead, store a <strong class="text-[var(--foreground)]">sparse, append-only version chain</strong> <code class="inline-code">(snap_id, val)</code> per index, seeded with sentinel <code class="inline-code">[(0, 0)]</code>. Taking a snapshot merely increments an integer counter in <strong class="text-[var(--foreground)]"><code class="inline-code">O(1)</code></strong> time! Two crisp invariants keep the implementation bug-free:
+      </p>
+      <ul class="list-disc pl-5 space-y-1.5 text-[var(--muted-foreground)]">
+        <li><strong class="text-[var(--foreground)]">Overwrite-in-place for same-snapshot writes:</strong> If <code class="inline-code">set(idx, v1)</code> and <code class="inline-code">set(idx, v2)</code> occur before <code class="inline-code">snap()</code>, check <code class="inline-code">history[idx][-1][0] == self.cur_snap</code> and overwrite the tail tuple in place! This preserves strictly increasing <code class="inline-code">snap_id</code> keys and guarantees each snapshot stores at most one version per mutated index.</li>
+        <li><strong class="text-[var(--foreground)]">Rightmost upper-bound binary search on <code class="inline-code">get(idx, snap_id)</code>:</strong> Because snapshots with zero mutations on <code class="inline-code">idx</code> append nothing, <code class="inline-code">snap_id</code> may not appear verbatim in <code class="inline-code">history[idx]</code>. Binary search for the <strong class="text-[var(--foreground)]">largest recorded version <code class="inline-code">&le; snap_id</code></strong> in <code class="inline-code">O(log S)</code> time (always anchored safely by the initial <code class="inline-code">(0, 0)</code> sentinel).</li>
+      </ul>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 23.2 · Python — Sparse Per-Index MVCC Snapshot Array (LC #1146 Snapshot Array)</p>
+<pre class="book-code"><code class="language-python">class SnapshotArray:
+    """
+    Sparse MVCC version-chain design (mirrors PostgreSQL/etcd revision history).
+    Invariants:
+      1. Every index starts with sentinel (0, 0), guaranteeing get() always finds
+         at least one entry with version &lt;= snap_id.
+      2. Each index's history list has strictly increasing snap_id values because
+         repeated set() calls during the same cur_snap overwrite the tail in place.
+    Complexity:
+      - __init__: O(N) time and space
+      - set():    O(1) amortized time
+      - snap():   O(1) time and O(1) space (no full-array copy!)
+      - get():    O(log S) time where S = number of distinct snapshots mutating index
+      - Memory:   O(N + U) where U = unique (index, snap_id) mutations
+    """
+
+    def __init__(self, length: int) -&gt; None:
+        self.cur_snap = 0
+        # Avoid [[(0, 0)]] * length bug (would alias every index to the same list!)
+        self.history: list[list[tuple[int, int]]] = [[(0, 0)] for _ in range(length)]
+
+    def set(self, index: int, val: int) -&gt; None:
+        entries = self.history[index]
+        if entries[-1][0] == self.cur_snap:
+            # Collapse multiple writes within the same snapshot in place
+            entries[-1] = (self.cur_snap, val)
+        else:
+            entries.append((self.cur_snap, val))
+
+    def snap(self) -&gt; int:
+        snap_id = self.cur_snap
+        self.cur_snap += 1
+        return snap_id
+
+    def get(self, index: int, snap_id: int) -&gt; int:
+        entries = self.history[index]
+        # Binary search rightmost entry with entry_snap &lt;= snap_id
+        # (Python stdlib equivalent: bisect_right(entries, (snap_id, float('inf'))) - 1)
+        lo, hi = 0, len(entries) - 1
+        ans = 0
+
+        while lo &lt;= hi:
+            mid = lo + (hi - lo) // 2
+            if entries[mid][0] &lt;= snap_id:
+                ans = mid      # Candidate valid version; keep probing right for newer
+                lo = mid + 1
+            else:
+                hi = mid - 1   # Version is newer than requested snap_id
+
+        return entries[ans][1]</code></pre>
+    </div>
+
+    <!-- Figure 23.5: LC #1146 Snapshot Array Sparse History & Binary Search Trace -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 226" class="w-full h-auto" role="img" aria-labelledby="fig235-title fig235-desc">
+        <title id="fig235-title">Figure 23.5: LC #1146 Snapshot Array Sparse Version Chains &amp; Binary Search Trace for get(0, 2)</title>
+        <desc id="fig235-desc">Left panel illustrates sparse per-index history lists for a 3-element SnapshotArray: idx 0 holds [(0,0), (1,5), (3,9)], idx 1 holds [(0,0), (2,7)], and idx 2 holds only [(0,0)], consuming 6 tuples instead of 12 in a naive full-copy design. Right panel traces the binary search for get(index=0, snap_id=2): Probe 1 mid=1 sees snap=1 &lt;= 2 so records ans=1 and sets lo=2; Probe 2 mid=2 sees snap=3 &gt; 2 so sets hi=1; loop terminates and returns entries[1][1] = 5.</desc>
+
+        <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">LC #1146 SNAPSHOT ARRAY · SPARSE PER-INDEX HISTORY vs. O(N &times; S) FULL COPY</text>
+
+        <!-- LEFT: SPARSE VERSION CHAINS -->
+        <!-- idx 0 -->
+        <text x="16" y="59" fill="var(--foreground)" font-size="10" font-weight="700" font-family="monospace">idx 0</text>
+        <rect x="62" y="40" width="70" height="30" rx="5" fill="var(--content)" stroke="var(--border)" />
+        <text x="97" y="59" text-anchor="middle" fill="var(--muted-foreground)" font-size="10" font-family="monospace">(0, 0)</text>
+
+        <line x1="132" y1="55" x2="146" y2="55" stroke="var(--primary)" stroke-width="1.4" />
+        <polygon points="146,51 152,55 146,59" fill="var(--primary)" />
+
+        <rect x="152" y="40" width="72" height="30" rx="5" fill="color-mix(in srgb, var(--success) 20%, var(--card))" stroke="var(--success)" stroke-width="1.8" />
+        <text x="188" y="59" text-anchor="middle" fill="var(--success)" font-size="10.5" font-weight="700" font-family="monospace">(1, 5)*</text>
+
+        <line x1="224" y1="55" x2="238" y2="55" stroke="var(--primary)" stroke-width="1.4" />
+        <polygon points="238,51 244,55 238,59" fill="var(--primary)" />
+
+        <rect x="244" y="40" width="72" height="30" rx="5" fill="color-mix(in srgb, var(--warning) 14%, var(--card))" stroke="var(--warning)" />
+        <text x="280" y="59" text-anchor="middle" fill="var(--warning)" font-size="10" font-weight="700" font-family="monospace">(3, 9)</text>
+
+        <!-- idx 1 -->
+        <text x="16" y="101" fill="var(--foreground)" font-size="10" font-weight="700" font-family="monospace">idx 1</text>
+        <rect x="62" y="82" width="70" height="30" rx="5" fill="var(--content)" stroke="var(--border)" />
+        <text x="97" y="101" text-anchor="middle" fill="var(--muted-foreground)" font-size="10" font-family="monospace">(0, 0)</text>
+
+        <line x1="132" y1="97" x2="146" y2="97" stroke="var(--chart-2)" stroke-width="1.4" />
+        <polygon points="146,93 152,97 146,101" fill="var(--chart-2)" />
+
+        <rect x="152" y="82" width="72" height="30" rx="5" fill="color-mix(in srgb, var(--chart-2) 14%, var(--card))" stroke="var(--chart-2)" />
+        <text x="188" y="101" text-anchor="middle" fill="var(--chart-2)" font-size="10" font-weight="700" font-family="monospace">(2, 7)</text>
+
+        <!-- idx 2 -->
+        <text x="16" y="143" fill="var(--foreground)" font-size="10" font-weight="700" font-family="monospace">idx 2</text>
+        <rect x="62" y="124" width="70" height="30" rx="5" fill="var(--content)" stroke="var(--border)" />
+        <text x="97" y="143" text-anchor="middle" fill="var(--muted-foreground)" font-size="10" font-family="monospace">(0, 0)</text>
+        <text x="148" y="143" fill="var(--muted-foreground)" font-size="9">Untouched across all snaps!</text>
+
+        <!-- Memory comparison callout -->
+        <rect x="14" y="166" width="304" height="48" rx="7" fill="color-mix(in srgb, var(--primary) 10%, var(--card))" stroke="var(--primary)" />
+        <text x="26" y="185" fill="var(--error)" font-size="9" font-weight="700">Naive Copy: N &times; S = O(2.5B) slots &rarr; OOM Crash</text>
+        <text x="26" y="203" fill="var(--success)" font-size="9" font-weight="700">Sparse MVCC: Only O(N + U) mutated tuples stored!</text>
+
+        <!-- RIGHT: DRY RUN TRACE -->
+        <rect x="334" y="38" width="312" height="176" rx="8" fill="var(--content)" stroke="var(--border)" />
+        <text x="348" y="58" fill="var(--primary)" font-size="10" font-weight="700">BINARY SEARCH: get(index=0, snap_id=2)</text>
+        <text x="348" y="76" fill="var(--muted-foreground)" font-size="9" font-family="monospace">entries = [(0,0), (1,5), (3,9)]</text>
+        <text x="348" y="92" fill="var(--foreground)" font-size="8.8">Goal: rightmost snap &lt;= 2 (lo=0, hi=2, ans=0)</text>
+
+        <text x="348" y="114" fill="var(--success)" font-size="9.2" font-family="monospace" font-weight="700">1. mid=1 &rarr; (1,5): 1 &lt;= 2 (Valid!)</text>
+        <text x="364" y="129" fill="var(--muted-foreground)" font-size="8.8" font-family="monospace">ans = 1, probe right: lo = 2</text>
+
+        <text x="348" y="150" fill="var(--warning)" font-size="9.2" font-family="monospace" font-weight="700">2. mid=2 &rarr; (3,9): 3 &gt; 2 (Too new!)</text>
+        <text x="364" y="165" fill="var(--muted-foreground)" font-size="8.8" font-family="monospace">shrink left: hi = 1</text>
+
+        <text x="348" y="187" fill="var(--success)" font-size="9.5" font-family="monospace" font-weight="700">3. lo=2 &gt; hi=1 &rarr; Return entries[1][1] = 5!</text>
+        <text x="348" y="205" fill="var(--primary)" font-size="8.5">Same-snap writes overwrite tail in O(1) to keep keys strict.</text>
+      </svg>
+      <figcaption><strong>Figure 23.5.</strong> Notice the subtle Python initialization pitfall: always construct per-index lists with a comprehension (<code class="inline-code">[[(0, 0)] for _ in range(length)]</code>)—never <code class="inline-code">[[(0, 0)]] * length</code>, which aliases every single array slot to the exact same mutable list object!</figcaption>
+    </figure>
+  </section>
+
+  <!-- SECTION 6: RAPID RETENTION CHECK -->
+  <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
+    <h3 class="section-heading font-bold">6. 3-Minute Rapid Retention Check</h3>
+    <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">How does Linearizability differ from Serializability, and what does Strict Serializability add?</strong> Linearizability is a real-time recency guarantee on a <em>single object</em> (once a write finishes, all subsequent reads see it), whereas Serializability is a <em>multi-object transactional isolation</em> guarantee equivalent to some sequential order (with no real-time recency requirement); Strict Serializability enforces both simultaneously.</li>
+      <li><strong class="text-[var(--foreground)]">Why does Raft forbid a new leader from committing a previous-term log entry merely because it sits on a majority of servers?</strong> Under Raft's Figure 8 failure sequence, an old-term entry on a majority can still be legally overwritten by a higher-term leader unless the current leader commits at least one entry from its <em>own</em> term—which is why newly elected Raft leaders immediately commit a startup no-op entry.</li>
+      <li><strong class="text-[var(--foreground)]">Why can a Redis or etcd TTL lease alone never prevent split-brain writes under a GC pause, and what actually fixes it?</strong> A paused client wakes up after its lease expires unaware that another client acquired the lock and committed fresh state, overwriting it blindly; fixing correctness requires issuing strictly increasing <strong class="text-[var(--foreground)]">Fencing Tokens</strong> from consensus and validating <code class="inline-code">last_fence_token &lt; incoming_token</code> atomically inside the storage layer itself.</li>
+      <li><strong class="text-[var(--foreground)]">In LC #1146 Snapshot Array, why must <code class="inline-code">set()</code> overwrite the tail tuple in place when <code class="inline-code">entries[-1][0] == cur_snap</code>?</strong> Repeated updates to the same index before <code class="inline-code">snap()</code> would otherwise append duplicate <code class="inline-code">snap_id</code> entries, wasting memory and breaking strictly monotonic keys if a naive binary search stops on an earlier duplicate instead of the latest overwrite.</li>
+    </ol>
+  </section>
+
+  <section class="refs-box measure space-y-2 text-sm text-[var(--muted-foreground)]">
+    <h3 class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">Optional Further Reading</h3>
+    <ul class="list-disc pl-5 space-y-1">
+      <li><a href="https://raft.github.io/raft.pdf" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Diego Ongaro &amp; John Ousterhout — In Search of an Understandable Consensus Algorithm (Raft Extended Paper)</a> — The authoritative specification covering leader election, Figure 8 commit safety, and linearizable ReadIndex.</li>
+      <li><a href="https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Martin Kleppmann — How to Do Distributed Locking</a> — The definitive critique of Redlock and wall-clock leases introducing storage-enforced monotonic fencing tokens.</li>
+      <li><a href="https://arxiv.org/abs/2512.15659" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">A. Jesse Jiryu Davis &amp; Murat Demirbas — LeaseGuard: Raft Leases Done Right (arXiv:2512.15659)</a> — Modern TLA+-verified Raft leader leases delivering 0-RTT linearizable reads without failover availability walls.</li>
+    </ul>
+  </section>
+
+  <label class="day-complete-box">
+    <input type="checkbox" class="day-done-check" data-day="23" />
+    <span class="day-done-body space-y-0.5">
+      <span class="day-done-title block font-semibold text-sm">Mark Day 23 Complete</span>
+      <span class="block text-xs text-[var(--muted-foreground)]">Completed linearizability vs. serializability, Raft consensus internals, fencing tokens, ReadIndex/LeaseGuard linearizable reads, and LC #1146 Snapshot Array.</span>
+    </span>
+  </label>
+</article>
