@@ -267,6 +267,44 @@ Return ONLY valid JSON matching:
     </ul>
   </section>
 
+  <!-- Figure 2.3: Defect Cost Multiplier Curve -->
+  <figure class="book-figure">
+    <svg viewBox="0 0 660 212" class="w-full h-auto" role="img" aria-labelledby="fig23-title fig23-desc">
+      <title id="fig23-title">Figure 2.3: Relative Engineering Cost to Catch an Architectural Flaw by Stage</title>
+      <desc id="fig23-desc">Vertical bar chart illustrating exponential defect-remediation cost across four stages: 15-Minute SPEC Review (1x baseline cost), Agent Diff / PR Review (10x cost), CI / Staging Failure (25x cost), and Production Incident + Rework (60x cost).</desc>
+
+      <text x="16" y="20" fill="var(--foreground)" font-size="12" font-weight="700">COST MULTIPLIER TO CATCH AN INVARIANT FLAW (LOGICAL SCALE)</text>
+      <line x1="48" y1="168" x2="640" y2="168" stroke="var(--border)" stroke-width="1.3" />
+      <line x1="48" y1="44" x2="640" y2="44" stroke="var(--card-border)" stroke-dasharray="3 4" />
+      <line x1="48" y1="106" x2="640" y2="106" stroke="var(--card-border)" stroke-dasharray="3 4" />
+
+      <!-- Bar 1: 1x -->
+      <rect x="82" y="154" width="96" height="14" rx="4" fill="var(--success)" />
+      <text x="130" y="146" text-anchor="middle" fill="var(--success)" font-size="13" font-weight="700" font-family="monospace">1&times;</text>
+      <text x="130" y="186" text-anchor="middle" fill="var(--foreground)" font-size="11.5" font-weight="600">15-Min SPEC</text>
+      <text x="130" y="201" text-anchor="middle" fill="var(--muted-foreground)" font-size="10">Edit 3 lines of MD</text>
+
+      <!-- Bar 2: 10x -->
+      <rect x="224" y="124" width="96" height="44" rx="4" fill="var(--chart-2)" />
+      <text x="272" y="116" text-anchor="middle" fill="var(--chart-2)" font-size="13" font-weight="700" font-family="monospace">10&times;</text>
+      <text x="272" y="186" text-anchor="middle" fill="var(--foreground)" font-size="11.5" font-weight="600">900-Line PR</text>
+      <text x="272" y="201" text-anchor="middle" fill="var(--muted-foreground)" font-size="10">Rewrite 12 files</text>
+
+      <!-- Bar 3: 25x -->
+      <rect x="366" y="90" width="96" height="78" rx="4" fill="var(--warning)" />
+      <text x="414" y="82" text-anchor="middle" fill="var(--warning)" font-size="13" font-weight="700" font-family="monospace">25&times;</text>
+      <text x="414" y="186" text-anchor="middle" fill="var(--foreground)" font-size="11.5" font-weight="600">Staging / QA</text>
+      <text x="414" y="201" text-anchor="middle" fill="var(--muted-foreground)" font-size="10">Schema rollback</text>
+
+      <!-- Bar 4: 60x -->
+      <rect x="508" y="42" width="96" height="126" rx="4" fill="var(--error)" />
+      <text x="556" y="34" text-anchor="middle" fill="var(--error)" font-size="13" font-weight="700" font-family="monospace">60&times;</text>
+      <text x="556" y="186" text-anchor="middle" fill="var(--foreground)" font-size="11.5" font-weight="600">Prod Rework</text>
+      <text x="556" y="201" text-anchor="middle" fill="var(--muted-foreground)" font-size="10">Sev-1 + backfill</text>
+    </svg>
+    <figcaption><strong>Figure 2.3.</strong> AI accelerates code generation by 5–10&times;, which compresses the left side of this chart—making a 15-minute upfront spec review the single highest-ROI lever an Engineering Manager owns.</figcaption>
+  </figure>
+
   <!-- SECTION 6: 20% CODING BLOCK (~12 MIN) -->
   <section class="space-y-5 pt-4 border-t border-[var(--border)]">
     <div class="measure space-y-2">
@@ -356,6 +394,62 @@ def top_k_frequent_heap(nums: list[int], k: int) -&gt; list[int]:
             heapq.heappop(min_heap)
     return [num for _, num in min_heap]</code></pre>
     </div>
+
+    <!-- Figure 2.4: Frequency Bucket Array Diagram -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 182" class="w-full h-auto" role="img" aria-labelledby="fig24-title fig24-desc">
+        <title id="fig24-title">Figure 2.4: O(n) Frequency Bucket Array Scan for Top K Frequent Elements</title>
+        <desc id="fig24-desc">Array of 7 buckets indexed 0 through 6 for input [1,1,1,2,2,3]. Index 1 holds [3], Index 2 holds [2], Index 3 holds [1], while indices 0, 4, 5, and 6 are empty. A reverse scan arrow sweeps right-to-left from index 6 down to 2, collecting [1, 2] and stopping immediately once k=2 items are gathered.</desc>
+
+        <text x="16" y="20" fill="var(--foreground)" font-size="11.5" font-weight="700">BUCKETS INDEXED BY FREQUENCY · nums = [1, 1, 1, 2, 2, 3], k = 2</text>
+
+        <!-- Reverse scan arrow -->
+        <line x1="612" y1="42" x2="242" y2="42" stroke="var(--primary)" stroke-width="2" />
+        <polygon points="242,38 232,42 242,46" fill="var(--primary)" />
+        <text x="430" y="36" text-anchor="middle" fill="var(--primary)" font-size="11" font-weight="700">Reverse scan from freq = n down to 1 (stop at k = 2)</text>
+
+        <!-- 7 bucket cells -->
+        <g font-family="monospace" text-anchor="middle">
+          <!-- freq 0 -->
+          <rect x="20" y="60" width="80" height="58" rx="7" fill="var(--content)" stroke="var(--border)" />
+          <text x="60" y="94" fill="var(--muted-foreground)" font-size="12">[]</text>
+          <text x="60" y="136" fill="var(--muted-foreground)" font-size="11">freq 0</text>
+
+          <!-- freq 1 -->
+          <rect x="108" y="60" width="80" height="58" rx="7" fill="var(--card)" stroke="var(--border)" />
+          <text x="148" y="94" fill="var(--foreground)" font-size="13" font-weight="600">[3]</text>
+          <text x="148" y="136" fill="var(--muted-foreground)" font-size="11">freq 1</text>
+
+          <!-- freq 2 (PICKED #2) -->
+          <rect x="196" y="60" width="80" height="58" rx="7" fill="color-mix(in srgb, var(--success) 16%, var(--card))" stroke="var(--success)" stroke-width="1.8" />
+          <text x="236" y="88" fill="var(--success)" font-size="14" font-weight="700">[2]</text>
+          <text x="236" y="108" fill="var(--success)" font-size="9.5" font-weight="700">pick #2</text>
+          <text x="236" y="136" fill="var(--success)" font-size="11" font-weight="700">freq 2</text>
+
+          <!-- freq 3 (PICKED #1) -->
+          <rect x="284" y="60" width="80" height="58" rx="7" fill="color-mix(in srgb, var(--primary) 16%, var(--card))" stroke="var(--primary)" stroke-width="1.8" />
+          <text x="324" y="88" fill="var(--primary)" font-size="14" font-weight="700">[1]</text>
+          <text x="324" y="108" fill="var(--primary)" font-size="9.5" font-weight="700">pick #1</text>
+          <text x="324" y="136" fill="var(--primary)" font-size="11" font-weight="700">freq 3</text>
+
+          <!-- freq 4..6 empty -->
+          <rect x="372" y="60" width="80" height="58" rx="7" fill="var(--content)" stroke="var(--border)" />
+          <text x="412" y="94" fill="var(--muted-foreground)" font-size="12">[]</text>
+          <text x="412" y="136" fill="var(--muted-foreground)" font-size="11">freq 4</text>
+
+          <rect x="460" y="60" width="80" height="58" rx="7" fill="var(--content)" stroke="var(--border)" />
+          <text x="500" y="94" fill="var(--muted-foreground)" font-size="12">[]</text>
+          <text x="500" y="136" fill="var(--muted-foreground)" font-size="11">freq 5</text>
+
+          <rect x="548" y="60" width="80" height="58" rx="7" fill="var(--content)" stroke="var(--border)" />
+          <text x="588" y="94" fill="var(--muted-foreground)" font-size="12">[]</text>
+          <text x="588" y="136" fill="var(--muted-foreground)" font-size="11">freq 6</text>
+        </g>
+
+        <text x="330" y="168" text-anchor="middle" fill="var(--muted-foreground)" font-size="11">Output collected in guaranteed O(n) total operations: [1, 2]</text>
+      </svg>
+      <figcaption><strong>Figure 2.4.</strong> Because every frequency sits inside <code class="inline-code">[1 .. n]</code>, the array index itself acts as the sort key—eliminating all <code class="inline-code">log k</code> heap comparisons.</figcaption>
+    </figure>
 
     <div class="measure text-sm text-[var(--muted-foreground)] space-y-1.5">
       <p><strong class="text-[var(--foreground)]">Inline Dry-Run Trace (<code class="inline-code">nums = [1, 1, 1, 2, 2, 3], k = 2</code>):</strong></p>

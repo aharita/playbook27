@@ -128,6 +128,41 @@
       <figcaption><strong>Figure 3.2.</strong> Never place dynamic metadata (timestamps, user IDs, PR titles) above the dashed line. Put per-request metadata inside the first user message in Layer 3 so Layers 1–2 hit the KV cache on 95%+ of traffic.</figcaption>
     </figure>
 
+    <!-- Figure 3.3: Prompt-Cache Hit vs Cache-Bust Cost & Latency Chart -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 206" class="w-full h-auto" role="img" aria-labelledby="fig33-title fig33-desc">
+        <title id="fig33-title">Figure 3.3: Impact of Prefix Cache Stability on Input Cost and Time-to-First-Token</title>
+        <desc id="fig33-desc">Side-by-side horizontal bar chart comparing a cache-busted system prompt (timestamp on line 1) against a byte-stable cached prefix across 10,000 PR reviews with a 6,000-token system and tool prefix. Cache-busted pays 100% input cost ($180/mo) and 2.4s TTFT; byte-stable prefix hits 95% cache reads, cutting prefix input cost to $27/mo (85% reduction) and TTFT to 0.7s.</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="11.5" font-weight="700">10,000 PR CALLS · 6,000-TOKEN STATIC PREFIX (SYSTEM + 4 MCP TOOLS)</text>
+
+        <!-- Cost Comparison -->
+        <text x="14" y="50" fill="var(--muted-foreground)" font-size="11" font-weight="700">MONTHLY PREFIX INPUT COST</text>
+
+        <text x="14" y="76" fill="var(--foreground)" font-size="12">Dynamic timestamp on Line 1 (0% hit)</text>
+        <rect x="258" y="62" width="318" height="18" rx="4" fill="var(--error)" opacity="0.85" />
+        <text x="586" y="76" fill="var(--error)" font-size="12" font-weight="700" font-family="monospace">$180/mo</text>
+
+        <text x="14" y="104" fill="var(--foreground)" font-size="12">Byte-stable Layer 1–2 prefix (95% hit)</text>
+        <rect x="258" y="90" width="48" height="18" rx="4" fill="var(--success)" />
+        <text x="316" y="104" fill="var(--success)" font-size="12" font-weight="700" font-family="monospace">$27/mo (-85%)</text>
+
+        <line x1="14" y1="124" x2="646" y2="124" stroke="var(--card-border)" stroke-dasharray="4 4" />
+
+        <!-- TTFT Comparison -->
+        <text x="14" y="146" fill="var(--muted-foreground)" font-size="11" font-weight="700">MEDIAN TIME-TO-FIRST-TOKEN (TTFT)</text>
+
+        <text x="14" y="170" fill="var(--foreground)" font-size="12">Uncached prefill recompute</text>
+        <rect x="258" y="156" width="240" height="16" rx="4" fill="var(--warning)" />
+        <text x="508" y="169" fill="var(--warning)" font-size="12" font-weight="700" font-family="monospace">2.4s</text>
+
+        <text x="14" y="194" fill="var(--foreground)" font-size="12">KV-cache prefix hit</text>
+        <rect x="258" y="180" width="70" height="16" rx="4" fill="var(--primary)" />
+        <text x="338" y="193" fill="var(--primary)" font-size="12" font-weight="700" font-family="monospace">0.7s (3.4&times; faster)</text>
+      </svg>
+      <figcaption><strong>Figure 3.3.</strong> One stray timestamp or shuffled tool array above the cache boundary quietly multiplies your prefix spend by 6&times; and triples first-token wait times.</figcaption>
+    </figure>
+
     <div tabindex="0" role="region" aria-labelledby="t31-cap" class="table-wrapper">
       <table class="book-table">
         <caption id="t31-cap">Table 3.1. The four production context-engineering patterns and when to deploy each.</caption>
@@ -350,6 +385,67 @@ def subarray_sum_equals_k(nums: list[int], k: int) -&gt; int:
 
     return total</code></pre>
     </div>
+
+    <!-- Figure 3.4: Two-Pass Prefix x Suffix Visual -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 206" class="w-full h-auto" role="img" aria-labelledby="fig34-title fig34-desc">
+        <title id="fig34-title">Figure 3.4: Two-Pass Prefix and Suffix Accumulation Without Division</title>
+        <desc id="fig34-desc">Three aligned rows of 5 array cells for nums = [-1, 1, 0, -3, 3]. Row 1 shows input nums. Row 2 shows Pass 1 left-to-right prefix products written directly into out: [1, -1, -1, 0, 0]. Row 3 shows Pass 2 right-to-left suffix sweep multiplying each cell by running suffixes [0, 0, -9, 3, 1] to yield final answer [0, 0, 9, 0, 0] with zero division.</desc>
+
+        <g font-family="monospace" text-anchor="middle">
+          <!-- Labels -->
+          <text x="14" y="42" text-anchor="start" fill="var(--foreground)" font-size="11.5" font-weight="700">Input nums[]</text>
+          <text x="14" y="102" text-anchor="start" fill="var(--primary)" font-size="11.5" font-weight="700">Pass 1 (Prefix &rarr;)</text>
+          <text x="14" y="164" text-anchor="start" fill="var(--success)" font-size="11.5" font-weight="700">Pass 2 (&larr; Suffix)</text>
+
+          <!-- Row 1: nums = [-1, 1, 0, -3, 3] -->
+          <rect x="176" y="20" width="84" height="34" rx="6" fill="var(--content)" stroke="var(--border)" />
+          <text x="218" y="42" fill="var(--foreground)" font-size="13">-1</text>
+          <rect x="270" y="20" width="84" height="34" rx="6" fill="var(--content)" stroke="var(--border)" />
+          <text x="312" y="42" fill="var(--foreground)" font-size="13">1</text>
+          <rect x="364" y="20" width="84" height="34" rx="6" fill="color-mix(in srgb, var(--warning) 16%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
+          <text x="406" y="42" fill="var(--warning)" font-size="13" font-weight="700">0</text>
+          <rect x="458" y="20" width="84" height="34" rx="6" fill="var(--content)" stroke="var(--border)" />
+          <text x="500" y="42" fill="var(--foreground)" font-size="13">-3</text>
+          <rect x="552" y="20" width="84" height="34" rx="6" fill="var(--content)" stroke="var(--border)" />
+          <text x="594" y="42" fill="var(--foreground)" font-size="13">3</text>
+
+          <!-- Row 2: out after Pass 1 = [1, -1, -1, 0, 0] -->
+          <rect x="176" y="80" width="84" height="34" rx="6" fill="color-mix(in srgb, var(--primary) 11%, var(--card))" stroke="var(--primary)" />
+          <text x="218" y="102" fill="var(--primary)" font-size="13" font-weight="600">1</text>
+          <rect x="270" y="80" width="84" height="34" rx="6" fill="color-mix(in srgb, var(--primary) 11%, var(--card))" stroke="var(--primary)" />
+          <text x="312" y="102" fill="var(--primary)" font-size="13" font-weight="600">-1</text>
+          <rect x="364" y="80" width="84" height="34" rx="6" fill="color-mix(in srgb, var(--primary) 15%, var(--card))" stroke="var(--primary)" stroke-width="1.5" />
+          <text x="406" y="102" fill="var(--primary)" font-size="13" font-weight="700">-1</text>
+          <rect x="458" y="80" width="84" height="34" rx="6" fill="color-mix(in srgb, var(--primary) 11%, var(--card))" stroke="var(--primary)" />
+          <text x="500" y="102" fill="var(--primary)" font-size="13" font-weight="600">0</text>
+          <rect x="552" y="80" width="84" height="34" rx="6" fill="color-mix(in srgb, var(--primary) 11%, var(--card))" stroke="var(--primary)" />
+          <text x="594" y="102" fill="var(--primary)" font-size="13" font-weight="600">0</text>
+
+          <!-- Multiply annotations -->
+          <text x="218" y="131" fill="var(--muted-foreground)" font-size="10">&times; 0</text>
+          <text x="312" y="131" fill="var(--muted-foreground)" font-size="10">&times; 0</text>
+          <text x="406" y="131" fill="var(--success)" font-size="10.5" font-weight="700">&times; (-9)</text>
+          <text x="500" y="131" fill="var(--muted-foreground)" font-size="10">&times; 3</text>
+          <text x="594" y="131" fill="var(--muted-foreground)" font-size="10">&times; 1</text>
+
+          <!-- Row 3: final out = [0, 0, 9, 0, 0] -->
+          <rect x="176" y="142" width="84" height="36" rx="6" fill="var(--card)" stroke="var(--border)" />
+          <text x="218" y="165" fill="var(--foreground)" font-size="13">0</text>
+          <rect x="270" y="142" width="84" height="36" rx="6" fill="var(--card)" stroke="var(--border)" />
+          <text x="312" y="165" fill="var(--foreground)" font-size="13">0</text>
+          <rect x="364" y="142" width="84" height="36" rx="6" fill="color-mix(in srgb, var(--success) 18%, var(--card))" stroke="var(--success)" stroke-width="1.8" />
+          <text x="406" y="165" fill="var(--success)" font-size="14" font-weight="700">9</text>
+          <rect x="458" y="142" width="84" height="36" rx="6" fill="var(--card)" stroke="var(--border)" />
+          <text x="500" y="165" fill="var(--foreground)" font-size="13">0</text>
+          <rect x="552" y="142" width="84" height="36" rx="6" fill="var(--card)" stroke="var(--border)" />
+          <text x="594" y="165" fill="var(--foreground)" font-size="13">0</text>
+        </g>
+
+        <text x="398" y="198" text-anchor="middle" fill="var(--muted-foreground)" font-size="10.5">Index 2 (where nums[2] == 0) naturally receives (-1) &times; (-9) = 9 without dividing by zero.</text>
+      </svg>
+      <figcaption><strong>Figure 3.4.</strong> Folding the running <code class="inline-code">suffix</code> scalar directly into <code class="inline-code">out[]</code> on Pass 2 achieves <code class="inline-code">O(1)</code> auxiliary space while handling zeros effortlessly.</figcaption>
+    </figure>
 
     <div class="measure space-y-2 text-sm text-[var(--muted-foreground)]">
       <p><strong class="text-[var(--foreground)]">Inline Dry-Run Trace (<code class="inline-code">nums = [-1, 1, 0, -3, 3]</code>):</strong></p>

@@ -12,7 +12,7 @@
    - Multi-page static site (`index.html` Cover/TOC + `day-01.html` .. `day-90.html` with Previous/Next pagination), GitHub Pages–ready (self-contained Tailwind v4 `dist/styles.css` + build-time `highlight.js` syntax colors + `.nojekyll` + `.github/workflows/deploy.yml`, zero external CDN).
    - **1-Hour Daily Pace (80% Reading / 20% Inline Coding), Comprehensive-in-a-Nutshell:** Every day is 100% self-contained right on that single page (~48 min deep reading + ~12 min inline coding block, ~2,000–2,800 words + 2–3 custom SVG visuals + tables + annotated syntax-colored code + dry-run traces + 3-minute retention check) with zero mandatory external chores:
      1. **In a Nutshell** (4-bullet executive summary at the top),
-     2. **2–3 Custom SVG Visuals** (every day keeps rich visual diagrams/charts),
+     2. **3–4 Custom SVG Visuals Per Day** (every day mixes data charts/curves/Pareto graphs, architecture or security diagrams, and a visual algorithm/memory diagram for the 20% coding block),
      3. **Deep First-Principles Reading, Trade-Off Tables & Failure Postmortems** (80% of the hour),
      4. **Inline 20% Coding Block (~12 min)** (annotated syntax-highlighted algorithm/pattern + dry-run trace + senior follow-up right on the page),
      5. **3-Minute Rapid Retention Check** (3 crisp Q&As directly visible—zero `<details>`),

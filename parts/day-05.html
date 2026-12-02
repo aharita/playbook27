@@ -145,6 +145,76 @@
       <figcaption><strong>Figure 5.2.</strong> Never measure accuracy alone on imbalanced datasets: if 90% of traces pass, a broken judge that blindly outputs <code class="inline-code">PASS</code> gets 90% accuracy with 0% TNR! Tracking <em>both</em> TPR and TNR exposes lazy judges instantly.</figcaption>
     </figure>
 
+    <!-- Figure 5.3: Pareto Chart of Open/Axial Failure Modes -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 232" class="w-full h-auto" role="img" aria-labelledby="fig53-title fig53-desc">
+        <title id="fig53-title">Figure 5.3: Axial-Coded Error Analysis Pareto Chart (50 Real PR-Guard Failure Traces)</title>
+        <desc id="fig53-desc">Pareto bar and cumulative percentage curve across 50 inspected failure traces. Top 3 modes account for 82% of all failures: Style/lint noise (19 traces, 38%), Hallucinated line numbers (13 traces, 64% cumulative), and Missed TOCTOU across helper calls (9 traces, 82% cumulative). Tail modes: Malformed JSON (5, 92%) and False positive on safe SQL (4, 100%).</desc>
+
+        <text x="16" y="20" fill="var(--foreground)" font-size="11.5" font-weight="700">AXIAL CODING PARETO · TOP 3 MODES DRIVE 82% OF FAILURES</text>
+        <text x="644" y="20" text-anchor="end" fill="var(--primary)" font-size="11" font-weight="700">Cumulative %</text>
+
+        <!-- Axes & Grid -->
+        <line x1="44" y1="184" x2="616" y2="184" stroke="var(--border)" stroke-width="1.3" />
+        <line x1="44" y1="38" x2="44" y2="184" stroke="var(--border)" stroke-width="1.3" />
+        <line x1="44" y1="67" x2="616" y2="67" stroke="var(--card-border)" stroke-dasharray="3 4" />
+        <line x1="44" y1="111" x2="616" y2="111" stroke="var(--card-border)" stroke-dasharray="3 4" />
+        <line x1="44" y1="148" x2="616" y2="148" stroke="var(--card-border)" stroke-dasharray="3 4" />
+
+        <!-- Y-axis counts (left) and % (right) -->
+        <g fill="var(--muted-foreground)" font-size="10.5" font-family="monospace">
+          <text x="38" y="42" text-anchor="end">20</text>
+          <text x="38" y="114" text-anchor="end">10</text>
+          <text x="38" y="187" text-anchor="end">0</text>
+          <text x="622" y="42">100%</text>
+          <text x="622" y="71">80%</text>
+          <text x="622" y="114">50%</text>
+        </g>
+
+        <!-- Bars (height scale: 20 traces = 146px -> 7.3px/trace) -->
+        <!-- Bar 1: 19 traces -> h=139, y=45 -->
+        <rect x="64" y="45" width="84" height="139" rx="5" fill="color-mix(in srgb, var(--error) 75%, var(--card))" />
+        <text x="106" y="64" text-anchor="middle" fill="var(--primary-foreground)" font-size="12" font-weight="700" font-family="monospace">19</text>
+        <text x="106" y="201" text-anchor="middle" fill="var(--foreground)" font-size="10.5" font-weight="600">Style Noise</text>
+        <text x="106" y="216" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Fix: Non-Goals</text>
+
+        <!-- Bar 2: 13 traces -> h=95, y=89 -->
+        <rect x="176" y="89" width="84" height="95" rx="5" fill="color-mix(in srgb, var(--warning) 80%, var(--card))" />
+        <text x="218" y="109" text-anchor="middle" fill="var(--primary-foreground)" font-size="12" font-weight="700" font-family="monospace">13</text>
+        <text x="218" y="201" text-anchor="middle" fill="var(--foreground)" font-size="10.5" font-weight="600">Bad Line #</text>
+        <text x="218" y="216" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Fix: Tier 1 check</text>
+
+        <!-- Bar 3: 9 traces -> h=66, y=118 -->
+        <rect x="288" y="118" width="84" height="66" rx="5" fill="color-mix(in srgb, var(--chart-2) 80%, var(--card))" />
+        <text x="330" y="138" text-anchor="middle" fill="var(--primary-foreground)" font-size="12" font-weight="700" font-family="monospace">9</text>
+        <text x="330" y="201" text-anchor="middle" fill="var(--foreground)" font-size="10.5" font-weight="600">Missed Race</text>
+        <text x="330" y="216" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Fix: MCP read</text>
+
+        <!-- Bar 4: 5 traces -> h=36, y=148 -->
+        <rect x="400" y="148" width="84" height="36" rx="5" fill="var(--muted-foreground)" opacity="0.55" />
+        <text x="442" y="170" text-anchor="middle" fill="var(--foreground)" font-size="11.5" font-weight="700" font-family="monospace">5</text>
+        <text x="442" y="201" text-anchor="middle" fill="var(--foreground)" font-size="10.5" font-weight="600">Bad JSON</text>
+        <text x="442" y="216" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Fix: Schema</text>
+
+        <!-- Bar 5: 4 traces -> h=29, y=155 -->
+        <rect x="512" y="155" width="84" height="29" rx="5" fill="var(--muted-foreground)" opacity="0.4" />
+        <text x="554" y="174" text-anchor="middle" fill="var(--foreground)" font-size="11.5" font-weight="700" font-family="monospace">4</text>
+        <text x="554" y="201" text-anchor="middle" fill="var(--foreground)" font-size="10.5" font-weight="600">Safe SQL FP</text>
+        <text x="554" y="216" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Fix: Few-shot</text>
+
+        <!-- Cumulative % Line (38% -> y=129, 64% -> y=91, 82% -> y=64, 92% -> y=50, 100% -> y=38) -->
+        <polyline points="106,129 218,91 330,64 442,50 554,38" fill="none" stroke="var(--primary)" stroke-width="2.6" />
+        <circle cx="106" cy="129" r="4.5" fill="var(--primary)" />
+        <circle cx="218" cy="91" r="4.5" fill="var(--primary)" />
+        <circle cx="330" cy="64" r="5" fill="var(--primary)" />
+        <circle cx="442" cy="50" r="4.5" fill="var(--primary)" />
+        <circle cx="554" cy="38" r="4.5" fill="var(--primary)" />
+
+        <text x="330" y="54" text-anchor="middle" fill="var(--primary)" font-size="10.5" font-weight="700" font-family="monospace">82%</text>
+      </svg>
+      <figcaption><strong>Figure 5.3.</strong> Axial coding turns chaotic prompt tweaking into disciplined Pareto engineering: fixing the top three failure bars resolves 82% of all observed production defects before you touch an LLM judge.</figcaption>
+    </figure>
+
     <div tabindex="0" role="region" aria-labelledby="t51-cap" class="table-wrapper">
       <table class="book-table">
         <caption id="t51-cap">Table 5.1. Production AI evaluation tiers, runtime cost, and CI enforcement policy.</caption>
@@ -315,6 +385,67 @@ if __name__ == "__main__":
 
     return best</code></pre>
     </div>
+
+    <!-- Figure 5.4: Sliding Window "abba" Pointer Timeline -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 198" class="w-full h-auto" role="img" aria-labelledby="fig54-title fig54-desc">
+        <title id="fig54-title">Figure 5.4: Variable Sliding Window Trace on "abba" Showing the Stale-Index Guard</title>
+        <desc id="fig54-desc">Four-step visual trace on string a-b-b-a. Step 1 window [0..0] 'a', Step 2 window [0..1] 'ab' (best=2), Step 3 right hits second 'b' so left jumps to 2 giving window [2..2] 'b', Step 4 right hits second 'a' whose last_seen index 0 is strictly less than left=2 so the stale index is ignored and window stays [2..3] 'ba' (best=2).</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="11.5" font-weight="700">SLIDING WINDOW POINTER TRACE · s = "a b b a" (WHY left = max(left, prev+1) MATTERS)</text>
+
+        <g font-family="monospace" text-anchor="middle">
+          <!-- Step 1 -->
+          <text x="14" y="58" text-anchor="start" fill="var(--muted-foreground)" font-size="11" font-weight="700">Step 1 (r=0)</text>
+          <rect x="130" y="38" width="52" height="30" rx="5" fill="color-mix(in srgb, var(--primary) 18%, var(--card))" stroke="var(--primary)" stroke-width="1.6" />
+          <text x="156" y="58" fill="var(--primary)" font-size="13" font-weight="700">a</text>
+          <rect x="190" y="38" width="52" height="30" rx="5" fill="var(--content)" stroke="var(--border)" />
+          <text x="216" y="58" fill="var(--muted-foreground)" font-size="13">b</text>
+          <rect x="250" y="38" width="52" height="30" rx="5" fill="var(--content)" stroke="var(--border)" />
+          <text x="276" y="58" fill="var(--muted-foreground)" font-size="13">b</text>
+          <rect x="310" y="38" width="52" height="30" rx="5" fill="var(--content)" stroke="var(--border)" />
+          <text x="336" y="58" fill="var(--muted-foreground)" font-size="13">a</text>
+          <text x="382" y="57" text-anchor="start" fill="var(--foreground)" font-size="11">L=0, R=0 &rarr; "a" (best=1)</text>
+
+          <!-- Step 2 -->
+          <text x="14" y="96" text-anchor="start" fill="var(--muted-foreground)" font-size="11" font-weight="700">Step 2 (r=1)</text>
+          <rect x="130" y="76" width="52" height="30" rx="5" fill="color-mix(in srgb, var(--primary) 18%, var(--card))" stroke="var(--primary)" stroke-width="1.6" />
+          <text x="156" y="96" fill="var(--primary)" font-size="13" font-weight="700">a</text>
+          <rect x="190" y="76" width="52" height="30" rx="5" fill="color-mix(in srgb, var(--primary) 18%, var(--card))" stroke="var(--primary)" stroke-width="1.6" />
+          <text x="216" y="96" fill="var(--primary)" font-size="13" font-weight="700">b</text>
+          <rect x="250" y="76" width="52" height="30" rx="5" fill="var(--content)" stroke="var(--border)" />
+          <text x="276" y="96" fill="var(--muted-foreground)" font-size="13">b</text>
+          <rect x="310" y="76" width="52" height="30" rx="5" fill="var(--content)" stroke="var(--border)" />
+          <text x="336" y="96" fill="var(--muted-foreground)" font-size="13">a</text>
+          <text x="382" y="95" text-anchor="start" fill="var(--foreground)" font-size="11">L=0, R=1 &rarr; "ab" (best=2)</text>
+
+          <!-- Step 3 -->
+          <text x="14" y="134" text-anchor="start" fill="var(--warning)" font-size="11" font-weight="700">Step 3 (r=2)</text>
+          <rect x="130" y="114" width="52" height="30" rx="5" fill="var(--content)" stroke="var(--border)" opacity="0.55" />
+          <text x="156" y="134" fill="var(--muted-foreground)" font-size="13">a</text>
+          <rect x="190" y="114" width="52" height="30" rx="5" fill="var(--content)" stroke="var(--border)" opacity="0.55" />
+          <text x="216" y="134" fill="var(--muted-foreground)" font-size="13">b</text>
+          <rect x="250" y="114" width="52" height="30" rx="5" fill="color-mix(in srgb, var(--warning) 20%, var(--card))" stroke="var(--warning)" stroke-width="1.6" />
+          <text x="276" y="134" fill="var(--warning)" font-size="13" font-weight="700">b</text>
+          <rect x="310" y="114" width="52" height="30" rx="5" fill="var(--content)" stroke="var(--border)" />
+          <text x="336" y="134" fill="var(--muted-foreground)" font-size="13">a</text>
+          <text x="382" y="133" text-anchor="start" fill="var(--warning)" font-size="11" font-weight="700">dup 'b' &rarr; L jumps to 1+1 = 2</text>
+
+          <!-- Step 4 -->
+          <text x="14" y="172" text-anchor="start" fill="var(--success)" font-size="11" font-weight="700">Step 4 (r=3)</text>
+          <rect x="130" y="152" width="52" height="30" rx="5" fill="color-mix(in srgb, var(--error) 10%, var(--card))" stroke="var(--error)" stroke-dasharray="3 2" />
+          <text x="156" y="172" fill="var(--error)" font-size="12">a (0)</text>
+          <rect x="190" y="152" width="52" height="30" rx="5" fill="var(--content)" stroke="var(--border)" opacity="0.55" />
+          <text x="216" y="172" fill="var(--muted-foreground)" font-size="13">b</text>
+          <rect x="250" y="152" width="52" height="30" rx="5" fill="color-mix(in srgb, var(--success) 18%, var(--card))" stroke="var(--success)" stroke-width="1.6" />
+          <text x="276" y="172" fill="var(--success)" font-size="13" font-weight="700">b</text>
+          <rect x="310" y="152" width="52" height="30" rx="5" fill="color-mix(in srgb, var(--success) 18%, var(--card))" stroke="var(--success)" stroke-width="1.6" />
+          <text x="336" y="172" fill="var(--success)" font-size="13" font-weight="700">a</text>
+          <text x="382" y="171" text-anchor="start" fill="var(--success)" font-size="11" font-weight="700">prev 'a'=0 &lt; L=2 (stale!) &rarr; L stays 2</text>
+        </g>
+      </svg>
+      <figcaption><strong>Figure 5.4.</strong> Visually catching why <code class="inline-code">last_seen['a'] = 0</code> sits outside the active window <code class="inline-code">[2..3]</code> makes the monotonicity guard unforgettable under interview pressure.</figcaption>
+    </figure>
 
     <div tabindex="0" role="region" aria-labelledby="t52-cap" class="table-wrapper">
       <table class="book-table">
