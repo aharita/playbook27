@@ -1,0 +1,537 @@
+<article id="day-39" tabindex="-1" data-part="4" data-nav="Day 39 · Blueprint #9: Global File Sync & Media" data-time="~60 min (80/20)" class="space-y-10">
+  <header class="space-y-3 measure">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 39 of 90 · Part IV: Classic Scale Architectures &amp; Trees · ~48 min reading + ~12 min coding</p>
+    <h2 class="day-heading font-bold">Blueprint #9: Global File Sync &amp; Deduplicated Media Pipeline (Content-Addressable Chunks, Presigned S3 URLs, CDN &amp; Delta Sync)</h2>
+    <p class="text-[var(--muted-foreground)]">
+      Master Dropbox, Google Drive, iCloud, and YouTube Upload's signature storage-engineering round: separating control-plane metadata from zero-proxy direct S3/R2 uploads, Content-Defined Chunking (FastCDC) vs. fixed 4 MB blocks, preventing cross-tenant deduplication side-channel attacks, safe CAS garbage collection, and Trie-pruned backtracking (LC #212).
+    </p>
+  </header>
+
+  <section class="nutshell-box measure space-y-2.5">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Split Control Plane from Data Plane strictly:</strong> Never stream 4 GB video uploads through stateless API pods (wastes 2&times; NIC bandwidth and OOMs buffers); clients authenticate to your Metadata Service, receive short-lived <strong class="text-[var(--foreground)]">Presigned Object Storage URLs</strong>, and upload chunks straight to S3/GCS/R2 over TLS!</li>
+      <li><strong class="text-[var(--foreground)]">Content-Addressable Storage (CAS) + FastCDC unlocks delta sync:</strong> Split large files into ~4 MB immutable chunks keyed by <code class="inline-code">SHA-256(chunk_bytes)</code> using <strong class="text-[var(--foreground)]">Content-Defined Chunking (FastCDC / Rabin rolling hash)</strong> so editing 1 byte at the front of a 500 MB file only re-uploads 1 chunk instead of invalidating all 125 blocks!</li>
+      <li><strong class="text-[var(--foreground)]">Never run naive global cross-tenant deduplication without proof-of-ownership:</strong> Telling an untrusted user <em>"skip upload—we already have SHA-256(X)!"</em> creates a catastrophic <strong class="text-[var(--foreground)]">existence oracle side-channel</strong> leaking whether another company holds a confidential contract; scope dedup strictly per tenant/org (or require convergent encryption + cryptographic proof-of-ownership)!</li>
+      <li><strong class="text-[var(--foreground)]">Optimistic versioning beats broken distributed file locks:</strong> When two offline laptops edit <code class="inline-code">budget.xlsx</code> simultaneously, detect the <code class="inline-code">base_rev</code> mismatch on commit and materialize an explicit <code class="inline-code">budget (Alice's conflicted copy).xlsx</code> rather than silently overwriting someone's afternoon work!</li>
+      <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Word Search II (LC #212)—combining a Prefix Trie with in-place grid backtracking AND dynamic dead-branch Trie pruning to prevent TLE on dense grids.</li>
+    </ul>
+  </section>
+
+  <!-- SECTION 1 -->
+  <section class="measure space-y-4 text-[var(--muted-foreground)]">
+    <h3 class="section-heading font-bold text-[var(--foreground)]">1. Requirements, Bandwidth Math &amp; FinOps Economics (Dropbox / Drive / iCloud Bar)</h3>
+    <p>
+      "Design Dropbox / Google Drive / Global Media Upload" is a masterclass in <strong class="text-[var(--foreground)]">network economics, storage deduplication, client-side state machines, and safe garbage collection</strong>. Unlike database-bound blueprints, the dominant cost line item here is <em>exabyte-scale object storage and multi-petabyte CDN egress</em>. Anchor your architecture with crisp back-of-the-envelope numbers:
+    </p>
+    <ul class="list-disc pl-5 space-y-1.5">
+      <li><strong class="text-[var(--foreground)]">Scale Assumptions:</strong> <strong>500M total users</strong> (100M DAU, average 3 synced devices/user = 300M sync endpoints). Average daily activity: <strong>200M file uploads/edits/day</strong> (~2,300 avg file commits/sec; <strong>~12,000 peak commits/sec</strong>) averaging 2 MB per delta upload &rarr; <strong>~400 TB new bytes/day (~146 PB/year raw before deduplication &amp; compression)</strong>!</li>
+      <li><strong class="text-[var(--foreground)]">Metadata vs. Blob Separation:</strong> File metadata (<code class="inline-code">file_id, parent_folder_id, name, rev_id, chunk_hash_list[], size, acl_id</code>) averages ~1 KB per file. Even for <strong>50 billion files</strong>, total relational metadata is strictly <strong>~50 TB</strong> (easily sharded across PostgreSQL/Vitess/Spanner by <code class="inline-code">namespace_id</code> / <code class="inline-code">org_id</code>!), whereas raw file bytes live at <strong>Exabyte scale</strong> on Erasure-Coded Object Storage (S3 / Dropbox Magic Pocket / Cloudflare R2)!</li>
+      <li><strong class="text-[var(--foreground)]">The FinOps Egress Bombshell (Why CDN + R2 / Private Backbone Matter!):</strong> Serving 5 PB/month of downloads directly off AWS S3 internet egress at ~$0.09/GB costs <strong>$450,000/month ($5.4M/year)</strong> in raw data-transfer fees alone! Routing hot shared media and team assets through an Edge CDN (CloudFront / Fastly / Cloudflare with tiered origin shielding—hitting 85–95% edge cache hit ratio) or zero-egress object storage (Cloudflare R2 / private peering) slashes bandwidth spend by <strong>70–90%</strong>!</li>
+      <li><strong class="text-[var(--foreground)]">Reliability &amp; Durability Targets:</strong> <strong>99.999999999% (11 nines)</strong> blob durability (cross-AZ Reed-Solomon erasure coding + immutable write-once CAS objects), resumable uploads surviving mobile tunnel drops without restarting a 4 GB file from byte 0, and &lt; 3 seconds cross-device sync notification propagation!</li>
+    </ul>
+  </section>
+
+  <!-- Figure 39.1: End-to-End Global File Sync & Media Pipeline Architecture -->
+  <figure class="book-figure">
+    <svg viewBox="0 0 660 250" class="w-full h-auto" role="img" aria-labelledby="fig391-title fig391-desc">
+      <title id="fig391-title">Figure 39.1: End-to-End Global File Sync, Zero-Proxy Presigned Upload, Media Transcoding &amp; Sync Notification Architecture</title>
+      <desc id="fig391-desc">Sync Client splits changed files via FastCDC into SHA-256 chunks and calls Metadata &amp; Dedup API. Metadata API checks org-scoped chunk index, returns Presigned S3/R2 URLs strictly for missing chunks, and client uploads encrypted blobs directly to Object Storage (bypassing app servers!). Atomic manifest commit emits Transactional Outbox events to two async consumers: (1) Long-Poll/SSE Sync Notification Service waking sibling devices to pull delta cursors, and (2) Media Transcoding + AV Scan DAG generating AV1/HLS streams and thumbnails served globally via Edge CDN.</desc>
+
+      <defs>
+        <marker id="arr391" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--muted-foreground)" />
+        </marker>
+        <marker id="arr391p" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--primary)" />
+        </marker>
+      </defs>
+
+      <!-- Sync Client -->
+      <rect x="10" y="20" width="128" height="126" rx="7" fill="var(--content)" stroke="var(--border)" stroke-width="1.4" />
+      <text x="74" y="40" text-anchor="middle" fill="var(--foreground)" font-size="9.5" font-weight="700">Sync Client</text>
+      <text x="74" y="57" text-anchor="middle" fill="var(--primary)" font-size="8.3">FS Watcher + SQLite</text>
+      <text x="74" y="73" text-anchor="middle" fill="var(--foreground)" font-size="8.2">1. FastCDC Chunker</text>
+      <text x="74" y="88" text-anchor="middle" fill="var(--foreground)" font-size="8.2">2. SHA-256 + ZSTD</text>
+      <text x="74" y="103" text-anchor="middle" fill="var(--foreground)" font-size="8.2">3. Parallel PUT (4x)</text>
+      <text x="74" y="120" text-anchor="middle" fill="var(--success)" font-size="8" font-weight="700">Resumable per chunk</text>
+
+      <!-- Control Plane: Metadata & Dedup -->
+      <rect x="168" y="16" width="166" height="92" rx="8" fill="color-mix(in srgb, var(--primary) 10%, var(--card))" stroke="var(--primary)" stroke-width="1.5" />
+      <text x="251" y="35" text-anchor="middle" fill="var(--primary)" font-size="9.4" font-weight="700">Control Plane · Metadata API</text>
+      <text x="251" y="52" text-anchor="middle" fill="var(--foreground)" font-size="8.2">Sharded PG/Spanner by org_id</text>
+      <text x="251" y="67" text-anchor="middle" fill="var(--foreground)" font-size="8.2">Check missing chunk hashes</text>
+      <text x="251" y="82" text-anchor="middle" fill="var(--foreground)" font-size="8.2">Sign S3 URLs + Commit rev++</text>
+      <text x="251" y="98" text-anchor="middle" fill="var(--primary)" font-size="8" font-weight="700">Zero file bytes touch pods!</text>
+
+      <!-- Data Plane: CAS Object Storage + CDN -->
+      <rect x="168" y="128" width="166" height="106" rx="8" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" stroke-width="1.6" />
+      <text x="251" y="148" text-anchor="middle" fill="var(--success)" font-size="9.4" font-weight="700">Data Plane · CAS S3 / R2</text>
+      <text x="251" y="166" text-anchor="middle" fill="var(--foreground)" font-size="8.2">Immutable blobs by SHA-256</text>
+      <text x="251" y="182" text-anchor="middle" fill="var(--foreground)" font-size="8.2">AES-256-GCM Envelope KMS</text>
+      <text x="251" y="198" text-anchor="middle" fill="var(--foreground)" font-size="8.2">11-Nines Erasure Coding</text>
+      <text x="251" y="218" text-anchor="middle" fill="var(--success)" font-size="8" font-weight="700">Direct Client PUT / CDN GET</text>
+
+      <!-- Sync Notification Service -->
+      <rect x="366" y="16" width="136" height="92" rx="8" fill="color-mix(in srgb, var(--chart-2) 10%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+      <text x="434" y="36" text-anchor="middle" fill="var(--chart-2)" font-size="9.2" font-weight="700">Sync Notifier</text>
+      <text x="434" y="54" text-anchor="middle" fill="var(--foreground)" font-size="8.1">Long-Poll / SSE Hub</text>
+      <text x="434" y="69" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">Wakes Laptop #2 &amp;</text>
+      <text x="434" y="83" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">Phone to pull delta</text>
+      <text x="434" y="99" text-anchor="middle" fill="var(--chart-2)" font-size="8" font-weight="700">cursor &gt; last_seq</text>
+
+      <!-- Async Media & Security Pipeline -->
+      <rect x="366" y="128" width="284" height="106" rx="8" fill="color-mix(in srgb, var(--warning) 9%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
+      <text x="508" y="148" text-anchor="middle" fill="var(--warning)" font-size="9.3" font-weight="700">ASYNC MEDIA &amp; TRUST PIPELINE (KAFKA DAG)</text>
+      <text x="508" y="167" text-anchor="middle" fill="var(--foreground)" font-size="8.2">1. Quarantine Scan: Malware / ClamAV / Perceptual Hash</text>
+      <text x="508" y="183" text-anchor="middle" fill="var(--foreground)" font-size="8.2">2. Video DAG: Split GOP scenes &rarr; Parallel AV1/H.265 HLS</text>
+      <text x="508" y="199" text-anchor="middle" fill="var(--foreground)" font-size="8.2">3. Previews: PDF/Image WebP thumbs + Full-Text OCR Index</text>
+      <text x="508" y="219" text-anchor="middle" fill="var(--warning)" font-size="8" font-weight="700">Zero blocking on interactive file save latency!</text>
+
+      <!-- Edge CDN -->
+      <rect x="524" y="16" width="126" height="92" rx="8" fill="var(--content)" stroke="var(--border)" stroke-width="1.4" />
+      <text x="587" y="36" text-anchor="middle" fill="var(--chart-3)" font-size="9.2" font-weight="700">Global Edge CDN</text>
+      <text x="587" y="54" text-anchor="middle" fill="var(--foreground)" font-size="8.1">Signed URL / Cookie</text>
+      <text x="587" y="70" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">Origin Shielding</text>
+      <text x="587" y="85" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">90%+ Cache Hit</text>
+      <text x="587" y="100" text-anchor="middle" fill="var(--success)" font-size="7.9" font-weight="700">Cuts S3 egress 85%</text>
+
+      <!-- Arrows -->
+      <line x1="138" y1="58" x2="167" y2="58" stroke="var(--primary)" stroke-width="1.6" marker-end="url(#arr391p)" />
+      <line x1="138" y1="112" x2="167" y2="162" stroke="var(--success)" stroke-width="1.8" marker-end="url(#arr391)" />
+      <line x1="334" y1="62" x2="365" y2="62" stroke="var(--primary)" stroke-width="1.5" marker-end="url(#arr391p)" />
+      <line x1="334" y1="178" x2="365" y2="178" stroke="var(--warning)" stroke-width="1.5" marker-end="url(#arr391)" />
+      <line x1="502" y1="62" x2="523" y2="62" stroke="var(--muted-foreground)" stroke-width="1.4" marker-end="url(#arr391)" />
+    </svg>
+    <figcaption><strong>Figure 39.1.</strong> Clean Control/Data Plane separation keeps API servers tiny and stateless while direct presigned multipart uploads + async GOP-parallel video transcoding scale linearly to exabytes.</figcaption>
+  </figure>
+
+  <!-- SECTION 2 -->
+  <section class="space-y-5">
+    <h3 class="section-heading font-bold">2. Content-Defined Chunking (FastCDC), Zero-Proxy Uploads, Conflicts &amp; Safe CAS GC</h3>
+    <div class="measure space-y-4 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">2.1 Fixed-Size Blocks vs. Content-Defined Chunking (FastCDC)</h4>
+      <p>
+        Splitting large files into <strong>~4 MB chunks</strong> unlocks three superpowers instantly: parallel multi-TCP uploads (saturating gigabit links), chunk-level resume after Wi-Fi drops, and sub-file delta synchronization when only one slide inside a 200 MB presentation changes. Yet naive <strong class="text-[var(--foreground)]">Fixed-Size Chunking</strong> (slicing every exact 4,194,304 bytes) suffers from the devastating <strong class="text-[var(--foreground)]">Boundary-Shift Cascade</strong> (Figure 39.2): insert just <em>one byte</em> at offset 0 of a 400 MB disk image or uncompressed video file, and every single 4 MB boundary shifts right by 1 byte—changing the SHA-256 hash of all 100 chunks and forcing a full 400 MB re-upload!
+      </p>
+      <p>
+        Production sync engines solve boundary shifting with <strong class="text-[var(--foreground)]">Content-Defined Chunking (CDC)</strong>—specifically <strong class="text-[var(--foreground)]">FastCDC</strong> (Gear-based rolling hash, 5–10&times; faster than classic Rabin fingerprints!). Instead of cutting at fixed byte offsets, a tiny sliding window scans byte-by-byte and emits a chunk boundary strictly when the rolling hash matches a low-bit mask (e.g., <code class="inline-code">(hash &amp; 0x3FFFFF) == 0</code>, bounded by <code class="inline-code">min=1 MB</code> and <code class="inline-code">max=8 MB</code> so chunks average 4 MB). Now inserting 1 byte at offset 0 changes <em>only Chunk #1</em>; the rolling hash hits the exact same byte pattern at boundary #1, keeping Chunks #2 through #100 bit-for-bit identical with <strong>99% upload savings!</strong>
+      </p>
+    </div>
+
+    <!-- Figure 39.2: Fixed-Size vs FastCDC Content-Defined Chunking -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 202" class="w-full h-auto" role="img" aria-labelledby="fig392-title fig392-desc">
+        <title id="fig392-title">Figure 39.2: Boundary-Shift Failure in Fixed-Size Chunking vs. Self-Aligning FastCDC Content-Defined Chunking</title>
+        <desc id="fig392-desc">Top half shows Fixed 4 MB Chunking: inserting 1 byte at offset 0 shifts every fixed byte boundary right, causing all 4 chunks' SHA-256 hashes to miss cache (100% re-upload!). Bottom half shows FastCDC Content-Defined Chunking: boundaries lock onto byte-content rolling-hash triggers, so inserting 1 byte mutates ONLY Chunk 1 while Chunks 2, 3, and 4 remain bit-for-bit unchanged (75-99% instant dedup!).</desc>
+
+        <!-- Fixed-Size Chunking -->
+        <rect x="10" y="14" width="640" height="82" rx="8" fill="color-mix(in srgb, var(--error) 8%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
+        <text x="24" y="34" fill="var(--error)" font-size="9.5" font-weight="700">1. FIXED 4 MB CHUNKING · INSERT +1 BYTE AT OFFSET 0 &rArr; 100% CACHE MISS!</text>
+
+        <rect x="24" y="46" width="24" height="34" rx="3" fill="color-mix(in srgb, var(--warning) 26%, var(--card))" stroke="var(--warning)" />
+        <text x="36" y="67" text-anchor="middle" fill="var(--warning)" font-size="8" font-weight="700">+1B</text>
+
+        <rect x="52" y="46" width="140" height="34" rx="4" fill="color-mix(in srgb, var(--error) 14%, var(--card))" stroke="var(--error)" />
+        <text x="122" y="67" text-anchor="middle" fill="var(--error)" font-size="8.4" font-weight="700">Chunk 1 (NEW SHA!)</text>
+        <rect x="198" y="46" width="140" height="34" rx="4" fill="color-mix(in srgb, var(--error) 14%, var(--card))" stroke="var(--error)" />
+        <text x="268" y="67" text-anchor="middle" fill="var(--error)" font-size="8.4" font-weight="700">Chunk 2 (SHIFTED!)</text>
+        <rect x="344" y="46" width="140" height="34" rx="4" fill="color-mix(in srgb, var(--error) 14%, var(--card))" stroke="var(--error)" />
+        <text x="414" y="67" text-anchor="middle" fill="var(--error)" font-size="8.4" font-weight="700">Chunk 3 (SHIFTED!)</text>
+        <rect x="490" y="46" width="146" height="34" rx="4" fill="color-mix(in srgb, var(--error) 14%, var(--card))" stroke="var(--error)" />
+        <text x="563" y="67" text-anchor="middle" fill="var(--error)" font-size="8.4" font-weight="700">Chunk 4 (RE-UPLOAD!)</text>
+
+        <!-- FastCDC -->
+        <rect x="10" y="108" width="640" height="82" rx="8" fill="color-mix(in srgb, var(--success) 9%, var(--card))" stroke="var(--success)" stroke-width="1.6" />
+        <text x="24" y="128" fill="var(--success)" font-size="9.5" font-weight="700">2. FASTCDC CONTENT-DEFINED CHUNKING · SELF-RE-ALIGNS AT FIRST CONTENT CUTPOINT*</text>
+
+        <rect x="24" y="140" width="24" height="34" rx="3" fill="color-mix(in srgb, var(--warning) 26%, var(--card))" stroke="var(--warning)" />
+        <text x="36" y="161" text-anchor="middle" fill="var(--warning)" font-size="8" font-weight="700">+1B</text>
+
+        <rect x="52" y="140" width="152" height="34" rx="4" fill="color-mix(in srgb, var(--warning) 16%, var(--card))" stroke="var(--warning)" />
+        <text x="128" y="161" text-anchor="middle" fill="var(--warning)" font-size="8.4" font-weight="700">Chunk 1 (Upload 4 MB)</text>
+
+        <rect x="210" y="140" width="128" height="34" rx="4" fill="color-mix(in srgb, var(--success) 16%, var(--card))" stroke="var(--success)" />
+        <text x="274" y="161" text-anchor="middle" fill="var(--success)" font-size="8.4" font-weight="700">Chunk 2 (DEDUP HIT)</text>
+
+        <rect x="344" y="140" width="148" height="34" rx="4" fill="color-mix(in srgb, var(--success) 16%, var(--card))" stroke="var(--success)" />
+        <text x="418" y="161" text-anchor="middle" fill="var(--success)" font-size="8.4" font-weight="700">Chunk 3 (DEDUP HIT)</text>
+
+        <rect x="498" y="140" width="138" height="34" rx="4" fill="color-mix(in srgb, var(--success) 16%, var(--card))" stroke="var(--success)" />
+        <text x="567" y="161" text-anchor="middle" fill="var(--success)" font-size="8.4" font-weight="700">Chunk 4 (DEDUP HIT)</text>
+      </svg>
+      <figcaption><strong>Figure 39.2.</strong> FastCDC cuts strictly on content-derived Gear rolling-hash anchors (bounded between 1 MB and 8 MB), guaranteeing that local insertions never cascade invalidations across the rest of the file.</figcaption>
+    </figure>
+
+    <!-- Table 39.1 -->
+    <div tabindex="0" role="region" aria-labelledby="t391-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t391-cap">Table 39.1. Chunking &amp; Storage Tiering Trade-Off Matrix.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Design Choice</th>
+            <th scope="col">Bandwidth &amp; Storage Impact</th>
+            <th scope="col">CPU / Metadata Overhead</th>
+            <th scope="col">Production Sweet Spot</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Fixed 4 MB Chunks</th>
+            <td data-label="Impact">Great for append-only or immutable media (photos/MP4)</td>
+            <td data-label="Overhead">Minimal CPU; simple offset math</td>
+            <td data-label="Sweet Spot">YouTube/Instagram immutable video uploads</td>
+          </tr>
+          <tr>
+            <th scope="row">FastCDC (1–8 MB Variable)</th>
+            <td data-label="Impact"><strong>70–99% delta savings</strong> on edited docs, VM images &amp; archives</td>
+            <td data-label="Overhead">Fast ~2 GB/s Gear hash on client CPU</td>
+            <td data-label="Sweet Spot">Dropbox / Google Drive / Backup sync clients</td>
+          </tr>
+          <tr>
+            <th scope="row">S3 + CloudFront / R2 Zero-Egress</th>
+            <td data-label="Impact">Cuts petabyte download egress bills by <strong>70–90%</strong></td>
+            <td data-label="Overhead">Requires short-TTL signed URLs &amp; origin shielding</td>
+            <td data-label="Sweet Spot">Global public/team media &amp; software distribution</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="measure space-y-4 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">2.2 Zero-Proxy Upload Handshake, Deduplication Security &amp; Safe CAS Garbage Collection</h4>
+      <p>
+        Walk your interviewer cleanly through the exact 3-step zero-proxy upload protocol (Figure 39.3):
+      </p>
+      <ol class="list-decimal pl-5 space-y-1.5">
+        <li><strong class="text-[var(--foreground)]">Step 1 — Init &amp; Org-Scoped Dedup Check (<code class="inline-code">POST /v1/uploads/init</code>):</strong> Client sends <code class="inline-code">(file_path, base_rev, chunks: [{sha256, size}])</code>. The Metadata Service checks which chunk hashes already exist <em>inside this tenant's isolated namespace</em> (never globally across unrelated companies—blocking the cross-tenant existence-oracle attack!) and returns 15-minute <strong>Presigned S3 PUT URLs</strong> with <code class="inline-code">Content-Length</code> and <code class="inline-code">x-amz-checksum-sha256</code> cryptographically locked inside the AWS Signature V4 strictly for the <em>missing</em> chunks!</li>
+        <li><strong class="text-[var(--foreground)]">Step 2 — Direct Parallel Blob Upload:</strong> Client compresses each missing chunk with ZSTD (skipping already-compressed MP4/JPEG/ZIP formats to save CPU!), encrypts or streams over TLS directly to Object Storage (4–8 concurrent connections), and retries only failed individual chunks on network drops!</li>
+        <li><strong class="text-[var(--foreground)]">Step 3 — Atomic Optimistic Manifest Commit (<code class="inline-code">POST /v1/uploads/commit</code>):</strong> Client sends the upload session ID. The server verifies every missing chunk landed safely in S3 (via S3 event notification or <code class="inline-code">HeadObject</code>/checksum manifest), then executes a single ACID transaction inserting a new immutable <code class="inline-code">file_revisions</code> row with <code class="inline-code">WHERE file_id = $1 AND current_rev = $base_rev</code> + an Outbox sync event! If <code class="inline-code">current_rev != base_rev</code> (concurrent offline edit!), commit saves the upload automatically as a clean <em>Conflicted Copy</em> so zero user edits are ever lost!</li>
+      </ol>
+      <p>
+        <strong class="text-[var(--foreground)]">The Subtle CAS Garbage Collection Trap (Figure 39.4):</strong> Because immutable chunks are shared across multiple file revisions and copies, you CANNOT delete an S3 chunk immediately when a user deletes one file! Even worse: naive synchronous reference counting (<code class="inline-code">ref_count++ / ref_count--</code>) suffers from a deadly race condition—while User A is uploading Chunk X (after Step 1 saw it existed), User B deletes the last file referencing Chunk X, drops <code class="inline-code">ref_count</code> to 0, and deletes the S3 object right before User A commits Step 3 (corrupting User A's file forever!). Solve this cleanly with <strong class="text-[var(--foreground)]">Two-Phase Mark-and-Sweep With a 7-Day Grace Tombstone</strong>: Step 1 always refreshes <code class="inline-code">last_referenced_at = NOW()</code> on reused chunks; an offline sweeper only marks chunks with zero live revision pointers AND <code class="inline-code">last_referenced_at &lt; NOW() - 7 days</code> (respecting 30-day Recycle Bin retention too!), guaranteeing zero in-flight upload races!
+      </p>
+    </div>
+
+    <!-- Figure 39.3: Zero-Proxy Presigned Upload Handshake -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 190" class="w-full h-auto" role="img" aria-labelledby="fig393-title fig393-desc">
+        <title id="fig393-title">Figure 39.3: Three-Step Zero-Proxy Presigned Direct-to-S3 Upload &amp; Optimistic Commit Handshake</title>
+        <desc id="fig393-desc">Sequence flow across Client, Metadata API, and Object Storage (S3/R2). Step 1: Client posts chunk SHA-256 list + base_rev=5; Metadata API filters org-owned existing chunks and signs 15-min PUT URLs with locked SHA-256 checksum strictly for missing chunks. Step 2: Client streams missing blobs straight to S3/R2 in parallel (bypassing API pods completely). Step 3: Client calls /commit; Metadata API verifies S3 receipts and atomically advances rev 5->6 (or branches conflicted copy if rev changed).</desc>
+
+        <!-- Actor Headers -->
+        <rect x="24" y="14" width="136" height="30" rx="5" fill="var(--content)" stroke="var(--border)" stroke-width="1.4" />
+        <text x="92" y="33" text-anchor="middle" fill="var(--foreground)" font-size="9.2" font-weight="700">Sync Client</text>
+
+        <rect x="258" y="14" width="144" height="30" rx="5" fill="color-mix(in srgb, var(--primary) 12%, var(--card))" stroke="var(--primary)" stroke-width="1.5" />
+        <text x="330" y="33" text-anchor="middle" fill="var(--primary)" font-size="9.2" font-weight="700">Metadata API</text>
+
+        <rect x="498" y="14" width="138" height="30" rx="5" fill="color-mix(in srgb, var(--success) 12%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="567" y="33" text-anchor="middle" fill="var(--success)" font-size="9.2" font-weight="700">S3 / R2 Object Store</text>
+
+        <!-- Lifelines -->
+        <line x1="92" y1="44" x2="92" y2="178" stroke="var(--border)" stroke-dasharray="4 3" />
+        <line x1="330" y1="44" x2="330" y2="178" stroke="var(--border)" stroke-dasharray="4 3" />
+        <line x1="567" y1="44" x2="567" y2="178" stroke="var(--border)" stroke-dasharray="4 3" />
+
+        <!-- Step 1 -->
+        <line x1="92" y1="68" x2="326" y2="68" stroke="var(--primary)" stroke-width="1.6" />
+        <text x="210" y="63" text-anchor="middle" fill="var(--primary)" font-size="8.2" font-weight="700">1a. POST /init [sha256[], base_rev=5]</text>
+        <line x1="326" y1="90" x2="96" y2="90" stroke="var(--primary)" stroke-width="1.4" stroke-dasharray="3 2" />
+        <text x="210" y="85" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">1b. Signed PUT URLs (ONLY missing chunks!)</text>
+
+        <!-- Step 2: Direct to S3 -->
+        <line x1="92" y1="120" x2="563" y2="120" stroke="var(--success)" stroke-width="2.2" />
+        <text x="330" y="114" text-anchor="middle" fill="var(--success)" font-size="8.4" font-weight="700">2. Parallel Direct PUT (Locked SHA-256 + Size) — ZERO API Pod Proxy!</text>
+
+        <!-- Step 3: Commit -->
+        <line x1="92" y1="150" x2="326" y2="150" stroke="var(--warning)" stroke-width="1.6" />
+        <text x="210" y="145" text-anchor="middle" fill="var(--warning)" font-size="8.2" font-weight="700">3a. POST /commit (upload_id, base_rev=5)</text>
+        <line x1="334" y1="168" x2="563" y2="168" stroke="var(--muted-foreground)" stroke-width="1.3" stroke-dasharray="3 2" />
+        <text x="448" y="163" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">3b. Verify S3 receipts &rarr; ACID rev 5&rarr;6</text>
+      </svg>
+      <figcaption><strong>Figure 39.3.</strong> Cryptographically binding <code class="inline-code">x-amz-checksum-sha256</code> and exact <code class="inline-code">Content-Length</code> into the S3 SigV4 URL prevents a malicious client from uploading a 10 TB junk file or swapping bytes behind your back!</figcaption>
+    </figure>
+
+    <!-- Figure 39.4: Conflict Forking & Safe Mark-and-Sweep CAS GC -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 182" class="w-full h-auto" role="img" aria-labelledby="fig394-title fig394-desc">
+        <title id="fig394-title">Figure 39.4: Optimistic Revision Conflict Branching &amp; Race-Free Mark-and-Sweep CAS Garbage Collection</title>
+        <desc id="fig394-desc">Left panel shows Conflict Resolution: Alice and Bob edit rev 5 offline; Alice commits rev 6 cleanly; Bob submits base_rev=5 -> server detects mismatch (6 != 5) and writes "plan (Bob's conflicted copy).docx" (rev 1) preserving 100% of both edits. Right panel shows Race-Free CAS GC: deleting a file drops its manifest link only; chunks survive a 7-day grace tombstone window after last_referenced_at before S3 batch deletion, preventing mid-upload deletion races.</desc>
+
+        <!-- Left: Optimistic Conflict Branching -->
+        <rect x="10" y="14" width="312" height="154" rx="8" fill="color-mix(in srgb, var(--primary) 8%, var(--card))" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="166" y="34" text-anchor="middle" fill="var(--primary)" font-size="9.4" font-weight="700">1. OFFLINE CONFLICT BRANCHING (ZERO LOSS)</text>
+
+        <rect x="24" y="50" width="90" height="32" rx="4" fill="var(--content)" stroke="var(--border)" />
+        <text x="69" y="70" text-anchor="middle" fill="var(--foreground)" font-size="8.2" font-family="monospace">plan.doc (r5)</text>
+
+        <rect x="136" y="44" width="172" height="28" rx="4" fill="color-mix(in srgb, var(--success) 14%, var(--card))" stroke="var(--success)" />
+        <text x="222" y="62" text-anchor="middle" fill="var(--success)" font-size="8" font-weight="700">Alice (base=r5) &rarr; Commit r6 OK!</text>
+
+        <rect x="136" y="82" width="172" height="40" rx="4" fill="color-mix(in srgb, var(--warning) 14%, var(--card))" stroke="var(--warning)" />
+        <text x="222" y="98" text-anchor="middle" fill="var(--warning)" font-size="8" font-weight="700">Bob (base=r5 &ne; r6) &rarr; Fork:</text>
+        <text x="222" y="113" text-anchor="middle" fill="var(--foreground)" font-size="7.7" font-family="monospace">plan (Bob's conflict).doc</text>
+
+        <line x1="114" y1="62" x2="135" y2="58" stroke="var(--success)" stroke-width="1.4" />
+        <line x1="114" y1="70" x2="135" y2="96" stroke="var(--warning)" stroke-width="1.4" />
+
+        <text x="166" y="150" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">Beats fragile server file-locks that deadlock offline laptops!</text>
+
+        <!-- Right: Race-Free CAS GC -->
+        <rect x="338" y="14" width="312" height="154" rx="8" fill="color-mix(in srgb, var(--chart-2) 8%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+        <text x="494" y="34" text-anchor="middle" fill="var(--chart-2)" font-size="9.4" font-weight="700">2. RACE-FREE MARK &amp; SWEEP CAS GC</text>
+
+        <text x="494" y="58" text-anchor="middle" fill="var(--foreground)" font-size="8.3">1. Delete file &rarr; soft-delete manifest only (0 S3 calls)</text>
+        <text x="494" y="78" text-anchor="middle" fill="var(--foreground)" font-size="8.3">2. Any /init dedup hit bumps <tspan fill="var(--primary)" font-family="monospace">last_ref_at = NOW()</tspan></text>
+        <text x="494" y="98" text-anchor="middle" fill="var(--foreground)" font-size="8.3">3. Nightly Spark/Flink Mark: find zero-pointer chunks</text>
+        <text x="494" y="118" text-anchor="middle" fill="var(--success)" font-size="8.3" font-weight="700">4. Sweep S3 ONLY if <tspan font-family="monospace">last_ref_at &lt; NOW() - 7d</tspan></text>
+
+        <text x="494" y="150" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">Mathematically eliminates concurrent upload/delete corruption!</text>
+      </svg>
+      <figcaption><strong>Figure 39.4.</strong> Never trust naive real-time refcounting for shared Content-Addressable blocks—a 7-day grace tombstone window eliminates race conditions and powers 30-day Trash restore effortlessly.</figcaption>
+    </figure>
+
+    <!-- Table 39.2 -->
+    <div tabindex="0" role="region" aria-labelledby="t392-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t392-cap">Table 39.2. Global File Sync Security Traps &amp; 3 AM Failure Playbook.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Risk / Failure Mode</th>
+            <th scope="col">Impact Without Mitigation</th>
+            <th scope="col">Staff-Level Production Defense</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Cross-Tenant Dedup Oracle</th>
+            <td data-label="Impact">Attacker probes <code class="inline-code">SHA-256(secret)</code> to confirm another org owns file</td>
+            <td data-label="Defense">Scope chunk deduplication strictly per <code class="inline-code">org_id</code> (or require cryptographic Proof-of-Ownership challenge!)</td>
+          </tr>
+          <tr>
+            <th scope="row">Abandoned Multipart Blobs</th>
+            <td data-label="Impact">Crashed clients leave petabytes of unreferenced S3 multipart uploads billed forever!</td>
+            <td data-label="Defense">Enforce S3 Bucket Lifecycle Rule: <code class="inline-code">AbortIncompleteMultipartUpload</code> after 7 days automatically!</td>
+          </tr>
+          <tr>
+            <th scope="row">Malware / Decompression Bomb</th>
+            <td data-label="Impact">42 KB zip bomb expands to 4 PB inside thumbnail/preview worker RAM</td>
+            <td data-label="Defense">Run all media/preview parsers inside ephemeral Firecracker/gVisor sandboxes with strict memory &amp; byte-expansion caps</td>
+          </tr>
+          <tr>
+            <th scope="row">Large Shared Folder Fan-Out</th>
+            <td data-label="Impact">Saving 1 file in a 5,000-member company folder triggers 5,000 instant downloads</td>
+            <td data-label="Defense">Notify via jittered delta cursor; CDN caches immutable chunks at edge so 4,999 downloads hit Edge RAM!</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- Listing 39.1 -->
+    <div>
+      <p class="code-caption">Listing 39.1 · src/sync/upload-orchestrator.ts — Org-Scoped CAS Deduplication, Signed S3 URLs &amp; Optimistic Revision Commit (TypeScript)</p>
+<pre class="book-code"><code class="language-typescript">export interface ChunkSpec {
+  sha256: string;
+  sizeBytes: number;
+}
+
+export async function initChunkedUpload(
+  orgId: string,
+  fileId: string,
+  baseRev: number,
+  chunks: ChunkSpec[],
+  deps: { db: MetadataDb; s3: S3Signer }
+) {
+  const hashes = chunks.map((c) =&gt; c.sha256);
+
+  // 1. Org-scoped dedup ONLY (prevents cross-tenant existence side-channel!)
+  const existing = await deps.db.findAndTouchOrgChunks(orgId, hashes); // bumps last_ref_at!
+  const existingSet = new Set(existing);
+
+  // 2. Sign 15-min Presigned S3 PUT URLs with locked SHA-256 + exact Content-Length
+  const missingUploads = await Promise.all(
+    chunks
+      .filter((c) =&gt; !existingSet.has(c.sha256))
+      .map(async (c) =&gt; ({
+        sha256: c.sha256,
+        putUrl: await deps.s3.signPut({
+          bucket: "cas-blobs-prod",
+          key: `orgs/${orgId}/chunks/${c.sha256}`,
+          checksumSha256: c.sha256,
+          contentLength: c.sizeBytes,
+          expiresSec: 900,
+        }),
+      }))
+  );
+
+  const sessionId = await deps.db.createUploadSession(orgId, fileId, baseRev, chunks);
+  return { sessionId, dedupedCount: existingSet.size, missingUploads };
+}
+
+export async function commitUpload(
+  orgId: string,
+  sessionId: string,
+  actorName: string,
+  deps: { db: MetadataDb; s3: S3Verifier }
+) {
+  const session = await deps.db.getUploadSession(orgId, sessionId);
+  await deps.s3.verifyAllChunksPresent(orgId, session.chunks);
+
+  // Optimistic CAS update on file head revision — fork cleanly on concurrent offline edit!
+  const updated = await deps.db.tryAdvanceRevision(session.fileId, session.baseRev, session.chunks);
+  if (updated) {
+    return { status: "COMMITTED", newRev: session.baseRev + 1 };
+  }
+  const conflictId = await deps.db.createConflictedCopy(session.fileId, actorName, session.chunks);
+  return { status: "CONFLICT_FORKED", conflictFileId: conflictId };
+}</code></pre>
+    </div>
+  </section>
+
+  <!-- SECTION 3: 20% CODING BLOCK -->
+  <section class="space-y-5 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-2">
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~12 Minutes</p>
+      <h3 class="section-heading font-bold">3. Trees &amp; Tries Mastery #9: Trie-Pruned Backtracking (<code class="inline-code">Word Search II</code> LC #212)</h3>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">LC #212 (Word Search II)</strong> is one of Google, Meta, and Amazon's sharpest Hard coding benchmarks—combining Day 24's Prefix Trie with 2D grid DFS backtracking. Running independent Word Search I (LC #79) per word across 30,000 target words explodes into <code class="inline-code">O(W &times; M &times; N &times; 3<sup>L</sup>)</code> and times out immediately!
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        Instead, insert all target words into a single <strong class="text-[var(--foreground)]">Prefix Trie</strong> so one single DFS sweep from each cell explores <em>all</em> matching words simultaneously, aborting instantly whenever the next grid character is absent from <code class="inline-code">node.children</code>. Then apply the two <strong class="text-[var(--foreground)]">Staff-level optimizations</strong> that separate clean passes from TLE: (1) mark the current cell in-place as <code class="inline-code">"#"</code> before recursing and restore it on backtrack (zero <code class="inline-code">visited</code> hash-set overhead!), and (2) <strong class="text-[var(--foreground)]">Dynamic Dead-Leaf Trie Pruning</strong>—once you match <code class="inline-code">nxt.word</code>, clear it to <code class="inline-code">None</code> (preventing duplicates) AND delete <code class="inline-code">node.children[ch]</code> whenever <code class="inline-code">nxt.children</code> becomes empty! That shrinks the Trie monotonically toward zero during the search, slashing worst-case runtime by 50&times;!
+      </p>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 39.2 · Python — LC #212 Word Search II (Prefix Trie + In-Place Backtracking + Dynamic Dead-Branch Pruning)</p>
+<pre class="book-code"><code class="language-python">class TrieNode:
+    __slots__ = ("children", "word")
+
+    def __init__(self) -&gt; None:
+        self.children: dict[str, "TrieNode"] = {}
+        self.word: Optional[str] = None
+
+
+def find_words(board: list[list[str]], words: list[str]) -&gt; list[str]:
+    """
+    LC #212: Prefix Trie shares work across up to 30,000 candidate words!
+    Key optimization: dynamically prune empty leaf nodes out of the Trie on backtrack
+    so already-found prefixes are never re-explored from other starting cells.
+    Time: O(M * N * 4 * 3^(L-1)) worst-case, massively pruned in practice | Space: O(sum(len(w)))
+    """
+    root = TrieNode()
+    for w in words:
+        curr = root
+        for ch in w:
+            curr = curr.children.setdefault(ch, TrieNode())
+        curr.word = w
+
+    rows, cols = len(board), len(board[0])
+    found: list[str] = []
+
+    def dfs(r: int, c: int, parent: TrieNode) -&gt; None:
+        ch = board[r][c]
+        nxt = parent.children.get(ch)
+        if nxt is None:
+            return
+
+        if nxt.word is not None:
+            found.append(nxt.word)
+            nxt.word = None          # Deduplicate automatically!
+
+        board[r][c] = "#"            # In-place visited marker (O(1) space)
+        for dr, dc in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            nr, nc = r + dr, c + dc
+            if 0 &lt;= nr &lt; rows and 0 &lt;= nc &lt; cols and board[nr][nc] in nxt.children:
+                dfs(nr, nc, nxt)
+        board[r][c] = ch             # Restore cell on backtrack
+
+        # Crucial Staff optimization: prune dead Trie leaf upward!
+        if not nxt.children:
+            del parent.children[ch]
+
+    for r in range(rows):
+        for c in range(cols):
+            if board[r][c] in root.children:
+                dfs(r, c, root)
+    return found</code></pre>
+    </div>
+
+    <!-- Figure 39.5: LC #212 Grid DFS + Dynamic Trie Leaf Pruning -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 196" class="w-full h-auto" role="img" aria-labelledby="fig395-title fig395-desc">
+        <title id="fig395-title">Figure 39.5: LC #212 Word Search II — Synchronized Grid Backtracking &amp; Bottom-Up Dead-Trie Pruning</title>
+        <desc id="fig395-desc">Left shows 3x3 character board highlighting active DFS path o -> a -> t -> h marked temporarily with '#' to prevent self-crossing. Right shows the Prefix Trie for ["oath", "oat"]: once "oath" is collected, leaf node 'h' has zero remaining children and is deleted immediately on unwind so future starting cells never re-enter dead branches!</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">LC #212 · SYNCHRONIZED GRID BACKTRACK + DYNAMIC TRIE LEAF PRUNING</text>
+
+        <!-- Left 3x3 Board -->
+        <g transform="translate(26, 40)" font-family="monospace" font-size="13" font-weight="700" text-anchor="middle">
+          <rect x="0" y="0" width="42" height="42" rx="4" fill="color-mix(in srgb, var(--primary) 22%, var(--card))" stroke="var(--primary)" stroke-width="1.8" /><text x="21" y="26" fill="var(--primary)">o</text>
+          <rect x="46" y="0" width="42" height="42" rx="4" fill="color-mix(in srgb, var(--primary) 22%, var(--card))" stroke="var(--primary)" stroke-width="1.8" /><text x="67" y="26" fill="var(--primary)">a</text>
+          <rect x="92" y="0" width="42" height="42" rx="4" fill="var(--content)" stroke="var(--border)" /><text x="113" y="26" fill="var(--muted-foreground)">n</text>
+
+          <rect x="0" y="46" width="42" height="42" rx="4" fill="var(--content)" stroke="var(--border)" /><text x="21" y="72" fill="var(--muted-foreground)">e</text>
+          <rect x="46" y="46" width="42" height="42" rx="4" fill="color-mix(in srgb, var(--success) 20%, var(--card))" stroke="var(--success)" stroke-width="1.8" /><text x="67" y="72" fill="var(--success)">t</text>
+          <rect x="92" y="46" width="42" height="42" rx="4" fill="color-mix(in srgb, var(--success) 20%, var(--card))" stroke="var(--success)" stroke-width="1.8" /><text x="113" y="72" fill="var(--success)">h</text>
+
+          <rect x="0" y="92" width="42" height="42" rx="4" fill="var(--content)" stroke="var(--border)" /><text x="21" y="118" fill="var(--muted-foreground)">i</text>
+          <rect x="46" y="92" width="42" height="42" rx="4" fill="var(--content)" stroke="var(--border)" /><text x="67" y="118" fill="var(--muted-foreground)">h</text>
+          <rect x="92" y="92" width="42" height="42" rx="4" fill="var(--content)" stroke="var(--border)" /><text x="113" y="118" fill="var(--muted-foreground)">k</text>
+        </g>
+        <text x="93" y="186" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.2">Active path cells set to '#'</text>
+
+        <!-- Right Trie + Pruning Explanation -->
+        <rect x="196" y="34" width="452" height="150" rx="8" fill="var(--content)" stroke="var(--border)" />
+        <text x="422" y="54" text-anchor="middle" fill="var(--primary)" font-size="9.4" font-weight="700">TRIE PRUNING PREVENTS TLE ON LARGE WORD LISTS</text>
+
+        <!-- Trie Chain: root -> o -> a -> t* -> h*(PRUNE) -->
+        <g font-family="monospace" font-size="10" text-anchor="middle" font-weight="700">
+          <circle cx="242" cy="96" r="14" fill="var(--card)" stroke="var(--border)" /><text x="242" y="100" fill="var(--muted-foreground)">&bull;</text>
+          <line x1="256" y1="96" x2="296" y2="96" stroke="var(--primary)" stroke-width="1.6" />
+          <circle cx="310" cy="96" r="14" fill="color-mix(in srgb, var(--primary) 16%, var(--card))" stroke="var(--primary)" /><text x="310" y="100" fill="var(--primary)">o</text>
+          <line x1="324" y1="96" x2="364" y2="96" stroke="var(--primary)" stroke-width="1.6" />
+          <circle cx="378" cy="96" r="14" fill="color-mix(in srgb, var(--primary) 16%, var(--card))" stroke="var(--primary)" /><text x="378" y="100" fill="var(--primary)">a</text>
+          <line x1="392" y1="96" x2="432" y2="96" stroke="var(--success)" stroke-width="1.6" />
+          <circle cx="446" cy="96" r="15" fill="color-mix(in srgb, var(--success) 18%, var(--card))" stroke="var(--success)" stroke-width="1.8" /><text x="446" y="100" fill="var(--success)">t*</text>
+          <line x1="461" y1="96" x2="502" y2="96" stroke="var(--error)" stroke-width="1.6" stroke-dasharray="3 2" />
+          <circle cx="518" cy="96" r="15" fill="color-mix(in srgb, var(--error) 16%, var(--card))" stroke="var(--error)" stroke-dasharray="3 2" /><text x="518" y="100" fill="var(--error)">h&times;</text>
+        </g>
+        <text x="594" y="93" text-anchor="middle" fill="var(--error)" font-size="8.2" font-weight="700">Found "oath"</text>
+        <text x="594" y="106" text-anchor="middle" fill="var(--error)" font-size="7.8">del t.children['h']</text>
+
+        <text x="422" y="142" text-anchor="middle" fill="var(--foreground)" font-size="8.4">1. Collect <tspan fill="var(--success)" font-family="monospace">"oat"</tspan> &amp; <tspan fill="var(--success)" font-family="monospace">"oath"</tspan>, setting <tspan font-family="monospace">word = None</tspan> (zero duplicates!)</text>
+        <text x="422" y="160" text-anchor="middle" fill="var(--warning)" font-size="8.4" font-weight="700">2. On unwind: delete empty leaf nodes upward &rarr; Trie shrinks to empty!</text>
+      </svg>
+      <figcaption><strong>Figure 39.5.</strong> Always remember the pruning invariant on LC #212: checking <code class="inline-code">if not nxt.children: del parent.children[ch]</code> on unwind turns worst-case repeated prefix scans (like <code class="inline-code">"aaaa...a"</code> boards) from Time Limit Exceeded into milliseconds!</figcaption>
+    </figure>
+  </section>
+
+  <!-- SECTION 4: RAPID RETENTION CHECK -->
+  <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
+    <h3 class="section-heading font-bold">4. 3-Minute Rapid Retention Check</h3>
+    <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Why does Content-Defined Chunking (FastCDC) dramatically beat fixed 4 MB chunking for edited files?</strong> Inserting 1 byte at offset 0 shifts every fixed 4 MB boundary (100% cache miss), whereas FastCDC anchors boundaries to content rolling-hash cutpoints so only Chunk #1 changes and 99% of downstream blocks deduplicate cleanly.</li>
+      <li><strong class="text-[var(--foreground)]">Why is global cross-tenant chunk deduplication a critical security vulnerability?</strong> Skipping upload for a hash already uploaded by another company creates an existence-oracle side channel leaking confidential files; scope dedup strictly per tenant/org or enforce convergent encryption + proof-of-ownership!</li>
+      <li><strong class="text-[var(--foreground)]">Why does naive real-time refcounting risk corrupting files in a Content-Addressable Store?</strong> A concurrent delete can drop <code class="inline-code">ref_count</code> to 0 and erase an S3 chunk right between another client's dedup check and manifest commit; use Mark-and-Sweep GC with a 7-day <code class="inline-code">last_referenced_at</code> grace window instead!</li>
+      <li><strong class="text-[var(--foreground)]">In LC #212 (Word Search II), what single optimization eliminates TLE on adversarial repeated-character grids?</strong> Dynamically pruning exhausted leaf nodes upward from the Trie (<code class="inline-code">if not nxt.children: del parent.children[ch]</code>) as DFS unwinds so already-found branches are never re-traversed.</li>
+    </ol>
+  </section>
+
+  <section class="refs-box measure space-y-2 text-sm text-[var(--muted-foreground)]">
+    <h3 class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">Optional Further Reading</h3>
+    <ul class="list-disc pl-5 space-y-1">
+      <li><a href="https://dropbox.tech/infrastructure/inside-the-magic-pocket" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Dropbox Tech — Inside Magic Pocket (Exabyte Erasure-Coded Block Storage)</a> — Separating control-plane metadata from immutable content-addressed block storage.</li>
+      <li><a href="https://www.usenix.org/conference/atc16/technical-sessions/presentation/xia" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">USENIX ATC — FastCDC: A Fast and Efficient Content-Defined Chunking Approach</a> — Gear rolling-hash chunking delivering 5–10&times; speedup over Rabin fingerprints.</li>
+      <li><a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/using-presigned-url.html" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">AWS S3 Docs — Zero-Proxy Presigned URLs, Checksum Locking &amp; Multipart Lifecycle Rules</a> — Production upload security and orphan-part FinOps hygiene.</li>
+    </ul>
+  </section>
+
+  <label class="day-complete-box">
+    <input type="checkbox" class="day-done-check" data-day="39" />
+    <span class="day-done-body space-y-0.5">
+      <span class="day-done-title block font-semibold text-sm">Mark Day 39 Complete</span>
+      <span class="block text-xs text-[var(--muted-foreground)]">Completed Blueprint #9 (FastCDC Chunking, Zero-Proxy Presigned S3, Safe CAS GC, Conflict Branching) &amp; LC #212.</span>
+    </span>
+  </label>
+</article>
