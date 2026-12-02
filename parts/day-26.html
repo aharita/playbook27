@@ -1,0 +1,521 @@
+<article id="day-26" tabindex="-1" data-part="3" data-nav="Day 26 · Idempotency Keys &amp; Double-Entry Ledgers" data-time="~60 min (80/20)" class="space-y-10">
+  <header class="space-y-3 measure">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 26 of 90 · Part III: Transactions, Consensus &amp; Stateful Design · ~48 min reading + ~12 min coding</p>
+    <h2 class="day-heading font-bold">Exactly-Once Semantics Myth: Atomic Idempotency Keys, Double-Entry Ledgers &amp; Webhook Deduplication</h2>
+    <p class="text-[var(--muted-foreground)]">
+      Learn why true network "exactly-once delivery" is impossible, implement Stripe-grade atomic idempotency keys with payload fingerprinting, build immutable zero-sum double-entry financial ledgers that survive audits and retries, harden webhook ingestion against replays, and master <code class="inline-code">O(1)</code> swap-with-last randomized sets.
+    </p>
+  </header>
+
+  <section class="nutshell-box measure space-y-2.5">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Effectively-Once = At-Least-Once Delivery + Atomic Idempotent Receiver:</strong> Because a network can always drop an ACK after a database commits, callers <em>must</em> retry—and receivers <em>must</em> make duplicate executions harmless inside one ACID transaction.</li>
+      <li><strong class="text-[var(--foreground)]">Idempotency keys need a 3-state machine + payload hash:</strong> Guard concurrent in-flight retries (<code class="inline-code">409 Conflict</code>), cache exact responses on completion, and reject reused keys carrying different amounts/bodies (<code class="inline-code">422</code>).</li>
+      <li><strong class="text-[var(--foreground)]">Never store money via mutable <code class="inline-code">UPDATE balance = balance - 50</code> alone:</strong> Append immutable zero-sum double-entry rows (<code class="inline-code">SUM(debits) == SUM(credits)</code>) in integer cents, and correct mistakes exclusively with explicit reversing entries.</li>
+      <li><strong class="text-[var(--foreground)]">Verify webhooks in three layers:</strong> Constant-time HMAC-SHA256 verification, 5-minute timestamp replay window, and atomic <code class="inline-code">UNIQUE(provider_event_id)</code> inbox deduplication.</li>
+      <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Array + Hash Map swap-with-last trick (<em>Insert Delete GetRandom O(1)</em>, LC #380) in strict <code class="inline-code">O(1)</code> average time.</li>
+    </ul>
+  </section>
+
+  <!-- SECTION 1 -->
+  <section class="measure space-y-4 text-[var(--muted-foreground)]">
+    <h3 class="section-heading font-bold text-[var(--foreground)]">1. Why "Exactly-Once Delivery" Is a Network Myth (And What Replaces It)</h3>
+    <p>
+      One of the fastest ways to spot an engineer who has never owned a real billing, order-capture, or webhook pipeline is hearing them say, <em>"We'll just turn on Kafka or SQS exactly-once delivery so we don't have to worry about duplicates."</em> In distributed systems theory (the <strong class="text-[var(--foreground)]">Two Generals' Problem</strong>), exact single delivery across an unreliable network with external side effects is provably impossible.
+    </p>
+    <p>
+      Trace a single HTTP checkout call: the mobile app sends <code class="inline-code">POST /charges ($100)</code>. Your API server commits the database transaction and charges the payment gateway—then a cellular tower drops the TCP packet carrying the <code class="inline-code">200 OK</code> response back to the phone. From the client's perspective, a timeout after server commit is <strong class="text-[var(--foreground)]">indistinguishable</strong> from a timeout before the request ever reached your load balancer! You have only two options:
+    </p>
+    <ul class="list-disc pl-5 space-y-1.5">
+      <li><strong class="text-[var(--foreground)]">At-Most-Once Delivery (Zero Retries):</strong> Never retry on timeout. Guarantees zero duplicates, but drops valid customer orders or warehouse scans on every transient Wi-Fi blip—unacceptable for commerce or compliance.</li>
+      <li><strong class="text-[var(--foreground)]">At-Least-Once Delivery (Retry Until ACK):</strong> The client (or queue/outbox relay from Day 25) retries until it receives a definitive answer—guaranteeing zero silent drops, at the cost of guaranteed duplicate deliveries under network timeouts and pod restarts.</li>
+    </ul>
+    <p>
+      Therefore, Big Tech payment rails (Stripe, Adyen, Square, Uber Payments) never promise magical "exactly-once transport." They engineer <strong class="text-[var(--foreground)]">Effectively-Once Business Processing</strong> by pairing <strong class="text-[var(--foreground)]">At-Least-Once Retries</strong> with a <strong class="text-[var(--foreground)]">Client-Generated Idempotency Key</strong> enforced atomically inside the server's own ACID database transaction.
+    </p>
+  </section>
+
+  <!-- Figure 26.1: Timeout Ambiguity & Effectively-Once Flow -->
+  <figure class="book-figure">
+    <svg viewBox="0 0 660 210" class="w-full h-auto" role="img" aria-labelledby="fig261-title fig261-desc">
+      <title id="fig261-title">Figure 26.1: How At-Least-Once Retries + Atomic Idempotency Keys Achieve Effectively-Once Processing</title>
+      <desc id="fig261-desc">Sequence diagram across Mobile Client, API Server, and Postgres DB. Attempt 1 sends POST /transfer with Idempotency-Key: k-99. Server inserts key and commits transfer atomically, but HTTP 200 response drops on the network (client timeout!). Attempt 2 retries identical POST with Idempotency-Key: k-99. Server sees k-99 COMPLETED in Postgres, skips charging again, and replays exact stored 200 receipt cleanly.</desc>
+
+      <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">EFFECTIVELY-ONCE PROCESSING = AT-LEAST-ONCE RETRY + ATOMIC IDEMPOTENT RECEIVER</text>
+
+      <!-- Lifelines -->
+      <rect x="20" y="32" width="110" height="26" rx="5" fill="var(--content)" stroke="var(--border)" />
+      <text x="75" y="49" text-anchor="middle" fill="var(--foreground)" font-size="10.5" font-weight="700">Client App</text>
+      <line x1="75" y1="58" x2="75" y2="198" stroke="var(--border)" stroke-width="1.2" />
+
+      <rect x="255" y="32" width="150" height="26" rx="5" fill="color-mix(in srgb, var(--primary) 14%, var(--card))" stroke="var(--primary)" stroke-width="1.5" />
+      <text x="330" y="49" text-anchor="middle" fill="var(--primary)" font-size="10.5" font-weight="700">Payments API</text>
+      <line x1="330" y1="58" x2="330" y2="198" stroke="var(--primary)" stroke-width="1.3" />
+
+      <rect x="506" y="32" width="134" height="26" rx="5" fill="color-mix(in srgb, var(--success) 14%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+      <text x="573" y="49" text-anchor="middle" fill="var(--success)" font-size="10.5" font-weight="700">Postgres ACID</text>
+      <line x1="573" y1="58" x2="573" y2="198" stroke="var(--success)" stroke-width="1.3" />
+
+      <!-- Attempt 1 -->
+      <line x1="75" y1="78" x2="323" y2="78" stroke="var(--chart-2)" stroke-width="1.6" />
+      <polygon points="323,74 330,78 323,82" fill="var(--chart-2)" />
+      <text x="202" y="73" text-anchor="middle" fill="var(--chart-2)" font-size="9.5" font-family="monospace">1. POST /pay (Key: k-99, $100)</text>
+
+      <line x1="330" y1="92" x2="566" y2="92" stroke="var(--success)" stroke-width="1.6" />
+      <polygon points="566,88 573,92 566,96" fill="var(--success)" />
+      <text x="451" y="87" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="600">COMMIT Ledger + Key=DONE</text>
+
+      <!-- Dropped response -->
+      <line x1="330" y1="112" x2="178" y2="112" stroke="var(--error)" stroke-width="1.6" stroke-dasharray="4 3" />
+      <text x="160" y="116" fill="var(--error)" font-size="11" font-weight="700">&times;</text>
+      <text x="242" y="126" text-anchor="middle" fill="var(--error)" font-size="9" font-weight="700">200 OK dropped! Client times out</text>
+
+      <!-- Attempt 2 Retry -->
+      <line x1="75" y1="148" x2="323" y2="148" stroke="var(--warning)" stroke-width="1.6" />
+      <polygon points="323,144 330,148 323,152" fill="var(--warning)" />
+      <text x="202" y="143" text-anchor="middle" fill="var(--warning)" font-size="9.5" font-family="monospace">2. RETRY POST /pay (Key: k-99)</text>
+
+      <line x1="330" y1="162" x2="566" y2="162" stroke="var(--primary)" stroke-width="1.5" />
+      <polygon points="566,158 573,162 566,166" fill="var(--primary)" />
+      <text x="451" y="157" text-anchor="middle" fill="var(--primary)" font-size="9.5">Hit k-99 DONE (0 double charge!)</text>
+
+      <line x1="330" y1="184" x2="82" y2="184" stroke="var(--success)" stroke-width="1.8" />
+      <polygon points="82,180 75,184 82,188" fill="var(--success)" />
+      <text x="202" y="179" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="700">Replay stored 200 OK receipt!</text>
+    </svg>
+    <figcaption><strong>Figure 26.1.</strong> Notice the client generates <code class="inline-code">Idempotency-Key</code> (a fresh UUIDv4/v7) once when the user clicks <em>Pay</em>, and reuses that exact key across automatic retries until a final receipt arrives.</figcaption>
+  </figure>
+
+  <!-- SECTION 2 -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">2. Stripe-Grade Atomic Idempotency Keys: State Machine &amp; Four Production Traps</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Naive teams bolt a simple <code class="inline-code">if (redis.exists(key)) return 200</code> check in front of their payment handler and discover four subtle Sev-1 bugs in production:
+      </p>
+      <ol class="list-decimal pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]">Trap 1 — Concurrent Double-Click Race:</strong> Two identical requests carrying <code class="inline-code">Key: k-99</code> arrive 3ms apart. Both run <code class="inline-code">SELECT</code> before either finishes, so both execute the payment! <strong class="text-[var(--foreground)]">Fix:</strong> Atomically claim the key first via <code class="inline-code">INSERT INTO idempotency_keys (org_id, key, req_hash, status) VALUES (..., 'IN_PROGRESS') ON CONFLICT DO NOTHING</code>. If a concurrent retry arrives while <code class="inline-code">status = 'IN_PROGRESS'</code>, immediately return HTTP <code class="inline-code">409 Conflict</code> (with <code class="inline-code">Retry-After: 1</code>) so the caller retries cleanly once Attempt 1 completes.</li>
+        <li><strong class="text-[var(--foreground)]">Trap 2 — Reused Key With Mutated Payload:</strong> A client bug accidentally reuses yesterday's idempotency key <code class="inline-code">k-99</code> for a brand-new $500 purchase instead of the original $50 purchase. Blindly returning the cached $50 receipt silently hides a $450 discrepancy! <strong class="text-[var(--foreground)]">Fix:</strong> Store <code class="inline-code">SHA-256(canonical_request_body)</code> alongside the key; if an incoming retry matches the key but has a different hash, return HTTP <code class="inline-code">422 Unprocessable Entity</code> immediately.</li>
+        <li><strong class="text-[var(--foreground)]">Trap 3 — Cross-Tenant Key Probing:</strong> Never key your table solely by <code class="inline-code">PRIMARY KEY (idempotency_key)</code>! Always enforce composite <code class="inline-code">PRIMARY KEY (org_id, idempotency_key)</code> so Tenant A cannot collide with or inspect Tenant B's cached payment response.</li>
+        <li><strong class="text-[var(--foreground)]">Trap 4 — Abandoned <code class="inline-code">IN_PROGRESS</code> Zombie Locks:</strong> If the API pod crashes (OOM kill) mid-request after marking <code class="inline-code">IN_PROGRESS</code> and before reaching <code class="inline-code">COMPLETED</code>, the key would lock the customer out forever unless protected by a short lease expiration (<code class="inline-code">locked_until = NOW() + INTERVAL '30 seconds'</code>) or durable step checkpoints (Stripe's recovery points / Temporal activities).</li>
+      </ol>
+    </div>
+
+    <!-- Figure 26.2: 3-State Idempotency State Machine -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 198" class="w-full h-auto" role="img" aria-labelledby="fig262-title fig262-desc">
+        <title id="fig262-title">Figure 26.2: Production 3-State Idempotency Key Lifecycle With Fingerprint Validation</title>
+        <desc id="fig262-desc">State diagram moving left to right. Incoming Request attempts atomic INSERT (org_id, key, sha256_hash, status=IN_PROGRESS). While IN_PROGRESS, any concurrent retry gets 409 Conflict (retry after 1s) unless lease expired. On business success or 4xx deterministic error, transaction transitions to COMPLETED storing status + response JSON; future retries check sha256_hash (mismatch -> 422 Error; match -> replay exact cached response). On transient 5xx/network failure before commit, delete/unlock key so retry succeeds.</desc>
+
+        <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">STRIPE-GRADE IDEMPOTENCY STATE MACHINE (ATOMIC CLAIM + PAYLOAD FINGERPRINT)</text>
+
+        <!-- NEW / INSERT -->
+        <rect x="14" y="66" width="128" height="60" rx="8" fill="color-mix(in srgb, var(--chart-2) 12%, var(--card))" stroke="var(--chart-2)" stroke-width="1.5" />
+        <text x="78" y="88" text-anchor="middle" fill="var(--chart-2)" font-size="10" font-weight="700">1. ATOMIC CLAIM</text>
+        <text x="78" y="106" text-anchor="middle" fill="var(--foreground)" font-size="9" font-family="monospace">INSERT..ON CONFLICT</text>
+        <text x="78" y="119" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">Store req SHA-256</text>
+
+        <line x1="142" y1="96" x2="174" y2="96" stroke="var(--primary)" stroke-width="1.6" />
+        <polygon points="174,92 181,96 174,100" fill="var(--primary)" />
+
+        <!-- IN_PROGRESS -->
+        <rect x="182" y="54" width="166" height="84" rx="8" fill="color-mix(in srgb, var(--warning) 13%, var(--card))" stroke="var(--warning)" stroke-width="1.6" />
+        <text x="265" y="74" text-anchor="middle" fill="var(--warning)" font-size="10.5" font-weight="700">2. IN_PROGRESS</text>
+        <text x="265" y="93" text-anchor="middle" fill="var(--foreground)" font-size="9.5">Executes ledger/RPC</text>
+        <text x="265" y="110" text-anchor="middle" fill="var(--warning)" font-size="9" font-weight="600">Concurrent retry &rarr; 409</text>
+        <text x="265" y="126" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">30s lease prevents zombies</text>
+
+        <!-- Branch top: COMPLETED -->
+        <line x1="348" y1="76" x2="404" y2="56" stroke="var(--success)" stroke-width="1.7" />
+        <polygon points="402,52 411,53 405,60" fill="var(--success)" />
+
+        <rect x="412" y="28" width="234" height="72" rx="8" fill="color-mix(in srgb, var(--success) 13%, var(--card))" stroke="var(--success)" stroke-width="1.6" />
+        <text x="529" y="48" text-anchor="middle" fill="var(--success)" font-size="10.5" font-weight="700">3A. COMPLETED (CACHED 24–48h)</text>
+        <text x="529" y="67" text-anchor="middle" fill="var(--foreground)" font-size="9.5">Same hash &rarr; Replay exact HTTP status/JSON</text>
+        <text x="529" y="85" text-anchor="middle" fill="var(--error)" font-size="9.5" font-weight="700">Diff hash &rarr; Reject 422 Payload Mismatch!</text>
+
+        <!-- Branch bottom: 5xx RETRYABLE -->
+        <line x1="348" y1="118" x2="404" y2="140" stroke="var(--error)" stroke-width="1.5" stroke-dasharray="4 2" />
+        <polygon points="405,136 411,143 402,144" fill="var(--error)" />
+
+        <rect x="412" y="116" width="234" height="62" rx="8" fill="color-mix(in srgb, var(--error) 10%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
+        <text x="529" y="136" text-anchor="middle" fill="var(--error)" font-size="10" font-weight="700">3B. TRANSIENT 5xx BEFORE COMMIT</text>
+        <text x="529" y="155" text-anchor="middle" fill="var(--foreground)" font-size="9.5">Release lock row so safe retry succeeds</text>
+        <text x="529" y="170" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">(Never lock out caller on transient DB timeout)</text>
+      </svg>
+      <figcaption><strong>Figure 26.2.</strong> Store the response payload and the business ledger mutation inside the <em>same</em> local ACID commit whenever possible so cached receipts can never diverge from actual committed funds.</figcaption>
+    </figure>
+  </section>
+
+  <!-- SECTION 3 -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">3. Immutable Double-Entry Ledger Accounting &amp; Hardened Webhooks</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Whenever an interview asks you to design a payments engine, marketplace wallet, gift-card system, or inventory tracking ledger, never propose a single mutable column <code class="inline-code">UPDATE accounts SET balance = balance - 100</code> as your source of truth. If a bug or partial retry corrupts that single integer, you have <strong class="text-[var(--foreground)]">zero forensic audit trail</strong> explaining where the $100 vanished!
+      </p>
+      <p>
+        Modern financial systems (Stripe, Modern Treasury, Uber, TigerBeetle) borrow a 500-year-old accounting invariant: <strong class="text-[var(--foreground)]">Immutable Double-Entry Bookkeeping</strong>:
+      </p>
+      <ul class="list-disc pl-5 space-y-1.5">
+        <li><strong class="text-[var(--foreground)]">Zero-Sum Transfer Invariant:</strong> Every single financial event creates one <code class="inline-code">ledger_transactions</code> header plus two or more immutable <code class="inline-code">ledger_entries</code> lines whose signed amounts sum strictly to <strong>zero</strong> (e.g., Buyer <code class="inline-code">-10000</code> cents + Merchant <code class="inline-code">+9700</code> cents + Platform Fee <code class="inline-code">+300</code> cents = <code class="inline-code">0</code>). Money literally cannot appear or vanish out of thin air!</li>
+        <li><strong class="text-[var(--foreground)]">Integer Minor Units Only:</strong> Store <code class="inline-code">BIGINT</code> cents (or micro-dollars for ad/token billing)—never <code class="inline-code">FLOAT</code> / <code class="inline-code">DOUBLE</code>, where <code class="inline-code">0.1 + 0.2 = 0.30000000000000004</code> destroys reconciliation!</li>
+        <li><strong class="text-[var(--foreground)]">Append-Only Corrections:</strong> Never <code class="inline-code">UPDATE</code> or <code class="inline-code">DELETE</code> a posted ledger row. Refunds and chargebacks append a brand-new linked reversing transaction referencing <code class="inline-code">reverses_tx_id</code>. Maintain a cached <code class="inline-code">account_balances</code> table updated in deterministic <code class="inline-code">ORDER BY account_id ASC</code> lock order (Day 22) inside the same ACID transaction—and run nightly automated reconciliation asserting <code class="inline-code">cached_balance == SUM(ledger_entries)</code>!</li>
+      </ul>
+      <p>
+        <strong class="text-[var(--foreground)]">Hardening Inbound Webhooks (Stripe / ERP / EDI Events):</strong> External partners deliver webhooks with At-Least-Once guarantees (and often out of order!). Protect every webhook endpoint with three deterministic gates: (1) verify the <code class="inline-code">HMAC-SHA256</code> signature over the <em>raw unparsed byte body</em> using <code class="inline-code">crypto.timingSafeEqual</code> (preventing timing side-channels), (2) reject headers whose timestamp deviates &gt; 5 minutes from server time (blocking replay attacks), and (3) claim <code class="inline-code">provider_event_id</code> inside an indexed <code class="inline-code">webhook_inbox</code> table (`ON CONFLICT DO NOTHING`) before queuing background work and returning <code class="inline-code">200 OK</code> in &lt; 100ms!
+      </p>
+    </div>
+
+    <!-- Figure 26.3: Double-Entry Ledger Visual -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 198" class="w-full h-auto" role="img" aria-labelledby="fig263-title fig263-desc">
+        <title id="fig263-title">Figure 26.3: Mutable Balance Anti-Pattern vs. Immutable Double-Entry Zero-Sum Ledger</title>
+        <desc id="fig263-desc">Left panel (Mutable Anti-Pattern): Direct UPDATE balance = balance - 10000 leaves no history; a double-retry or crash creates untraceable discrepancies. Right panel (Double-Entry Ledger): Transaction #901 (idempotency_key: pay-99) atomically inserts 3 immutable lines: Buyer Wallet -10,000c, Merchant Payable +9,700c, Platform Revenue +300c. Signed sum strictly equals 0 cents; refunds append Reversal Tx #902 instead of mutating #901.</desc>
+
+        <line x1="262" y1="12" x2="262" y2="188" stroke="var(--border)" stroke-width="1.2" stroke-dasharray="4 4" />
+
+        <!-- Left: Mutable -->
+        <text x="131" y="20" text-anchor="middle" fill="var(--error)" font-size="10.5" font-weight="700">ANTI-PATTERN: MUTABLE COLUMN</text>
+        <rect x="16" y="36" width="230" height="72" rx="7" fill="color-mix(in srgb, var(--error) 10%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
+        <text x="131" y="57" text-anchor="middle" fill="var(--foreground)" font-size="9.5" font-family="monospace">UPDATE accounts</text>
+        <text x="131" y="74" text-anchor="middle" fill="var(--error)" font-size="9.5" font-family="monospace">SET balance = 420.50</text>
+        <text x="131" y="94" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">Overwrites history; float rounding</text>
+
+        <rect x="16" y="122" width="230" height="62" rx="7" fill="var(--content)" stroke="var(--border)" />
+        <text x="131" y="144" text-anchor="middle" fill="var(--error)" font-size="10" font-weight="700">Audit Failure:</text>
+        <text x="131" y="164" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Impossible to prove why balance drifted</text>
+
+        <!-- Right: Double-Entry -->
+        <text x="462" y="20" text-anchor="middle" fill="var(--success)" font-size="10.5" font-weight="700">IMMUTABLE DOUBLE-ENTRY LEDGER (ZERO-SUM)</text>
+
+        <rect x="282" y="34" width="364" height="114" rx="8" fill="color-mix(in srgb, var(--success) 9%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="296" y="54" fill="var(--primary)" font-size="10" font-weight="700" font-family="monospace">TX #901 · idempotency_key = "pay-99" (1 ACID TX)</text>
+
+        <rect x="294" y="64" width="340" height="22" rx="3" fill="var(--card)" stroke="var(--border)" />
+        <text x="304" y="79" fill="var(--foreground)" font-size="9.5" font-family="monospace">1. acct:buyer_42      | DEBIT  |  -10,000 cents</text>
+
+        <rect x="294" y="90" width="340" height="22" rx="3" fill="var(--card)" stroke="var(--border)" />
+        <text x="304" y="105" fill="var(--foreground)" font-size="9.5" font-family="monospace">2. acct:merchant_07   | CREDIT |   +9,700 cents</text>
+
+        <rect x="294" y="116" width="340" height="22" rx="3" fill="var(--card)" stroke="var(--border)" />
+        <text x="304" y="131" fill="var(--foreground)" font-size="9.5" font-family="monospace">3. acct:platform_fee  | CREDIT |     +300 cents</text>
+
+        <rect x="282" y="156" width="364" height="28" rx="6" fill="color-mix(in srgb, var(--success) 16%, var(--card))" stroke="var(--success)" />
+        <text x="464" y="174" text-anchor="middle" fill="var(--success)" font-size="10" font-weight="700">SUM(entries) == 0 cents &bull; Reversals append TX #902 (Never UPDATE!)</text>
+      </svg>
+      <figcaption><strong>Figure 26.3.</strong> Enforcing zero-sum double-entry in integer cents catches off-by-one fee rounding bugs instantly at transaction commit time instead of months later during a financial audit.</figcaption>
+    </figure>
+
+    <!-- Figure 26.4: Hardened Webhook Pipeline -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 144" class="w-full h-auto" role="img" aria-labelledby="fig264-title fig264-desc">
+        <title id="fig264-title">Figure 26.4: Three-Gate Hardened Webhook Ingestion Pipeline</title>
+        <desc id="fig264-desc">Four sequential steps left-to-right. Gate 1: Verify HMAC-SHA256 on raw body using timingSafeEqual. Gate 2: Reject timestamps older than 5 minutes (replay shield). Gate 3: Atomic INSERT INTO webhook_inbox(provider_event_id) ON CONFLICT DO NOTHING (dedup). Gate 4: Enqueue async job and return HTTP 200 OK in under 100ms so sender never retries due to slow worker processing.</desc>
+
+        <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">PRODUCTION WEBHOOK INGESTION: AUTHENTICATE &rarr; REPLAY-SHIELD &rarr; DEDUP &rarr; FAST 200 ACK</text>
+
+        <rect x="14" y="34" width="144" height="86" rx="8" fill="color-mix(in srgb, var(--primary) 12%, var(--card))" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="86" y="54" text-anchor="middle" fill="var(--primary)" font-size="10" font-weight="700">1. HMAC CHECK</text>
+        <text x="86" y="74" text-anchor="middle" fill="var(--foreground)" font-size="9.5">Raw byte body +</text>
+        <text x="86" y="90" text-anchor="middle" fill="var(--foreground)" font-size="9.5">timingSafeEqual</text>
+        <text x="86" y="108" text-anchor="middle" fill="var(--error)" font-size="8.5">Fail &rarr; 401</text>
+
+        <line x1="158" y1="77" x2="174" y2="77" stroke="var(--primary)" stroke-width="1.5" />
+        <polygon points="174,73 180,77 174,81" fill="var(--primary)" />
+
+        <rect x="180" y="34" width="144" height="86" rx="8" fill="color-mix(in srgb, var(--warning) 12%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
+        <text x="252" y="54" text-anchor="middle" fill="var(--warning)" font-size="10" font-weight="700">2. REPLAY WINDOW</text>
+        <text x="252" y="74" text-anchor="middle" fill="var(--foreground)" font-size="9.5">|now - header_ts|</text>
+        <text x="252" y="90" text-anchor="middle" fill="var(--foreground)" font-size="9.5">&le; 300 seconds</text>
+        <text x="252" y="108" text-anchor="middle" fill="var(--error)" font-size="8.5">Stale &rarr; 400</text>
+
+        <line x1="324" y1="77" x2="340" y2="77" stroke="var(--primary)" stroke-width="1.5" />
+        <polygon points="340,73 346,77 340,81" fill="var(--primary)" />
+
+        <rect x="346" y="34" width="150" height="86" rx="8" fill="color-mix(in srgb, var(--chart-2) 12%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+        <text x="421" y="54" text-anchor="middle" fill="var(--chart-2)" font-size="10" font-weight="700">3. ATOMIC INBOX</text>
+        <text x="421" y="74" text-anchor="middle" fill="var(--foreground)" font-size="9.5">UNIQUE(event_id)</text>
+        <text x="421" y="90" text-anchor="middle" fill="var(--foreground)" font-size="9.5">ON CONFLICT skip</text>
+        <text x="421" y="108" text-anchor="middle" fill="var(--chart-2)" font-size="8.5">Dup &rarr; fast 200 OK</text>
+
+        <line x1="496" y1="77" x2="512" y2="77" stroke="var(--success)" stroke-width="1.5" />
+        <polygon points="512,73 518,77 512,81" fill="var(--success)" />
+
+        <rect x="518" y="34" width="128" height="86" rx="8" fill="color-mix(in srgb, var(--success) 13%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="582" y="54" text-anchor="middle" fill="var(--success)" font-size="10" font-weight="700">4. ASYNC QUEUE</text>
+        <text x="582" y="74" text-anchor="middle" fill="var(--foreground)" font-size="9.5">Persist outbox/job</text>
+        <text x="582" y="90" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="700">ACK 200 &lt; 100ms</text>
+        <text x="582" y="108" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">No sender timeouts</text>
+      </svg>
+      <figcaption><strong>Figure 26.4.</strong> Never run heavy downstream DB writes or PDF/email generation synchronously inside a webhook HTTP handler—Stripe times out after 5–10s and retries, creating duplicate storm pressure!</figcaption>
+    </figure>
+
+    <div tabindex="0" role="region" aria-labelledby="t261-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t261-cap">Table 26.1. Delivery Semantics Compared — What the Network Promises vs. What Your App Must Build.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Guarantee</th>
+            <th scope="col">Retry Behavior</th>
+            <th scope="col">Failure Outcome</th>
+            <th scope="col">Engineering Fit</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">At-Most-Once</th>
+            <td data-label="Retry">Fire-and-forget (0 retries)</td>
+            <td data-label="Outcome">Lost events on blips; zero duplicates</td>
+            <td data-label="Fit">UDP telemetry, live cursor positions, best-effort metrics</td>
+          </tr>
+          <tr>
+            <th scope="row">At-Least-Once</th>
+            <td data-label="Retry">Retries until explicit ACK</td>
+            <td data-label="Outcome">Zero lost events; guaranteed duplicates on timeout</td>
+            <td data-label="Fit">Default for Kafka, SQS, Sidekiq, Debezium CDC, webhooks</td>
+          </tr>
+          <tr>
+            <th scope="row">Effectively-Once</th>
+            <td data-label="Retry">At-Least-Once + Atomic Idempotency Key / Inbox</td>
+            <td data-label="Outcome">Duplicates safely deduplicated inside 1 ACID commit</td>
+            <td data-label="Fit">Payments, double-entry ledgers, order creation, inventory</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div tabindex="0" role="region" aria-labelledby="t262-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t262-cap">Table 26.2. Idempotency Key Edge Cases &amp; Expected HTTP Status Codes (Stripe API Standard).</caption>
+        <thead>
+          <tr>
+            <th scope="col">Retry Scenario</th>
+            <th scope="col">HTTP Status</th>
+            <th scope="col">Server Action</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Original request still running (<code class="inline-code">IN_PROGRESS</code>)</th>
+            <td data-label="Status"><code class="inline-code">409 Conflict</code></td>
+            <td data-label="Action">Return <code class="inline-code">Retry-After: 1</code>; never start duplicate execution</td>
+          </tr>
+          <tr>
+            <th scope="row">Original <code class="inline-code">COMPLETED</code> + identical SHA-256 hash</th>
+            <td data-label="Status">Original status (<code class="inline-code">200/201/400</code>)</td>
+            <td data-label="Action">Replay exact stored JSON body without re-running side effects</td>
+          </tr>
+          <tr>
+            <th scope="row">Key reused with <em>different</em> payload hash</th>
+            <td data-label="Status"><code class="inline-code">422 Unprocessable</code></td>
+            <td data-label="Action">Reject loudly; flag client-side key-generation bug</td>
+          </tr>
+          <tr>
+            <th scope="row">Original aborted on transient <code class="inline-code">503/timeout</code> before commit</th>
+            <td data-label="Status">Lock released</td>
+            <td data-label="Action">Allow client retry with the same key to proceed cleanly</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 26.1 · src/ledger/post-transfer.ts — Atomic Idempotency Guard + Zero-Sum Double-Entry Posting (TypeScript + SQL)</p>
+<pre class="book-code"><code class="language-typescript">import { createHash } from "node:crypto";
+
+export interface TransferEntry {
+  accountId: string;
+  amountCents: bigint; // Negative = debit, Positive = credit (integer minor units ONLY!)
+}
+
+export async function postDoubleEntryTransfer(
+  db: PgPool,
+  orgId: string,
+  idempotencyKey: string,
+  entries: TransferEntry[]
+): Promise&lt;{ status: number; body: Record&lt;string, unknown&gt; }&gt; {
+  // 1. Enforce zero-sum accounting invariant BEFORE touching DB
+  const netSum = entries.reduce((acc, e) =&gt; acc + e.amountCents, 0n);
+  if (entries.length &lt; 2 || netSum !== 0n) {
+    return { status: 400, body: { error: "LEDGER_UNBALANCED" } };
+  }
+
+  const reqHash = createHash("sha256")
+    .update(JSON.stringify(entries, (_, v) =&gt; (typeof v === "bigint" ? v.toString() : v)))
+    .digest("hex");
+
+  return db.withTransaction(async (tx) =&gt; {
+    // 2. Atomic claim of (org_id, idempotency_key)
+    const claim = await tx.query(
+      `INSERT INTO idempotency_keys (org_id, key, req_hash, status, locked_until)
+       VALUES ($1, $2, $3, 'IN_PROGRESS', NOW() + INTERVAL '30 seconds')
+       ON CONFLICT (org_id, key) DO NOTHING
+       RETURNING key`,
+      [orgId, idempotencyKey, reqHash]
+    );
+
+    if (claim.rowCount === 0) {
+      const existing = await tx.queryOne(
+        `SELECT req_hash, status, response_status, response_body
+         FROM idempotency_keys WHERE org_id = $1 AND key = $2`,
+        [orgId, idempotencyKey]
+      );
+      if (existing.req_hash !== reqHash) {
+        return { status: 422, body: { error: "IDEMPOTENCY_PAYLOAD_MISMATCH" } };
+      }
+      if (existing.status === "COMPLETED") {
+        return { status: existing.response_status, body: existing.response_body };
+      }
+      return { status: 409, body: { error: "REQUEST_IN_PROGRESS" } };
+    }
+
+    // 3. Deterministic sorted row locks on cached balances (prevents deadlocks, Day 22!)
+    const sorted = [...entries].sort((a, b) =&gt; a.accountId.localeCompare(b.accountId));
+    const txRow = await tx.queryOne(
+      `INSERT INTO ledger_transactions (org_id, idempotency_key) VALUES ($1, $2) RETURNING id`,
+      [orgId, idempotencyKey]
+    );
+
+    for (const e of sorted) {
+      await tx.execute(
+        `INSERT INTO ledger_entries (tx_id, org_id, account_id, amount_cents)
+         VALUES ($1, $2, $3, $4)`,
+        [txRow.id, orgId, e.accountId, e.amountCents.toString()]
+      );
+      await tx.execute(
+        `UPDATE account_balances SET balance_cents = balance_cents + $1, updated_at = NOW()
+         WHERE org_id = $2 AND account_id = $3`,
+        [e.amountCents.toString(), orgId, e.accountId]
+      );
+    }
+
+    const body = { transactionId: txRow.id, status: "POSTED" };
+    await tx.execute(
+      `UPDATE idempotency_keys SET status = 'COMPLETED', response_status = 201, response_body = $1
+       WHERE org_id = $2 AND key = $3`,
+      [JSON.stringify(body), orgId, idempotencyKey]
+    );
+    return { status: 201, body };
+  });
+}</code></pre>
+    </div>
+  </section>
+
+  <!-- SECTION 4: 20% CODING BLOCK -->
+  <section class="space-y-5 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-2">
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~12 Minutes</p>
+      <h3 class="section-heading font-bold">4. Stateful Design #6: Swap-With-Last Trick (<code class="inline-code">Insert Delete GetRandom O(1)</code>, LC #380)</h3>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">Insert Delete GetRandom O(1) (LC #380)</strong> is one of the highest-frequency practical design prompts at Meta, Amazon, and Uber (it powers uniform load-balancer endpoint sampling and active-connection pools!). A hash set supports <code class="inline-code">O(1)</code> insert and delete, but cannot pick a uniform random element in <code class="inline-code">O(1)</code>; a dynamic array supports <code class="inline-code">O(1)</code> random indexing, but deleting from the middle takes <code class="inline-code">O(n)</code> shifting!
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        Combine BOTH—a dynamic list <code class="inline-code">vals</code> plus a hash map <code class="inline-code">val_to_idx</code>—and unlock <code class="inline-code">O(1)</code> deletion via the <strong class="text-[var(--foreground)]">Swap-With-Last Invariant</strong>: when removing <code class="inline-code">val</code> at index <code class="inline-code">idx</code>, overwrite <code class="inline-code">vals[idx]</code> with the tail element <code class="inline-code">last = vals[-1]</code>, update <code class="inline-code">val_to_idx[last] = idx</code> <em>before</em> deleting <code class="inline-code">val_to_idx[val]</code> (critical edge case when <code class="inline-code">val == last</code>!), and call <code class="inline-code">vals.pop()</code> in <code class="inline-code">O(1)</code>!
+      </p>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 26.2 · Python — O(1) RandomizedSet via Swap-With-Last (NeetCode / LC #380)</p>
+<pre class="book-code"><code class="language-python">import random
+
+class RandomizedSet:
+    """
+    Invariant: For every element `v` in the set, `self.vals[self.idx[v]] == v`.
+    On `remove(val)`, overwrite `vals[pos]` with `vals[-1]`, update `idx[last] = pos`,
+    THEN pop and delete `idx[val]` so removing the last element still works cleanly!
+    Time: O(1) average for insert, remove, getRandom | Space: O(n)
+    """
+    def __init__(self) -&gt; None:
+        self.vals: list[int] = []
+        self.idx: dict[int, int] = {}
+
+    def insert(self, val: int) -&gt; bool:
+        if val in self.idx:
+            return False
+        self.idx[val] = len(self.vals)
+        self.vals.append(val)
+        return True
+
+    def remove(self, val: int) -&gt; bool:
+        if val not in self.idx:
+            return False
+        pos = self.idx[val]
+        last = self.vals[-1]
+        self.vals[pos] = last
+        self.idx[last] = pos         # Must execute BEFORE `del self.idx[val]`!
+        self.vals.pop()
+        del self.idx[val]
+        return True
+
+    def getRandom(self) -&gt; int:
+        return random.choice(self.vals)</code></pre>
+    </div>
+
+    <!-- Figure 26.5: LC #380 Swap-With-Last Visual -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 190" class="w-full h-auto" role="img" aria-labelledby="fig265-title fig265-desc">
+        <title id="fig265-title">Figure 26.5: RandomizedSet (LC #380) Swap-With-Last O(1) Deletion Mechanics</title>
+        <desc id="fig265-desc">Top state: vals = [10, 20, 30, 40] with idx = {10:0, 20:1, 30:2, 40:3}. Executing remove(20): lookup pos=1, move tail value 40 into slot 1, update idx[40]=1, pop tail, delete idx[20]. Bottom state: vals = [10, 40, 30] with idx = {10:0, 40:1, 30:2} achieved in O(1) with zero array shifting.</desc>
+
+        <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">LC #380 SWAP-WITH-LAST · remove(20) IN O(1) WITH ZERO O(n) SHIFTING</text>
+
+        <!-- Before Row -->
+        <text x="14" y="58" fill="var(--muted-foreground)" font-size="10.5" font-weight="700">BEFORE</text>
+        <g font-family="monospace" text-anchor="middle" font-size="12">
+          <rect x="86" y="38" width="58" height="30" rx="5" fill="var(--content)" stroke="var(--border)" /><text x="115" y="58" fill="var(--foreground)">10</text>
+          <rect x="150" y="38" width="58" height="30" rx="5" fill="color-mix(in srgb, var(--error) 16%, var(--card))" stroke="var(--error)" stroke-width="1.6" /><text x="179" y="58" fill="var(--error)" font-weight="700">20 (x)</text>
+          <rect x="214" y="38" width="58" height="30" rx="5" fill="var(--content)" stroke="var(--border)" /><text x="243" y="58" fill="var(--foreground)">30</text>
+          <rect x="278" y="38" width="58" height="30" rx="5" fill="color-mix(in srgb, var(--success) 16%, var(--card))" stroke="var(--success)" stroke-width="1.6" /><text x="307" y="58" fill="var(--success)" font-weight="700">40*</text>
+        </g>
+        <text x="356" y="58" fill="var(--muted-foreground)" font-size="10" font-family="monospace">idx = {10:0, 20:1, 30:2, 40:3}</text>
+
+        <!-- Curved arrow 40 -> slot 1 -->
+        <path d="M 307 70 Q 243 102 183 74" fill="none" stroke="var(--success)" stroke-width="1.8" />
+        <polygon points="186,70 177,72 182,79" fill="var(--success)" />
+        <text x="246" y="99" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="700">Copy last(40) &rarr; pos 1, pop()</text>
+
+        <!-- After Row -->
+        <text x="14" y="138" fill="var(--success)" font-size="10.5" font-weight="700">AFTER</text>
+        <g font-family="monospace" text-anchor="middle" font-size="12">
+          <rect x="86" y="118" width="58" height="30" rx="5" fill="var(--content)" stroke="var(--border)" /><text x="115" y="138" fill="var(--foreground)">10</text>
+          <rect x="150" y="118" width="58" height="30" rx="5" fill="color-mix(in srgb, var(--success) 18%, var(--card))" stroke="var(--success)" stroke-width="1.6" /><text x="179" y="138" fill="var(--success)" font-weight="700">40</text>
+          <rect x="214" y="118" width="58" height="30" rx="5" fill="var(--content)" stroke="var(--border)" /><text x="243" y="138" fill="var(--foreground)">30</text>
+          <rect x="278" y="118" width="58" height="30" rx="5" fill="var(--content)" stroke="var(--border)" stroke-dasharray="3 2" opacity="0.4" /><text x="307" y="138" fill="var(--muted-foreground)" font-size="9.5">popped</text>
+        </g>
+        <text x="356" y="138" fill="var(--success)" font-size="10" font-weight="700" font-family="monospace">idx = {10:0, 40:1, 30:2}</text>
+
+        <text x="330" y="176" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Follow-up (LC #381 Duplicates Allowed): change `idx` to `dict[int, set[int]]` tracking all indices of each value.</text>
+      </svg>
+      <figcaption><strong>Figure 26.5.</strong> Always check the single-element edge case (<code class="inline-code">val == last</code>): writing <code class="inline-code">self.idx[last] = pos</code> <em>before</em> <code class="inline-code">del self.idx[val]</code> ensures you never accidentally re-insert the deleted key back into <code class="inline-code">self.idx</code>!</figcaption>
+    </figure>
+  </section>
+
+  <!-- SECTION 5: RAPID RETENTION CHECK -->
+  <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
+    <h3 class="section-heading font-bold">5. 3-Minute Rapid Retention Check</h3>
+    <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Why is hashing the request payload (<code class="inline-code">req_hash</code>) mandatory on an idempotency key table?</strong> If a buggy caller accidentally reuses an earlier idempotency key with a different dollar amount or destination account, comparing hashes catches the bug (<code class="inline-code">422</code>) instead of silently replaying the wrong receipt.</li>
+      <li><strong class="text-[var(--foreground)]">Why do double-entry ledgers ban <code class="inline-code">UPDATE</code> and <code class="inline-code">DELETE</code> on posted rows?</strong> Immutable zero-sum entries (<code class="inline-code">SUM == 0</code> in integer cents) guarantee a complete cryptographic/financial audit trail where every error or refund is explicitly recorded as a linked reversing transaction.</li>
+      <li><strong class="text-[var(--foreground)]">Why should a webhook handler verify HMAC + insert into an inbox table and return <code class="inline-code">200 OK</code> BEFORE running business logic?</strong> Slow synchronous processing triggers the sender's 5–10s retry timeout, multiplying webhook duplicates and cascading load onto your API.</li>
+      <li><strong class="text-[var(--foreground)]">In LC #380, what bug occurs if you run <code class="inline-code">del self.idx[val]</code> BEFORE <code class="inline-code">self.idx[last] = pos</code>?</strong> When deleting the tail element itself (<code class="inline-code">val == last</code>), assigning <code class="inline-code">self.idx[last] = pos</code> afterward silently resurrects the deleted element inside the map pointing to an out-of-bounds index!</li>
+    </ol>
+  </section>
+
+  <section class="refs-box measure space-y-2 text-sm text-[var(--muted-foreground)]">
+    <h3 class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">Optional Further Reading</h3>
+    <ul class="list-disc pl-5 space-y-1">
+      <li><a href="https://stripe.com/blog/idempotency" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Stripe Engineering — Designing Robust and Predictable APIs With Idempotency</a> — Canonical reference for 3-state idempotency keys and recovery points.</li>
+      <li><a href="https://www.moderntreasury.com/journal/accounting-for-developers-part-i" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Modern Treasury — Accounting for Developers</a> — Practical guide to immutable double-entry database schemas.</li>
+    </ul>
+  </section>
+
+  <label class="day-complete-box">
+    <input type="checkbox" class="day-done-check" data-day="26" />
+    <span class="day-done-body space-y-0.5">
+      <span class="day-done-title block font-semibold text-sm">Mark Day 26 Complete</span>
+      <span class="block text-xs text-[var(--muted-foreground)]">Completed Stripe idempotency state machine, double-entry zero-sum ledgers, webhook dedup, and LC #380.</span>
+    </span>
+  </label>
+</article>
