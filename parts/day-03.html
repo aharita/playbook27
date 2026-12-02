@@ -326,11 +326,140 @@ export function compactStaleToolOutputs(
     </ul>
   </section>
 
-  <!-- SECTION 5: 20% CODING BLOCK (~12 MIN) -->
+  <!-- NEW SECTIONS 5-7: GPU PREFILL/DECODE & KV-CACHE MATH, AST CHUNKING, LONG-HORIZON MEMORY -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">5. Under the Hood of GPU Inference: Prefill vs. Decode &amp; KV-Cache VRAM Math</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Understanding <em>why</em> context length hurts latency and why prompt caching works gives you an instant edge in Staff/EM system design interviews (especially at OpenAI, Anthropic, Google, and AI-native Series B–D companies). Every LLM inference request executes in two physically distinct GPU phases:
+      </p>
+      <ul class="list-disc pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]">Phase 1 — Prefill (Compute-Bound):</strong> All input prompt tokens are processed simultaneously in one parallel matrix multiplication, producing the first output token (defining <strong class="text-[var(--foreground)]">TTFT — Time-to-First-Token</strong>) and writing each layer's Key (<code class="inline-code">K</code>) and Value (<code class="inline-code">V</code>) attention vectors into GPU HBM memory (<strong class="text-[var(--foreground)]">the KV Cache</strong>).</li>
+        <li><strong class="text-[var(--foreground)]">Phase 2 — Decode (Memory-Bandwidth-Bound):</strong> Output tokens are generated strictly <strong class="text-[var(--foreground)]">one token at a time</strong> (defining <strong class="text-[var(--foreground)]">TPOT — Time-Per-Output-Token</strong>). For every single generated token, the GPU must stream the entire model weights <em>plus</em> the growing KV cache from HBM into compute cores—leaving tensor cores largely idle waiting on memory bandwidth!</li>
+      </ul>
+      <p>
+        This hardware asymmetry explains two massive architectural rules: (1) <strong class="text-[var(--foreground)]">Continuous Batching &amp; PagedAttention (vLLM / SGLang)</strong> pack dozens of concurrent users' decode steps into one GPU weight-read pass, multiplying throughput by 10–20&times; while allocating KV cache in non-contiguous memory pages (eliminating VRAM fragmentation), and (2) <strong class="text-[var(--foreground)]">Long contexts consume huge GPU VRAM per active user</strong>:
+      </p>
+      <blockquote class="callout-rule font-mono text-sm text-[var(--foreground)]">
+        KV Cache per Token = 2 (K &amp; V) &times; num_layers &times; num_kv_heads &times; head_dim &times; bytes_per_param<br/>
+        Example (70B GQA model, FP16): ~320 KB/token &rarr; 100,000-token context &asymp; 32 GB VRAM for ONE request!
+      </blockquote>
+      <p>
+        That single equation proves why dumping 150,000 raw repository tokens into every user session doesn't merely degrade attention quality—it destroys GPU batch concurrency, forces request queuing, and spikes p95 latency across the entire cluster. Prefix KV-caching lets hundreds of concurrent requests <strong class="text-[var(--foreground)]">share the exact same read-only physical VRAM pages</strong> for Layers 1–2!
+      </p>
+    </div>
+
+    <!-- Figure 3.5: Prefill vs Decode & PagedAttention KV-Cache -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 220" class="w-full h-auto" role="img" aria-labelledby="fig35-title fig35-desc">
+        <title id="fig35-title">Figure 3.5: GPU Inference Phases (Prefill vs. Decode) and Shared Prefix KV-Cache Pages</title>
+        <desc id="fig35-desc">Left panel compares Prefill (parallel matrix multiply, compute-bound, sets TTFT, populates KV cache) vs Decode (sequential 1 token per step, HBM memory-bandwidth-bound, sets TPOT, boosted by continuous batching). Right panel shows PagedAttention GPU HBM with shared green prefix pages reused across Request A and Request B, plus separate blue/amber tail pages for each request's unique diff.</desc>
+
+        <!-- Left: Prefill vs Decode -->
+        <text x="160" y="20" text-anchor="middle" fill="var(--foreground)" font-size="11.5" font-weight="700">TWO HARDWARE-BOUND INFERENCE PHASES</text>
+
+        <rect x="14" y="34" width="292" height="76" rx="8" fill="color-mix(in srgb, var(--primary) 12%, var(--card))" stroke="var(--primary)" stroke-width="1.5" />
+        <text x="28" y="55" fill="var(--primary)" font-size="11" font-weight="700">1. PREFILL · COMPUTE-BOUND (SETS TTFT)</text>
+        <text x="28" y="75" fill="var(--foreground)" font-size="11.5">Processes all input tokens in parallel</text>
+        <text x="28" y="95" fill="var(--muted-foreground)" font-size="10.5">Skipped on KV-Cache hit &rarr; 3&times; faster TTFT</text>
+
+        <rect x="14" y="122" width="292" height="82" rx="8" fill="color-mix(in srgb, var(--warning) 12%, var(--card))" stroke="var(--warning)" stroke-width="1.5" />
+        <text x="28" y="143" fill="var(--warning)" font-size="11" font-weight="700">2. DECODE · MEMORY-BW-BOUND (SETS TPOT)</text>
+        <text x="28" y="163" fill="var(--foreground)" font-size="11.5">Emits 1 token/step; streams weights + KV</text>
+        <text x="28" y="182" fill="var(--muted-foreground)" font-size="10.5">Huge context shrinks max batch size &amp; stalls GPU</text>
+
+        <!-- Divider -->
+        <line x1="326" y1="18" x2="326" y2="206" stroke="var(--card-border)" stroke-dasharray="4 4" />
+
+        <!-- Right: Shared Prefix PagedAttention -->
+        <text x="492" y="20" text-anchor="middle" fill="var(--foreground)" font-size="11.5" font-weight="700">GPU HBM · SHARED PREFIX KV PAGES</text>
+
+        <!-- Shared pages -->
+        <rect x="348" y="38" width="294" height="54" rx="8" fill="color-mix(in srgb, var(--success) 15%, var(--card))" stroke="var(--success)" stroke-width="1.6" />
+        <text x="495" y="59" text-anchor="middle" fill="var(--success)" font-size="11" font-weight="700">SHARED READ-ONLY KV PAGES (LAYERS 1–2)</text>
+        <text x="495" y="79" text-anchor="middle" fill="var(--foreground)" font-size="11" font-family="monospace">[Page 0: SPEC] [Page 1: Rules] [Page 2: MCP]</text>
+
+        <!-- Arrows to req A and req B -->
+        <line x1="420" y1="92" x2="420" y2="118" stroke="var(--success)" stroke-width="1.5" />
+        <polygon points="416,118 420,124 424,118" fill="var(--success)" />
+        <line x1="570" y1="92" x2="570" y2="118" stroke="var(--success)" stroke-width="1.5" />
+        <polygon points="566,118 570,124 574,118" fill="var(--success)" />
+
+        <!-- Req A tail -->
+        <rect x="348" y="126" width="140" height="76" rx="8" fill="color-mix(in srgb, var(--chart-2) 12%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+        <text x="418" y="148" text-anchor="middle" fill="var(--chart-2)" font-size="11" font-weight="700">PR #412 TAIL</text>
+        <text x="418" y="168" text-anchor="middle" fill="var(--foreground)" font-size="11" font-family="monospace">[Page 19: auth.ts]</text>
+        <text x="418" y="188" text-anchor="middle" fill="var(--muted-foreground)" font-size="10">Private KV block</text>
+
+        <!-- Req B tail -->
+        <rect x="502" y="126" width="140" height="76" rx="8" fill="color-mix(in srgb, var(--chart-3) 12%, var(--card))" stroke="var(--chart-3)" stroke-width="1.4" />
+        <text x="572" y="148" text-anchor="middle" fill="var(--chart-3)" font-size="11" font-weight="700">PR #413 TAIL</text>
+        <text x="572" y="168" text-anchor="middle" fill="var(--foreground)" font-size="11" font-family="monospace">[Page 24: sql.ts]</text>
+        <text x="572" y="188" text-anchor="middle" fill="var(--muted-foreground)" font-size="10">Private KV block</text>
+      </svg>
+      <figcaption><strong>Figure 3.5.</strong> Byte-stable prefixes enable Radix/PagedAttention engines to store Layers 1–2 once in GPU HBM and share those physical pages across every concurrent request.</figcaption>
+    </figure>
+  </section>
+
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">6. Tokenization Traps, AST Code Chunking &amp; Long-Horizon Agent Memory</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Two subtle retrieval mistakes silently cripple code-aware AI systems even when their context budgets look healthy on paper:
+      </p>
+      <p>
+        <strong class="text-[var(--foreground)]">1. Tokenizer Asymmetry &amp; Naive Character Chunking.</strong> Byte-Pair Encoding (BPE) tokenizers compress English prose at ~4 chars/token, but explode on dense JSON, UUIDs, minified bundles, and deep indentation (~1.8–2.5 chars/token). Worse, splitting source files into fixed 500-token sliding chunks slices right through the middle of a function—separating the authorization check on line 10 from the SQL query on line 42! Always chunk code along <strong class="text-[var(--foreground)]">Abstract Syntax Tree (AST) boundaries</strong> (via Tree-sitter: function, class, and method nodes) while prepending the file path and enclosing class signature to every chunk.
+      </p>
+      <p>
+        <strong class="text-[var(--foreground)]">2. Long-Horizon Memory Across 30+ Agent Turns.</strong> When an agent works on a large migration or multi-hour debug session, even pruned tool outputs eventually fill the window. Production agents separate memory into three distinct stores:
+      </p>
+      <ul class="list-disc pl-5 space-y-1.5">
+        <li><strong class="text-[var(--foreground)]">Working Context (In-Window):</strong> Current objective, active files, and last 2 tool turns.</li>
+        <li><strong class="text-[var(--foreground)]">Structured Scratchpad / Plan File (External State):</strong> A concise versioned markdown checklist (<code class="inline-code">PROGRESS.md</code> or JSON state object) updated after every completed milestone so a fresh context window can resume seamlessly with zero amnesia.</li>
+        <li><strong class="text-[var(--foreground)]">Semantic Retrieval Store (On-Demand):</strong> Indexed codebase symbols, past incident postmortems, and architecture ADRs pulled strictly via targeted queries rather than preloaded.</li>
+      </ul>
+    </div>
+
+    <div tabindex="0" role="region" aria-labelledby="t32-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t32-cap">Table 3.2. Code chunking strategies compared for AI code review and enterprise RAG.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Chunking Strategy</th>
+            <th scope="col">Semantic Integrity</th>
+            <th scope="col">Implementation Cost</th>
+            <th scope="col">Verdict</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Fixed Character / Token Window</th>
+            <td data-label="Semantic Integrity">Poor — splits functions &amp; auth guards mid-body</td>
+            <td data-label="Implementation Cost">Trivial (10 lines)</td>
+            <td data-label="Verdict">Avoid for source code</td>
+          </tr>
+          <tr>
+            <th scope="row">Diff-Hunk + Enclosing Symbol</th>
+            <td data-label="Semantic Integrity">High — preserves exact changed function + callers</td>
+            <td data-label="Implementation Cost">Low–Medium</td>
+            <td data-label="Verdict">Best for PR review (<code class="inline-code">PR-Guard</code>)</td>
+          </tr>
+          <tr>
+            <th scope="row">Tree-Sitter AST + File Header</th>
+            <td data-label="Semantic Integrity">Highest — respects classes, methods &amp; imports</td>
+            <td data-label="Implementation Cost">Medium</td>
+            <td data-label="Verdict">Gold standard for codebase RAG</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- SECTION 7: 20% CODING BLOCK (~12 MIN) -->
   <section class="space-y-5 pt-4 border-t border-[var(--border)]">
     <div class="measure space-y-2">
       <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~12 Minutes</p>
-      <h3 class="section-heading font-bold">5. Pattern #3: Prefix &amp; Suffix Accumulation (Zero-Division &amp; Subarray Sums)</h3>
+      <h3 class="section-heading font-bold">7. Pattern #3: Prefix &amp; Suffix Accumulation (Zero-Division &amp; Subarray Sums)</h3>
       <p class="text-[var(--muted-foreground)]">
         Precomputing running prefixes is one of the highest-leverage tricks in array algorithms. Look at two closely related problems powered by the exact same mental model:
       </p>
@@ -457,13 +586,14 @@ def subarray_sum_equals_k(nums: list[int], k: int) -&gt; int:
     </div>
   </section>
 
-  <!-- SECTION 6: RAPID RETENTION CHECK -->
+  <!-- SECTION 8: RAPID RETENTION CHECK -->
   <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
-    <h3 class="section-heading font-bold">6. 3-Minute Rapid Retention Check</h3>
+    <h3 class="section-heading font-bold">8. 3-Minute Rapid Retention Check</h3>
     <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
-      <li><strong class="text-[var(--foreground)]">Why does adding <code class="inline-code">Date.now()</code> to line 1 of a system prompt cost thousands of dollars at scale?</strong> KV-caching matches strictly from token 0; mutating the very first line forces a full cache miss on the entire system prompt and tool schemas on every single call.</li>
-      <li><strong class="text-[var(--foreground)]">Why can't you use a standard sliding window for <em>Subarray Sum Equals K</em>?</strong> Sliding windows rely on monotonicity (expanding increases the sum, shrinking decreases it); negative numbers break monotonicity, so prefix-sum hashing is required instead.</li>
-      <li><strong class="text-[var(--foreground)]">Why does <code class="inline-code">prefix_counts</code> start with <code class="inline-code">{0: 1}</code>?</strong> It represents the empty prefix before index 0 so a subarray starting right at index 0 whose sum equals <em>k</em> finds <code class="inline-code">running - k == 0</code> in the map.</li>
+      <li><strong class="text-[var(--foreground)]">Why does adding <code class="inline-code">Date.now()</code> to line 1 of a system prompt cost thousands of dollars at scale?</strong> KV-caching matches strictly from token 0; mutating line 1 forces a full cache miss and prefill recompute on the entire prompt and tool schemas on every call.</li>
+      <li><strong class="text-[var(--foreground)]">Why is Prefill compute-bound while Decode is memory-bandwidth-bound?</strong> Prefill processes all prompt tokens in one parallel matrix multiply, whereas Decode emits one token at a time while streaming the entire model weights + KV cache out of HBM on every single step.</li>
+      <li><strong class="text-[var(--foreground)]">Why does AST-based code chunking outperform fixed-token chunking?</strong> Fixed windows slice functions in half—separating security/auth guards from DB calls—whereas Tree-sitter AST chunks preserve complete functions with their enclosing file/class metadata.</li>
+      <li><strong class="text-[var(--foreground)]">Why can't you use a sliding window for <em>Subarray Sum Equals K</em> when numbers can be negative?</strong> Negative numbers break window monotonicity, so prefix-sum hashing with seed <code class="inline-code">{0: 1}</code> is required instead.</li>
     </ol>
   </section>
 

@@ -83,7 +83,8 @@ const partFiles = fs
 
 const errors = [];
 const days = [];
-let totalWords = 0;
+let totalProseWords = 0;
+let totalCodeLines = 0;
 let totalSvgs = 0;
 
 for (const file of partFiles) {
@@ -129,15 +130,21 @@ for (const file of partFiles) {
       errors.push(`${file} (day-${dayNum}): missing completion checkbox with data-day="${dayNum}".`);
     }
 
-    const textOnly = body
+    const codeBlocks = [...body.matchAll(/<pre[^>]*><code[^>]*>([\s\S]*?)<\/code><\/pre>/gi)];
+    const codeLines = codeBlocks.reduce((acc, m) => acc + m[1].trim().split("\n").length, 0);
+
+    const proseOnly = body
       .replace(/<svg[\s\S]*?<\/svg>/gi, " ")
+      .replace(/<pre[\s\S]*?<\/pre>/gi, " ")
       .replace(/<[^>]+>/g, " ")
+      .replace(/&[a-z#0-9]+;/gi, " ")
       .replace(/\s+/g, " ")
       .trim();
-    const words = textOnly ? textOnly.split(" ").length : 0;
+    const proseWords = proseOnly ? proseOnly.split(" ").length : 0;
     const svgs = (body.match(/<svg\b/gi) || []).length;
 
-    totalWords += words;
+    totalProseWords += proseWords;
+    totalCodeLines += codeLines;
     totalSvgs += svgs;
 
     // Strip bottom border-b from article since each day lives on its own page, and highlight code blocks at build time
@@ -151,7 +158,8 @@ for (const file of partFiles) {
       label,
       partNum,
       readTime,
-      words,
+      proseWords,
+      codeLines,
       svgs,
       html: pageArticle
     });
@@ -371,5 +379,5 @@ fs.writeFileSync(path.join(outDir, ".nojekyll"), "", "utf8");
 
 const cssKb = (fs.statSync(cssOutputPath).size / 1024).toFixed(1);
 console.log(
-  `Built GitHub Pages site in ${outDir}: index.html + ${totalDays} day page(s) + styles.css (${cssKb} KB) | ~${totalWords.toLocaleString()} words | ${totalSvgs} SVG figure(s).`
+  `Built GitHub Pages site in ${outDir}: index.html + ${totalDays} day page(s) + styles.css (${cssKb} KB) | ~${totalProseWords.toLocaleString()} prose words | ${totalCodeLines} code lines | ${totalSvgs} SVG figure(s).`
 );

@@ -354,11 +354,137 @@ if __name__ == "__main__":
     </p>
   </section>
 
-  <!-- SECTION 4: 20% CODING BLOCK (~12 MIN) -->
+  <!-- NEW SECTIONS 4-6: ONLINE PRODUCTION DRIFT, STATISTICAL RIGOR (PASS@K VS PASS^K), SYNTHETIC DATA -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">4. Online Production Monitoring, Canary Shadowing &amp; Silent Drift Detection</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Offline CI evals catch regressions <em>before</em> you ship—but they cannot detect what happens three weeks later when your codebase adds a new framework, an LLM vendor silently updates a pinned model alias, or user query patterns drift. Production AI systems pair offline CI gates with <strong class="text-[var(--foreground)]">asynchronous online observability</strong> (Figure 5.5):
+      </p>
+      <ul class="list-disc pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]">Sampled Async Grading (2–5% of live traffic):</strong> Copy a stratified sample of live production traces onto a background worker queue and score them asynchronously with your Tier 1 checks + calibrated Tier 3 binary judge—zero impact on live user latency.</li>
+        <li><strong class="text-[var(--foreground)]">Implicit User Feedback Signals (Far Higher Volume Than Thumbs-Up):</strong> Fewer than 3% of users ever click a thumbs-down icon. Track high-signal behavioral telemetry instead: <em>PR comment dismissal rate</em>, <em>code-suggestion acceptance &amp; survival rate (did the code survive 7 days without revert?)</em>, <em>human edit distance</em>, and <em>rapid consecutive re-prompts</em>.</li>
+        <li><strong class="text-[var(--foreground)]">Shadow Canaries Before Model Switches:</strong> Before migrating from Model A to Model B (or shipping a major prompt rewrite), replay 5% of live production diffs against Model B asynchronously, compare findings + p95 latency + cost side by side, and promote only when both Recall and Dismissal metrics hold steady.</li>
+      </ul>
+    </div>
+
+    <!-- Figure 5.5: Offline CI + Online Production Observability Loop -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 220" class="w-full h-auto" role="img" aria-labelledby="fig55-title fig55-desc">
+        <title id="fig55-title">Figure 5.5: Closed-Loop Offline CI Evals and Online Production Drift Monitoring</title>
+        <desc id="fig55-desc">Closed-loop architecture showing Offline CI Gate on the left (golden.jsonl -> Tier 1/2/3 checks -> Deploy) feeding Live Production Traffic in the center (100% users plus 5% async shadow/eval sampling). On the right, Online Drift Monitors track Implicit User Signals (dismissal rate, edit distance, retries) and Async Binary Judge Scores. Any alert or dismissed trace feeds back along the bottom arrow into golden.jsonl as a permanent new regression test.</desc>
+
+        <!-- Left: Offline CI -->
+        <rect x="14" y="24" width="174" height="122" rx="9" fill="color-mix(in srgb, var(--primary) 11%, var(--card))" stroke="var(--primary)" stroke-width="1.5" />
+        <text x="101" y="46" text-anchor="middle" fill="var(--primary)" font-size="10.5" font-weight="700">OFFLINE · PRE-DEPLOY</text>
+        <text x="101" y="68" text-anchor="middle" fill="var(--foreground)" font-size="12" font-weight="700">CI Eval Merge Gate</text>
+        <text x="101" y="90" text-anchor="middle" fill="var(--muted-foreground)" font-size="10.5">golden.jsonl (25–150)</text>
+        <text x="101" y="107" text-anchor="middle" fill="var(--muted-foreground)" font-size="10.5">Tier 1 + Recall/FPR</text>
+        <text x="101" y="128" text-anchor="middle" fill="var(--success)" font-size="10.5" font-weight="700">Blocks regressions</text>
+
+        <line x1="188" y1="85" x2="218" y2="85" stroke="var(--primary)" stroke-width="1.8" />
+        <polygon points="218,81 226,85 218,89" fill="var(--primary)" />
+
+        <!-- Center: Production Traffic -->
+        <rect x="226" y="24" width="194" height="122" rx="9" fill="color-mix(in srgb, var(--chart-2) 11%, var(--card))" stroke="var(--chart-2)" stroke-width="1.5" />
+        <text x="323" y="46" text-anchor="middle" fill="var(--chart-2)" font-size="10.5" font-weight="700">LIVE PRODUCTION</text>
+        <text x="323" y="68" text-anchor="middle" fill="var(--foreground)" font-size="12" font-weight="700">Real PR Traffic</text>
+        <text x="323" y="90" text-anchor="middle" fill="var(--muted-foreground)" font-size="10.5">100% live user path</text>
+        <text x="323" y="107" text-anchor="middle" fill="var(--muted-foreground)" font-size="10.5">5% async shadow canary</text>
+        <text x="323" y="128" text-anchor="middle" fill="var(--chart-2)" font-size="10.5" font-weight="600">Zero added p95 latency</text>
+
+        <line x1="420" y1="85" x2="450" y2="85" stroke="var(--chart-2)" stroke-width="1.8" />
+        <polygon points="450,81 458,85 450,89" fill="var(--chart-2)" />
+
+        <!-- Right: Online Monitors -->
+        <rect x="458" y="24" width="188" height="122" rx="9" fill="color-mix(in srgb, var(--warning) 12%, var(--card))" stroke="var(--warning)" stroke-width="1.5" />
+        <text x="552" y="46" text-anchor="middle" fill="var(--warning)" font-size="10.5" font-weight="700">ONLINE DRIFT SIGNALS</text>
+        <text x="552" y="68" text-anchor="middle" fill="var(--foreground)" font-size="12" font-weight="700">Implicit + Async Eval</text>
+        <text x="552" y="90" text-anchor="middle" fill="var(--muted-foreground)" font-size="10.5">Dismissal &amp; revert rate</text>
+        <text x="552" y="107" text-anchor="middle" fill="var(--muted-foreground)" font-size="10.5">5% async binary judge</text>
+        <text x="552" y="128" text-anchor="middle" fill="var(--warning)" font-size="10.5" font-weight="700">Pages on drift &gt; 5%</text>
+
+        <!-- Bottom Feedback Loop -->
+        <path d="M 552,146 L 552,188 L 101,188 L 101,154" fill="none" stroke="var(--success)" stroke-width="2" />
+        <polygon points="97,154 101,146 105,154" fill="var(--success)" />
+        <rect x="196" y="175" width="268" height="26" rx="13" fill="var(--card)" stroke="var(--success)" stroke-width="1.4" />
+        <text x="330" y="192" text-anchor="middle" fill="var(--success)" font-size="11" font-weight="700">Prod misses &amp; false alarms &rarr; golden.jsonl</text>
+      </svg>
+      <figcaption><strong>Figure 5.5.</strong> An eval suite is a living feedback system: every production miss or dismissed alert compounds into a permanent offline regression test.</figcaption>
+    </figure>
+  </section>
+
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">5. Statistical Rigor: Sample Sizes, <code class="inline-code">pass@k</code> vs. <code class="inline-code">pass^k</code> &amp; Synthetic Data</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        <strong class="text-[var(--foreground)]">1. Stop Celebrating +4% Gains on 15 Test Cases.</strong> Because LLM generation is stochastic, small eval sets carry huge statistical noise. Table 5.2 shows the approximate 95% confidence margin of error around an 85% pass rate: on <em>N = 15</em> cases, a "jump" from 80% to 87% is statistically indistinguishable from coin-flip luck! To detect a real 5% improvement reliably, expand your golden suite toward <strong class="text-[var(--foreground)]">100+ diverse cases</strong> (or run 3–5 repeated trials per case at non-zero temperature and average).
+      </p>
+    </div>
+
+    <div tabindex="0" role="region" aria-labelledby="t51b-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t51b-cap">Table 5.2. 95% confidence margin of error around an 85% pass rate by eval dataset size.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Golden Cases (N)</th>
+            <th scope="col">95% Margin of Error</th>
+            <th scope="col">Observed 85% True Range</th>
+            <th scope="col">What It Safely Detects</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">N = 15 (Starter)</th>
+            <td data-label="Margin">&plusmn; 18.1%</td>
+            <td data-label="True Range">67% – 100%</td>
+            <td data-label="Detects">Catastrophic regressions &amp; broken schemas only</td>
+          </tr>
+          <tr>
+            <th scope="row">N = 30 (Early PR Gate)</th>
+            <td data-label="Margin">&plusmn; 12.8%</td>
+            <td data-label="True Range">72% – 98%</td>
+            <td data-label="Detects">Major prompt/model drops (&gt; 15% swing)</td>
+          </tr>
+          <tr>
+            <th scope="row">N = 100 (Production)</th>
+            <td data-label="Margin">&plusmn; 7.0%</td>
+            <td data-label="True Range">78% – 92%</td>
+            <td data-label="Detects">Meaningful architecture &amp; router tuning</td>
+          </tr>
+          <tr>
+            <th scope="row">N = 300 (Mature)</th>
+            <td data-label="Margin">&plusmn; 4.0%</td>
+            <td data-label="True Range">81% – 89%</td>
+            <td data-label="Detects">Subtle model upgrades &amp; fine-grained A/B deltas</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        <strong class="text-[var(--foreground)]">2. <code class="inline-code">pass@k</code> vs. <code class="inline-code">pass^k</code> (Consistency vs. Best-Case Luck).</strong> Research benchmarks love reporting <strong class="text-[var(--foreground)]"><code class="inline-code">pass@k</code></strong> (the probability an agent gets at least 1 correct answer out of <em>k</em> tries). Enterprise production engineering cares far more about <strong class="text-[var(--foreground)]"><code class="inline-code">pass^k</code></strong> (the probability the agent succeeds on <em>all k consecutive independent runs</em> = <code class="inline-code">p<sup>k</sup></code>):
+      </p>
+      <blockquote class="callout-warn font-mono text-sm text-[var(--foreground)]">
+        Suppose per-run reliability p = 0.80 over k = 5 runs:<br/>
+        pass@5 = 1 - (1 - 0.80)<sup>5</sup> = 99.97% (looks magical in a demo!)<br/>
+        pass^5 = 0.80<sup>5</sup> = 32.8% (fails 2 out of every 3 five-step workflows in prod!)
+      </blockquote>
+      <p>
+        That single contrast explains why an 80%-reliable agent feels awesome in a video demo yet frustrates real enterprise users—and why pushing per-step determinism via strict schemas, tools, and tests is non-negotiable.
+      </p>
+      <p>
+        <strong class="text-[var(--foreground)]">3. Responsible Synthetic Data Expansion (Dimension-Matrix Perturbation).</strong> When you only have 25 real production bugs, do <em>not</em> ask an LLM "generate 100 PR bugs"—you will get 100 repetitive toy clones (<em>mode collapse</em>). Instead, build a <strong class="text-[var(--foreground)]">Dimension Matrix</strong> (e.g., <code class="inline-code">Language [TS, Python, Go] &times; Bug Class [4] &times; Subtlety [Inline vs. Cross-Helper] &times; Distractor Noise [Clean comments vs. Misleading comments]</code>), generate targeted permutations from your real seeds, and require a human engineer to review and prune every synthetic case before admitting it to <code class="inline-code">golden.jsonl</code>.
+      </p>
+    </div>
+  </section>
+
+  <!-- SECTION 6: 20% CODING BLOCK (~12 MIN) -->
   <section class="space-y-5 pt-4 border-t border-[var(--border)]">
     <div class="measure space-y-2">
       <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~12 Minutes</p>
-      <h3 class="section-heading font-bold">4. Pattern #5: Variable-Size Sliding Window &amp; The Stale-Index Trap</h3>
+      <h3 class="section-heading font-bold">6. Pattern #5: Variable-Size Sliding Window &amp; The Stale-Index Trap</h3>
       <p class="text-[var(--muted-foreground)]">
         Sliding-window algorithms maintain a contiguous slice <code class="inline-code">s[left .. right]</code> obeying a strict invariant (here: <em>zero duplicate characters inside the window</em>). Expand <code class="inline-code">right</code> one index per iteration; when <code class="inline-code">ch = s[right]</code> collides with a prior index inside the active window, jump <code class="inline-code">left</code> directly to <code class="inline-code">last_seen[ch] + 1</code> in <code class="inline-code">O(1)</code> instead of shrinking step-by-step.
       </p>
@@ -449,7 +575,7 @@ if __name__ == "__main__":
 
     <div tabindex="0" role="region" aria-labelledby="t52-cap" class="table-wrapper">
       <table class="book-table">
-        <caption id="t52-cap">Table 5.2. Inline Dry-Run Trace on <code class="inline-code">s = "abba"</code> — showing exactly why <code class="inline-code">last_seen[ch] &gt;= left</code> is mandatory.</caption>
+        <caption id="t52-cap">Table 5.3. Inline Dry-Run Trace on <code class="inline-code">s = "abba"</code> — showing exactly why <code class="inline-code">last_seen[ch] &gt;= left</code> is mandatory.</caption>
         <thead>
           <tr>
             <th scope="col">Step</th>
@@ -496,12 +622,13 @@ if __name__ == "__main__":
     </p>
   </section>
 
-  <!-- SECTION 5: RAPID RETENTION CHECK -->
+  <!-- SECTION 7: RAPID RETENTION CHECK -->
   <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
-    <h3 class="section-heading font-bold">5. 3-Minute Rapid Retention Check</h3>
+    <h3 class="section-heading font-bold">7. 3-Minute Rapid Retention Check</h3>
     <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Why is measuring only overall accuracy on a binary LLM judge dangerous?</strong> On skewed data (e.g., 92% passing traces), a broken judge that blindly outputs <code class="inline-code">PASS</code> scores 92% accuracy while missing 100% of real failures (TNR = 0%). Always validate <em>both</em> TPR and TNR (&ge; 90%).</li>
-      <li><strong class="text-[var(--foreground)]">What is the difference between Open Coding and Axial Coding in AI error analysis?</strong> Open coding is reading raw failed traces and writing blunt defect notes; axial coding clusters those notes into 4–6 clean, countable binary categories to prioritize fixes by frequency.</li>
+      <li><strong class="text-[var(--foreground)]">Explain the difference between <code class="inline-code">pass@5</code> and <code class="inline-code">pass^5</code> for an 80%-reliable agent.</strong> <code class="inline-code">pass@5</code> (at least 1 success in 5 tries) is 99.97% (flattering demo metric); <code class="inline-code">pass^5</code> (5 consecutive reliable successes) is <code class="inline-code">0.8<sup>5</sup> = 32.8%</code>—exposing why per-step determinism matters in production.</li>
+      <li><strong class="text-[var(--foreground)]">Why are implicit telemetry signals better than thumbs-up/down buttons for online drift monitoring?</strong> Under 3% of users click feedback buttons; implicit behavior (comment dismissal rate, code survival rate, edit distance, rapid retries) captures 100% of live traffic with zero friction.</li>
       <li><strong class="text-[var(--foreground)]">What input immediately catches a buggy sliding-window pointer jump in LC #3?</strong> <code class="inline-code">"abba"</code>—the second <code class="inline-code">'a'</code> has a stale <code class="inline-code">last_seen</code> index strictly left of <code class="inline-code">left</code>.</li>
     </ol>
   </section>

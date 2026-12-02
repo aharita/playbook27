@@ -305,11 +305,153 @@ Return ONLY valid JSON matching:
     <figcaption><strong>Figure 2.3.</strong> AI accelerates code generation by 5–10&times;, which compresses the left side of this chart—making a 15-minute upfront spec review the single highest-ROI lever an Engineering Manager owns.</figcaption>
   </figure>
 
-  <!-- SECTION 6: 20% CODING BLOCK (~12 MIN) -->
+  <!-- NEW SECTIONS 6-8: FITNESS FUNCTIONS, AGENTIC TOPOLOGIES & MIGRATION DECOMPOSITION -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">6. Architectural Fitness Functions: Turning Prose Rules into Automated CI Law</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Writing <em>"Never import database internals directly from HTTP controllers"</em> or <em>"Never exceed 5 SQL queries per checkout request"</em> inside <code class="inline-code">AGENTS.md</code> helps—until a hurried engineer or a long-running coding agent forgets the rule during a Friday refactor. The cure from Evolutionary Architecture is the <strong class="text-[var(--foreground)]">Architectural Fitness Function</strong>: a fast, deterministic automated test in CI that asserts a structural invariant on every single pull request.
+      </p>
+      <p>
+        High-leverage 2027 engineering organizations treat prose rules as <em>documentation</em> and fitness functions as <em>enforcement</em>. Five fitness functions eliminate the vast majority of AI-introduced structural decay:
+      </p>
+      <ol class="list-decimal pl-5 space-y-1.5">
+        <li><strong class="text-[var(--foreground)]">Module Dependency Boundary Checks:</strong> Tools like <code class="inline-code">dependency-cruiser</code> (TypeScript), <code class="inline-code">import-linter</code> (Python), or Go <code class="inline-code">internal/</code> packages fail CI immediately if UI/controller layers import raw persistence or billing secrets.</li>
+        <li><strong class="text-[var(--foreground)]">OpenAPI / Protobuf Backward-Compatibility Checks:</strong> <code class="inline-code">buf breaking</code> or <code class="inline-code">oasdiff</code> reject any agent-generated PR that silently renames a response field, tightens an enum, or breaks mobile clients on older app versions.</li>
+        <li><strong class="text-[var(--foreground)]">SQL Query-Count &amp; Migration Safety Gates:</strong> Integration tests assert <code class="inline-code">expect(sqlQueryCount).toBeLessThanOrEqual(4)</code> to catch N+1 regressions automatically, while migration linters (<code class="inline-code">squawk</code>) block table-locking <code class="inline-code">ALTER TABLE ... ADD COLUMN ... DEFAULT</code> or un-concurrent index builds.</li>
+        <li><strong class="text-[var(--foreground)]">Bundle Size &amp; Dependency Allowlists:</strong> Fail CI if an agent silently installs an unapproved 400 KB npm package to do something Node 22 handles natively.</li>
+        <li><strong class="text-[var(--foreground)]">Eval &amp; Grounding Gates:</strong> For AI features, block prompt or model updates unless Tier-1 grounding passes 100% and golden Recall/FPR thresholds hold.</li>
+      </ol>
+    </div>
+
+    <!-- Figure 2.5: Fitness Functions Pipeline -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 214" class="w-full h-auto" role="img" aria-labelledby="fig25-title fig25-desc">
+        <title id="fig25-title">Figure 2.5: Architectural Fitness Functions Pipeline Blocking Agent Drift in CI</title>
+        <desc id="fig25-desc">Horizontal 4-gate CI pipeline inspecting an agent-generated PR diff. Gate 1 Boundary Lint checks forbidden imports and unapproved dependencies (5s). Gate 2 Contract and Schema Diff runs OpenAPI/Protobuf breaking checks and Postgres lock-safe migration linter (10s). Gate 3 Runtime Invariants verifies SQL query-count budgets and concurrency race tests (30s). Gate 4 AI Golden Eval Gate verifies Recall and FPR (45s). Only diffs passing all four reach human review.</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="11.5" font-weight="700">DETERMINISTIC FITNESS FUNCTIONS · CATCH AGENT DRIFT BEFORE HUMANS READ A LINE</text>
+
+        <!-- Gate 1 -->
+        <rect x="14" y="38" width="144" height="122" rx="8" fill="color-mix(in srgb, var(--chart-2) 12%, var(--card))" stroke="var(--chart-2)" stroke-width="1.5" />
+        <text x="86" y="60" text-anchor="middle" fill="var(--chart-2)" font-size="10.5" font-weight="700">GATE 1 · ~5s</text>
+        <text x="86" y="80" text-anchor="middle" fill="var(--foreground)" font-size="12" font-weight="700">Layer Boundaries</text>
+        <text x="86" y="102" text-anchor="middle" fill="var(--muted-foreground)" font-size="10.5">No circular deps</text>
+        <text x="86" y="118" text-anchor="middle" fill="var(--muted-foreground)" font-size="10.5">No rogue imports</text>
+        <text x="86" y="134" text-anchor="middle" fill="var(--muted-foreground)" font-size="10.5">Dep allowlist</text>
+
+        <line x1="158" y1="99" x2="174" y2="99" stroke="var(--primary)" stroke-width="1.6" />
+        <polygon points="174,95 181,99 174,103" fill="var(--primary)" />
+
+        <!-- Gate 2 -->
+        <rect x="181" y="38" width="144" height="122" rx="8" fill="color-mix(in srgb, var(--primary) 12%, var(--card))" stroke="var(--primary)" stroke-width="1.5" />
+        <text x="253" y="60" text-anchor="middle" fill="var(--primary)" font-size="10.5" font-weight="700">GATE 2 · ~10s</text>
+        <text x="253" y="80" text-anchor="middle" fill="var(--foreground)" font-size="12" font-weight="700">API &amp; DB Safety</text>
+        <text x="253" y="102" text-anchor="middle" fill="var(--muted-foreground)" font-size="10.5">OpenAPI/buf diff</text>
+        <text x="253" y="118" text-anchor="middle" fill="var(--muted-foreground)" font-size="10.5">Zero-lock DDL lint</text>
+        <text x="253" y="134" text-anchor="middle" fill="var(--muted-foreground)" font-size="10.5">Strict TS / mypy</text>
+
+        <line x1="325" y1="99" x2="341" y2="99" stroke="var(--primary)" stroke-width="1.6" />
+        <polygon points="341,95 348,99 341,103" fill="var(--primary)" />
+
+        <!-- Gate 3 -->
+        <rect x="348" y="38" width="144" height="122" rx="8" fill="color-mix(in srgb, var(--chart-3) 12%, var(--card))" stroke="var(--chart-3)" stroke-width="1.5" />
+        <text x="420" y="60" text-anchor="middle" fill="var(--chart-3)" font-size="10.5" font-weight="700">GATE 3 · ~30s</text>
+        <text x="420" y="80" text-anchor="middle" fill="var(--foreground)" font-size="12" font-weight="700">Runtime Budgets</text>
+        <text x="420" y="102" text-anchor="middle" fill="var(--muted-foreground)" font-size="10.5">SQL count &le; N</text>
+        <text x="420" y="118" text-anchor="middle" fill="var(--muted-foreground)" font-size="10.5">Tenant IDOR tests</text>
+        <text x="420" y="134" text-anchor="middle" fill="var(--muted-foreground)" font-size="10.5">Race detector</text>
+
+        <line x1="492" y1="99" x2="508" y2="99" stroke="var(--success)" stroke-width="1.6" />
+        <polygon points="508,95 515,99 508,103" fill="var(--success)" />
+
+        <!-- Gate 4 -->
+        <rect x="515" y="38" width="132" height="122" rx="8" fill="color-mix(in srgb, var(--success) 14%, var(--card))" stroke="var(--success)" stroke-width="1.6" />
+        <text x="581" y="60" text-anchor="middle" fill="var(--success)" font-size="10.5" font-weight="700">GATE 4 · ~45s</text>
+        <text x="581" y="80" text-anchor="middle" fill="var(--foreground)" font-size="12" font-weight="700">Human Ready</text>
+        <text x="581" y="102" text-anchor="middle" fill="var(--muted-foreground)" font-size="10.5">Golden AI evals</text>
+        <text x="581" y="118" text-anchor="middle" fill="var(--muted-foreground)" font-size="10.5">Verified diff only</text>
+        <text x="581" y="134" text-anchor="middle" fill="var(--success)" font-size="10.5" font-weight="700">Fast EM audit</text>
+
+        <text x="330" y="192" text-anchor="middle" fill="var(--muted-foreground)" font-size="11">Fail fast left-to-right: 90% of structural regressions are rejected in under 15 seconds for $0.</text>
+      </svg>
+      <figcaption><strong>Figure 2.5.</strong> Automated fitness functions turn senior engineering judgment into permanent infrastructure that scales across 15+ reports and unlimited coding-agent turns.</figcaption>
+    </figure>
+  </section>
+
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">7. Agentic Workflow Topologies: When NOT to Build an Autonomous Agent</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        A recurring architectural mistake in 2026–2027 is reaching for an open-ended multi-agent swarm when a simple deterministic pipeline solves the problem 5&times; faster, 10&times; cheaper, and with far higher reliability. Following Anthropic's <em>Building Effective Agents</em> taxonomy, always climb the complexity ladder strictly from top to bottom (Table 2.2)—stopping at the <strong class="text-[var(--foreground)]">simplest topology that clears your eval bar</strong>.
+      </p>
+    </div>
+
+    <div tabindex="0" role="region" aria-labelledby="t21b-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t21b-cap">Table 2.2. Selecting the simplest reliable LLM workflow topology (lowest latency/cost at top, highest autonomy at bottom).</caption>
+        <thead>
+          <tr>
+            <th scope="col">Topology</th>
+            <th scope="col">Control Flow</th>
+            <th scope="col">Best Production Use Case</th>
+            <th scope="col">Primary Failure Risk</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">1. Prompt Chain</th>
+            <td data-label="Control Flow">Fixed deterministic steps (<code class="inline-code">A &rarr; code gate &rarr; B</code>)</td>
+            <td data-label="Best Use Case">Extract diff hunks &rarr; classify Sev-1 bugs &rarr; format JSON</td>
+            <td data-label="Failure Risk">Cannot dynamically explore unknown multi-file dependencies</td>
+          </tr>
+          <tr>
+            <th scope="row">2. Router + Parallel Fan-Out</th>
+            <td data-label="Control Flow">Classify input &rarr; specialized prompt/model in parallel</td>
+            <td data-label="Best Use Case">Tiered PR triage (Security specialist vs. SQL specialist)</td>
+            <td data-label="Failure Risk">Misrouting hides bugs unless backed by golden Recall evals</td>
+          </tr>
+          <tr>
+            <th scope="row">3. Evaluator-Optimizer</th>
+            <td data-label="Control Flow">Generator emits draft &rarr; Critic grades against rubric (max 1–2 loops)</td>
+            <td data-label="Best Use Case">Code migration patches, SQL query optimization, schema repair</td>
+            <td data-label="Failure Risk">2&times; latency/cost; pointless unless Critic measurably beats Generator</td>
+          </tr>
+          <tr>
+            <th scope="row">4. Bounded Autonomous Agent</th>
+            <td data-label="Control Flow">Model picks tools iteratively until stop condition or step cap</td>
+            <td data-label="Best Use Case">Open-ended debugging, root-cause incident triage, multi-file refactors</td>
+            <td data-label="Failure Risk">Infinite loops, context rot, and prompt-injection blast radius</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="measure space-y-4 text-[var(--muted-foreground)]">
+    <h3 class="section-heading font-bold text-[var(--foreground)]">8. Slicing Multi-File Migrations Safely (Strangler Fig + Rollback Contracts)</h3>
+    <p>
+      Where do AI coding agents fail most catastrophically in real companies? <strong class="text-[var(--foreground)]">Big-bang multi-week rewrites.</strong> Asking an agent to migrate a monolith's authentication or billing module in one giant branch guarantees broken edge cases, merge conflicts, and un-reviewable 4,000-line diffs.
+    </p>
+    <p>
+      Staff engineers and Technical EMs decompose every major migration into <strong class="text-[var(--foreground)]">atomic, independently deployable vertical slices</strong> using the <strong class="text-[var(--foreground)]">Expand-and-Contract (Strangler Fig)</strong> contract:
+    </p>
+    <ol class="list-decimal pl-5 space-y-1.5">
+      <li><strong class="text-[var(--foreground)]">Slice 1 — Expand (Additive Only):</strong> Add new columns, tables, or shadow endpoints with zero deletions and zero behavior changes. Safe to ship to main immediately.</li>
+      <li><strong class="text-[var(--foreground)]">Slice 2 — Dual-Write &amp; Shadow Read Verification:</strong> Route 1–10% of reads through both legacy and new paths asynchronously, logging exact diff mismatches in telemetry before flipping a single user.</li>
+      <li><strong class="text-[var(--foreground)]">Slice 3 — Feature-Flagged Cutover with Instant Rollback:</strong> Shift traffic 5% &rarr; 25% &rarr; 100% behind a runtime flag so reverting takes 10 seconds without a redeploy.</li>
+      <li><strong class="text-[var(--foreground)]">Slice 4 — Contract (Cleanup):</strong> Only after 7–14 clean days at 100%, delete legacy columns and dead code paths in a separate PR.</li>
+    </ol>
+    <p>
+      Every single slice stays under ~250 lines of diff—small enough for an AI coding agent to execute accurately against a 1-page <code class="inline-code">SPEC.md</code> and small enough for a human engineer to audit completely in 10 minutes.
+    </p>
+  </section>
+
+  <!-- SECTION 9: 20% CODING BLOCK (~12 MIN) -->
   <section class="space-y-5 pt-4 border-t border-[var(--border)]">
     <div class="measure space-y-2">
       <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~12 Minutes</p>
-      <h3 class="section-heading font-bold">6. Pattern #2: <code class="inline-code">O(n)</code> Frequency Bucket Sort vs. Min-Heap vs. Streaming</h3>
+      <h3 class="section-heading font-bold">9. Pattern #2: <code class="inline-code">O(n)</code> Frequency Bucket Sort vs. Min-Heap vs. Streaming</h3>
       <p class="text-[var(--muted-foreground)]">
         Given an integer array <code class="inline-code">nums</code> and integer <em>k</em>, return the <em>k</em> most frequent elements. Most engineers immediately reach for a min-heap (<code class="inline-code">O(n log k)</code>)—which is great when data streams infinitely. For a finite array of size <em>n</em>, exploiting one hidden bound beats the heap: <strong class="text-[var(--foreground)]">no value can appear more than <em>n</em> times</strong>. Indexing <code class="inline-code">buckets[freq]</code> directly gives guaranteed <code class="inline-code">O(n)</code> worst-case time.
       </p>
@@ -317,7 +459,7 @@ Return ONLY valid JSON matching:
 
     <div tabindex="0" role="region" aria-labelledby="t22-cap" class="table-wrapper">
       <table class="book-table">
-        <caption id="t22-cap">Table 2.2. Choosing the right Top-K algorithm by workload constraint.</caption>
+        <caption id="t22-cap">Table 2.3. Choosing the right Top-K algorithm by workload constraint.</caption>
         <thead>
           <tr>
             <th scope="col">Approach</th>
@@ -459,13 +601,14 @@ def top_k_frequent_heap(nums: list[int], k: int) -&gt; list[int]:
     </div>
   </section>
 
-  <!-- SECTION 7: RAPID RETENTION CHECK -->
+  <!-- SECTION 10: RAPID RETENTION CHECK -->
   <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
-    <h3 class="section-heading font-bold">7. 3-Minute Rapid Retention Check</h3>
+    <h3 class="section-heading font-bold">10. 3-Minute Rapid Retention Check</h3>
     <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Which single section of a <code class="inline-code">SPEC.md</code> cuts coding-agent noise the fastest?</strong> <em>Explicit Non-Goals</em>—forbidding formatting nitpicks, extra libraries, and full-repo ingestion blocks the majority of unwanted agent improvisation.</li>
-      <li><strong class="text-[var(--foreground)]">Why should <code class="inline-code">AGENTS.md</code> stay under ~40 lines?</strong> Long standing-rule files dilute attention (context rot) and drift from reality; keep <code class="inline-code">AGENTS.md</code> minimal and enforce critical invariants with deterministic CI checks.</li>
-      <li><strong class="text-[var(--foreground)]">Why can't you use frequency bucket sort on an unbounded clickstream?</strong> Bucket sort requires knowing a finite upper bound <em>n</em> to allocate <code class="inline-code">n + 1</code> buckets; unbounded streams need a fixed-memory probabilistic sketch (Count-Min Sketch) + size-<em>k</em> min-heap.</li>
+      <li><strong class="text-[var(--foreground)]">Why are Architectural Fitness Functions superior to long <code class="inline-code">AGENTS.md</code> prose rules?</strong> Agents drift on long instruction files; automated CI checks (layer-import linters, OpenAPI break diffs, SQL query-count assertions) reject violations deterministically in seconds.</li>
+      <li><strong class="text-[var(--foreground)]">When should you pick a deterministic Prompt Chain over an Autonomous Agent Loop?</strong> Whenever the task steps are known upfront (extract &rarr; classify &rarr; format)—chains are cheaper, faster, and immune to open-ended tool loops.</li>
+      <li><strong class="text-[var(--foreground)]">Why can't you use frequency bucket sort on an unbounded clickstream?</strong> Bucket sort requires a finite upper bound <em>n</em> to allocate <code class="inline-code">n + 1</code> buckets; unbounded streams need a fixed-memory Count-Min Sketch + size-<em>k</em> min-heap.</li>
     </ol>
   </section>
 

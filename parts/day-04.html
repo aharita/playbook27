@@ -320,11 +320,144 @@ export function createReadSymbolTool(repoRoot: string, maxCalls = 3) {
     </div>
   </section>
 
-  <!-- SECTION 4: 20% CODING BLOCK (~12 MIN) -->
+  <!-- NEW SECTIONS 4-6: ENTERPRISE OAUTH 2.1 & CONFUSED DEPUTY, MICROVM SANDBOXING, TOOL ERGONOMICS -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">4. Enterprise Remote MCP: OAuth 2.1, Identity Propagation &amp; The Confused Deputy Attack</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Local developer MCP servers run on your laptop over <code class="inline-code">stdio</code> with your local user permissions. The moment you deploy a <strong class="text-[var(--foreground)]">shared remote MCP server</strong> over Streamable HTTP for a 200-person engineering org (connecting an internal AI assistant to Jira, Confluence, Postgres, or GitHub), you face the classic <strong class="text-[var(--foreground)]">Confused Deputy Problem</strong>.
+      </p>
+      <p>
+        Here is how teams accidentally create a company-wide data breach: an engineer wires the remote MCP server with a single <strong class="text-[var(--foreground)]">shared god-mode service account</strong> (e.g., <code class="inline-code">GITHUB_ADMIN_TOKEN</code> or <code class="inline-code">DB_READER_ALL</code>). An intern with access to only public repos asks the AI assistant to summarize an HR compensation doc—or opens a ticket containing a hidden prompt injection. Because the MCP server authenticates as the shared admin token instead of the calling human, it dutifully fetches private executive records and hands them straight to the intern!
+      </p>
+      <p>
+        Production enterprise MCP architectures enforce <strong class="text-[var(--foreground)]">three non-negotiable AuthN/AuthZ rules</strong>:
+      </p>
+      <ol class="list-decimal pl-5 space-y-1.5">
+        <li><strong class="text-[var(--foreground)]">User-Delegated OAuth 2.1 Tokens (Zero God-Mode Service Accounts):</strong> Every tool call carries a short-lived, audience-bound OAuth 2.1 token scoped to the <em>exact invoking user</em> (with PKCE and narrow scopes like <code class="inline-code">repo:read:team-billing</code>). The backend enforces the user's existing RBAC/ACL—never trusting the LLM to filter permissions after fetching!</li>
+        <li><strong class="text-[var(--foreground)]">Short TTL &amp; Per-Session Token Binding:</strong> Issue 5–15 minute ephemeral tokens bound to the specific session and resource server (RFC 8707 Resource Indicators) so a leaked token cannot be replayed against another internal API.</li>
+        <li><strong class="text-[var(--foreground)]">Immutable Audit Trail:</strong> Log <code class="inline-code">(actor_user_id, session_id, tool_name, sanitized_args_hash, policy_decision, latency_ms)</code> for every tool invocation so security teams can reconstruct exact agent actions during an incident.</li>
+      </ol>
+    </div>
+
+    <!-- Figure 4.5: Confused Deputy vs OAuth 2.1 Identity Propagation -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 218" class="w-full h-auto" role="img" aria-labelledby="fig45-title fig45-desc">
+        <title id="fig45-title">Figure 4.5: Confused Deputy Breach (Shared Admin Token) vs. OAuth 2.1 User-Delegated MCP AuthZ</title>
+        <desc id="fig45-desc">Two-row enterprise auth diagram. Top row (Confused Deputy Breach): User A (intern) prompts Agent -> Remote MCP Server holds shared God-Mode Service Token -> Backend DB returns HR Payroll Table -> Data Leak. Bottom row (OAuth 2.1 Delegated): User A authenticates with short-lived OAuth 2.1 token scoped strictly to user A -> Remote MCP forwards delegated token -> Backend DB enforces User A ACL and returns 403 Forbidden cleanly.</desc>
+
+        <!-- Row 1: Breach -->
+        <text x="14" y="20" fill="var(--error)" font-size="11" font-weight="700">CONFUSED DEPUTY BREACH · SHARED GOD-MODE SERVICE ACCOUNT</text>
+        <rect x="14" y="30" width="128" height="54" rx="7" fill="var(--content)" stroke="var(--border)" />
+        <text x="78" y="53" text-anchor="middle" fill="var(--foreground)" font-size="11.5" font-weight="600">User A (Intern)</text>
+        <text x="78" y="70" text-anchor="middle" fill="var(--muted-foreground)" font-size="10">"Read HR comp doc"</text>
+
+        <line x1="142" y1="57" x2="170" y2="57" stroke="var(--error)" stroke-width="1.5" />
+        <polygon points="170,53 178,57 170,61" fill="var(--error)" />
+
+        <rect x="178" y="30" width="210" height="54" rx="7" fill="color-mix(in srgb, var(--error) 11%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
+        <text x="283" y="52" text-anchor="middle" fill="var(--foreground)" font-size="11.5" font-weight="700">Remote MCP Server</text>
+        <text x="283" y="70" text-anchor="middle" fill="var(--error)" font-size="10.5" font-family="monospace">Uses ADMIN_SERVICE_KEY</text>
+
+        <line x1="388" y1="57" x2="416" y2="57" stroke="var(--error)" stroke-width="1.5" />
+        <polygon points="416,53 424,57 416,61" fill="var(--error)" />
+
+        <rect x="424" y="30" width="222" height="54" rx="7" fill="color-mix(in srgb, var(--error) 16%, var(--card))" stroke="var(--error)" stroke-width="1.6" />
+        <text x="535" y="52" text-anchor="middle" fill="var(--error)" font-size="11.5" font-weight="700">LEAK: HR PAYROLL DATA</text>
+        <text x="535" y="70" text-anchor="middle" fill="var(--muted-foreground)" font-size="10">DB saw admin key, bypassed ACL</text>
+
+        <line x1="14" y1="104" x2="646" y2="104" stroke="var(--card-border)" stroke-dasharray="4 4" />
+
+        <!-- Row 2: Hardened OAuth 2.1 -->
+        <text x="14" y="126" fill="var(--success)" font-size="11" font-weight="700">ENTERPRISE STANDARD · OAUTH 2.1 USER-DELEGATED SCOPED TOKEN</text>
+        <rect x="14" y="136" width="128" height="62" rx="7" fill="var(--card)" stroke="var(--primary)" stroke-width="1.3" />
+        <text x="78" y="159" text-anchor="middle" fill="var(--foreground)" font-size="11.5" font-weight="600">User A (Intern)</text>
+        <text x="78" y="177" text-anchor="middle" fill="var(--primary)" font-size="10" font-family="monospace">JWT(sub=userA)</text>
+        <text x="78" y="191" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">TTL: 10 min</text>
+
+        <line x1="142" y1="167" x2="170" y2="167" stroke="var(--primary)" stroke-width="1.5" />
+        <polygon points="170,163 178,167 170,171" fill="var(--primary)" />
+
+        <rect x="178" y="136" width="210" height="62" rx="7" fill="color-mix(in srgb, var(--primary) 11%, var(--card))" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="283" y="158" text-anchor="middle" fill="var(--foreground)" font-size="11.5" font-weight="700">Remote MCP Server</text>
+        <text x="283" y="176" text-anchor="middle" fill="var(--primary)" font-size="10">Validates aud + scope,</text>
+        <text x="283" y="191" text-anchor="middle" fill="var(--muted-foreground)" font-size="10">propagates User A identity</text>
+
+        <line x1="388" y1="167" x2="416" y2="167" stroke="var(--success)" stroke-width="1.6" />
+        <polygon points="416,163 424,167 416,171" fill="var(--success)" />
+
+        <rect x="424" y="136" width="222" height="62" rx="7" fill="color-mix(in srgb, var(--success) 15%, var(--card))" stroke="var(--success)" stroke-width="1.6" />
+        <text x="535" y="158" text-anchor="middle" fill="var(--success)" font-size="11.5" font-weight="700">403 FORBIDDEN (SAFE)</text>
+        <text x="535" y="176" text-anchor="middle" fill="var(--muted-foreground)" font-size="10">Backend enforces User A RBAC</text>
+        <text x="535" y="191" text-anchor="middle" fill="var(--muted-foreground)" font-size="10">+ immutable audit log written</text>
+      </svg>
+      <figcaption><strong>Figure 4.5.</strong> An AI agent must never possess broader data permissions than the human who invoked it. Propagate narrow user-delegated tokens all the way to the data store.</figcaption>
+    </figure>
+  </section>
+
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">5. Sandboxing Code-Executing Agents &amp; Designing Agent-Friendly Tool Errors</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        <strong class="text-[var(--foreground)]">Code-Execution Isolation Spectrum.</strong> When an agent goes beyond read-only inspection and needs to <em>run</em> untrusted generated code or unit tests (like SWE-bench agents, data-analysis sandboxes, or CI autofixers), standard Linux containers (Docker) share the host OS kernel—meaning one kernel privilege-escalation CVE breaks multi-tenant isolation. Table 4.2 gives the exact production isolation menu interviewers expect at Staff/EM levels.
+      </p>
+    </div>
+
+    <div tabindex="0" role="region" aria-labelledby="t42-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t42-cap">Table 4.2. Comparing runtime sandboxes for code-executing AI agents.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Sandbox Tier</th>
+            <th scope="col">Isolation Boundary</th>
+            <th scope="col">Cold Start</th>
+            <th scope="col">Production Fit</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Plain Docker Container</th>
+            <td data-label="Isolation">Namespaces/cgroups (shared host Linux kernel)</td>
+            <td data-label="Cold Start">~150–400ms</td>
+            <td data-label="Production Fit">Trusted internal CI only; unsafe for untrusted multi-tenant code</td>
+          </tr>
+          <tr>
+            <th scope="row">gVisor / Kata Containers</th>
+            <td data-label="Isolation">User-space syscall interceptor or lightweight VM</td>
+            <td data-label="Cold Start">~250–600ms</td>
+            <td data-label="Production Fit">Strong Kubernetes-native multi-tenant agent execution</td>
+          </tr>
+          <tr>
+            <th scope="row">Firecracker MicroVM</th>
+            <td data-label="Isolation">Hardware KVM virtualization (dedicated guest kernel)</td>
+            <td data-label="Cold Start">~125ms (snapshots)</td>
+            <td data-label="Production Fit">Gold standard for cloud coding agents (E2B, Modal, AWS Lambda)</td>
+          </tr>
+          <tr>
+            <th scope="row">WebAssembly (WASI)</th>
+            <td data-label="Isolation">Memory-safe linear sandbox, capability-based I/O</td>
+            <td data-label="Cold Start">&lt; 5ms</td>
+            <td data-label="Production Fit">Ultra-fast untrusted DSL / data-transform plugins (no arbitrary POSIX binaries)</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Pair every sandbox with a <strong class="text-[var(--foreground)]">deny-by-default egress proxy</strong> (allowlisting strictly package registries or approved APIs—never raw internet or cloud metadata endpoint <code class="inline-code">169.254.169.254</code>!).
+      </p>
+      <p>
+        <strong class="text-[var(--foreground)]">Tool Ergonomics — Why Actionable Errors Cut Agent Retries by 60%.</strong> Poorly designed MCP tools return cryptic failures like <code class="inline-code">Error 400: Invalid input</code>, causing agents to guess wildly for five consecutive turns and burn tokens. Design every tool error as a <strong class="text-[var(--foreground)]">structured self-healing hint</strong>: return <em>what failed</em>, <em>the exact valid bounds/enum</em>, and <em>whether retrying is allowed</em> (e.g., <code class="inline-code">{"error": "radius_lines=250 exceeds maximum 60. Retry with radius_lines between 10 and 60, or pass a narrower line_number."}</code>). And mark security denials (<code class="inline-code">Access denied: .env blocked</code>) as non-retryable so the agent immediately moves on instead of probing ten alternate paths.
+      </p>
+    </div>
+  </section>
+
+  <!-- SECTION 6: 20% CODING BLOCK (~12 MIN) -->
   <section class="space-y-5 pt-4 border-t border-[var(--border)]">
     <div class="measure space-y-2">
       <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~12 Minutes</p>
-      <h3 class="section-heading font-bold">4. Pattern #4: <code class="inline-code">O(n)</code> Hash-Set Sequence-Start Boundary Check</h3>
+      <h3 class="section-heading font-bold">6. Pattern #4: <code class="inline-code">O(n)</code> Hash-Set Sequence-Start Boundary Check</h3>
       <p class="text-[var(--muted-foreground)]">
         Given an unsorted array of integers, find the length of the longest consecutive run (e.g., <code class="inline-code">[100, 4, 200, 1, 3, 2] &rarr; 4</code> for <code class="inline-code">1, 2, 3, 4</code>). Sorting solves it in <code class="inline-code">O(n log n)</code>, but loading all values into a hash set unlocks strict <strong class="text-[var(--foreground)]"><code class="inline-code">O(n)</code></strong> via one boundary invariant: <strong class="text-[var(--foreground)]">only walk upward from <code class="inline-code">num</code> when <code class="inline-code">num - 1</code> is NOT in the set</strong>.
       </p>
@@ -423,13 +556,14 @@ export function createReadSymbolTool(repoRoot: string, maxCalls = 3) {
     </div>
   </section>
 
-  <!-- SECTION 5: RAPID RETENTION CHECK -->
+  <!-- SECTION 7: RAPID RETENTION CHECK -->
   <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
-    <h3 class="section-heading font-bold">5. 3-Minute Rapid Retention Check</h3>
+    <h3 class="section-heading font-bold">7. 3-Minute Rapid Retention Check</h3>
     <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">What are the three legs of the Lethal Trifecta, and how do you neutralize it?</strong> Private data access + untrusted external input + external write/egress capability; neutralize it by removing at least one leg deterministically outside the LLM.</li>
-      <li><strong class="text-[var(--foreground)]">Why is <code class="inline-code">path.resolve(root, p).startsWith(root)</code> insecure in an MCP file tool?</strong> Two bugs: (1) symlinks inside the repo can point outside <code class="inline-code">root</code> without <code class="inline-code">realpathSync</code>, and (2) missing <code class="inline-code">+ path.sep</code> allows sibling directories like <code class="inline-code">/repo-secrets</code> to match <code class="inline-code">/repo</code>.</li>
-      <li><strong class="text-[var(--foreground)]">Why is the nested <code class="inline-code">while</code> loop in <code class="inline-code">longest_consecutive</code> still <code class="inline-code">O(n)</code> overall?</strong> Because the <code class="inline-code">num - 1 not in seen</code> guard ensures each maximal sequence is walked from its start exactly once, so total inner-loop increments across the entire execution never exceed <code class="inline-code">len(seen)</code>.</li>
+      <li><strong class="text-[var(--foreground)]">How does a remote MCP server prevent the Confused Deputy attack?</strong> Never authenticate to downstream APIs with a shared admin service key; propagate short-lived, audience-bound OAuth 2.1 tokens delegated to the exact invoking user so the backend enforces their RBAC/ACL.</li>
+      <li><strong class="text-[var(--foreground)]">Why is Firecracker (microVM) preferred over plain Docker for multi-tenant code-executing agents?</strong> Plain Docker shares the host Linux kernel; Firecracker gives each sandbox its own hardware-virtualized guest kernel with ~125ms snapshot startup, paired with a deny-by-default egress proxy blocking <code class="inline-code">169.254.169.254</code>.</li>
+      <li><strong class="text-[var(--foreground)]">Why is the nested <code class="inline-code">while</code> loop in <code class="inline-code">longest_consecutive</code> still <code class="inline-code">O(n)</code> overall?</strong> The <code class="inline-code">num - 1 not in seen</code> guard (iterating deduplicated <code class="inline-code">seen</code>, not <code class="inline-code">nums</code>) ensures each island is walked once from its start, visiting every distinct element at most twice.</li>
     </ol>
   </section>
 
