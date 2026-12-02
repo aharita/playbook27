@@ -12,7 +12,7 @@
 | **Part I** | Days 1–10 | AI-Native Engineering, Big Tech Ops & Strategy Foundations | **Live** (`10/10`) |
 | **Part II** | Days 11–20 | Storage Engines, Replication, Sharding & Low-Level Systems | **Live** (`10/10`) |
 | **Part III** | Days 21–30 | Transactions, Consensus, Async Reliability & Stateful Design | **Live** (`10/10`) |
-| **Part IV** | Days 31–40 | Classic Internet-Scale Architectures & Trees/BST Mastery | Planned (`0/10`) |
+| **Part IV** | Days 31–40 | Classic Internet-Scale Architectures & Trees/BST Mastery | **In Progress** (`1/10`) |
 | **Part V** | Days 41–50 | Modern AI/ML Infrastructure Architectures & Graph Mastery | Planned (`0/10`) |
 | **Part VI** | Days 51–60 | Brownfield Code Reviews, Concurrency & Intervals/Heaps | Planned (`0/10`) |
 | **Part VII** | Days 61–70 | Production Debugging, API Craft & Dynamic Programming | Planned (`0/10`) |
@@ -68,7 +68,7 @@
 
 ## Part IV · Classic Internet-Scale Architectures & Trees/BST Mastery (Days 31–40)
 
-- [ ] **Day 31:** Blueprint #1 — High-Contention Flash-Sale & Ticket Booking Engine (Inventory Holds, Waiting Rooms, FinOps & 3 AM Ops) — *Coding: LC #226 Invert Binary Tree & LC #104 Max Depth*
+- [x] **Day 31:** Blueprint #1 — High-Contention Flash-Sale & Ticket Booking Engine (Inventory Holds, Waiting Rooms, FinOps & 3 AM Ops) — *Coding: LC #226 Invert Binary Tree & LC #104 Max Depth*
 - [ ] **Day 32:** Blueprint #2 — Global Social News Feed (Fan-Out-on-Write vs. Fan-Out-on-Read Hybrid for Celebrities + Ranking Cache) — *Coding: LC #543 Diameter of Binary Tree & LC #110 Balanced Tree*
 - [ ] **Day 33:** Blueprint #3 — Distributed Job Scheduler & Durable Cron (Delay Queues, Lease Heartbeats, Zombie Reaper & Idempotency) — *Coding: LC #102 Binary Tree Level Order Traversal & LC #199 Right Side View*
 - [ ] **Day 34:** Blueprint #4 — Multi-Region Payment Ledger & Settlement Engine (Double-Entry ACID, Stripe Idempotency, Reconciliation & PCI) — *Coding: LC #235 LCA of BST & LC #236 LCA of Binary Tree*

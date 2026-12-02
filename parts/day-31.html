@@ -1,0 +1,443 @@
+<article id="day-31" tabindex="-1" data-part="4" data-nav="Day 31 · Blueprint #1: Ticketmaster Flash Sale" data-time="~60 min (80/20)" class="space-y-10">
+  <header class="space-y-3 measure">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 31 of 90 · Part IV: Classic Scale Architectures &amp; Trees · ~48 min reading + ~12 min coding</p>
+    <h2 class="day-heading font-bold">Blueprint #1: High-Contention Flash-Sale &amp; Ticket Booking Engine</h2>
+    <p class="text-[var(--muted-foreground)]">
+      Walk through a complete 45-minute Staff/EM system design for surviving a 10-million-fan stadium drop with zero double-bookings: Edge Virtual Waiting Rooms with signed admission JWTs, atomic multi-seat Redis Lua holds backed by PostgreSQL partial unique indexes, delayed expiry workers, FinOps burst elasticity, and Binary Tree fundamentals.
+    </p>
+  </header>
+
+  <section class="nutshell-box measure space-y-2.5">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Never let 10M flash-sale fans hit your origin DB:</strong> Intercept mega-drops at the CDN edge with a <strong>Virtual Waiting Room</strong> (Redis Sorted Set + leaky bucket) issuing short-lived signed JWT admission tokens matching downstream write capacity.</li>
+      <li><strong class="text-[var(--foreground)]">Split Read Seat Maps from Write Seat Holds:</strong> Serve venue geometry from CDN + cached Redis availability bitmaps; reserve seats atomically via all-or-nothing Redis Lua scripts (<code class="inline-code">SET NX EX 600</code>).</li>
+      <li><strong class="text-[var(--foreground)]">PostgreSQL Partial Unique Index is your ultimate safety net:</strong> Even if Redis fails over mid-sale, <code class="inline-code">UNIQUE(event_id, seat_id) WHERE status IN ('HELD','CONFIRMED')</code> makes double-booking physically impossible at storage.</li>
+      <li><strong class="text-[var(--foreground)]">Expire abandoned holds with delayed events, not full-table scans:</strong> Emit a T+10m delayed Kafka/SQS expiration event on every hold, and isolate mega-drops into dedicated elastic cells so ordinary venues stay 100% unaffected.</li>
+      <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Tree recursion foundations (<em>Invert Binary Tree</em>, LC #226 &amp; <em>Max Depth</em>, LC #104) plus iterative stack safety.</li>
+    </ul>
+  </section>
+
+  <!-- SECTION 1 -->
+  <section class="measure space-y-4 text-[var(--muted-foreground)]">
+    <h3 class="section-heading font-bold text-[var(--foreground)]">1. Problem Framing, Hard Invariants &amp; 3-Minute Capacity Math</h3>
+    <p>
+      "Design Ticketmaster" (or a high-contention flash sale for limited-edition drops and airline seat booking) is a perennial favorite at Amazon, Meta, Google, and Stripe because average daily traffic is modest while peak bursts are violent (<strong class="text-[var(--foreground)]">1,000&times; spike in 10 seconds!</strong>). Open your 45-minute interview by locking down exact requirements and back-of-the-envelope numbers:
+    </p>
+    <ul class="list-disc pl-5 space-y-1.5">
+      <li><strong class="text-[var(--foreground)]">Functional Scope:</strong> Browse events &amp; interactive seat maps; atomically hold 1–6 specific seats for 10 minutes while checking out via Stripe/Adyen; automatically release unpaid holds; issue verifiable QR tickets.</li>
+      <li><strong class="text-[var(--foreground)]">Non-Functional Invariants:</strong> <strong>Zero double-booking</strong> (hard linearizable consistency per seat); sub-200ms p95 seat-map reads; fair FIFO-ish queue admission during 10M-fan drops; zero collateral impact on normal events when a stadium tour drops.</li>
+      <li><strong class="text-[var(--foreground)]">3-Minute Capacity Math:</strong> A mega stadium holds <strong>50,000 seats</strong>; <strong>10,000,000 fans</strong> click <em>Join</em> at 10:00:00 AM (200:1 oversubscription!). Unthrottled, that produces 1M+ QPS at the edge—guaranteed instant meltdown for any OLTP database. Yet selling 50,000 seats in 15 minutes requires strictly <code class="inline-code">50,000 / 900s &approx; 56 confirmed bookings/sec</code> (~200–400 seat-hold attempts/sec accounting for retries and cart swaps)! Every piece of this architecture exists to bridge the gap between <strong>1,000,000 edge QPS</strong> and <strong>400 clean transactional writes/sec</strong>.</li>
+    </ul>
+  </section>
+
+  <!-- Figure 31.1: End-to-End Ticketmaster Architecture -->
+  <figure class="book-figure">
+    <svg viewBox="0 0 660 242" class="w-full h-auto" role="img" aria-labelledby="fig311-title fig311-desc">
+      <title id="fig311-title">Figure 31.1: End-to-End High-Contention Flash-Sale &amp; Ticket Booking Architecture</title>
+      <desc id="fig311-desc">Traffic flows from 10M Fans -> Edge CDN + Bot Shield -> Virtual Waiting Room (Redis ZSET admitting 5K users/min via signed JWT). API Gateway verifies JWT and splits traffic into Read Path (CDN SVG + Redis Seat Status Cache) and Write Path (Booking Service -> 1. Atomic Redis Lua Multi-Seat Hold 10m TTL -> 2. Postgres Partial Unique Index Source of Truth + Stripe Idempotent Charge + T+10m Delayed Expiry Queue).</desc>
+
+      <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">BLUEPRINT #1 ARCHITECTURE: SHEDDING 10M FANS TO PROTECT 400 CLEAN WRITES/SEC</text>
+
+      <!-- Row 1: Edge + Waiting Room -->
+      <rect x="14" y="32" width="128" height="54" rx="7" fill="color-mix(in srgb, var(--error) 11%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
+      <text x="78" y="53" text-anchor="middle" fill="var(--error)" font-size="10" font-weight="700">10M Fans Spike</text>
+      <text x="78" y="71" text-anchor="middle" fill="var(--foreground)" font-size="9">Edge CDN + Bot WAF</text>
+
+      <line x1="142" y1="59" x2="170" y2="59" stroke="var(--warning)" stroke-width="1.8" />
+      <polygon points="170,55 177,59 170,63" fill="var(--warning)" />
+
+      <rect x="178" y="32" width="218" height="54" rx="7" fill="color-mix(in srgb, var(--warning) 13%, var(--card))" stroke="var(--warning)" stroke-width="1.5" />
+      <text x="287" y="52" text-anchor="middle" fill="var(--warning)" font-size="10" font-weight="700">Virtual Waiting Room (Edge)</text>
+      <text x="287" y="70" text-anchor="middle" fill="var(--foreground)" font-size="9">Redis ZSET &rarr; Mint signed 15m JWT</text>
+
+      <line x1="396" y1="59" x2="424" y2="59" stroke="var(--primary)" stroke-width="1.8" />
+      <polygon points="424,55 431,59 424,63" fill="var(--primary)" />
+
+      <rect x="432" y="32" width="214" height="54" rx="7" fill="color-mix(in srgb, var(--primary) 13%, var(--card))" stroke="var(--primary)" stroke-width="1.5" />
+      <text x="539" y="52" text-anchor="middle" fill="var(--primary)" font-size="10" font-weight="700">API Gateway (Envoy / Kong)</text>
+      <text x="539" y="70" text-anchor="middle" fill="var(--foreground)" font-size="9">Stateless JWT check (no token &rarr; 403)</text>
+
+      <!-- Split to Read & Write -->
+      <line x1="485" y1="86" x2="145" y2="118" stroke="var(--chart-2)" stroke-width="1.5" />
+      <line x1="539" y1="86" x2="420" y2="118" stroke="var(--success)" stroke-width="1.8" />
+
+      <!-- Read Path -->
+      <rect x="14" y="118" width="256" height="106" rx="8" fill="color-mix(in srgb, var(--chart-2) 10%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+      <text x="142" y="139" text-anchor="middle" fill="var(--chart-2)" font-size="10" font-weight="700">READ PATH · SEAT MAP (100K QPS)</text>
+      <text x="26" y="160" fill="var(--foreground)" font-size="9.5">&bull; Static venue layout SVG served via CDN</text>
+      <text x="26" y="179" fill="var(--foreground)" font-size="9.5">&bull; Live seat status bitmap cached in Valkey</text>
+      <text x="26" y="198" fill="var(--muted-foreground)" font-size="9">&bull; 2s SSE/WS delta push (0 DB reads!)</text>
+
+      <!-- Write Path -->
+      <rect x="288" y="118" width="358" height="106" rx="8" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+      <text x="467" y="139" text-anchor="middle" fill="var(--success)" font-size="10" font-weight="700">WRITE PATH · BOOKING ENGINE (~400 W/s)</text>
+      <text x="300" y="160" fill="var(--foreground)" font-size="9.5">1. Atomic Multi-Seat Hold: <tspan font-family="monospace" font-weight="700">Redis Lua SET NX EX 600</tspan></text>
+      <text x="300" y="179" fill="var(--foreground)" font-size="9.5">2. Source of Truth: <tspan font-weight="700">Postgres Partial Unique Index</tspan></text>
+      <text x="300" y="198" fill="var(--foreground)" font-size="9.5">3. Stripe Idempotent Charge + T+10m Delayed Expiry Queue</text>
+    </svg>
+    <figcaption><strong>Figure 31.1.</strong> Separating Edge Queueing, Cached Seat-Map Reads, Fast Atomic Redis Holds, and Durable Postgres Constraints eliminates single-database lock collapse under extreme oversubscription.</figcaption>
+  </figure>
+
+  <!-- SECTION 2 -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">2. Deep Dive: Edge Waiting Room, Atomic Multi-Seat Holds &amp; Zero-Double-Booking Proof</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        <strong class="text-[var(--foreground)]">1. Edge Virtual Waiting Room (Turning a Stampede Into a Leaky Bucket):</strong> If 10 million browsers hit your origin servers simultaneously, even TLS handshakes and load balancer health checks collapse. Edge Workers (Cloudflare Workers / Fastly / CloudFront Functions) intercept requests to flagged hot events, run bot/Turnstile scoring, and enqueue verified sessions into a <strong class="text-[var(--foreground)]">Redis Sorted Set</strong> (<code class="inline-code">ZADD queue:{eventId} arrival_ms session_id</code>)—while returning a lightweight static waiting-room page polling queue position every 10–15s (using <code class="inline-code">ZRANK</code> cached in edge snapshots!). A background controller pops strictly <strong>5,000 users/minute</strong> and mints a short-lived Ed25519/RS256-signed <strong class="text-[var(--foreground)]">Admission JWT</strong> (<code class="inline-code">{ sub: userId, evt: eventId, exp: now + 15m }</code>). Your API Gateway verifies that signature locally in 20 microseconds—making it impossible for scalper scripts to bypass the waiting room!
+      </p>
+      <p>
+        <strong class="text-[var(--foreground)]">2. Two-Layer Locking — Why Redis Alone Isn't Safe &amp; Postgres Alone Isn't Fast:</strong> Once admitted, a group of friends selects four adjacent seats (<code class="inline-code">A12, A13, A14, A15</code>). What if someone else already grabbed <code class="inline-code">A14</code>? You must acquire all four seats <strong class="text-[var(--foreground)]">atomically (all-or-nothing)</strong> so nobody ends up holding 3 seats while losing the 4th!
+      </p>
+      <ul class="list-disc pl-5 space-y-1.5">
+        <li><strong class="text-[var(--foreground)]">Layer A — Redis Lua Multi-Seat Hold (Sub-ms Contention Shield):</strong> All seats for a single event share a Redis hash tag (<code class="inline-code">seat:{evt_123}:A12</code>) so they land on the <em>exact same Redis Cluster slot</em>, allowing one atomic Lua script (Listing 31.1) to check all 4 keys and set all 4 with a 600-second TTL—or abort cleanly if even 1 seat is taken!</li>
+        <li><strong class="text-[var(--foreground)]">Layer B — PostgreSQL Partial Unique Index (Durable Truth):</strong> What if Redis primary crashes 5ms after granting a hold and fails over to an async replica that lost that key? Without a database guardrail, User B grabs the exact same seat! Immediately after Redis succeeds, write a <code class="inline-code">HELD</code> row to PostgreSQL protected by a <strong class="text-[var(--foreground)]">Partial Unique Index</strong> covering strictly active states (<code class="inline-code">WHERE status IN ('HELD', 'CONFIRMED')</code>). Postgres guarantees <strong>mathematical zero double-booking</strong> even under total Redis failure, while allowing unlimited historical <code class="inline-code">EXPIRED</code> or <code class="inline-code">CANCELLED</code> rows for the same seat!</li>
+      </ul>
+      <p>
+        <strong class="text-[var(--foreground)]">3. Payment Settlement &amp; Delayed Expiry Cleanup:</strong> When the user submits payment, call Stripe using deterministic <code class="inline-code">idempotencyKey: "booking:" + reservationId</code> (Day 26), then run an atomic conditional update: <code class="inline-code">UPDATE reservations SET status = 'CONFIRMED' WHERE id = $1 AND user_id = $2 AND status = 'HELD' AND expires_at &gt; NOW()</code>. If the user's 10-minute timer expired 1 second before Stripe settled (0 rows updated!), automatically trigger an idempotent Stripe refund—never hand out an expired seat! Meanwhile, avoid hammering Postgres with periodic <code class="inline-code">SELECT * FROM reservations WHERE expires_at &lt; NOW()</code> full scans: emit a <strong>T+10m delayed message</strong> to SQS/Kafka on hold creation so a consumer lazily marks unpaid holds <code class="inline-code">EXPIRED</code> and updates the seat-map cache.
+      </p>
+    </div>
+
+    <!-- Figure 31.2: Waiting Room Leaky Bucket -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 184" class="w-full h-auto" role="img" aria-labelledby="fig312-title fig312-desc">
+        <title id="fig312-title">Figure 31.2: Virtual Waiting Room Flattening a 10M-Fan Drop Spike Into Safe Origin Throughput</title>
+        <desc id="fig312-desc">Dual time-series graph from 09:59 to 10:20. Red vertical mountain peaks at 10:00 AM with 10M concurrent fans hitting Edge Waiting Room. Green flat plateau below shows steady controlled admission rate of 5,000 users/min into the Booking Origin, keeping Postgres CPU comfortably below 45% until all 50,000 seats sell out smoothly at 10:15 AM.</desc>
+
+        <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">TRAFFIC SHAPING AT 10:00 AM DROP: 1M EDGE QPS &rarr; 400 SAFE ORIGIN WRITES/SEC</text>
+
+        <line x1="56" y1="146" x2="632" y2="146" stroke="var(--border)" stroke-width="1.3" />
+        <line x1="56" y1="34" x2="56" y2="146" stroke="var(--border)" stroke-width="1.3" />
+
+        <!-- Red vertical spike at 10:00 (x=140) -->
+        <path d="M 60 144 L 120 144 L 146 38 L 190 96 Q 270 132 410 142 L 620 145" fill="color-mix(in srgb, var(--error) 12%, transparent)" stroke="var(--error)" stroke-width="2.2" />
+        <text x="164" y="50" fill="var(--error)" font-size="9.5" font-weight="700">10M Fans @ Edge (Absorbed!)</text>
+
+        <!-- Green flat leaky bucket ceiling (y=114) -->
+        <path d="M 60 144 L 128 144 L 136 114 L 460 114 L 480 144 L 620 144" fill="color-mix(in srgb, var(--success) 16%, transparent)" stroke="var(--success)" stroke-width="2.4" />
+        <text x="300" y="106" text-anchor="middle" fill="var(--success)" font-size="10" font-weight="700">Admitted Origin Flow: 5K users/min (DB CPU &lt; 45%)</text>
+
+        <!-- Time ticks -->
+        <text x="72" y="162" fill="var(--muted-foreground)" font-size="9.5" font-family="monospace">09:59</text>
+        <text x="146" y="162" text-anchor="middle" fill="var(--error)" font-size="9.5" font-weight="700" font-family="monospace">10:00 DROP</text>
+        <text x="300" y="162" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5" font-family="monospace">10:08</text>
+        <text x="464" y="162" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="700" font-family="monospace">10:15 SOLD OUT</text>
+        <text x="608" y="162" text-anchor="end" fill="var(--muted-foreground)" font-size="9.5" font-family="monospace">10:30</text>
+      </svg>
+      <figcaption><strong>Figure 31.2.</strong> The Waiting Room turns an unsolvable 1M-QPS distributed locking problem into a boring, predictable 400-writes/sec transactional workload.</figcaption>
+    </figure>
+
+    <!-- Figure 31.3: Seat Hold State Machine -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 176" class="w-full h-auto" role="img" aria-labelledby="fig313-title fig313-desc">
+        <title id="fig313-title">Figure 31.3: Seat Reservation State Machine Enforced by Postgres Partial Unique Index</title>
+        <desc id="fig313-desc">State machine: AVAILABLE transitions via Atomic Redis Lua + Postgres INSERT into HELD (10m TTL). From HELD, successful Stripe Charge transitions to CONFIRMED (terminal), while T+10m delayed timeout or user cancel transitions to EXPIRED (allowing a brand-new active HELD row for the next buyer because Partial Unique Index excludes EXPIRED rows!). Late payment after expiry triggers automatic idempotent refund.</desc>
+
+        <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">SEAT LIFECYCLE · PARTIAL UNIQUE INDEX LOCKS STRICTLY (HELD | CONFIRMED)</text>
+
+        <rect x="14" y="54" width="122" height="54" rx="7" fill="var(--content)" stroke="var(--border)" stroke-width="1.4" />
+        <text x="75" y="77" text-anchor="middle" fill="var(--foreground)" font-size="10.5" font-weight="700">AVAILABLE</text>
+        <text x="75" y="94" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">No active row</text>
+
+        <line x1="136" y1="81" x2="188" y2="81" stroke="var(--primary)" stroke-width="1.8" />
+        <polygon points="188,77 195,81 188,85" fill="var(--primary)" />
+        <text x="164" y="72" text-anchor="middle" fill="var(--primary)" font-size="8.5" font-weight="700">Lua+DB</text>
+
+        <rect x="196" y="44" width="174" height="74" rx="8" fill="color-mix(in srgb, var(--warning) 14%, var(--card))" stroke="var(--warning)" stroke-width="1.6" />
+        <text x="283" y="65" text-anchor="middle" fill="var(--warning)" font-size="10.5" font-weight="700">HELD (10m TTL)</text>
+        <text x="283" y="83" text-anchor="middle" fill="var(--foreground)" font-size="9">Protected by Partial</text>
+        <text x="283" y="99" text-anchor="middle" fill="var(--foreground)" font-size="9" font-family="monospace">UNIQUE(event,seat)</text>
+
+        <!-- Paid -> Confirmed -->
+        <line x1="370" y1="64" x2="444" y2="48" stroke="var(--success)" stroke-width="1.8" />
+        <polygon points="442,44 451,46 444,52" fill="var(--success)" />
+        <rect x="452" y="26" width="194" height="52" rx="7" fill="color-mix(in srgb, var(--success) 15%, var(--card))" stroke="var(--success)" stroke-width="1.6" />
+        <text x="549" y="47" text-anchor="middle" fill="var(--success)" font-size="10.5" font-weight="700">CONFIRMED (SOLD)</text>
+        <text x="549" y="65" text-anchor="middle" fill="var(--foreground)" font-size="9">Stripe OK &amp; expires_at &gt; NOW()</text>
+
+        <!-- Timeout -> Expired -->
+        <line x1="370" y1="98" x2="444" y2="118" stroke="var(--error)" stroke-width="1.6" stroke-dasharray="4 2" />
+        <polygon points="444,114 451,120 442,122" fill="var(--error)" />
+        <rect x="452" y="96" width="194" height="56" rx="7" fill="color-mix(in srgb, var(--error) 10%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
+        <text x="549" y="117" text-anchor="middle" fill="var(--error)" font-size="10.5" font-weight="700">EXPIRED / RELEASED</text>
+        <text x="549" y="135" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">Excluded from index &rarr; re-bookable!</text>
+
+        <text x="330" y="168" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Late-Payment Edge Case: If Stripe succeeds 1s after expiry, UPDATE hits 0 rows &rarr; trigger automatic idempotent refund!</text>
+      </svg>
+      <figcaption><strong>Figure 31.3.</strong> Using a Partial Unique Index keeps every abandoned/expired attempt intact for analytics and fraud auditing while strictly blocking concurrent active bookings on the same seat.</figcaption>
+    </figure>
+
+    <div tabindex="0" role="region" aria-labelledby="t311-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t311-cap">Table 31.1. Comparing Seat-Locking Mechanisms Under Flash-Sale Contention.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Locking Design</th>
+            <th scope="col">Contention Throughput</th>
+            <th scope="col">Zero Double-Book Proof?</th>
+            <th scope="col">Verdict</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Pessimistic <code class="inline-code">SELECT FOR UPDATE</code> Only</th>
+            <td data-label="Throughput">Collapses under 50K concurrent seat clicks (pool starvation)</td>
+            <td data-label="Proof">Yes</td>
+            <td data-label="Verdict">Fails during hot drops</td>
+          </tr>
+          <tr>
+            <th scope="row">Redis <code class="inline-code">SET NX EX</code> Only</th>
+            <td data-label="Throughput">Blazing (100K+ ops/s)</td>
+            <td data-label="Proof"><strong>NO</strong> (async replica failover can lose lock!)</td>
+            <td data-label="Verdict">Unsafe without DB guard</td>
+          </tr>
+          <tr>
+            <th scope="row">Redis Lua Hold + Postgres Partial Unique Index</th>
+            <td data-label="Throughput">Blazing (Redis rejects 99% collisions in &lt; 1ms)</td>
+            <td data-label="Proof"><strong>YES</strong> (Postgres enforces strict uniqueness)</td>
+            <td data-label="Verdict"><strong>Gold Standard</strong></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 31.1 · src/booking/hold-seats.lua &amp; schema.sql — All-or-Nothing Multi-Seat Lua Hold + Postgres Safety Net</p>
+<pre class="book-code"><code class="language-lua">-- hold-seats.lua: All keys MUST share Redis Cluster hash tag e.g. "seat:{evt_99}:A12"
+-- KEYS = list of seat keys | ARGV[1] = user_id | ARGV[2] = ttl_seconds (600)
+for i = 1, #KEYS do
+  if redis.call("EXISTS", KEYS[i]) == 1 then
+    return { 0, KEYS[i] }            -- Fail fast: at least one requested seat already held!
+  end
+end
+for i = 1, #KEYS do
+  redis.call("SET", KEYS[i], ARGV[1], "EX", tonumber(ARGV[2]))
+end
+return { 1, "OK" }</code></pre>
+<pre class="book-code"><code class="language-sql">-- Postgres Defense-in-Depth: physically blocks double-booking even if Redis crashes!
+CREATE TABLE reservations (
+  id          UUID PRIMARY KEY,
+  event_id    UUID NOT NULL,
+  seat_id     TEXT NOT NULL,
+  user_id     UUID NOT NULL,
+  status      TEXT NOT NULL CHECK (status IN ('HELD', 'CONFIRMED', 'EXPIRED', 'CANCELLED')),
+  expires_at  TIMESTAMPTZ NOT NULL,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- Only ONE active HELD or CONFIRMED row may ever exist per (event_id, seat_id)!
+CREATE UNIQUE INDEX uq_active_event_seat
+  ON reservations (event_id, seat_id)
+  WHERE status IN ('HELD', 'CONFIRMED');</code></pre>
+    </div>
+  </section>
+
+  <!-- SECTION 3: 3 AM OPS & FINOPS -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">3. 3 AM High-Scale Ops, Cell Isolation &amp; FinOps Burst Economics</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Close your system design like a Big Tech Staff Engineer or SDM by calling out operational isolation and cloud P&amp;L economics before the interviewer even asks:
+      </p>
+      <ul class="list-disc pl-5 space-y-1.5">
+        <li><strong class="text-[var(--foreground)]">Mega-Drop Cell Isolation:</strong> Route flagged stadium on-sales into a dedicated ephemeral <strong class="text-[var(--foreground)]">Drop Cell</strong> (dedicated Valkey shard + Postgres primary + checkout workers) so a 10M-fan tour drop can NEVER degrade the 4,000 regular theater and sports events selling tickets simultaneously!</li>
+        <li><strong class="text-[var(--foreground)]">FinOps Scheduled Pre-Warm &amp; Tear-Down:</strong> Flash sales happen at known announced timestamps (10:00 AM Friday!). Pre-warm edge workers and booking pods at 09:45 AM (never rely on reactive CPU autoscaling at 10:00:01 AM!), then scale back down to 5% baseline at 10:45 AM—paying for 1 hour of mega-cluster compute instead of 720 hours/month (<strong>&gt; 95% cloud savings</strong>!).</li>
+        <li><strong class="text-[var(--foreground)]">3 AM / Drop-Day SLO Alerts:</strong> Page strictly on (a) Waiting-Room admission drain stall, (b) Postgres partial-index conflict rate &gt; 0.1% (signals Redis lock split-brain!), (c) Stripe webhook confirmation lag &gt; 15s, and (d) expired-hold reaper lag.</li>
+      </ul>
+    </div>
+
+    <!-- Figure 31.4: Cell Isolation & Elastic FinOps -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 166" class="w-full h-auto" role="img" aria-labelledby="fig314-title fig314-desc">
+        <title id="fig314-title">Figure 31.4: Mega-Drop Dedicated Cell Isolation &amp; Scheduled FinOps Elasticity</title>
+        <desc id="fig314-desc">Left panel shows Dedicated Drop Cell (pre-warmed 09:45, scaled down 10:45) isolating Stadium Tour 10M spike completely from Shared Standard Venues Cell (running steady 99.95% SLO untouched). Right panel shows FinOps comparison: 24/7 over-provisioned peak fleet costs $180K/mo vs Scheduled Event-Driven Drop Cell costing $9K/mo (-95%).</desc>
+
+        <line x1="366" y1="12" x2="366" y2="156" stroke="var(--border)" stroke-width="1.2" stroke-dasharray="4 4" />
+
+        <!-- Left: Cell Isolation -->
+        <text x="183" y="20" text-anchor="middle" fill="var(--primary)" font-size="10.5" font-weight="700">BLAST-RADIUS ISOLATION (EVENT CELLS)</text>
+        <rect x="14" y="34" width="160" height="106" rx="7" fill="color-mix(in srgb, var(--warning) 12%, var(--card))" stroke="var(--warning)" stroke-width="1.5" />
+        <text x="94" y="55" text-anchor="middle" fill="var(--warning)" font-size="10" font-weight="700">DROP CELL #1</text>
+        <text x="94" y="75" text-anchor="middle" fill="var(--foreground)" font-size="9.5">Stadium Tour (10M)</text>
+        <text x="94" y="95" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">Pre-warmed 09:45</text>
+        <text x="94" y="114" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">Own Valkey + DB</text>
+        <text x="94" y="131" text-anchor="middle" fill="var(--success)" font-size="8.5" font-weight="700">Tear down 10:45!</text>
+
+        <rect x="190" y="34" width="160" height="106" rx="7" fill="color-mix(in srgb, var(--success) 11%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+        <text x="270" y="55" text-anchor="middle" fill="var(--success)" font-size="10" font-weight="700">STANDARD CELL</text>
+        <text x="270" y="75" text-anchor="middle" fill="var(--foreground)" font-size="9.5">4,000 Normal Shows</text>
+        <text x="270" y="95" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">Zero shared Redis/DB</text>
+        <text x="270" y="114" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="700">100% Untouched!</text>
+
+        <!-- Right: FinOps Savings -->
+        <text x="514" y="20" text-anchor="middle" fill="var(--success)" font-size="10.5" font-weight="700">FINOPS: SCHEDULED BURST vs. 24/7</text>
+
+        <text x="386" y="54" fill="var(--error)" font-size="9.5" font-weight="700">Static 24/7 Peak Fleet</text>
+        <rect x="386" y="62" width="246" height="22" rx="4" fill="color-mix(in srgb, var(--error) 20%, var(--card))" stroke="var(--error)" />
+        <text x="509" y="77" text-anchor="middle" fill="var(--error)" font-size="10" font-weight="700" font-family="monospace">$180K / mo (98% idle!)</text>
+
+        <text x="386" y="108" fill="var(--success)" font-size="9.5" font-weight="700">Scheduled Pre-Warm Drop Cells</text>
+        <rect x="386" y="116" width="26" height="22" rx="4" fill="var(--success)" />
+        <text x="422" y="131" fill="var(--success)" font-size="10.5" font-weight="700" font-family="monospace">$9K / mo (-95% cost!)</text>
+      </svg>
+      <figcaption><strong>Figure 31.4.</strong> Known flash-sale schedules are a FinOps dream: scheduled pre-warming beats slow reactive autoscaling on reliability AND slashes 24/7 idle server bills by 95%.</figcaption>
+    </figure>
+
+    <div tabindex="0" role="region" aria-labelledby="t312-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t312-cap">Table 31.2. Flash-Sale Operational Readiness &amp; Abuse Controls.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Hazard</th>
+            <th scope="col">Detection Metric</th>
+            <th scope="col">Production Defense</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Scalper Bot Swarms</th>
+            <td data-label="Metric">Edge challenge failure / IP-ASN velocity</td>
+            <td data-label="Defense">Turnstile/behavioral score + verified account phone/card binding before queue token mint</td>
+          </tr>
+          <tr>
+            <th scope="row">Redis Failover Split-Brain</th>
+            <td data-label="Metric">Postgres <code class="inline-code">23505</code> unique constraint spike</td>
+            <td data-label="Defense">Postgres Partial Unique Index rejects duplicates; circuit-break drop admission briefly to resync cache</td>
+          </tr>
+          <tr>
+            <th scope="row">Stripe Latency Spike (&gt; 10s)</th>
+            <td data-label="Metric">Checkout p95 &amp; pending hold age</td>
+            <td data-label="Defense">Extend active checkout TTL grace +3 min dynamically and throttle Waiting Room admission rate</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- SECTION 4: 20% CODING BLOCK -->
+  <section class="space-y-5 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-2">
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~12 Minutes</p>
+      <h3 class="section-heading font-bold">4. Trees Mastery #1: Structural Recursion (<code class="inline-code">Invert Binary Tree</code>, LC #226 &amp; <code class="inline-code">Max Depth</code>, LC #104)</h3>
+      <p class="text-[var(--muted-foreground)]">
+        Part IV pairs our nine architecture blueprints with complete <strong class="text-[var(--foreground)]">Binary Tree &amp; BST Mastery</strong>. Almost every tree problem reduces to one crisp recursive contract: <em>"Assume the recursive call solves the left and right subtrees cleanly—what constant work do I perform at <code class="inline-code">root</code>, and what is my base case (<code class="inline-code">if not root</code>)?"</em>
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        In <strong class="text-[var(--foreground)]">Invert Binary Tree (LC #226)</strong>, swap <code class="inline-code">root.left, root.right</code> and recurse on both children. In <strong class="text-[var(--foreground)]">Maximum Depth (LC #104)</strong>, return <code class="inline-code">0</code> for <code class="inline-code">None</code> and <code class="inline-code">1 + max(max_depth(root.left), max_depth(root.right))</code>. Always mention the Staff follow-up: <em>"If the tree can be a skewed linked list of 100,000 nodes, recursion overflows Python's 1,000-frame call stack—so use an explicit iterative stack or BFS deque!"</em>
+      </p>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 31.2 · Python — Structural Tree Recursion &amp; Iterative Stack Guard (LC #226 &amp; LC #104)</p>
+<pre class="book-code"><code class="language-python">from typing import Optional
+
+class TreeNode:
+    def __init__(self, val: int = 0, left: "Optional[TreeNode]" = None, right: "Optional[TreeNode]" = None):
+        self.val, self.left, self.right = val, left, right
+
+def invert_tree(root: Optional[TreeNode]) -&gt; Optional[TreeNode]:
+    """Time: O(n) | Space: O(h) recursion stack (O(log n) balanced, O(n) skewed)."""
+    if not root:
+        return None
+    root.left, root.right = invert_tree(root.right), invert_tree(root.left)
+    return root
+
+def max_depth_iterative(root: Optional[TreeNode]) -&gt; int:
+    """Stack-overflow-safe DFS for skewed trees up to N=10^6. Time: O(n) | Space: O(h)."""
+    if not root:
+        return 0
+    stack: list[tuple[TreeNode, int]] = [(root, 1)]
+    best = 0
+    while stack:
+        node, depth = stack.pop()
+        best = max(best, depth)
+        if node.left:
+            stack.append((node.left, depth + 1))
+        if node.right:
+            stack.append((node.right, depth + 1))
+    return best</code></pre>
+    </div>
+
+    <!-- Figure 31.5: Tree Invert & Depth Visual -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 184" class="w-full h-auto" role="img" aria-labelledby="fig315-title fig315-desc">
+        <title id="fig315-title">Figure 31.5: Invert Binary Tree (LC #226) Mirror Transform and Bottom-Up Depth Calculation (LC #104)</title>
+        <desc id="fig315-desc">Left tree: Root 4 (depth 3) with children 2 (leaves 1, 3) and 7 (leaves 6, 9). Arrow labeled 'invert_tree(root)' transforms into Right tree: Root 4 with children 7 (leaves 9, 6) and 2 (leaves 3, 1). Depth bubbles bottom-up: leaves=1 -> mid=2 -> root=3.</desc>
+
+        <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">LC #226 INVERT TREE &amp; LC #104 MAX DEPTH (= 3) · O(n) TIME, O(h) SPACE</text>
+
+        <!-- Left Tree (Original) -->
+        <line x1="150" y1="54" x2="94" y2="96" stroke="var(--border)" stroke-width="1.6" />
+        <line x1="150" y1="54" x2="206" y2="96" stroke="var(--border)" stroke-width="1.6" />
+        <line x1="94" y1="96" x2="62" y2="142" stroke="var(--border)" stroke-width="1.4" />
+        <line x1="94" y1="96" x2="126" y2="142" stroke="var(--border)" stroke-width="1.4" />
+        <line x1="206" y1="96" x2="174" y2="142" stroke="var(--border)" stroke-width="1.4" />
+        <line x1="206" y1="96" x2="238" y2="142" stroke="var(--border)" stroke-width="1.4" />
+
+        <g font-family="monospace" text-anchor="middle" font-size="11" font-weight="700">
+          <circle cx="150" cy="54" r="15" fill="color-mix(in srgb, var(--primary) 18%, var(--card))" stroke="var(--primary)" stroke-width="1.6" /><text x="150" y="58" fill="var(--primary)">4</text>
+          <circle cx="94" cy="96" r="14" fill="color-mix(in srgb, var(--chart-2) 16%, var(--card))" stroke="var(--chart-2)" /><text x="94" y="100" fill="var(--chart-2)">2</text>
+          <circle cx="206" cy="96" r="14" fill="color-mix(in srgb, var(--warning) 16%, var(--card))" stroke="var(--warning)" /><text x="206" y="100" fill="var(--warning)">7</text>
+          <circle cx="62" cy="142" r="13" fill="var(--content)" stroke="var(--border)" /><text x="62" y="146" fill="var(--foreground)">1</text>
+          <circle cx="126" cy="142" r="13" fill="var(--content)" stroke="var(--border)" /><text x="126" y="146" fill="var(--foreground)">3</text>
+          <circle cx="174" cy="142" r="13" fill="var(--content)" stroke="var(--border)" /><text x="174" y="146" fill="var(--foreground)">6</text>
+          <circle cx="238" cy="142" r="13" fill="var(--content)" stroke="var(--border)" /><text x="238" y="146" fill="var(--foreground)">9</text>
+        </g>
+
+        <!-- Center Arrow -->
+        <line x1="278" y1="96" x2="368" y2="96" stroke="var(--success)" stroke-width="2" />
+        <polygon points="368,92 376,96 368,100" fill="var(--success)" />
+        <text x="325" y="86" text-anchor="middle" fill="var(--success)" font-size="10" font-weight="700">invert_tree()</text>
+        <text x="325" y="114" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">depth = 1+max(2,2) = 3</text>
+
+        <!-- Right Tree (Inverted) -->
+        <line x1="504" y1="54" x2="448" y2="96" stroke="var(--border)" stroke-width="1.6" />
+        <line x1="504" y1="54" x2="560" y2="96" stroke="var(--border)" stroke-width="1.6" />
+        <line x1="448" y1="96" x2="416" y2="142" stroke="var(--border)" stroke-width="1.4" />
+        <line x1="448" y1="96" x2="480" y2="142" stroke="var(--border)" stroke-width="1.4" />
+        <line x1="560" y1="96" x2="528" y2="142" stroke="var(--border)" stroke-width="1.4" />
+        <line x1="560" y1="96" x2="592" y2="142" stroke="var(--border)" stroke-width="1.4" />
+
+        <g font-family="monospace" text-anchor="middle" font-size="11" font-weight="700">
+          <circle cx="504" cy="54" r="15" fill="color-mix(in srgb, var(--primary) 18%, var(--card))" stroke="var(--primary)" stroke-width="1.6" /><text x="504" y="58" fill="var(--primary)">4</text>
+          <circle cx="448" cy="96" r="14" fill="color-mix(in srgb, var(--warning) 16%, var(--card))" stroke="var(--warning)" /><text x="448" y="100" fill="var(--warning)">7</text>
+          <circle cx="560" cy="96" r="14" fill="color-mix(in srgb, var(--chart-2) 16%, var(--card))" stroke="var(--chart-2)" /><text x="560" y="100" fill="var(--chart-2)">2</text>
+          <circle cx="416" cy="142" r="13" fill="var(--content)" stroke="var(--border)" /><text x="416" y="146" fill="var(--foreground)">9</text>
+          <circle cx="480" cy="142" r="13" fill="var(--content)" stroke="var(--border)" /><text x="480" y="146" fill="var(--foreground)">6</text>
+          <circle cx="528" cy="142" r="13" fill="var(--content)" stroke="var(--border)" /><text x="528" y="146" fill="var(--foreground)">3</text>
+          <circle cx="592" cy="142" r="13" fill="var(--content)" stroke="var(--border)" /><text x="592" y="146" fill="var(--foreground)">1</text>
+        </g>
+
+        <text x="330" y="176" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Height/Depth convention: empty tree = 0, single leaf node = 1; balanced tree stack = O(log n), skewed chain = O(n).</text>
+      </svg>
+      <figcaption><strong>Figure 31.5.</strong> Notice Python's simultaneous tuple assignment <code class="inline-code">root.left, root.right = ...</code> evaluates both sides cleanly without needing a temporary swap variable.</figcaption>
+    </figure>
+  </section>
+
+  <!-- SECTION 5: RAPID RETENTION CHECK -->
+  <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
+    <h3 class="section-heading font-bold">5. 3-Minute Rapid Retention Check</h3>
+    <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">How does the Edge Virtual Waiting Room prevent scalpers from calling <code class="inline-code">POST /bookings</code> directly?</strong> Only the Waiting Room gatekeeper can mint a short-lived asymmetrically signed Admission JWT; the API Gateway validates that signature locally and drops any un-tokened request with <code class="inline-code">403</code>.</li>
+      <li><strong class="text-[var(--foreground)]">Why use a Postgres Partial Unique Index (<code class="inline-code">WHERE status IN ('HELD','CONFIRMED')</code>) instead of a regular <code class="inline-code">UNIQUE(event_id, seat_id)</code>?</strong> A regular unique index would block a second buyer from ever booking a seat after the first buyer's 10-minute hold expired or cancelled; the partial index enforces uniqueness strictly on active rows while keeping full audit history.</li>
+      <li><strong class="text-[var(--foreground)]">Why must multi-seat Redis keys use curly-brace hash tags like <code class="inline-code">seat:{evt_99}:A12</code>?</strong> Redis Cluster forbids a single Lua script from touching keys across multiple hash slots; the <code class="inline-code">{evt_99}</code> tag forces all seats for that event onto one slot so all-or-nothing multi-seat holds execute atomically.</li>
+      <li><strong class="text-[var(--foreground)]">In LC #104, why might a recursive DFS crash in production even though its time complexity is optimal <code class="inline-code">O(n)</code>?</strong> A degenerate skewed tree of 10,000 nodes creates 10,000 stack frames, overflowing Python's default 1,000-frame recursion limit—solved cleanly by an explicit iterative stack.</li>
+    </ol>
+  </section>
+
+  <section class="refs-box measure space-y-2 text-sm text-[var(--muted-foreground)]">
+    <h3 class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">Optional Further Reading</h3>
+    <ul class="list-disc pl-5 space-y-1">
+      <li><a href="https://www.postgresql.org/docs/current/indexes-partial.html" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">PostgreSQL Official Docs — Partial Indexes</a> — Enforcing uniqueness strictly across active state subsets with zero bloat.</li>
+      <li><a href="https://redis.io/docs/latest/operate/oss_and_stack/reference/cluster-spec/#hash-tags" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Redis Cluster Specification — Hash Tags for Atomic Multi-Key Lua Scripts</a> — Co-locating related keys on one cluster slot.</li>
+    </ul>
+  </section>
+
+  <label class="day-complete-box">
+    <input type="checkbox" class="day-done-check" data-day="31" />
+    <span class="day-done-body space-y-0.5">
+      <span class="day-done-title block font-semibold text-sm">Mark Day 31 Complete</span>
+      <span class="block text-xs text-[var(--muted-foreground)]">Completed Blueprint #1 (Virtual Waiting Room, Lua multi-seat holds, Postgres partial unique index, Drop Cells) &amp; LC #226/#104.</span>
+    </span>
+  </label>
+</article>
