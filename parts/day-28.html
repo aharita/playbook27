@@ -1,0 +1,462 @@
+<article id="day-28" tabindex="-1" data-part="3" data-nav="Day 28 · Distributed Rate Limiters &amp; Redis Lua" data-time="~60 min (80/20)" class="space-y-10">
+  <header class="space-y-3 measure">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 28 of 90 · Part III: Transactions, Consensus &amp; Stateful Design · ~48 min reading + ~12 min coding</p>
+    <h2 class="day-heading font-bold">Distributed Rate Limiters: Token Bucket, Sliding Window, GCRA &amp; Atomic Redis Lua Scripts</h2>
+    <p class="text-[var(--muted-foreground)]">
+      Design a global multi-tenant rate limiter probed in nearly every Stripe, Meta, Google, and AI-gateway interview: compare all five algorithms visually, eliminate multi-pod race conditions with atomic Redis Lua scripts, choose Fail-Open vs. Fail-Closed policies, and implement an <code class="inline-code">O(1)</code>-space circular hit counter.
+    </p>
+  </header>
+
+  <section class="nutshell-box measure space-y-2.5">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Never use Fixed Window counters on public APIs:</strong> A client sending 100 requests at <code class="inline-code">0:59</code> and 100 at <code class="inline-code">1:01</code> slips 2&times; the rate limit past your gateway in two seconds.</li>
+      <li><strong class="text-[var(--foreground)]">Match the algorithm to burst semantics:</strong> Use <strong>Token Bucket</strong> for general APIs and variable-cost LLM token quotas (allows short bursts), <strong>Sliding Window Counter</strong> for ultra-compact smooth limits, and <strong>GCRA / Leaky Bucket</strong> when downstream partners demand strictly uniform pacing.</li>
+      <li><strong class="text-[var(--foreground)]">Execute check-and-decrement atomically inside Redis Lua (<code class="inline-code">EVALSHA</code>):</strong> Multi-pod <code class="inline-code">GET</code> &rarr; check &rarr; <code class="inline-code">SET</code> leaks massive concurrency races; single-threaded Lua + server <code class="inline-code">TIME</code> eliminates locks and client clock skew.</li>
+      <li><strong class="text-[var(--foreground)]">Design explicitly for Redis outage (Fail-Open vs. Fail-Closed):</strong> Never let a Redis glitch take down 100% of checkout—fail open onto a local in-process fallback limiter on revenue paths, and fail closed strictly on sensitive brute-force auth endpoints.</li>
+      <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Bounded 300-slot circular bucket array (<em>Design Hit Counter</em>, LC #362) achieving strict <code class="inline-code">O(1)</code> space even at 1M hits/sec.</li>
+    </ul>
+  </section>
+
+  <!-- SECTION 1 -->
+  <section class="measure space-y-4 text-[var(--muted-foreground)]">
+    <h3 class="section-heading font-bold text-[var(--foreground)]">1. Five Rate-Limiting Algorithms: Burst Math, Memory Cost &amp; Boundary Traps</h3>
+    <p>
+      "Design a Distributed Rate Limiter" is one of the top five most frequently asked Staff Engineer and EM system-design questions across Big Tech—and in 2026–2027 it gained a critical new twist: <strong class="text-[var(--foreground)]">variable-weight AI Token Rate Limiting (TPM + RPM)</strong> where one API call consumes 400 tokens and the next consumes 18,000 tokens!
+    </p>
+    <p>
+      Start every rate-limiter design by articulating the exact trade-offs across the five canonical algorithms (Table 28.1):
+    </p>
+    <ol class="list-decimal pl-5 space-y-2">
+      <li><strong class="text-[var(--foreground)]">Fixed Window Counter:</strong> Divide time into rigid buckets (<code class="inline-code">key = user:12:00</code>) and call <code class="inline-code">INCR</code> with a 60-second TTL. Tiny memory (~16 bytes/user), but vulnerable to the <strong class="text-[var(--foreground)]">2&times; Boundary Burst Attack</strong>: sending 100 requests at <code class="inline-code">12:00:59</code> and 100 at <code class="inline-code">12:01:01</code> pushes 200 requests through in 2 seconds!</li>
+      <li><strong class="text-[var(--foreground)]">Sliding Window Log:</strong> Store every single request timestamp inside a Redis Sorted Set (<code class="inline-code">ZADD</code>), prune timestamps older than <code class="inline-code">now - window</code> (<code class="inline-code">ZREMRANGEBYSCORE</code>), and check <code class="inline-code">ZCARD</code>. Mathematically 100% exact with zero boundary bursts—but storing 10,000 timestamps per enterprise tenant explodes Redis RAM!</li>
+      <li><strong class="text-[var(--foreground)]">Sliding Window Counter (Cloudflare Production Workhorse):</strong> Keep just <em>two</em> lightweight integer counters (previous minute + current minute) and approximate the rolling window via linear overlap: <code class="inline-code">effective = prev_count &times; (1 - elapsed_fraction) + curr_count</code>. Uses only 32 bytes/user while empirical Cloudflare production benchmarks show &lt; 0.003% error vs. exact sliding logs!</li>
+      <li><strong class="text-[var(--foreground)]">Token Bucket (Stripe, AWS API Gateway &amp; LLM Gateways):</strong> Each tenant owns a bucket holding up to <code class="inline-code">capacity B</code> tokens refilling lazily at steady rate <code class="inline-code">R tokens/sec</code> (no background refill timer needed—compute <code class="inline-code">min(B, tokens + (now - last_ts) * R)</code> on demand!). Allows healthy short bursts up to <code class="inline-code">B</code> AND supports <strong class="text-[var(--foreground)]">variable cost <code class="inline-code">cost = N</code></strong> seamlessly (critical for LLM prompt/output token buckets!).</li>
+      <li><strong class="text-[var(--foreground)]">Leaky Bucket / GCRA (Generic Cell Rate Algorithm):</strong> Enforces a strictly smooth outflow rate by tracking a single 64-bit timestamp called <strong class="text-[var(--foreground)]">TAT (Theoretical Arrival Time)</strong>—mathematically equivalent to a token bucket with minimal jitter, requiring only <strong>8 bytes per key</strong> in Redis and ideal for protecting strict downstream vendor APIs!</li>
+    </ol>
+  </section>
+
+  <!-- Figure 28.1: Fixed Window 2x Trap vs Sliding Window Counter -->
+  <figure class="book-figure">
+    <svg viewBox="0 0 660 198" class="w-full h-auto" role="img" aria-labelledby="fig281-title fig281-desc">
+      <title id="fig281-title">Figure 28.1: Fixed-Window 2x Boundary Burst Trap vs. Sliding Window Counter Overlap Formula</title>
+      <desc id="fig281-desc">Left panel (Fixed Window, limit 100/min): 100 requests arrive at 00:55-00:59 and 100 arrive at 01:00-01:04 -> 200 requests pass inside a 10-second rolling window (2x breach!). Right panel (Sliding Window Counter at 01:15, 25% into current minute): combines 75% of previous minute (0.75 * 84 = 63) + 100% of current minute (36) = 99 <= 100, stopping boundary bursts in 32 bytes of RAM.</desc>
+
+      <line x1="330" y1="12" x2="330" y2="188" stroke="var(--border)" stroke-width="1.2" stroke-dasharray="4 4" />
+
+      <!-- Left: Fixed Window Trap -->
+      <text x="165" y="20" text-anchor="middle" fill="var(--error)" font-size="10.5" font-weight="700">FIXED WINDOW: 2&times; BOUNDARY SPIKE</text>
+
+      <rect x="20" y="42" width="140" height="72" rx="6" fill="var(--content)" stroke="var(--border)" />
+      <text x="90" y="59" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Min 0 (00:00–00:59)</text>
+      <rect x="116" y="68" width="40" height="38" rx="3" fill="color-mix(in srgb, var(--error) 24%, var(--card))" stroke="var(--error)" />
+      <text x="136" y="91" text-anchor="middle" fill="var(--error)" font-size="9.5" font-weight="700">100</text>
+
+      <rect x="166" y="42" width="140" height="72" rx="6" fill="var(--content)" stroke="var(--border)" />
+      <text x="236" y="59" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Min 1 (01:00–01:59)</text>
+      <rect x="170" y="68" width="40" height="38" rx="3" fill="color-mix(in srgb, var(--error) 24%, var(--card))" stroke="var(--error)" />
+      <text x="190" y="91" text-anchor="middle" fill="var(--error)" font-size="9.5" font-weight="700">100</text>
+
+      <!-- Red highlight bracket across boundary -->
+      <rect x="112" y="122" width="102" height="24" rx="4" fill="color-mix(in srgb, var(--error) 16%, var(--card))" stroke="var(--error)" />
+      <text x="163" y="138" text-anchor="middle" fill="var(--error)" font-size="9.5" font-weight="700">200 in 10s!</text>
+      <text x="165" y="172" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Both windows say "100 &le; 100" OK</text>
+
+      <!-- Right: Sliding Window Counter -->
+      <text x="495" y="20" text-anchor="middle" fill="var(--success)" font-size="10.5" font-weight="700">SLIDING COUNTER (32B RAM, 99.97% EXACT)</text>
+
+      <rect x="352" y="42" width="140" height="64" rx="6" fill="color-mix(in srgb, var(--chart-2) 10%, var(--card))" stroke="var(--chart-2)" />
+      <text x="422" y="60" text-anchor="middle" fill="var(--chart-2)" font-size="9.5" font-weight="700">Prev Min: 84 reqs</text>
+      <text x="422" y="84" text-anchor="middle" fill="var(--foreground)" font-size="9.5">Overlap = 75%</text>
+
+      <rect x="498" y="42" width="140" height="64" rx="6" fill="color-mix(in srgb, var(--primary) 12%, var(--card))" stroke="var(--primary)" />
+      <text x="568" y="60" text-anchor="middle" fill="var(--primary)" font-size="9.5" font-weight="700">Curr Min: 36 reqs</text>
+      <text x="568" y="84" text-anchor="middle" fill="var(--foreground)" font-size="9.5">Now = 01:15 (25%)</text>
+
+      <!-- Rolling window bracket -->
+      <rect x="388" y="114" width="144" height="16" rx="3" fill="color-mix(in srgb, var(--success) 20%, var(--card))" stroke="var(--success)" />
+      <text x="460" y="126" text-anchor="middle" fill="var(--success)" font-size="8.5" font-weight="700">&larr; 60s Rolling Window &rarr;</text>
+
+      <rect x="352" y="140" width="286" height="40" rx="6" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" />
+      <text x="495" y="158" text-anchor="middle" fill="var(--foreground)" font-size="9.5" font-family="monospace">est = 84 &times; 0.75 + 36 = 99 &le; 100</text>
+      <text x="495" y="173" text-anchor="middle" fill="var(--success)" font-size="9" font-weight="700">Next 2 reqs rejected with 429!</text>
+    </svg>
+    <figcaption><strong>Figure 28.1.</strong> Sliding Window Counter delivers virtually identical smoothing to a full timestamp log at 1/1,000th of the Redis RAM cost.</figcaption>
+  </figure>
+
+  <!-- Figure 28.2: Token Bucket vs Leaky Bucket / GCRA -->
+  <figure class="book-figure">
+    <svg viewBox="0 0 660 186" class="w-full h-auto" role="img" aria-labelledby="fig282-title fig282-desc">
+      <title id="fig282-title">Figure 28.2: Token Bucket (Burst + Variable Cost) vs. Leaky Bucket / GCRA (Uniform Outflow)</title>
+      <desc id="fig282-desc">Left panel (Token Bucket): Refills at R tokens/sec up to capacity B; allows short burst of 50 requests or deducts variable cost (e.g. 4,000 LLM tokens) in one atomic step; rejects with 429 when tokens < cost. Right panel (Leaky Bucket / GCRA): Absorbs spiky inputs into a bounded queue / TAT schedule and emits requests at strictly constant intervals (1/R sec), shielding fragile downstream payment/vendor APIs from microbursts.</desc>
+
+      <line x1="330" y1="12" x2="330" y2="176" stroke="var(--border)" stroke-width="1.2" stroke-dasharray="4 4" />
+
+      <!-- Left: Token Bucket -->
+      <text x="165" y="20" text-anchor="middle" fill="var(--primary)" font-size="10.5" font-weight="700">TOKEN BUCKET (STRIPE / LLM TPM)</text>
+
+      <rect x="34" y="36" width="124" height="72" rx="8" fill="color-mix(in srgb, var(--primary) 12%, var(--card))" stroke="var(--primary)" stroke-width="1.6" />
+      <text x="96" y="56" text-anchor="middle" fill="var(--primary)" font-size="10" font-weight="700">Bucket (Cap B)</text>
+      <text x="96" y="75" text-anchor="middle" fill="var(--foreground)" font-size="9.5">Lazy refill: +R/s</text>
+      <text x="96" y="94" text-anchor="middle" fill="var(--success)" font-size="9" font-weight="700">tokens = 6,500</text>
+
+      <line x1="158" y1="72" x2="194" y2="72" stroke="var(--primary)" stroke-width="1.6" />
+      <polygon points="194,68 201,72 194,76" fill="var(--primary)" />
+
+      <rect x="202" y="36" width="112" height="72" rx="8" fill="var(--content)" stroke="var(--border)" />
+      <text x="258" y="58" text-anchor="middle" fill="var(--foreground)" font-size="9.5" font-weight="700">Req cost = N</text>
+      <text x="258" y="76" text-anchor="middle" fill="var(--success)" font-size="9">&ge; N &rarr; Allow</text>
+      <text x="258" y="93" text-anchor="middle" fill="var(--error)" font-size="9">&lt; N &rarr; 429</text>
+
+      <text x="165" y="134" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="600">+ Permits healthy bursts &amp; variable token weights</text>
+      <text x="165" y="152" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">No cron timer: recompute tokens lazily on request!</text>
+
+      <!-- Right: Leaky Bucket / GCRA -->
+      <text x="495" y="20" text-anchor="middle" fill="var(--chart-2)" font-size="10.5" font-weight="700">LEAKY BUCKET / GCRA (SMOOTH PACING)</text>
+
+      <rect x="352" y="36" width="118" height="72" rx="8" fill="color-mix(in srgb, var(--warning) 12%, var(--card))" stroke="var(--warning)" />
+      <text x="411" y="56" text-anchor="middle" fill="var(--warning)" font-size="10" font-weight="700">Spiky Input</text>
+      <text x="411" y="75" text-anchor="middle" fill="var(--foreground)" font-size="9.5">50 reqs @ t=0ms</text>
+      <text x="411" y="94" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">Overflow &rarr; 429</text>
+
+      <line x1="470" y1="72" x2="500" y2="72" stroke="var(--chart-2)" stroke-width="1.6" />
+      <polygon points="500,68 507,72 500,76" fill="var(--chart-2)" />
+
+      <rect x="508" y="36" width="134" height="72" rx="8" fill="color-mix(in srgb, var(--chart-2) 13%, var(--card))" stroke="var(--chart-2)" stroke-width="1.5" />
+      <text x="575" y="56" text-anchor="middle" fill="var(--chart-2)" font-size="10" font-weight="700">Smooth Outflow</text>
+      <text x="575" y="75" text-anchor="middle" fill="var(--foreground)" font-size="9.5">Exact 1 req / 10ms</text>
+      <text x="575" y="94" text-anchor="middle" fill="var(--chart-2)" font-size="8.5" font-family="monospace">1 TAT timestamp (8B)</text>
+
+      <text x="495" y="134" text-anchor="middle" fill="var(--chart-2)" font-size="9.5" font-weight="600">+ Zero microbursts hitting fragile downstream APIs</text>
+      <text x="495" y="152" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">Trade-off: Smooth bursts add slight queuing delay</text>
+    </svg>
+    <figcaption><strong>Figure 28.2.</strong> For AI gateways, run TWO coupled Token Buckets per tenant inside one Lua call: <code class="inline-code">RPM</code> (cost = 1) + <code class="inline-code">TPM</code> (cost = estimated prompt + max output tokens, refunded on actual usage delta!).</figcaption>
+  </figure>
+
+  <section class="space-y-4">
+    <div tabindex="0" role="region" aria-labelledby="t281-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t281-cap">Table 28.1. Rate-Limiting Algorithms Compared (Memory, Accuracy &amp; Variable-Cost Support).</caption>
+        <thead>
+          <tr>
+            <th scope="col">Algorithm</th>
+            <th scope="col">Redis RAM / Key</th>
+            <th scope="col">Boundary Burst?</th>
+            <th scope="col">Variable Cost (LLM)?</th>
+            <th scope="col">Best Fit</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Fixed Window</th>
+            <td data-label="RAM">~16 B</td>
+            <td data-label="Burst">Yes (up to 2&times; spike)</td>
+            <td data-label="Cost">Yes (<code class="inline-code">INCRBY</code>)</td>
+            <td data-label="Fit">Rough internal quotas only</td>
+          </tr>
+          <tr>
+            <th scope="row">Sliding Window Log</th>
+            <td data-label="RAM">High (<code class="inline-code">O(R)</code> timestamps)</td>
+            <td data-label="Burst">None (100% exact)</td>
+            <td data-label="Cost">Awkward</td>
+            <td data-label="Fit">Low-volume strict security gates (5 logins/15m)</td>
+          </tr>
+          <tr>
+            <th scope="row">Sliding Window Counter</th>
+            <td data-label="RAM">~32 B</td>
+            <td data-label="Burst">Negligible (&lt; 0.01%)</td>
+            <td data-label="Cost">Yes</td>
+            <td data-label="Fit">High-scale CDN / WAF edge throttling</td>
+          </tr>
+          <tr>
+            <th scope="row">Token Bucket (Lua)</th>
+            <td data-label="RAM">~32 B (<code class="inline-code">tokens, ts</code>)</td>
+            <td data-label="Burst">Controlled (up to cap <code class="inline-code">B</code>)</td>
+            <td data-label="Cost">Native (best!)</td>
+            <td data-label="Fit">Public APIs, Stripe, multi-tenant LLM TPM gateways</td>
+          </tr>
+          <tr>
+            <th scope="row">GCRA / Leaky Bucket</th>
+            <td data-label="RAM">~8 B (single <code class="inline-code">TAT</code>)</td>
+            <td data-label="Burst">Configurable strictness</td>
+            <td data-label="Cost">Yes</td>
+            <td data-label="Fit">Ultra-compact uniform traffic shaping (Redis cell)</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- SECTION 2 -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">2. Eliminating Distributed Races (Redis Lua) &amp; Surviving Redis Outages</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Scaling a rate limiter across 50 stateless API pods introduces three classic distributed-systems bugs that interviewers specifically test:
+      </p>
+      <ol class="list-decimal pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]">Multi-Pod TOCTOU Read-Modify-Write Race:</strong> If Pod A and Pod B both run <code class="inline-code">GET tokens</code> (both see <code class="inline-code">1</code> remaining!), both deduct <code class="inline-code">1</code> in TypeScript memory, and both write <code class="inline-code">SET tokens 0</code>, you just allowed 2&times;–10&times; concurrent bursts straight past the limit! <strong class="text-[var(--foreground)]">Fix:</strong> Bundle refill math, balance check, deduction, and TTL refresh into a single <strong class="text-[var(--foreground)]">Redis/Valkey Lua script</strong> (cached via <code class="inline-code">EVALSHA</code> for 1 round-trip!). Because Redis executes Lua atomically on its single event loop, zero locks are required and races become physically impossible.</li>
+        <li><strong class="text-[var(--foreground)]">Pod Clock Skew:</strong> Never pass <code class="inline-code">Date.now()</code> from 50 different Kubernetes pods into your Lua script—if Pod 7's clock lags 400ms behind Pod 12, <code class="inline-code">now - last_ts</code> goes negative! Call <code class="inline-code">redis.call('TIME')</code> inside Lua (or clamp <code class="inline-code">math.max(0, now - last_ts)</code>) so one single authoritative clock governs every key.</li>
+        <li><strong class="text-[var(--foreground)]">Redis Outage Blast Radius (Fail-Open + Local Fallback):</strong> If your central Redis cluster stalls for 45 seconds, should your entire e-commerce checkout throw HTTP 500s? <strong class="text-[var(--foreground)]">Never!</strong> Wrap Redis calls in a strict <strong>20ms timeout + circuit breaker</strong> (Day 7). When Redis is unhealthy, apply endpoint-specific policy (Table 28.2): <strong class="text-[var(--foreground)]">Fail-Open onto a conservative per-pod in-memory Token Bucket</strong> (<code class="inline-code">limit / num_pods</code>) for revenue-critical APIs, and <strong class="text-[var(--foreground)]">Fail-Closed</strong> strictly on password-reset/login brute-force endpoints!</li>
+      </ol>
+      <p>
+        <strong class="text-[var(--foreground)]">Going Beyond RPS — Concurrent Request Limiters &amp; Multi-Region Quotas:</strong> In Staff and Principal loops at Stripe, Google, and Cloudflare, interviewers follow up with two sharp operational questions. First: <em>"Why can a client staying strictly under 100 req/sec STILL crash your database?"</em> By <strong class="text-[var(--foreground)]">Little's Law</strong> (<code class="inline-code">Concurrency = Throughput &times; Latency</code>), 100 req/sec of fast 10ms cached reads holds only <strong>1</strong> active database connection—but 100 req/sec of heavy 5-second analytical export queries holds <strong>500 concurrent connections</strong>, starving every other tenant instantly! Pair request-rate limiters with a <strong class="text-[var(--foreground)]">Concurrent In-Flight Limiter</strong> (tracking active request IDs in a Redis <code class="inline-code">ZSET</code> scored by start timestamp so crashed pods' orphaned slots auto-expire after 30s) or Netflix-style <strong class="text-[var(--foreground)]">AIMD Adaptive Concurrency</strong> that dynamically shrinks max in-flight slots whenever p95 latency degrades.
+      </p>
+      <p>
+        Second: <em>"How do you enforce one global quota of 10,000 req/min across US-East, EU-Central, and Asia-Pacific without paying a 150ms cross-ocean Redis round-trip on every request?"</em> Never synchronize globally on the critical request path! Instead, run a local Valkey cluster inside each region and choose between two fast patterns: (a) <strong class="text-[var(--foreground)]">Batch Token Leasing</strong> (each region leases blocks of 500 tokens from the tenant's home coordinator asynchronously before its local reserve drops below 20%), or (b) <strong class="text-[var(--foreground)]">Async Delta Gossip</strong> (each region tracks local usage at 0.3ms and broadcasts usage deltas every 1–2 seconds to peer regions). You trade a harmless ~2–5% brief overshoot during sudden global bursts in exchange for sub-millisecond p99 edge latency everywhere on Earth.
+      </p>
+    </div>
+
+    <!-- Figure 28.3: Race vs Atomic Lua -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 184" class="w-full h-auto" role="img" aria-labelledby="fig283-title fig283-desc">
+        <title id="fig283-title">Figure 28.3: Multi-Pod TOCTOU Quota Leak vs. Single-Threaded Atomic Redis Lua Script</title>
+        <desc id="fig283-desc">Left panel (Broken GET+SET): Pod A and Pod B both GET tokens=1 simultaneously, both allow the request, and both SET tokens=0 -> quota breached! Right panel (Atomic Redis Lua EVALSHA): Pod A and Pod B both invoke EVALSHA; Redis executes Pod A's entire refill-check-decrement atomically (1 -> 0, ALLOW), then executes Pod B (sees 0 -> REJECT 429) in ~0.3ms with zero locks.</desc>
+
+        <line x1="330" y1="12" x2="330" y2="174" stroke="var(--border)" stroke-width="1.2" stroke-dasharray="4 4" />
+
+        <!-- Left: Broken -->
+        <text x="165" y="20" text-anchor="middle" fill="var(--error)" font-size="10.5" font-weight="700">BROKEN: 2-STEP GET / SET RACE</text>
+        <rect x="20" y="34" width="290" height="86" rx="7" fill="color-mix(in srgb, var(--error) 9%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
+        <text x="34" y="56" fill="var(--foreground)" font-size="9.5" font-family="monospace">t=0ms Pod A: GET &rarr; 1  (allowed!)</text>
+        <text x="34" y="76" fill="var(--foreground)" font-size="9.5" font-family="monospace">t=1ms Pod B: GET &rarr; 1  (ALSO allowed!)</text>
+        <text x="34" y="96" fill="var(--error)" font-size="9.5" font-weight="700" font-family="monospace">t=2ms Both SET 0 &rarr; 2&times; QUOTA LEAK</text>
+        <text x="165" y="148" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">2 network RTTs + loses updates under concurrency</text>
+
+        <!-- Right: Atomic Lua -->
+        <text x="495" y="20" text-anchor="middle" fill="var(--success)" font-size="10.5" font-weight="700">FIXED: ATOMIC REDIS LUA (EVALSHA)</text>
+        <rect x="350" y="34" width="294" height="86" rx="7" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="364" y="56" fill="var(--success)" font-size="9.5" font-weight="700" font-family="monospace">Pod A Lua: [refill, 1&ge;1, decr&rarr;0] ALLOW</text>
+        <text x="364" y="76" fill="var(--primary)" font-size="9.5" font-weight="700" font-family="monospace">Pod B Lua: [refill, 0&lt;1] &rarr; REJECT 429</text>
+        <text x="364" y="96" fill="var(--muted-foreground)" font-size="9.5" font-family="monospace">Uses Redis TIME (zero pod clock skew!)</text>
+        <text x="495" y="148" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="600">1 single RTT (~0.3ms), strictly serialized, zero locks</text>
+      </svg>
+      <figcaption><strong>Figure 28.3.</strong> Pre-load the Lua script once at boot via <code class="inline-code">SCRIPT LOAD</code> and execute by 40-byte SHA hash (<code class="inline-code">EVALSHA</code>) to avoid sending script source bytes on every API call.</figcaption>
+    </figure>
+
+    <!-- Figure 28.4: Edge Rate-Limiter Architecture -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 164" class="w-full h-auto" role="img" aria-labelledby="fig284-title fig284-desc">
+        <title id="fig284-title">Figure 28.4: High-Scale Multi-Tier Rate-Limiting Gateway With Fail-Open Local Fallback</title>
+        <desc id="fig284-desc">Client traffic hits API Gateway / Envoy running a 20ms timeout circuit breaker to Valkey/Redis Cluster sharded by org_id (running atomic Lua Token Bucket). If Valkey responds within 20ms, gateway returns 200 + RateLimit-Remaining or 429 + Retry-After. If Valkey trips circuit breaker, gateway fails open cleanly to an in-process L1 Local Fallback Bucket (limit/N pods) so checkout stays 100% online.</desc>
+
+        <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">PRODUCTION GATEWAY TOPOLOGY: 20ms CIRCUIT BREAKER + LOCAL FALLBACK BUCKET</text>
+
+        <rect x="14" y="42" width="112" height="58" rx="7" fill="var(--content)" stroke="var(--border)" />
+        <text x="70" y="66" text-anchor="middle" fill="var(--foreground)" font-size="10" font-weight="700">Client API</text>
+        <text x="70" y="84" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">org_id + cost</text>
+
+        <line x1="126" y1="71" x2="154" y2="71" stroke="var(--primary)" stroke-width="1.6" />
+        <polygon points="154,67 161,71 154,75" fill="var(--primary)" />
+
+        <rect x="162" y="34" width="166" height="74" rx="8" fill="color-mix(in srgb, var(--primary) 13%, var(--card))" stroke="var(--primary)" stroke-width="1.5" />
+        <text x="245" y="54" text-anchor="middle" fill="var(--primary)" font-size="10" font-weight="700">API Gateway / Envoy</text>
+        <text x="245" y="72" text-anchor="middle" fill="var(--foreground)" font-size="9.5">20ms timeout + Breaker</text>
+        <text x="245" y="90" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">Emits RateLimit-* headers</text>
+
+        <!-- Path 1: Normal Valkey -->
+        <line x1="328" y1="56" x2="386" y2="56" stroke="var(--success)" stroke-width="1.7" />
+        <polygon points="386,52 393,56 386,60" fill="var(--success)" />
+        <rect x="394" y="32" width="252" height="48" rx="7" fill="color-mix(in srgb, var(--success) 13%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="520" y="52" text-anchor="middle" fill="var(--success)" font-size="10" font-weight="700">Valkey / Redis Cluster (Lua EVALSHA)</text>
+        <text x="520" y="69" text-anchor="middle" fill="var(--foreground)" font-size="9">Sharded by org_id &bull; Global exact count</text>
+
+        <!-- Path 2: Fallback -->
+        <line x1="328" y1="90" x2="386" y2="116" stroke="var(--warning)" stroke-width="1.5" stroke-dasharray="4 2" />
+        <polygon points="384,112 393,118 383,119" fill="var(--warning)" />
+        <rect x="394" y="94" width="252" height="48" rx="7" fill="color-mix(in srgb, var(--warning) 12%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
+        <text x="520" y="114" text-anchor="middle" fill="var(--warning)" font-size="10" font-weight="700">Breaker OPEN &rarr; Local Pod Fallback</text>
+        <text x="520" y="131" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">Cap = global_limit / pod_count (Fail-Open!)</text>
+      </svg>
+      <figcaption><strong>Figure 28.4.</strong> For extreme QPS (500K+ req/s), reduce Redis network overhead by batch-leasing 50 tokens at a time into each pod's local memory rather than calling Redis on every single request!</figcaption>
+    </figure>
+
+    <div tabindex="0" role="region" aria-labelledby="t282-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t282-cap">Table 28.2. Fail-Open vs. Fail-Closed Rate-Limiter Policy During Redis Degradation.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Endpoint Class</th>
+            <th scope="col">Outage Policy</th>
+            <th scope="col">Rationale</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Core Checkout / B2B Sync API</th>
+            <td data-label="Policy"><strong>Fail-Open + Local Pod Fallback</strong></td>
+            <td data-label="Rationale">A 30s Redis blip must never halt customer revenue; local pod caps still block runaway loops</td>
+          </tr>
+          <tr>
+            <th scope="row">Auth Login / Password Reset / OTP</th>
+            <td data-label="Policy"><strong>Fail-Closed (or Strict Low Local Cap)</strong></td>
+            <td data-label="Rationale">Prevent credential stuffing and SMS pumping attacks during cache degradation</td>
+          </tr>
+          <tr>
+            <th scope="row">Expensive Frontier LLM / Bulk Export</th>
+            <td data-label="Policy"><strong>Degrade to Tier-1 / Strict Local Cap</strong></td>
+            <td data-label="Rationale">Protect $15/1M output token FinOps budget (Day 6) from uncapped weekend burn</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 28.1 · src/ratelimit/token-bucket.lua — Atomic Variable-Cost Token Bucket Using Redis Server Clock</p>
+<pre class="book-code"><code class="language-lua">-- KEYS[1] = "rl:org:42:tpm"
+-- ARGV[1] = capacity (B), ARGV[2] = refill_per_sec (R), ARGV[3] = cost (N)
+local key      = KEYS[1]
+local capacity = tonumber(ARGV[1])
+local rate     = tonumber(ARGV[2])
+local cost     = tonumber(ARGV[3])
+
+-- Use authoritative Redis server clock (seconds + microseconds) to eliminate pod skew
+local t = redis.call("TIME")
+local now_sec = tonumber(t[1]) + (tonumber(t[2]) / 1000000.0)
+
+local state = redis.call("HMGET", key, "tokens", "ts")
+local tokens = tonumber(state[1])
+local last_ts = tonumber(state[2])
+
+if not tokens then
+  tokens = capacity
+  last_ts = now_sec
+else
+  local elapsed = math.max(0, now_sec - last_ts)
+  tokens = math.min(capacity, tokens + elapsed * rate)
+end
+
+local allowed = 0
+local retry_after = 0
+if tokens &gt;= cost then
+  tokens = tokens - cost
+  allowed = 1
+else
+  retry_after = math.ceil((cost - tokens) / rate)
+end
+
+-- Auto-expire idle buckets after 2x full-refill duration to keep Redis RAM bounded
+local ttl = math.max(60, math.ceil((capacity / rate) * 2))
+redis.call("HMSET", key, "tokens", tokens, "ts", now_sec)
+redis.call("EXPIRE", key, ttl)
+
+return { allowed, math.floor(tokens), retry_after }</code></pre>
+    </div>
+  </section>
+
+  <!-- SECTION 3: 20% CODING BLOCK -->
+  <section class="space-y-5 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-2">
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~12 Minutes</p>
+      <h3 class="section-heading font-bold">3. Stateful Design #8: Bounded Circular Buckets (<code class="inline-code">Design Hit Counter</code>, LC #362)</h3>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">Design Hit Counter (LC #362)</strong> asks you to count hits received in the past 5 minutes (300 seconds) given monotonically non-decreasing timestamps. The naive solution pushes every timestamp onto a <code class="inline-code">deque</code>—and immediately fails the standard Staff follow-up: <strong class="text-[var(--foreground)]"><em>"What if 500,000 requests arrive in the exact same second?"</em></strong> A deque explodes to 150 million integers and OOMs your pod!
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        The <code class="inline-code">O(1)</code>-space production solution allocates two fixed arrays of length <strong>300</strong>: <code class="inline-code">times[300]</code> and <code class="inline-code">hits[300]</code>. Map any timestamp to <code class="inline-code">idx = timestamp % 300</code>. If <code class="inline-code">times[idx] == timestamp</code>, increment <code class="inline-code">hits[idx] += 1</code> (collapsing 500,000 same-second hits into <em>one single integer</em>!); otherwise overwrite the expired slot with <code class="inline-code">times[idx] = timestamp; hits[idx] = 1</code>. On <code class="inline-code">getHits(timestamp)</code>, sum <code class="inline-code">hits[i]</code> across all 300 slots where <code class="inline-code">timestamp - times[i] &lt; 300</code>—strictly <strong class="text-[var(--foreground)]"><code class="inline-code">O(1)</code> time and 2.4 KB bounded RAM forever!</strong>
+      </p>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 28.2 · Python — O(1)-Space Circular Bucket Ring (NeetCode / LC #362 Design Hit Counter)</p>
+<pre class="book-code"><code class="language-python">class HitCounter:
+    """
+    Invariant: `times[i]` stores the most recent timestamp mapped to bucket `i = ts % 300`,
+    and `hits[i]` stores how many hits arrived at that exact second.
+    Handles 1,000,000 hits/sec in strictly O(1) bounded memory (300 slots)!
+    Time: hit() O(1), getHits() O(300) = O(1) | Space: O(300) = O(1)
+    """
+    WINDOW = 300
+
+    def __init__(self) -&gt; None:
+        self.times = [0] * self.WINDOW
+        self.hits = [0] * self.WINDOW
+
+    def hit(self, timestamp: int) -&gt; None:
+        idx = timestamp % self.WINDOW
+        if self.times[idx] != timestamp:
+            self.times[idx] = timestamp
+            self.hits[idx] = 1
+        else:
+            self.hits[idx] += 1
+
+    def getHits(self, timestamp: int) -&gt; int:
+        total = 0
+        for i in range(self.WINDOW):
+            if timestamp - self.times[i] &lt; self.WINDOW:
+                total += self.hits[i]
+        return total</code></pre>
+    </div>
+
+    <!-- Figure 28.5: LC #362 Circular Bucket Ring Visual -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 186" class="w-full h-auto" role="img" aria-labelledby="fig285-title fig285-desc">
+        <title id="fig285-title">Figure 28.5: Design Hit Counter (LC #362) 300-Slot Circular Bucket Array Handling High Burst Load</title>
+        <desc id="fig285-desc">Fixed 300-slot ring array showing idx 0..299. Slot 1 holds (ts=301, hits=450) — overwriting expired ts=1 cleanly on wraparound! Slot 2 holds stale (ts=2, hits=99) ignored because 301 - 2 = 299? Wait: 302 - 2 = 300 >= 300 (expired!). Slot 299 holds active (ts=299, hits=120). Total memory stays constant 2.4KB regardless of QPS.</desc>
+
+        <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">LC #362 CIRCULAR RING (WINDOW = 300s) · getHits(ts = 302) SUMS SLOTS WITH (302 - times[i]) &lt; 300</text>
+
+        <g font-family="monospace" text-anchor="middle">
+          <!-- Slot 0 -->
+          <rect x="20" y="38" width="114" height="58" rx="6" fill="color-mix(in srgb, var(--success) 14%, var(--card))" stroke="var(--success)" />
+          <text x="77" y="56" fill="var(--success)" font-size="9.5" font-weight="700">slot [0]</text>
+          <text x="77" y="73" fill="var(--foreground)" font-size="9.5">ts=300 | h=80</text>
+          <text x="77" y="88" fill="var(--success)" font-size="8.5">ACTIVE (+80)</text>
+
+          <!-- Slot 1 (Wrapped overwrite!) -->
+          <rect x="146" y="38" width="128" height="58" rx="6" fill="color-mix(in srgb, var(--primary) 16%, var(--card))" stroke="var(--primary)" stroke-width="1.6" />
+          <text x="210" y="56" fill="var(--primary)" font-size="9.5" font-weight="700">slot [1] (WRAP!)</text>
+          <text x="210" y="73" fill="var(--foreground)" font-size="9.5">ts=301 | h=450</text>
+          <text x="210" y="88" fill="var(--primary)" font-size="8.5">Overwrote old ts=1</text>
+
+          <!-- Slot 2 (Stale!) -->
+          <rect x="286" y="38" width="126" height="58" rx="6" fill="color-mix(in srgb, var(--error) 10%, var(--card))" stroke="var(--error)" stroke-dasharray="3 2" />
+          <text x="349" y="56" fill="var(--error)" font-size="9.5" font-weight="700">slot [2] (STALE)</text>
+          <text x="349" y="73" fill="var(--muted-foreground)" font-size="9.5">ts=2 | h=99</text>
+          <text x="349" y="88" fill="var(--error)" font-size="8.5">302-2 = 300 (SKIP)</text>
+
+          <!-- Ellipsis -->
+          <text x="444" y="72" fill="var(--muted-foreground)" font-size="14" font-weight="700">...</text>
+
+          <!-- Slot 299 -->
+          <rect x="476" y="38" width="166" height="58" rx="6" fill="color-mix(in srgb, var(--success) 14%, var(--card))" stroke="var(--success)" />
+          <text x="559" y="56" fill="var(--success)" font-size="9.5" font-weight="700">slot [299]</text>
+          <text x="559" y="73" fill="var(--foreground)" font-size="9.5">ts=299 | h=120</text>
+          <text x="559" y="88" fill="var(--success)" font-size="8.5">302-299 = 3 &lt; 300 (+120)</text>
+        </g>
+
+        <rect x="20" y="114" width="622" height="56" rx="7" fill="var(--content)" stroke="var(--border)" />
+        <text x="331" y="135" text-anchor="middle" fill="var(--foreground)" font-size="10" font-weight="600">Result at ts=302: 80 + 450 + 120 = 650 hits (ignoring expired ts=2 without any background cleanup thread!)</text>
+        <text x="331" y="155" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Multi-threaded C++/Java follow-up: shard ring per thread or use lock-free atomic CAS per bucket to avoid false sharing (Day 12).</text>
+      </svg>
+      <figcaption><strong>Figure 28.5.</strong> Notice the exact half-open interval boundary: at <code class="inline-code">ts = 302</code>, the past 300 seconds are <code class="inline-code">[3 .. 302]</code>, so <code class="inline-code">ts = 2</code> is strictly expired (<code class="inline-code">302 - 2 = 300</code> is NOT <code class="inline-code">&lt; 300</code>).</figcaption>
+    </figure>
+  </section>
+
+  <!-- SECTION 4: RAPID RETENTION CHECK -->
+  <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
+    <h3 class="section-heading font-bold">4. 3-Minute Rapid Retention Check</h3>
+    <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Why is a Token Bucket superior to a Sliding Window Log for an enterprise LLM API gateway?</strong> A Token Bucket supports variable-weight deductions (e.g., deducting 4,200 tokens in one call) in 32 bytes of RAM, whereas a Sliding Window Log explodes memory storing individual timestamps at high QPS.</li>
+      <li><strong class="text-[var(--foreground)]">Why should your Redis Lua rate-limiter script call <code class="inline-code">redis.call("TIME")</code> instead of accepting <code class="inline-code">Date.now()</code> from API pods?</strong> Different Kubernetes pods suffer NTP clock drift; relying on one authoritative Redis server clock guarantees monotonic, skew-free token refills.</li>
+      <li><strong class="text-[var(--foreground)]">Why must checkout APIs Fail-Open to a local pod fallback when Redis times out, while login endpoints Fail-Closed?</strong> Blocking checkout turns a 20-second cache blip into a total revenue outage, whereas failing open on login enables credential stuffing and OTP SMS pumping.</li>
+      <li><strong class="text-[var(--foreground)]">In LC #362, why does a 300-slot circular array beat a <code class="inline-code">deque</code> under 500,000 hits/sec?</strong> A <code class="inline-code">deque</code> stores 150 million integers in RAM and OOMs, whereas the circular array folds all same-second hits into a single counter inside constant 300-slot memory.</li>
+    </ol>
+  </section>
+
+  <section class="refs-box measure space-y-2 text-sm text-[var(--muted-foreground)]">
+    <h3 class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">Optional Further Reading</h3>
+    <ul class="list-disc pl-5 space-y-1">
+      <li><a href="https://stripe.com/blog/rate-limiters" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Stripe Engineering — Scaling Your API With Rate Limiters</a> — Request rate limiters, concurrent-request limiters, and load shedding in production.</li>
+      <li><a href="https://blog.cloudflare.com/counting-things-a-lot-of-different-things/" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Cloudflare Engineering — How We Built Rate Limiting Capable of Scaling to Millions of Domains</a> — Sliding Window Counter accuracy benchmarks at internet scale.</li>
+    </ul>
+  </section>
+
+  <label class="day-complete-box">
+    <input type="checkbox" class="day-done-check" data-day="28" />
+    <span class="day-done-body space-y-0.5">
+      <span class="day-done-title block font-semibold text-sm">Mark Day 28 Complete</span>
+      <span class="block text-xs text-[var(--muted-foreground)]">Completed 5 rate-limiting algorithms, atomic Redis Lua Token Bucket, fail-open policies, and LC #362.</span>
+    </span>
+  </label>
+</article>
