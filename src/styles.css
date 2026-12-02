@@ -1,0 +1,513 @@
+@import "tailwindcss";
+@source "../shell.html";
+@source "../build.js";
+@source "../parts";
+
+/* Smooth cross-document page transitions when supported and motion is allowed */
+@media (prefers-reduced-motion: no-preference) {
+  @view-transition {
+    navigation: auto;
+  }
+}
+
+/* Semantic light/dark theme tokens (:where lets host tokens override if embedded) */
+:where(html) {
+  --background: #fcfcfb;
+  --content: #f4f4f1;
+  --card: #ffffff;
+  --border: #e4e4df;
+  --card-border: #ecece7;
+  --foreground: #18181b;
+  --muted-foreground: #52525b;
+  --code-bg: #f5f6f9;
+  --code-foreground: #1f2937;
+  --syn-comment: #64748b;
+  --syn-keyword: #7c3aed;
+  --syn-string: #047857;
+  --syn-number: #b45309;
+  --syn-function: #1d4ed8;
+  --syn-type: #0e7490;
+  --syn-attr: #be123c;
+  --syn-meta: #6d28d9;
+  --primary: #1d4ed8;
+  --primary-foreground: #ffffff;
+  --success: #15803d;
+  --warning: #b45309;
+  --error: #b91c1c;
+  --chart-1: #1d4ed8;
+  --chart-2: #0e7490;
+  --chart-3: #6d28d9;
+  --chart-4: #b45309;
+}
+
+@media (prefers-color-scheme: dark) {
+  :where(html:not(.light)) {
+    --background: #111215;
+    --content: #181a1f;
+    --card: #16181d;
+    --border: #2a2d35;
+    --card-border: #23262d;
+    --foreground: #f4f4f5;
+    --muted-foreground: #a1a1aa;
+    --code-bg: #161922;
+    --code-foreground: #e2e8f0;
+    --syn-comment: #8b95a7;
+    --syn-keyword: #c084fc;
+    --syn-string: #4ade80;
+    --syn-number: #fbbf24;
+    --syn-function: #60a5fa;
+    --syn-type: #22d3ee;
+    --syn-attr: #fb7185;
+    --syn-meta: #a78bfa;
+    --primary: #60a5fa;
+    --primary-foreground: #090d16;
+    --success: #4ade80;
+    --warning: #fbbf24;
+    --error: #f87171;
+    --chart-1: #60a5fa;
+    --chart-2: #22d3ee;
+    --chart-3: #a78bfa;
+    --chart-4: #fbbf24;
+  }
+}
+
+:root,
+html {
+  scroll-behavior: smooth;
+  color-scheme: light dark;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root,
+  html {
+    scroll-behavior: auto;
+  }
+}
+
+body {
+  accent-color: var(--primary);
+  background-color: var(--background);
+  color: var(--foreground);
+  font-size: 1.0625rem;
+  line-height: 1.76;
+  text-align: start;
+  overflow-wrap: break-word;
+}
+
+h1, h2, h3, h4, th {
+  text-wrap: balance;
+}
+
+p, li, blockquote {
+  text-wrap: pretty;
+}
+
+.book-title {
+  font-size: clamp(2rem, 1.35rem + 2.2vw, 3rem);
+  line-height: 1.12;
+  letter-spacing: -0.03em;
+}
+
+.part-heading {
+  font-size: clamp(1.35rem, 1.1rem + 0.85vw, 1.75rem);
+  line-height: 1.24;
+  letter-spacing: -0.02em;
+}
+
+.day-heading {
+  font-size: clamp(1.5rem, 1.15rem + 1.1vw, 2.05rem);
+  line-height: 1.22;
+  letter-spacing: -0.025em;
+}
+
+.section-heading {
+  font-size: clamp(1.125rem, 1rem + 0.42vw, 1.3rem);
+  line-height: 1.34;
+  letter-spacing: -0.01em;
+}
+
+.measure {
+  max-inline-size: 65ch;
+}
+
+/* Compact sticky strip shown below lg (when desktop sidebar is hidden) */
+.mobile-bar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  background-color: color-mix(in srgb, var(--background) 94%, transparent);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+
+/* Sidebar current-page indicator (border + weight + tint, not color alone) */
+.toc-link {
+  border-inline-start: 2px solid transparent;
+}
+
+.toc-link[aria-current="page"] {
+  color: var(--primary);
+  font-weight: 600;
+  border-inline-start-color: var(--primary);
+  background-color: color-mix(in srgb, var(--primary) 11%, transparent);
+}
+
+@media (forced-colors: active) {
+  .toc-link[aria-current="page"] {
+    border-inline-start-color: Highlight;
+    outline: 1px solid Highlight;
+  }
+}
+
+.toc-link.is-completed::before,
+.toc-row-link.is-completed::before {
+  content: "✓ ";
+  color: var(--success);
+  font-weight: 700;
+}
+
+:where(a, button, input, aside, [tabindex="0"]):focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 3px;
+  border-radius: 4px;
+}
+
+article[id]:focus {
+  outline: none;
+}
+
+/* Editorial Elements */
+.callout-rule {
+  border-inline-start: 3px solid var(--primary);
+  padding-inline-start: 1.25rem;
+  padding-block: 0.25rem;
+}
+
+.callout-warn {
+  border-inline-start: 3px solid var(--warning);
+  padding-inline-start: 1.25rem;
+  padding-block: 0.25rem;
+}
+
+.nutshell-box {
+  border: 1px solid var(--border);
+  border-inline-start: 3px solid var(--primary);
+  border-radius: 0.85rem;
+  background-color: var(--card);
+  padding: 1.15rem 1.35rem;
+}
+
+.refs-box {
+  border-top: 1px solid var(--card-border);
+  padding-top: 1.25rem;
+}
+
+.book-figure {
+  border: 1px solid var(--border);
+  border-radius: 0.9rem;
+  background-color: var(--card);
+  padding: 1.4rem;
+}
+
+.book-figure figcaption {
+  margin-top: 0.9rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--card-border);
+  font-size: 0.875rem;
+  line-height: 1.55;
+  color: var(--muted-foreground);
+}
+
+.code-caption {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.78rem;
+  color: var(--muted-foreground);
+  margin-bottom: 0.45rem;
+}
+
+pre.book-code {
+  background-color: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+  padding: 1.15rem 1.3rem;
+  overflow-x: auto;
+  font-size: 0.845rem;
+  line-height: 1.62;
+  color: var(--code-foreground);
+  tab-size: 2;
+}
+
+pre.book-code code.hljs {
+  display: block;
+  background: transparent;
+  padding: 0;
+  color: var(--code-foreground);
+}
+
+/* Editorial light/dark syntax highlighting tokens */
+.hljs-comment,
+.hljs-quote {
+  color: var(--syn-comment);
+  font-style: italic;
+}
+
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-operator,
+.hljs-deletion {
+  color: var(--syn-keyword);
+  font-weight: 500;
+}
+
+.hljs-string,
+.hljs-regexp,
+.hljs-addition,
+.hljs-template-variable,
+.hljs-subst {
+  color: var(--syn-string);
+}
+
+.hljs-number,
+.hljs-literal,
+.hljs-symbol,
+.hljs-bullet {
+  color: var(--syn-number);
+}
+
+.hljs-title,
+.hljs-title\.function_,
+.hljs-section {
+  color: var(--syn-function);
+  font-weight: 600;
+}
+
+.hljs-type,
+.hljs-built_in,
+.hljs-title\.class_,
+.hljs-class .hljs-title {
+  color: var(--syn-type);
+}
+
+.hljs-attr,
+.hljs-attribute,
+.hljs-property,
+.hljs-variable\.constant_ {
+  color: var(--syn-attr);
+}
+
+.hljs-meta,
+.hljs-doctag,
+.hljs-params {
+  color: var(--syn-meta);
+}
+
+.hljs-strong {
+  font-weight: 700;
+}
+
+.hljs-emphasis {
+  font-style: italic;
+}
+
+code.inline-code {
+  font-size: 0.88em;
+  padding: 0.1em 0.35em;
+  border-radius: 0.3rem;
+  background-color: var(--content);
+  color: var(--code-foreground);
+}
+
+/* Responsive Editorial Tables */
+.table-wrapper {
+  overflow: auto;
+  max-inline-size: 100%;
+  container-type: inline-size;
+}
+
+.book-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  text-align: start;
+  font-size: 0.9rem;
+  line-height: 1.55;
+}
+
+.book-table caption {
+  text-align: start;
+  padding: 0 0 0.75rem;
+  font-size: 0.875rem;
+  color: var(--muted-foreground);
+}
+
+.book-table thead {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 1;
+}
+
+.book-table thead th {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--muted-foreground);
+  padding: 0.7rem 0.75rem;
+  border-bottom: 1px solid var(--border);
+  background-color: var(--background);
+}
+
+.book-table tbody th,
+.book-table tbody td {
+  padding: 0.85rem 0.75rem;
+  border-bottom: 1px solid var(--card-border);
+  vertical-align: top;
+}
+
+.book-table tbody tr:last-child th,
+.book-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.book-table tbody th {
+  position: sticky;
+  inset-inline-start: 0;
+  font-weight: 600;
+  color: var(--foreground);
+  background-color: var(--background);
+  white-space: nowrap;
+}
+
+@container (width < 580px) {
+  .book-table,
+  .book-table thead,
+  .book-table tbody,
+  .book-table tr,
+  .book-table th,
+  .book-table td {
+    display: block;
+  }
+  .book-table thead {
+    display: none;
+  }
+  .book-table tbody tr {
+    padding-block: 0.95rem;
+    border-bottom: 1px solid var(--border);
+  }
+  .book-table tbody th {
+    position: static;
+    padding: 0 0 0.35rem;
+    border: 0;
+    font-size: 0.98rem;
+    white-space: normal;
+  }
+  .book-table tbody td {
+    padding: 0.25rem 0;
+    border: 0;
+  }
+  .book-table td[data-label]::before {
+    content: attr(data-label) ": ";
+    font-weight: 600;
+    color: var(--muted-foreground);
+  }
+}
+
+/* Native Day Completion Checkboxes & Progress Bar */
+progress.book-progress {
+  inline-size: 100%;
+  block-size: 0.5rem;
+  accent-color: var(--primary);
+}
+
+.day-complete-box {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.85rem;
+  padding: 1.05rem 1.2rem;
+  border: 1px solid var(--border);
+  border-radius: 0.85rem;
+  background-color: var(--card);
+  cursor: pointer;
+}
+
+.day-complete-box:has(input:checked) {
+  border-color: color-mix(in srgb, var(--success) 50%, var(--border));
+  background-color: color-mix(in srgb, var(--success) 6%, var(--card));
+}
+
+input[type="checkbox"].day-done-check {
+  inline-size: 1.2rem;
+  block-size: 1.2rem;
+  margin-top: 0.25rem;
+  flex-shrink: 0;
+  cursor: pointer;
+  accent-color: var(--primary);
+}
+
+.day-complete-box:has(input:checked) .day-done-title {
+  color: var(--success);
+}
+
+@supports not (accent-color: auto) {
+  .day-complete-box {
+    position: relative;
+    padding-inline-start: 3rem;
+  }
+  input[type="checkbox"].day-done-check {
+    position: absolute !important;
+    clip-path: inset(50%) !important;
+    overflow: hidden !important;
+    width: 1px !important;
+    height: 1px !important;
+    margin: -1px !important;
+    padding: 0 !important;
+    border: 0 !important;
+    white-space: nowrap !important;
+  }
+  input[type="checkbox"].day-done-check + .day-done-body::before {
+    content: "";
+    position: absolute;
+    inset-inline-start: 1.15rem;
+    top: 1.25rem;
+    inline-size: 1.2rem;
+    block-size: 1.2rem;
+    border: 2px solid var(--border);
+    background: var(--card);
+    border-radius: 4px;
+  }
+  input[type="checkbox"].day-done-check:focus-visible + .day-done-body::before {
+    outline: 2px solid var(--primary);
+    outline-offset: 2px;
+  }
+  input[type="checkbox"].day-done-check:checked + .day-done-body::before {
+    background-color: var(--primary);
+    border-color: var(--primary);
+  }
+  input[type="checkbox"].day-done-check:checked + .day-done-body::after {
+    content: "✓";
+    position: absolute;
+    inset-inline-start: 1.38rem;
+    top: 1.12rem;
+    color: var(--primary-foreground);
+    font-weight: 700;
+    font-size: 0.85rem;
+  }
+  progress.book-progress {
+    -webkit-appearance: none;
+    -moz-appearance: none;
+    appearance: none;
+    border: none;
+    border-radius: 999px;
+    background: var(--border);
+  }
+  progress.book-progress::-webkit-progress-bar {
+    background: var(--border);
+    border-radius: 999px;
+  }
+  progress.book-progress::-webkit-progress-value {
+    background: var(--primary);
+    border-radius: 999px;
+  }
+  progress.book-progress::-moz-progress-bar {
+    background: var(--primary);
+    border-radius: 999px;
+  }
+}

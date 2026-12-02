@@ -1,0 +1,256 @@
+<article id="day-6" tabindex="-1" data-part="1" data-nav="Day 6 · Tokenomics &amp; Model Routing" data-time="~10 min read" class="space-y-9">
+  <header class="space-y-3 measure">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 6 of 90 · Part I: AI-Native Engineering · ~10 min read</p>
+    <h2 class="day-heading font-bold">AI Unit Economics, Tokenomics &amp; Tiered Model Routing</h2>
+    <p class="text-[var(--muted-foreground)]">
+      Why frontier-only architectures kill gross margins and p95 latency, how a 3-tier cached router cuts AI spend by ~75% without dropping recall, and the lazy max-frequency sliding window.
+    </p>
+  </header>
+
+  <section class="nutshell-box measure space-y-2.5">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell</p>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Output tokens dominate bills and latency:</strong> Decode tokens cost 3–8&times; input tokens and run sequentially; cap <code class="inline-code">maxOutputTokens</code> tightly on every call.</li>
+      <li><strong class="text-[var(--foreground)]">Route in 3 tiers:</strong> Tier 0 code filters ($0) &rarr; Tier 1 fast triage models &rarr; Tier 2 frontier reasoning strictly for high-blast-radius paths (auth, SQL, billing, locks).</li>
+      <li><strong class="text-[var(--foreground)]">Always re-run golden evals on the router:</strong> Cost optimization only counts when Sev-1 recall stays &ge; 85%.</li>
+    </ul>
+  </section>
+
+  <section class="measure space-y-4 text-[var(--muted-foreground)]">
+    <h3 class="section-heading font-bold text-[var(--foreground)]">1. Why Frontier-Only Architectures Fail Margin &amp; Latency Reviews</h3>
+    <p>
+      One of the sharpest differences between a prototype engineer and a 2027 Technical EM or Staff IC shows up the moment an interviewer asks: <em>"Your AI feature works great on 50 test runs. What does it cost at 500,000 requests per day, and what happens to p95 latency?"</em>
+    </p>
+    <p>
+      Three economic realities govern every production LLM deployment:
+    </p>
+    <ol class="list-decimal pl-5 space-y-2">
+      <li><strong class="text-[var(--foreground)]">Output tokens cost 3&times; to 8&times; more than input tokens—and dominate latency:</strong> Prefill (input tokens) runs in parallel on GPUs; decode (output tokens) is sequential and memory-bandwidth bound. Asking a model to write a verbose 800-token chain-of-thought essay for every trivial file multiplies both your bill and your p95 latency.</li>
+      <li><strong class="text-[var(--foreground)]">Most traffic does not need frontier reasoning:</strong> In a typical engineering repo, 40% of changed files are lockfiles, docs, CSS, or static config; another 45% are straightforward UI tweaks or CRUD wiring. Only ~15% touch auth boundaries, database queries, distributed state, or concurrency.</li>
+      <li><strong class="text-[var(--foreground)]">Prompt caching changes the math dramatically:</strong> A byte-stable static prefix (Day 3) reduces repeated input token cost by <strong class="text-[var(--foreground)]">50–90%</strong> and cuts Time-to-First-Token in half. Uncached dynamic preambles burn budget on every single call.</li>
+    </ol>
+    <blockquote class="callout-rule text-[var(--foreground)] font-medium">
+      Production Tokenomics Rule: Never pay frontier-reasoning prices to discover that a file doesn't need frontier reasoning. Filter deterministically first, triage with a fast model second, and escalate selectively.
+    </blockquote>
+  </section>
+
+  <!-- Figure 6.1: 3-Tier Routing Funnel -->
+  <figure class="book-figure">
+    <svg viewBox="0 0 660 238" class="w-full h-auto" role="img" aria-labelledby="fig61-title fig61-desc">
+      <title id="fig61-title">Figure 6.1: 3-Tier Cost and Latency Routing Funnel for PR-Guard</title>
+      <desc id="fig61-desc">Horizontal funnel of 1,000 PR files. Tier 0 Deterministic Pre-Filter drops 40% (docs, lockfiles, tests, formatting) at $0 in under 2ms. Remaining 600 files enter Tier 1 Fast Triage Model (Flash/Mini/Haiku) costing ~$0.0008 per file in 600ms, clearing 450 low-risk files. Only 150 high-risk files (15%, touching auth, SQL, locks, secrets) escalate to Tier 2 Frontier Reasoning Model costing ~$0.015 per file.</desc>
+
+      <!-- Input -->
+      <rect x="10" y="72" width="110" height="86" rx="10" fill="var(--content)" stroke="var(--border)" stroke-width="1.5" />
+      <text x="65" y="103" text-anchor="middle" fill="var(--foreground)" font-size="13" font-weight="700">1,000 Files</text>
+      <text x="65" y="122" text-anchor="middle" fill="var(--muted-foreground)" font-size="11">Incoming PR</text>
+      <text x="65" y="138" text-anchor="middle" fill="var(--muted-foreground)" font-size="11">diff workload</text>
+
+      <!-- Arrow 1 -->
+      <line x1="120" y1="115" x2="146" y2="115" stroke="var(--muted-foreground)" stroke-width="1.6" />
+      <polygon points="146,111 154,115 146,119" fill="var(--muted-foreground)" />
+
+      <!-- Tier 0 -->
+      <rect x="154" y="34" width="144" height="162" rx="10" fill="color-mix(in srgb, var(--success) 12%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+      <text x="226" y="58" text-anchor="middle" fill="var(--success)" font-size="11" font-weight="700">TIER 0 · CODE FILTER</text>
+      <text x="226" y="80" text-anchor="middle" fill="var(--foreground)" font-size="12.5" font-weight="700">$0 · &lt; 2 ms</text>
+      <text x="226" y="106" text-anchor="middle" fill="var(--muted-foreground)" font-size="11">Drops lockfiles, CSS,</text>
+      <text x="226" y="122" text-anchor="middle" fill="var(--muted-foreground)" font-size="11">docs, comment-only</text>
+      <rect x="168" y="142" width="116" height="40" rx="6" fill="var(--card)" stroke="var(--success)" stroke-width="1" />
+      <text x="226" y="160" text-anchor="middle" fill="var(--success)" font-size="11.5" font-weight="700">-40% eliminated</text>
+      <text x="226" y="175" text-anchor="middle" fill="var(--muted-foreground)" font-size="10.5">600 files continue</text>
+
+      <!-- Arrow 2 -->
+      <line x1="298" y1="115" x2="324" y2="115" stroke="var(--chart-2)" stroke-width="1.6" />
+      <polygon points="324,111 332,115 324,119" fill="var(--chart-2)" />
+
+      <!-- Tier 1 -->
+      <rect x="332" y="34" width="146" height="162" rx="10" fill="color-mix(in srgb, var(--chart-2) 12%, var(--card))" stroke="var(--chart-2)" stroke-width="1.5" />
+      <text x="405" y="58" text-anchor="middle" fill="var(--chart-2)" font-size="11" font-weight="700">TIER 1 · FAST TRIAGE</text>
+      <text x="405" y="80" text-anchor="middle" fill="var(--foreground)" font-size="12.5" font-weight="700">~$0.0008 · ~0.6s</text>
+      <text x="405" y="106" text-anchor="middle" fill="var(--muted-foreground)" font-size="11">Flash / Mini / Haiku</text>
+      <text x="405" y="122" text-anchor="middle" fill="var(--muted-foreground)" font-size="11">Risk score + fast audit</text>
+      <rect x="346" y="142" width="118" height="40" rx="6" fill="var(--card)" stroke="var(--chart-2)" stroke-width="1" />
+      <text x="405" y="160" text-anchor="middle" fill="var(--chart-2)" font-size="11.5" font-weight="700">-45% cleared safe</text>
+      <text x="405" y="175" text-anchor="middle" fill="var(--muted-foreground)" font-size="10.5">150 files escalate</text>
+
+      <!-- Arrow 3 -->
+      <line x1="478" y1="115" x2="504" y2="115" stroke="var(--primary)" stroke-width="1.8" />
+      <polygon points="504,111 512,115 504,119" fill="var(--primary)" />
+
+      <!-- Tier 2 -->
+      <rect x="512" y="34" width="138" height="162" rx="10" fill="color-mix(in srgb, var(--primary) 13%, var(--card))" stroke="var(--primary)" stroke-width="1.7" />
+      <text x="581" y="58" text-anchor="middle" fill="var(--primary)" font-size="11" font-weight="700">TIER 2 · FRONTIER</text>
+      <text x="581" y="80" text-anchor="middle" fill="var(--foreground)" font-size="12.5" font-weight="700">~$0.015 · ~4.5s</text>
+      <text x="581" y="106" text-anchor="middle" fill="var(--muted-foreground)" font-size="11">Deep reasoning +</text>
+      <text x="581" y="122" text-anchor="middle" fill="var(--muted-foreground)" font-size="11">MCP symbol reads</text>
+      <rect x="524" y="142" width="114" height="40" rx="6" fill="var(--card)" stroke="var(--primary)" stroke-width="1" />
+      <text x="581" y="160" text-anchor="middle" fill="var(--primary)" font-size="11.5" font-weight="700">15% high-risk</text>
+      <text x="581" y="175" text-anchor="middle" fill="var(--muted-foreground)" font-size="10.5">Auth, SQL, locks</text>
+
+      <!-- Bottom summary -->
+      <text x="330" y="222" text-anchor="middle" fill="var(--foreground)" font-size="12" font-weight="600">Net Result: ~75–82% lower inference spend &amp; ~3&times; faster p95 latency at identical Sev-1 recall</text>
+    </svg>
+    <figcaption><strong>Figure 6.1.</strong> A tiered router pairs zero-cost static filtering with cheap triage so expensive frontier models focus exclusively on high-blast-radius code paths.</figcaption>
+  </figure>
+
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">2. Worked Back-of-the-Envelope Unit Economics (10,000 PRs / Month)</h3>
+    <div tabindex="0" role="region" aria-labelledby="t61-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t61-cap">Table 6.1. Monthly cost &amp; latency math assuming 5 changed files per PR (50,000 files/month), 2,500 input tokens + 350 output tokens per analyzed file.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Architecture</th>
+            <th scope="col">Files Reaching Frontier</th>
+            <th scope="col">Est. Monthly Cost</th>
+            <th scope="col">p95 PR Latency</th>
+            <th scope="col">Sev-1 Recall</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Naive Frontier-Only (Uncached)</th>
+            <td data-label="Files Reaching Frontier">50,000 (100%)</td>
+            <td data-label="Est. Monthly Cost">~$950 – $1,250</td>
+            <td data-label="p95 PR Latency">~18–26s</td>
+            <td data-label="Sev-1 Recall">~88%</td>
+          </tr>
+          <tr>
+            <th scope="row">Cached Frontier-Only</th>
+            <td data-label="Files Reaching Frontier">50,000 (100%)</td>
+            <td data-label="Est. Monthly Cost">~$480 – $650</td>
+            <td data-label="p95 PR Latency">~13–19s</td>
+            <td data-label="Sev-1 Recall">~88%</td>
+          </tr>
+          <tr>
+            <th scope="row">3-Tier Cached Router (PR-Guard)</th>
+            <td data-label="Files Reaching Frontier">7,500 (15%)</td>
+            <td data-label="Est. Monthly Cost">~$135 – $180</td>
+            <td data-label="p95 PR Latency">~5–8s</td>
+            <td data-label="Sev-1 Recall">~87–89%</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="measure text-sm text-[var(--muted-foreground)]">
+      <strong class="text-[var(--foreground)]">Critical Safeguard:</strong> Never trust an AI router blindly without running your <strong class="text-[var(--foreground)]">Day 5 Golden Eval Suite</strong> on the routed system! If Tier 1 mistakenly clears a subtle auth bypass before Tier 2 sees it, your Tier 2 recall gate catches the leak immediately—and you add a deterministic keyword/path trigger (<code class="inline-code">/auth|billing|sql|lock/i</code>) to force Tier 2 escalation on sensitive directories.
+    </p>
+  </section>
+
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">3. Worked Production Code: <code class="inline-code">PR-Guard</code> Cost-Aware Tiered Router</h3>
+    <div>
+      <p class="code-caption">Listing 6.1 · src/router.ts — Deterministic Risk Escalation + Token Cost Ledger</p>
+<pre class="book-code"><code>export type ModelTier = "skip" | "fast_triage" | "frontier_deep";
+
+// High-blast-radius paths or diff markers always bypass triage straight to frontier
+const HIGH_RISK_PATH = /(auth|rbac|acl|billing|payment|ledger|migration|sql|crypto|session)/i;
+const HIGH_RISK_DIFF = /(SELECT\s+.*FROM|FOR\s+UPDATE|BEGIN|COMMIT|mutex|lock|Promise\.all|jwt|secret|password|eval\()/i;
+const DOC_OR_STYLE_ONLY = /\.(md|txt|css|scss|less|json|ya?ml)$/i;
+
+export interface RouteDecision {
+  tier: ModelTier;
+  reason: string;
+  maxOutputTokens: number;
+  timeoutMs: number;
+}
+
+export function routeFileDiff(filePath: string, patch: string): RouteDecision {
+  // Tier 0: Zero-cost deterministic bypass
+  if (DOC_OR_STYLE_ONLY.test(filePath) &amp;&amp; !HIGH_RISK_PATH.test(filePath)) {
+    return { tier: "skip", reason: "non_executable_asset", maxOutputTokens: 0, timeoutMs: 0 };
+  }
+
+  // Direct Tier 2 escalation for security/concurrency/money surfaces
+  if (HIGH_RISK_PATH.test(filePath) || HIGH_RISK_DIFF.test(patch)) {
+    return {
+      tier: "frontier_deep",
+      reason: "high_blast_radius_surface",
+      maxOutputTokens: 900,
+      timeoutMs: 9000,
+    };
+  }
+
+  // Default Tier 1 fast triage (escalates to Tier 2 only if triage flags ambiguity)
+  return {
+    tier: "fast_triage",
+    reason: "standard_code_triage",
+    maxOutputTokens: 450,
+    timeoutMs: 4000,
+  };
+}
+
+// Per-1M token pricing table (keep configurable via env/config, never hardcoded silently)
+const RATES_PER_M = {
+  fast_triage:   { input: 0.30, cachedInput: 0.08, output: 1.50 },
+  frontier_deep: { input: 3.00, cachedInput: 0.30, output: 15.00 },
+} as const;
+
+export function estimateCallCostUsd(
+  tier: Exclude&lt;ModelTier, "skip"&gt;,
+  usage: { inputTokens: number; cachedInputTokens: number; outputTokens: number }
+): number {
+  const r = RATES_PER_M[tier];
+  const uncachedIn = Math.max(0, usage.inputTokens - usage.cachedInputTokens);
+  return (
+    (uncachedIn * r.input + usage.cachedInputTokens * r.cachedInput + usage.outputTokens * r.output) /
+    1_000_000
+  );
+}</code></pre>
+    </div>
+  </section>
+
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">4. Today's Coding Pattern: Sliding Window with Lazy <code class="inline-code">max_freq</code></h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        In <strong>Longest Repeating Character Replacement</strong>, a window <code class="inline-code">[left .. right]</code> can be made uniform with at most <em>k</em> replacements iff <strong class="text-[var(--foreground)]"><code class="inline-code">(window_len - max_freq) &le; k</code></strong>. The clever <code class="inline-code">O(n)</code> insight: you <strong class="text-[var(--foreground)]">never need to recompute <code class="inline-code">max_freq</code> downward</strong> when incrementing <code class="inline-code">left</code>, because a smaller <code class="inline-code">max_freq</code> could never produce a strictly longer valid window than the best length already seen!
+      </p>
+    </div>
+    <div>
+      <p class="code-caption">Listing 6.2 · Python — Lazy Max-Frequency Window (NeetCode / LC #424 Longest Repeating Character Replacement)</p>
+<pre class="book-code"><code>from collections import defaultdict
+
+def character_replacement(s: str, k: int) -&gt; int:
+    """
+    Invariant: `max_freq` tracks the highest single-character count seen in
+    any valid window so far. When `window_len - max_freq &gt; k`, shifting `left`
+    by 1 keeps the window size non-shrinking at the best achievable upper bound.
+    Time: O(n) | Space: O(1) (at most 26 uppercase ASCII letters)
+    """
+    counts: dict[str, int] = defaultdict(int)
+    left = 0
+    max_freq = 0
+    best = 0
+
+    for right, ch in enumerate(s):
+        counts[ch] += 1
+        max_freq = max(max_freq, counts[ch])
+
+        while (right - left + 1) - max_freq &gt; k:
+            counts[s[left]] -= 1
+            left += 1
+
+        best = max(best, right - left + 1)
+
+    return best</code></pre>
+    </div>
+  </section>
+
+  <section class="refs-box measure space-y-2 text-sm text-[var(--muted-foreground)]">
+    <h3 class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">Optional Further Reading</h3>
+    <ul class="list-disc pl-5 space-y-1">
+      <li><a href="https://ai.google.dev/gemini-api/docs/caching" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Context Caching Economics (Google Gemini Docs)</a> — Implicit vs. explicit caching and prefix cost mechanics.</li>
+      <li><a href="https://docs.anthropic.com/en/docs/build-with-claude/prompt-caching" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Prompt Caching Architecture (Anthropic Docs)</a> — Cache write vs. cache read multipliers at scale.</li>
+    </ul>
+  </section>
+
+  <label class="day-complete-box">
+    <input type="checkbox" class="day-done-check" data-day="6" />
+    <span class="day-done-body space-y-0.5">
+      <span class="day-done-title block font-semibold text-sm">Mark Day 6 Read</span>
+      <span class="block text-xs text-[var(--muted-foreground)]">Tokenomics math, 3-tier cost/latency routing funnel, deterministic risk triggers, and lazy-max window.</span>
+    </span>
+  </label>
+</article>

@@ -1,0 +1,270 @@
+<article id="day-7" tabindex="-1" data-part="1" data-nav="Day 7 · Structured Outputs &amp; Resilience" data-time="~10 min read" class="space-y-9">
+  <header class="space-y-3 measure">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 7 of 90 · Part I: AI-Native Engineering · ~10 min read</p>
+    <h2 class="day-heading font-bold">Structured Outputs, Schema Repair &amp; Resilient LLM Failure Handling</h2>
+    <p class="text-[var(--muted-foreground)]">
+      Treat external LLM APIs like flaky distributed dependencies: pair constrained JSON decoding with domain grounding, full-jitter retries, and explicit <code class="inline-code">DEGRADED</code> reporting—plus the O(1)-step fixed sliding window.
+    </p>
+  </header>
+
+  <section class="nutshell-box measure space-y-2.5">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell</p>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Valid JSON &ne; valid facts:</strong> Always run Layer A structural parsing (Zod/Pydantic) <em>and</em> Layer B deterministic grounding (verify cited files/lines actually exist).</li>
+      <li><strong class="text-[var(--foreground)]">Never retry without bounds or jitter:</strong> Cap in-flight calls (concurrency=3), use full-jitter exponential backoff honoring <code class="inline-code">Retry-After</code> (max 2 retries), and limit schema repair to 1 turn.</li>
+      <li><strong class="text-[var(--foreground)]">Fail loudly as <code class="inline-code">DEGRADED</code>:</strong> Never silently return <code class="inline-code">findings: []</code> after a timeout—tell the reviewer which files went unaudited.</li>
+    </ul>
+  </section>
+
+  <section class="measure space-y-4 text-[var(--muted-foreground)]">
+    <h3 class="section-heading font-bold text-[var(--foreground)]">1. Why "JSON Mode" Alone Is Not Enough</h3>
+    <p>
+      Modern LLM APIs support <strong class="text-[var(--foreground)]">Constrained Decoding</strong> (grammar-guided token masking that guarantees syntactically valid JSON matching your schema). Every production app should enable it—never parse raw markdown fences with regexes when strict schema decoding is available.
+    </p>
+    <p>
+      However, constrained decoding only guarantees <strong class="text-[var(--foreground)]">structural validity</strong>, never <strong class="text-[var(--foreground)]">domain truth</strong>. A model can emit 100% valid JSON that cites line <code class="inline-code">412</code> of a 90-line file, invents a filename not in the PR, or quotes code that doesn't exist. Production pipelines separate validation into two strict layers:
+    </p>
+    <ul class="list-disc pl-5 space-y-2">
+      <li><strong class="text-[var(--foreground)]">Layer A — Structural Validation (Zod / Pydantic):</strong> Enforces exact keys, enum values, string lengths, and <code class="inline-code">.strict()</code> rejection of extra keys.</li>
+      <li><strong class="text-[var(--foreground)]">Layer B — Semantic / Grounding Verification:</strong> Checks every finding against deterministic truth (does <code class="inline-code">finding.file</code> exist in the diff? Is <code class="inline-code">finding.line</code> inside an added/modified hunk? Does <code class="inline-code">finding.evidence</code> match the source lines?).</li>
+    </ul>
+  </section>
+
+  <section class="measure space-y-4 text-[var(--muted-foreground)]">
+    <h3 class="section-heading font-bold text-[var(--foreground)]">2. Designing for 429s, 5xx Outages &amp; Tail Latency</h3>
+    <p>
+      LLM APIs routinely exhibit multi-second latency spikes, sudden HTTP <code class="inline-code">429 Too Many Requests</code> bursts during peak US hours, and silent TCP hangs. Four distributed-systems disciplines prevent cascading outages:
+    </p>
+    <ol class="list-decimal pl-5 space-y-2">
+      <li><strong class="text-[var(--foreground)]">Bounded Concurrency Semaphore:</strong> If a PR modifies 15 files, launching 15 parallel LLM calls instantly trips provider TPM (tokens-per-minute) limits. Cap in-flight calls per PR to <code class="inline-code">concurrency = 3</code>.</li>
+      <li><strong class="text-[var(--foreground)]">Exponential Backoff with Full Jitter:</strong> On 429 or 5xx, honor <code class="inline-code">Retry-After</code> if present; otherwise sleep <code class="inline-code">random(0, base * 2<sup>attempt</sup>)</code> for at most 2 retries. Unjittered backoff synchronizes retries across workers into a thundering herd.</li>
+      <li><strong class="text-[var(--foreground)]">Max 1 Targeted Repair Turn:</strong> If semantic validation fails (e.g., wrong line number), feed ONLY the compact error message back once. Never loop indefinitely trying to coax a confused model.</li>
+      <li><strong class="text-[var(--foreground)]">Fail Explicitly as <code class="inline-code">DEGRADED</code>, Never Silently "Clean":</strong> If a file times out after retries, <strong class="text-[var(--foreground)]">never</strong> return <code class="inline-code">findings: []</code> with <code class="inline-code">status: "OK"</code>! Record it in <code class="inline-code">skipped_files</code> with <code class="inline-code">status: "DEGRADED"</code> so the engineer knows manual review is required.</li>
+    </ol>
+  </section>
+
+  <!-- Figure 7.1: Resilient LLM Call Pipeline -->
+  <figure class="book-figure">
+    <svg viewBox="0 0 660 226" class="w-full h-auto" role="img" aria-labelledby="fig71-title fig71-desc">
+      <title id="fig71-title">Figure 7.1: Resilient Structured-Output LLM Execution Pipeline</title>
+      <desc id="fig71-desc">Pipeline diagram. File diff enters a Concurrency Semaphore (max 3 in-flight) with hard timeout, calls the LLM with Constrained JSON Schema. On 429 or 5xx, it routes through Jittered Backoff (max 2 retries) or degrades explicitly to DEGRADED report. On 200 OK, it runs Layer A Zod parse and Layer B Diff Grounding check. Failures get at most 1 targeted repair turn before degrading explicitly; valid grounded findings emit status OK.</desc>
+
+      <!-- Step 1: Semaphore -->
+      <rect x="12" y="34" width="122" height="68" rx="8" fill="color-mix(in srgb, var(--chart-2) 12%, var(--card))" stroke="var(--chart-2)" stroke-width="1.5" />
+      <text x="73" y="58" text-anchor="middle" fill="var(--chart-2)" font-size="10.5" font-weight="700">1. SEMAPHORE</text>
+      <text x="73" y="76" text-anchor="middle" fill="var(--foreground)" font-size="12" font-weight="600">max 3 in-flight</text>
+      <text x="73" y="92" text-anchor="middle" fill="var(--muted-foreground)" font-size="10.5">+ AbortSignal</text>
+
+      <line x1="134" y1="68" x2="158" y2="68" stroke="var(--primary)" stroke-width="1.6" />
+      <polygon points="158,64 166,68 158,72" fill="var(--primary)" />
+
+      <!-- Step 2: Constrained Call -->
+      <rect x="166" y="34" width="142" height="68" rx="8" fill="color-mix(in srgb, var(--primary) 12%, var(--card))" stroke="var(--primary)" stroke-width="1.5" />
+      <text x="237" y="58" text-anchor="middle" fill="var(--primary)" font-size="10.5" font-weight="700">2. LLM CALL</text>
+      <text x="237" y="76" text-anchor="middle" fill="var(--foreground)" font-size="12" font-weight="600">Strict JSON Schema</text>
+      <text x="237" y="92" text-anchor="middle" fill="var(--muted-foreground)" font-size="10.5">Constrained decode</text>
+
+      <line x1="308" y1="68" x2="332" y2="68" stroke="var(--primary)" stroke-width="1.6" />
+      <polygon points="332,64 340,68 332,72" fill="var(--primary)" />
+
+      <!-- Step 3: 2-Layer Verify -->
+      <rect x="340" y="34" width="154" height="68" rx="8" fill="color-mix(in srgb, var(--chart-3) 12%, var(--card))" stroke="var(--chart-3)" stroke-width="1.5" />
+      <text x="417" y="58" text-anchor="middle" fill="var(--chart-3)" font-size="10.5" font-weight="700">3. TWO-LAYER VERIFY</text>
+      <text x="417" y="76" text-anchor="middle" fill="var(--foreground)" font-size="12" font-weight="600">Zod + Diff Grounding</text>
+      <text x="417" y="92" text-anchor="middle" fill="var(--muted-foreground)" font-size="10.5">Real file &amp; line check</text>
+
+      <line x1="494" y1="68" x2="518" y2="68" stroke="var(--success)" stroke-width="1.8" />
+      <polygon points="518,64 526,68 518,72" fill="var(--success)" />
+
+      <!-- Step 4: Verified OK -->
+      <rect x="526" y="34" width="122" height="68" rx="8" fill="color-mix(in srgb, var(--success) 15%, var(--card))" stroke="var(--success)" stroke-width="1.6" />
+      <text x="587" y="58" text-anchor="middle" fill="var(--success)" font-size="11" font-weight="700">STATUS: OK</text>
+      <text x="587" y="77" text-anchor="middle" fill="var(--foreground)" font-size="12" font-weight="600">Verified Findings</text>
+      <text x="587" y="93" text-anchor="middle" fill="var(--muted-foreground)" font-size="10.5">Emit to PR review</text>
+
+      <!-- Bottom Failure Paths -->
+      <line x1="237" y1="102" x2="237" y2="142" stroke="var(--warning)" stroke-width="1.5" stroke-dasharray="4 3" />
+      <polygon points="233,142 237,149 241,142" fill="var(--warning)" />
+      <text x="246" y="128" fill="var(--warning)" font-size="10.5" font-weight="600">429 / 5xx / timeout</text>
+
+      <rect x="148" y="150" width="178" height="58" rx="8" fill="color-mix(in srgb, var(--warning) 12%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
+      <text x="237" y="173" text-anchor="middle" fill="var(--foreground)" font-size="11.5" font-weight="700">Full-Jitter Backoff (&le; 2&times;)</text>
+      <text x="237" y="191" text-anchor="middle" fill="var(--muted-foreground)" font-size="10.5">Honors Retry-After header</text>
+
+      <line x1="417" y1="102" x2="417" y2="142" stroke="var(--warning)" stroke-width="1.5" stroke-dasharray="4 3" />
+      <polygon points="413,142 417,149 421,142" fill="var(--warning)" />
+      <text x="425" y="128" fill="var(--warning)" font-size="10.5" font-weight="600">Hallucinated line</text>
+
+      <rect x="342" y="150" width="152" height="58" rx="8" fill="color-mix(in srgb, var(--warning) 12%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
+      <text x="418" y="173" text-anchor="middle" fill="var(--foreground)" font-size="11.5" font-weight="700">1-Shot Repair Turn</text>
+      <text x="418" y="191" text-anchor="middle" fill="var(--muted-foreground)" font-size="10.5">Compact error feedback</text>
+
+      <!-- Exhausted -> Degraded -->
+      <line x1="494" y1="179" x2="518" y2="179" stroke="var(--error)" stroke-width="1.6" />
+      <polygon points="518,175 526,179 518,183" fill="var(--error)" />
+
+      <rect x="526" y="150" width="122" height="58" rx="8" fill="color-mix(in srgb, var(--error) 12%, var(--card))" stroke="var(--error)" stroke-width="1.5" />
+      <text x="587" y="172" text-anchor="middle" fill="var(--error)" font-size="11" font-weight="700">STATUS: DEGRADED</text>
+      <text x="587" y="191" text-anchor="middle" fill="var(--muted-foreground)" font-size="10.5">List skipped file loudly</text>
+    </svg>
+    <figcaption><strong>Figure 7.1.</strong> Every failure path terminates in a bounded number of retries and degrades visibly rather than silently approving an unaudited file.</figcaption>
+  </figure>
+
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">3. Worked Production Code: Resilient Client with Jitter &amp; Grounding Guard</h3>
+    <div>
+      <p class="code-caption">Listing 7.1 · src/llm-client.ts — Full-Jitter Retry, Grounding Check &amp; Explicit Degradation</p>
+<pre class="book-code"><code>import { z } from "zod";
+
+export const FindingSchema = z.object({
+  file: z.string().min(1),
+  line: z.number().int().positive(),
+  category: z.enum([
+    "CONCURRENCY_RACE",
+    "N_PLUS_ONE_QUERY",
+    "AUTHZ_BYPASS",
+    "SILENT_FAILURE_PII",
+  ]),
+  severity: z.enum(["HIGH", "CRITICAL"]),
+  evidence: z.string().min(1).max(300),
+  fix: z.string().min(1).max(400),
+}).strict();
+
+export const AuditResponseSchema = z.object({
+  findings: z.array(FindingSchema).max(20),
+}).strict();
+
+export type AuditResponse = z.infer&lt;typeof AuditResponseSchema&gt;;
+
+export interface GroundedResult {
+  status: "OK" | "DEGRADED";
+  findings: AuditResponse["findings"];
+  degradedReason?: string;
+}
+
+const sleep = (ms: number) =&gt; new Promise((r) =&gt; setTimeout(r, ms));
+
+export async function callWithJitteredRetry&lt;T&gt;(
+  fn: (signal: AbortSignal) =&gt; Promise&lt;T&gt;,
+  { maxRetries = 2, baseDelayMs = 400, timeoutMs = 9000 } = {}
+): Promise&lt;T&gt; {
+  let lastErr: unknown;
+  for (let attempt = 0; attempt &lt;= maxRetries; attempt++) {
+    try {
+      return await fn(AbortSignal.timeout(timeoutMs));
+    } catch (err: any) {
+      lastErr = err;
+      const status = err?.status ?? 0;
+      const retryable = status === 429 || (status &gt;= 500 &amp;&amp; status &lt; 600) || err?.name === "TimeoutError";
+      if (!retryable || attempt === maxRetries) break;
+
+      const retryAfterMs = Number(err?.retryAfterSec) * 1000;
+      const expCap = baseDelayMs * Math.pow(2, attempt);
+      // Full jitter spreads concurrent workers uniformly over [0, expCap]
+      const delayMs = Number.isFinite(retryAfterMs) &amp;&amp; retryAfterMs &gt; 0
+        ? Math.min(retryAfterMs, 5000)
+        : Math.floor(Math.random() * expCap);
+      await sleep(delayMs);
+    }
+  }
+  throw lastErr;
+}
+
+export function verifyGroundedFindings(
+  rawJson: unknown,
+  validDiffLines: Map&lt;string, Set&lt;number&gt;&gt;
+): { ok: true; data: AuditResponse } | { ok: false; errorSummary: string } {
+  const parsed = AuditResponseSchema.safeParse(rawJson);
+  if (!parsed.success) {
+    return { ok: false, errorSummary: parsed.error.issues.map((i) =&gt; `${i.path.join(".")}: ${i.message}`).join("; ") };
+  }
+
+  const groundingErrors: string[] = [];
+  for (const f of parsed.data.findings) {
+    const allowedLines = validDiffLines.get(f.file);
+    if (!allowedLines) {
+      groundingErrors.push(`File "${f.file}" is not in the PR diff.`);
+    } else if (!allowedLines.has(f.line)) {
+      groundingErrors.push(`Line ${f.line} in "${f.file}" is not an added/modified diff line.`);
+    }
+  }
+
+  if (groundingErrors.length &gt; 0) {
+    return { ok: false, errorSummary: groundingErrors.join(" ") };
+  }
+  return { ok: true, data: parsed.data };
+}</code></pre>
+    </div>
+  </section>
+
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">4. Today's Coding Pattern: Fixed Sliding Window with <code class="inline-code">matches</code> Counter</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Checking whether a substring of <code class="inline-code">s2</code> is a permutation of <code class="inline-code">s1</code> uses a <strong class="text-[var(--foreground)]">fixed-size window</strong> of length <code class="inline-code">len(s1)</code>. Instead of comparing two 26-element frequency arrays on every shift, maintain a single integer <code class="inline-code">matches</code> counting how many of the 26 letters currently have equal counts in both arrays. Each shift updates only two characters (the entering right char and leaving left char) in strict <code class="inline-code">O(1)</code> time!
+      </p>
+    </div>
+    <div>
+      <p class="code-caption">Listing 7.2 · Python — O(1)-Per-Step Fixed Window (NeetCode / LC #567 Permutation in String)</p>
+<pre class="book-code"><code>def check_inclusion(s1: str, s2: str) -&gt; bool:
+    """
+    Invariant: `matches` equals the number of indices c in [0..25] where
+    need[c] == window[c]. When matches == 26, the current window of length
+    len(s1) is an exact permutation of s1.
+    Time: O(len(s1) + len(s2)) | Space: O(1)
+    """
+    if len(s1) &gt; len(s2):
+        return False
+
+    need = [0] * 26
+    window = [0] * 26
+    for i in range(len(s1)):
+        need[ord(s1[i]) - ord('a')] += 1
+        window[ord(s2[i]) - ord('a')] += 1
+
+    matches = sum(1 for i in range(26) if need[i] == window[i])
+    if matches == 26:
+        return True
+
+    left = 0
+    for right in range(len(s1), len(s2)):
+        # Add entering character
+        r_idx = ord(s2[right]) - ord('a')
+        window[r_idx] += 1
+        if window[r_idx] == need[r_idx]:
+            matches += 1
+        elif window[r_idx] - 1 == need[r_idx]:
+            matches -= 1
+
+        # Remove leaving character
+        l_idx = ord(s2[left]) - ord('a')
+        window[l_idx] -= 1
+        if window[l_idx] == need[l_idx]:
+            matches += 1
+        elif window[l_idx] + 1 == need[l_idx]:
+            matches -= 1
+        left += 1
+
+        if matches == 26:
+            return True
+
+    return False</code></pre>
+    </div>
+  </section>
+
+  <section class="refs-box measure space-y-2 text-sm text-[var(--muted-foreground)]">
+    <h3 class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">Optional Further Reading</h3>
+    <ul class="list-disc pl-5 space-y-1">
+      <li><a href="https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">AWS Builders' Library — Timeouts, Retries, and Backoff with Jitter</a> — The classic mathematical case for full jitter and retry budgets.</li>
+      <li><a href="https://zod.dev/" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Zod Schema Validation</a> — TypeScript-first strict runtime contract parsing.</li>
+    </ul>
+  </section>
+
+  <label class="day-complete-box">
+    <input type="checkbox" class="day-done-check" data-day="7" />
+    <span class="day-done-body space-y-0.5">
+      <span class="day-done-title block font-semibold text-sm">Mark Day 7 Read</span>
+      <span class="block text-xs text-[var(--muted-foreground)]">Two-layer schema + grounding verification, full-jitter backoff, explicit DEGRADED states, and fixed windows.</span>
+    </span>
+  </label>
+</article>

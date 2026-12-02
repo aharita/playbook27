@@ -1,0 +1,389 @@
+<article id="day-3" tabindex="-1" data-part="1" data-nav="Day 3 · Context Engineering" data-time="~60 min (80/20)" class="space-y-10">
+  <header class="space-y-3 measure">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 3 of 90 · Part I: AI-Native Engineering · ~48 min reading + ~12 min coding</p>
+    <h2 class="day-heading font-bold">Context Engineering, KV-Cache Prefix Economics &amp; Defeating "Context Rot"</h2>
+    <p class="text-[var(--muted-foreground)]">
+      Why stuffing giant 1M-token windows silently ruins accuracy and blows up latency, how byte-stable prompt prefixes slash inference bills by 50–90%, how to build a token-budgeted context assembler and turn compactor, and prefix/suffix linear-time array patterns.
+    </p>
+  </header>
+
+  <section class="nutshell-box measure space-y-2.5">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Context is finite attention RAM, not a dump truck:</strong> Even on 1M-token models, irrelevant files and old tool logs trigger <em>context rot</em>—degrading recall, dropping mid-prompt rules, and inflating Time-to-First-Token (TTFT).</li>
+      <li><strong class="text-[var(--foreground)]">Protect the KV-Cache Prefix Boundary:</strong> Keep static instructions, schemas, and scoped tool definitions byte-identical at the top (zero timestamps, zero random UUIDs, deterministic key order) to unlock 50–90% cached input discounts.</li>
+      <li><strong class="text-[var(--foreground)]">Four anti-rot levers:</strong> Stable prefix caching, just-in-time progressive disclosure, pruning raw tool outputs after 2 turns, and isolating noisy searches inside subagents.</li>
+      <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Two-pass prefix/suffix accumulation (<em>Product of Array Except Self</em>) plus the companion prefix-sum hash-map invariant (<em>Subarray Sum Equals K</em>).</li>
+    </ul>
+  </section>
+
+  <!-- SECTION 1 -->
+  <section class="measure space-y-4 text-[var(--muted-foreground)]">
+    <h3 class="section-heading font-bold text-[var(--foreground)]">1. Why 1-Million-Token Context Windows Still Rot</h3>
+    <p>
+      In 2023, teams spent weeks micro-optimizing adjectives inside a single prompt ("prompt engineering"). By 2026–2027, practitioners realized that wording matters far less than <strong class="text-[var(--foreground)]">Context Engineering</strong>: rigorously controlling <em>which exact tokens</em> occupy the model's attention window at each step of a multi-turn run.
+    </p>
+    <p>
+      The most dangerous misconception in AI architecture is believing that a 200K or 1M advertised context window means you can shove an entire repository, 25 tool definitions, and 40 turns of raw logs into every request. Empirical needle-in-a-haystack benchmarks and Anthropic's <em>Effective Context Engineering for AI Agents</em> expose <strong class="text-[var(--foreground)]">Context Rot</strong>: as irrelevant tokens accumulate, transformer attention spreads thin across <code class="inline-code">O(n<sup>2</sup>)</code> pairwise token interactions.
+    </p>
+    <p>
+      In production agents, context rot manifests in four measurable failure modes:
+    </p>
+    <ol class="list-decimal pl-5 space-y-2">
+      <li><strong class="text-[var(--foreground)]">Lost-in-the-Middle Recall Drop:</strong> Instructions and critical code lines buried in the middle 60% of a bloated prompt get systematically under-attended compared to tokens near the very start or very end.</li>
+      <li><strong class="text-[var(--foreground)]">Tool-Selection Confusion:</strong> Loading 35 MCP tools with overlapping descriptions causes the model to invoke the wrong tool or hallucinate parameters. Capping active tools to <strong class="text-[var(--foreground)]">3–8 focused contracts</strong> sharply improves tool accuracy.</li>
+      <li><strong class="text-[var(--foreground)]">Stale-Output Poisoning:</strong> When an agent tries a failed grep, reads a 400-line file, and later pivots strategy, the earlier wrong hypothesis stays in context—anchoring the model toward repeating the same mistake.</li>
+      <li><strong class="text-[var(--foreground)]">TTFT &amp; Cost Explosion:</strong> Prefilling 120,000 uncached tokens on every step adds multi-second wait times per turn and turns a $0.004 audit into a $0.40+ runaway loop.</li>
+    </ol>
+  </section>
+
+  <!-- Figure 3.1: Context Rot Curve -->
+  <figure class="book-figure">
+    <svg viewBox="0 0 660 232" class="w-full h-auto" role="img" aria-labelledby="fig31-title fig31-desc">
+      <title id="fig31-title">Figure 3.1: Context Rot — Effective Accuracy vs. Prefill Latency as Token Load Grows</title>
+      <desc id="fig31-desc">Dual-curve chart across context sizes from 4K to 200K tokens. A green shaded optimal zone spans roughly 8K to 32K curated tokens where task accuracy peaks near 90% and TTFT stays under 1.5 seconds. Beyond 50K stuffed tokens, accuracy drops steadily due to attention dilution while uncached TTFT climbs steeply past 8 seconds.</desc>
+
+      <!-- Optimal sweet spot band -->
+      <rect x="86" y="24" width="142" height="162" fill="color-mix(in srgb, var(--success) 10%, transparent)" />
+      <text x="157" y="42" text-anchor="middle" fill="var(--success)" font-size="10.5" font-weight="700">CURATED SWEET SPOT</text>
+      <text x="157" y="56" text-anchor="middle" fill="var(--muted-foreground)" font-size="10">8K–32K high-signal tokens</text>
+
+      <!-- Axes & Grid -->
+      <g stroke="var(--card-border)" stroke-width="1">
+        <line x1="62" y1="186" x2="618" y2="186" stroke="var(--border)" stroke-width="1.3" />
+        <line x1="62" y1="24" x2="62" y2="186" stroke="var(--border)" stroke-width="1.3" />
+        <line x1="62" y1="64" x2="618" y2="64" stroke-dasharray="3 4" />
+        <line x1="62" y1="105" x2="618" y2="105" stroke-dasharray="3 4" />
+        <line x1="62" y1="145" x2="618" y2="145" stroke-dasharray="3 4" />
+      </g>
+
+      <!-- Axis labels -->
+      <g fill="var(--muted-foreground)" font-size="11" font-family="monospace">
+        <text x="54" y="30" text-anchor="end">100%</text>
+        <text x="54" y="109" text-anchor="end">50%</text>
+        <text x="54" y="189" text-anchor="end">0%</text>
+        <text x="86" y="206" text-anchor="middle">4K</text>
+        <text x="190" y="206" text-anchor="middle">24K</text>
+        <text x="315" y="206" text-anchor="middle">64K</text>
+        <text x="455" y="206" text-anchor="middle">128K</text>
+        <text x="600" y="206" text-anchor="middle">200K+</text>
+      </g>
+
+      <!-- Recall / Accuracy curve (high then degrades) -->
+      <path d="M 86,44 C 150,38 220,46 315,74 C 410,102 500,126 600,146" fill="none" stroke="var(--primary)" stroke-width="2.8" />
+      <circle cx="157" cy="41" r="5" fill="var(--primary)" />
+      <circle cx="570" cy="140" r="5" fill="var(--primary)" />
+      <text x="412" y="92" fill="var(--primary)" font-size="11.5" font-weight="700">Task Accuracy / Rule Recall</text>
+
+      <!-- Uncached TTFT / Cost curve (low then climbs sharply) -->
+      <path d="M 86,174 C 170,170 250,158 340,130 C 440,98 525,58 600,32" fill="none" stroke="var(--error)" stroke-width="2.6" stroke-dasharray="6 4" />
+      <text x="444" y="46" fill="var(--error)" font-size="11.5" font-weight="700">Uncached TTFT &amp; Cost</text>
+
+      <text x="340" y="224" text-anchor="middle" fill="var(--muted-foreground)" font-size="11">Total Prompt Window Load (Tokens per Turn)</text>
+    </svg>
+    <figcaption><strong>Figure 3.1.</strong> More context is not free—and past ~32K noisy tokens, accuracy drops even while uncached latency and token spend climb steeply. High-signal curation wins on every axis.</figcaption>
+  </figure>
+
+  <!-- SECTION 2 -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">2. The 4-Layer Prompt-Cached Context Architecture</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Every major frontier model API (Anthropic, Gemini, OpenAI) now implements <strong class="text-[var(--foreground)]">Prefix KV-Caching</strong>. When two requests begin with the exact same byte-for-byte prefix of tokens, the inference cluster reuses the precomputed Key-Value attention tensors from GPU HBM instead of recomputing them—giving you <strong class="text-[var(--foreground)]">50–90% discounts on cached input tokens</strong> and drastically faster Time-to-First-Token.
+      </p>
+      <p>
+        There is one unforgiving engineering rule behind KV-caching: <strong class="text-[var(--foreground)]">caching is strictly prefix-based</strong>. If a single token changes on line 2 of your system prompt—for example, injecting <code class="inline-code">Current time: 2026-12-01T19:45:12Z</code>, a random <code class="inline-code">request_id</code>, or dynamically shuffling the order of your JSON tool schemas—every single token <em>after</em> that change misses the cache!
+      </p>
+      <p>
+        Architect every production agent prompt into <strong class="text-[var(--foreground)]">four strictly ordered layers</strong> separated by a clean cache breakpoint (Figure 3.2): immutable system rules and tool schemas at the top; dynamic retrieval and compacted turn memory below.
+      </p>
+    </div>
+
+    <!-- Figure 3.2: 4-Layer Prompt-Cached Context Architecture -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 240" class="w-full h-auto" role="img" aria-labelledby="fig32-title fig32-desc">
+        <title id="fig32-title">Figure 3.2: 4-Layer Prompt-Cached Context Window Architecture</title>
+        <desc id="fig32-desc">Four stacked horizontal layers inside a token budget separated by a dashed Prompt Cache Hit Boundary. Above the boundary: Layer 1 Static System Prefix (role, 4 Sev-1 rules, non-goals, JSON schema) and Layer 2 Scoped Tool Schemas (3 to 5 tools in fixed alphabetical order). Below the boundary: Layer 3 Token-Budgeted Retrieval (changed diff hunks sorted deterministically) and Layer 4 Ephemeral Working State (active turn plus compacted summaries of older tool results).</desc>
+
+        <rect x="14" y="10" width="632" height="42" rx="8" fill="color-mix(in srgb, var(--success) 15%, var(--content))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="30" y="36" fill="var(--foreground)" font-size="13" font-weight="700">Layer 1 · Immutable System Prefix</text>
+        <text x="630" y="36" text-anchor="end" fill="var(--muted-foreground)" font-size="12">Role, 4 Sev-1 rules, non-goals, JSON schema (byte-identical)</text>
+
+        <rect x="14" y="60" width="632" height="42" rx="8" fill="color-mix(in srgb, var(--chart-1) 14%, var(--content))" stroke="var(--chart-1)" stroke-width="1.5" />
+        <text x="30" y="86" fill="var(--foreground)" font-size="13" font-weight="700">Layer 2 · Scoped Tool Definitions</text>
+        <text x="630" y="86" text-anchor="end" fill="var(--muted-foreground)" font-size="12">Fixed order, 3–5 tools max (zero mid-run schema churn)</text>
+
+        <line x1="14" y1="119" x2="646" y2="119" stroke="var(--success)" stroke-width="1.8" stroke-dasharray="6 4" />
+        <rect x="192" y="107" width="276" height="24" rx="12" fill="var(--card)" stroke="var(--success)" stroke-width="1.3" />
+        <text x="330" y="123" text-anchor="middle" fill="var(--success)" font-size="11" font-weight="700" font-family="monospace">&#9650; KV-CACHE HIT BOUNDARY (50–90% OFF) &#9650;</text>
+
+        <rect x="14" y="140" width="632" height="42" rx="8" fill="color-mix(in srgb, var(--chart-2) 14%, var(--content))" stroke="var(--chart-2)" stroke-width="1.5" />
+        <text x="30" y="166" fill="var(--foreground)" font-size="13" font-weight="700">Layer 3 · Token-Budgeted Retrieval</text>
+        <text x="630" y="166" text-anchor="end" fill="var(--muted-foreground)" font-size="12">Changed diff hunks sorted by path (hard cap: 4,000 tok/file)</text>
+
+        <rect x="14" y="190" width="632" height="42" rx="8" fill="color-mix(in srgb, var(--chart-4) 14%, var(--content))" stroke="var(--chart-4)" stroke-width="1.5" />
+        <text x="30" y="216" fill="var(--foreground)" font-size="13" font-weight="700">Layer 4 · Ephemeral Working Memory</text>
+        <text x="630" y="216" text-anchor="end" fill="var(--muted-foreground)" font-size="12">Current turn + pruned/compacted summaries of older tool calls</text>
+      </svg>
+      <figcaption><strong>Figure 3.2.</strong> Never place dynamic metadata (timestamps, user IDs, PR titles) above the dashed line. Put per-request metadata inside the first user message in Layer 3 so Layers 1–2 hit the KV cache on 95%+ of traffic.</figcaption>
+    </figure>
+
+    <div tabindex="0" role="region" aria-labelledby="t31-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t31-cap">Table 3.1. The four production context-engineering patterns and when to deploy each.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Technique</th>
+            <th scope="col">How It Works</th>
+            <th scope="col">Primary Win</th>
+            <th scope="col">Subtle Trap to Avoid</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Prefix KV-Caching</th>
+            <td data-label="How It Works">Keep system prompt + tool JSONs byte-identical across turns and requests.</td>
+            <td data-label="Primary Win">50–90% lower input cost &amp; 2&times; faster TTFT</td>
+            <td data-label="Subtle Trap">Injecting timestamps or dynamically toggling tools invalidates 100% of cache.</td>
+          </tr>
+          <tr>
+            <th scope="row">Progressive Disclosure</th>
+            <td data-label="How It Works">Send a slim manifest (diff hunks/filenames); pull full symbol bodies via bounded tools only on demand.</td>
+            <td data-label="Primary Win">Eliminates irrelevant file clutter</td>
+            <td data-label="Subtle Trap">Too many tiny sequential tool round-trips can hurt p95 latency—cap at 3 reads/file.</td>
+          </tr>
+          <tr>
+            <th scope="row">Tool-Output Pruning</th>
+            <td data-label="How It Works">Replace raw 120-line tool payloads older than 2 turns with a 1-line summary pointer.</td>
+            <td data-label="Primary Win">Prevents multi-turn context snowballing</td>
+            <td data-label="Subtle Trap">Editing earlier turns invalidates the KV cache of those turns; prune in clean batch boundaries.</td>
+          </tr>
+          <tr>
+            <th scope="row">Subagent Isolation</th>
+            <td data-label="How It Works">Delegate noisy codebase search or log triage to a disposable child context that returns only a 15-line answer.</td>
+            <td data-label="Primary Win">Keeps main reasoning context spotless</td>
+            <td data-label="Subtle Trap">Don't spawn subagents for trivial single lookups—orchestration overhead adds latency.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- SECTION 3 -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">3. Worked Production Code: <code class="inline-code">PR-Guard</code> Context Assembler &amp; Turn Compactor</h3>
+    <p class="measure text-[var(--muted-foreground)]">
+      Real pull requests routinely bundle <code class="inline-code">package-lock.json</code>, generated OpenAPI clients, or 5,000-line fixture dumps alongside 40 lines of critical billing logic. Listing 3.1 implements both deterministic diff budgeting (never silently dropping oversized files!) and old-tool-output compaction so multi-step sessions stay fast and accurate.
+    </p>
+    <div>
+      <p class="code-caption">Listing 3.1 · src/context-builder.ts — Cache-Friendly Context Assembler &amp; Tool Compactor</p>
+<pre class="book-code"><code>// LAYER 1: Byte-identical static prefix — ZERO dates, ZERO request IDs, ZERO dynamic counts.
+export const STATIC_SYSTEM_PREFIX = `You are PR-Guard, a strict Sev-1 code auditor.
+Flag ONLY: CONCURRENCY_RACE, N_PLUS_ONE_QUERY, AUTHZ_BYPASS, SILENT_FAILURE_PII.
+Ignore style, naming, formatting, and lint issues.
+Every finding MUST cite an exact file and added/modified line number present in the diff.
+Respond strictly with the JSON contract defined in SPEC.md.`;
+
+const IGNORED_PATTERNS = [
+  /(^|\/)(package-lock\.json|yarn\.lock|pnpm-lock\.yaml|go\.sum)$/,
+  /\.(min\.js|map|svg|png|jpg|snap|pb\.go)$/,
+  /(^|\/)(dist|build|vendor|__generated__)\//,
+];
+
+export interface FileDiff {
+  path: string;
+  patch: string; // Unified diff with explicit line numbers
+}
+
+export interface ContextPacket {
+  systemPrefix: string;
+  includedFiles: FileDiff[];
+  skippedFiles: Array&lt;{ path: string; reason: string }&gt;;
+  estimatedTokens: number;
+}
+
+// Fast conservative heuristic (~3.5 chars/token for source code; avoids tokenizer lag on hot paths)
+function estimateCodeTokens(text: string): number {
+  return Math.ceil(text.length / 3.5);
+}
+
+export function buildReviewContext(
+  diffs: FileDiff[],
+  maxTokensPerFile = 4000,
+  maxTotalTokens = 16000
+): ContextPacket {
+  const includedFiles: FileDiff[] = [];
+  const skippedFiles: Array&lt;{ path: string; reason: string }&gt; = [];
+  let usedTokens = 0;
+
+  // Deterministic alphabetical sorting preserves prefix reproducibility across retries
+  const sorted = [...diffs].sort((a, b) =&gt; a.path.localeCompare(b.path));
+
+  for (const file of sorted) {
+    if (IGNORED_PATTERNS.some((re) =&gt; re.test(file.path))) {
+      skippedFiles.push({ path: file.path, reason: "generated_or_lockfile" });
+      continue;
+    }
+
+    const tokens = estimateCodeTokens(file.patch);
+    if (tokens &gt; maxTokensPerFile) {
+      skippedFiles.push({ path: file.path, reason: `exceeds_${maxTokensPerFile}_token_cap` });
+      continue;
+    }
+    if (usedTokens + tokens &gt; maxTotalTokens) {
+      skippedFiles.push({ path: file.path, reason: "pr_total_budget_exhausted" });
+      continue;
+    }
+
+    includedFiles.push(file);
+    usedTokens += tokens;
+  }
+
+  return {
+    systemPrefix: STATIC_SYSTEM_PREFIX,
+    includedFiles,
+    skippedFiles,
+    estimatedTokens: usedTokens,
+  };
+}
+
+export interface TurnMessage {
+  role: "user" | "assistant" | "tool";
+  toolName?: string;
+  content: string;
+}
+
+/**
+ * LAYER 4 Compaction: Keep the most recent `keepRecentTurns` raw tool outputs intact,
+ * and replace older bulky tool outputs with compact 1-line audit stubs.
+ */
+export function compactStaleToolOutputs(
+  history: TurnMessage[],
+  keepRecentTurns = 2,
+  maxStubChars = 160
+): TurnMessage[] {
+  const cutoff = Math.max(0, history.length - keepRecentTurns * 2);
+  return history.map((msg, idx) =&gt; {
+    if (idx &lt; cutoff &amp;&amp; msg.role === "tool" &amp;&amp; msg.content.length &gt; maxStubChars) {
+      return {
+        ...msg,
+        content: `[Pruned earlier ${msg.toolName ?? "tool"} output (${msg.content.length} chars) to prevent context rot]`,
+      };
+    }
+    return msg;
+  });
+}</code></pre>
+    </div>
+
+    <div class="callout-rule measure space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <p><strong class="text-[var(--foreground)]">Two Subtle Engineering Wins in Listing 3.1:</strong></p>
+      <p><strong>1. Explicit <code class="inline-code">skippedFiles</code> audit trail:</strong> Never silently drop a 6,000-token migration file. Recording <code class="inline-code">reason: "exceeds_4000_token_cap"</code> lets the UI warn the human reviewer: <em>"1 large file skipped—audit manually."</em></p>
+      <p><strong>2. Deterministic path sorting:</strong> Git diffs can reorder files across rebases or retries; sorting paths alphabetically guarantees deterministic cache prefixes and reproducible eval runs.</p>
+    </div>
+  </section>
+
+  <!-- SECTION 4: INTERVIEW PROBES -->
+  <section class="measure space-y-3 text-[var(--muted-foreground)]">
+    <h3 class="section-heading font-bold text-[var(--foreground)]">4. How Context Engineering Shows Up in Senior &amp; EM Interviews</h3>
+    <ul class="list-disc pl-5 space-y-2 text-sm">
+      <li><strong class="text-[var(--foreground)]">Probe: "Our prompt cache hit rate dropped from 86% to 11% overnight—where do you look first?"</strong> Check for a dynamic variable accidentally introduced into the system prompt (timestamp, user name, feature-flag map serialized in non-deterministic key order, or an A/B-toggled tool list before the cache breakpoint).</li>
+      <li><strong class="text-[var(--foreground)]">Probe: "When should an agent compact its own conversation vs. spawn a subagent?"</strong> Compact linearly when the agent needs continuity on one thread whose older raw tool outputs are dead weight; spawn an isolated subagent when an exploratory branch (searching 15 files or parsing stack traces) would dump 30,000 noisy tokens into the main reasoning context.</li>
+    </ul>
+  </section>
+
+  <!-- SECTION 5: 20% CODING BLOCK (~12 MIN) -->
+  <section class="space-y-5 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-2">
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~12 Minutes</p>
+      <h3 class="section-heading font-bold">5. Pattern #3: Prefix &amp; Suffix Accumulation (Zero-Division &amp; Subarray Sums)</h3>
+      <p class="text-[var(--muted-foreground)]">
+        Precomputing running prefixes is one of the highest-leverage tricks in array algorithms. Look at two closely related problems powered by the exact same mental model:
+      </p>
+      <ul class="list-disc pl-5 space-y-1.5 text-[var(--muted-foreground)]">
+        <li><strong class="text-[var(--foreground)]">Product Except Self (LC #238):</strong> Division fails whenever <code class="inline-code">nums</code> contains a zero. Instead, note that <code class="inline-code">answer[i] = product(left of i) &times; product(right of i)</code>. Write the prefix pass straight into <code class="inline-code">out</code>, then fold a single scalar <code class="inline-code">suffix</code> right-to-left for <code class="inline-code">O(n)</code> time and <code class="inline-code">O(1)</code> auxiliary space.</li>
+        <li><strong class="text-[var(--foreground)]">Subarray Sum Equals K (LC #560):</strong> Because negative numbers break sliding windows, store counts of prior prefix sums in a hash map. Any subarray <code class="inline-code">(j .. i]</code> sums to <em>k</em> iff <code class="inline-code">prefix[i] - prefix[j] == k</code>, i.e., <code class="inline-code">prefix[j] == current_sum - k</code>!</li>
+      </ul>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 3.2 · Python — Two-Pass Prefix/Suffix Product (LC #238) &amp; Prefix-Sum Map (LC #560)</p>
+<pre class="book-code"><code>from collections import defaultdict
+
+def product_except_self(nums: list[int]) -&gt; list[int]:
+    """
+    Pass 1: out[i] = product(nums[0 .. i-1])
+    Pass 2: out[i] *= product(nums[i+1 .. n-1])
+    Handles single/multiple zeros cleanly with zero division.
+    Time: O(n) | Auxiliary Space: O(1) (excluding output array)
+    """
+    n = len(nums)
+    out = [1] * n
+
+    prefix = 1
+    for i in range(n):
+        out[i] = prefix
+        prefix *= nums[i]
+
+    suffix = 1
+    for i in range(n - 1, -1, -1):
+        out[i] *= suffix
+        suffix *= nums[i]
+
+    return out
+
+
+def subarray_sum_equals_k(nums: list[int], k: int) -&gt; int:
+    """
+    Invariant: `prefix_counts[s]` = number of prefixes seen so far with sum `s`.
+    Seed `{0: 1}` so subarrays starting at index 0 are counted cleanly.
+    Works with negative numbers (unlike sliding window!).
+    Time: O(n) | Space: O(n)
+    """
+    prefix_counts: dict[int, int] = defaultdict(int, {0: 1})
+    running = 0
+    total = 0
+
+    for x in nums:
+        running += x
+        total += prefix_counts[running - k]
+        prefix_counts[running] += 1
+
+    return total</code></pre>
+    </div>
+
+    <div class="measure space-y-2 text-sm text-[var(--muted-foreground)]">
+      <p><strong class="text-[var(--foreground)]">Inline Dry-Run Trace (<code class="inline-code">nums = [-1, 1, 0, -3, 3]</code>):</strong></p>
+      <ul class="list-disc pl-5 space-y-1">
+        <li>After Pass 1 (prefixes): <code class="inline-code">out = [1, -1, -1, 0, 0]</code></li>
+        <li>Pass 2 (right-to-left suffixes): <code class="inline-code">i=4</code> (<code class="inline-code">0*1=0</code>, suf=3) &rarr; <code class="inline-code">i=3</code> (<code class="inline-code">0*3=0</code>, suf=-9) &rarr; <code class="inline-code">i=2</code> (<code class="inline-code">-1*-9=9</code>, suf=0) &rarr; <code class="inline-code">i=1</code> (<code class="inline-code">-1*0=0</code>) &rarr; <code class="inline-code">i=0</code> (<code class="inline-code">1*0=0</code>).</li>
+        <li>Result: <code class="inline-code">[0, 0, 9, 0, 0]</code> — exact, zero special-case branching, and on <code class="inline-code">[0, 0, 5]</code> naturally returns <code class="inline-code">[0, 0, 0]</code>!</li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- SECTION 6: RAPID RETENTION CHECK -->
+  <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
+    <h3 class="section-heading font-bold">6. 3-Minute Rapid Retention Check</h3>
+    <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Why does adding <code class="inline-code">Date.now()</code> to line 1 of a system prompt cost thousands of dollars at scale?</strong> KV-caching matches strictly from token 0; mutating the very first line forces a full cache miss on the entire system prompt and tool schemas on every single call.</li>
+      <li><strong class="text-[var(--foreground)]">Why can't you use a standard sliding window for <em>Subarray Sum Equals K</em>?</strong> Sliding windows rely on monotonicity (expanding increases the sum, shrinking decreases it); negative numbers break monotonicity, so prefix-sum hashing is required instead.</li>
+      <li><strong class="text-[var(--foreground)]">Why does <code class="inline-code">prefix_counts</code> start with <code class="inline-code">{0: 1}</code>?</strong> It represents the empty prefix before index 0 so a subarray starting right at index 0 whose sum equals <em>k</em> finds <code class="inline-code">running - k == 0</code> in the map.</li>
+    </ol>
+  </section>
+
+  <section class="refs-box measure space-y-2 text-sm text-[var(--muted-foreground)]">
+    <h3 class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">Optional Further Reading</h3>
+    <ul class="list-disc pl-5 space-y-1">
+      <li><a href="https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Anthropic — Effective Context Engineering for AI Agents</a> — Deep dive on context rot, compaction, and progressive disclosure.</li>
+      <li><a href="https://docs.anthropic.com/en/docs/build-with-claude/prompt-caching" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Prompt Caching Mechanics</a> — Exact prefix-matching semantics, TTLs, and read/write multipliers.</li>
+    </ul>
+  </section>
+
+  <label class="day-complete-box">
+    <input type="checkbox" class="day-done-check" data-day="3" />
+    <span class="day-done-body space-y-0.5">
+      <span class="day-done-title block font-semibold text-sm">Mark Day 3 Complete</span>
+      <span class="block text-xs text-[var(--muted-foreground)]">Completed context rot mechanics, 4-layer KV-cache architecture, context builder + compactor, and prefix patterns.</span>
+    </span>
+  </label>
+</article>

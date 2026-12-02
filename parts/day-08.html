@@ -1,0 +1,196 @@
+<article id="day-8" tabindex="-1" data-part="1" data-nav="Day 8 · Auditing AI Pull Requests" data-time="~12 min read" class="space-y-9">
+  <header class="space-y-3 measure">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 8 of 90 · Part I: AI-Native Engineering · ~12 min read</p>
+    <h2 class="day-heading font-bold">Multi-File Agent Debugging &amp; Auditing AI-Generated Pull Requests</h2>
+    <p class="text-[var(--muted-foreground)]">
+      The 5-Pass EM Code Review Protocol tested at Google, Meta, and Anthropic, the 6 bugs AI coding agents silently inject, a worked 4-bug refund audit, and the <code class="inline-code">need/have</code> hard sliding window.
+    </p>
+  </header>
+
+  <section class="nutshell-box measure space-y-2.5">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell</p>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">AI PRs look clean while hiding Sev-1 bugs:</strong> Hunt TOCTOU races, missing tenant IDs (IDOR), unbounded <code class="inline-code">Promise.all</code> fan-out, swallowed errors, missing idempotency keys, and PII log leaks.</li>
+      <li><strong class="text-[var(--foreground)]">Review in 5 disciplined passes:</strong> Correctness/Races &rarr; AuthZ/Security &rarr; Queries/Bounds &rarr; Failures/Tests &rarr; Coaching tone (zero time spent on linter nitpicks).</li>
+      <li><strong class="text-[var(--foreground)]">Senior coaching signal:</strong> Label merge blockers explicitly, propose minimal concrete fixes, and acknowledge clean structure without condescension.</li>
+    </ul>
+  </section>
+
+  <section class="measure space-y-4 text-[var(--muted-foreground)]">
+    <h3 class="section-heading font-bold text-[var(--foreground)]">1. The 6 Classic Signatures of AI-Generated Bugs</h3>
+    <p>
+      Human junior engineers tend to write messy code with obvious syntax or naming problems. Coding agents write <strong class="text-[var(--foreground)]">polished, cleanly typed, well-commented code that hides catastrophic production flaws</strong>. Because AI PRs look superficially trustworthy, reviewers drop their guard—driving the DORA Deployment Rework spikes you saw on Day 2.
+    </p>
+    <p>
+      Train your eyes to hunt these six specific failure signatures first on every PR (and in every live code-review interview):
+    </p>
+    <ol class="list-decimal pl-5 space-y-2">
+      <li><strong class="text-[var(--foreground)]">TOCTOU Check-Then-Act Races:</strong> Reading a balance or quota in query #1, checking it in application memory, and writing in query #2 without a row lock or atomic conditional update.</li>
+      <li><strong class="text-[var(--foreground)]">Missing Tenant / Owner Isolation (IDOR):</strong> Querying <code class="inline-code">WHERE id = $1</code> without scoping <code class="inline-code">AND org_id = $auth.orgId</code>—letting any logged-in user mutate another company's record.</li>
+      <li><strong class="text-[var(--foreground)]">Unbounded Async Fan-Out &amp; N+1 Queries:</strong> Wrapping an RPC or SQL call in <code class="inline-code">Promise.all(items.map(...))</code>—looks fast in a 3-item unit test, exhausts DB connections in production.</li>
+      <li><strong class="text-[var(--foreground)]">Swallowed Errors Masquerading as Success:</strong> Catching an exception, logging <code class="inline-code">console.error</code>, and returning <code class="inline-code">null</code> or HTTP 200—causing silent data loss or partial writes.</li>
+      <li><strong class="text-[var(--foreground)]">Missing Idempotency on External Side Effects:</strong> Calling Stripe/email/webhooks inside retryable handlers without an idempotency key—double-charging users on transient network timeouts.</li>
+      <li><strong class="text-[var(--foreground)]">Unbounded In-Memory Caches &amp; PII Logging:</strong> Storing per-request objects in a module-level <code class="inline-code">Map</code> with no TTL/LRU eviction, or logging full request bodies containing JWTs or card tokens.</li>
+    </ol>
+  </section>
+
+  <!-- Figure 8.1: 5-Pass EM Code Review Protocol -->
+  <figure class="book-figure">
+    <svg viewBox="0 0 660 194" class="w-full h-auto" role="img" aria-labelledby="fig81-title fig81-desc">
+      <title id="fig81-title">Figure 8.1: The 5-Pass Senior EM Code Review Protocol (30-Minute Allocation)</title>
+      <desc id="fig81-desc">Horizontal 5-step progression for auditing a PR or live code review interview. Pass 1 Correctness and Concurrency (9 min), Pass 2 AuthZ and Security (7 min), Pass 3 Scale, Queries and Resource Bounds (6 min), Pass 4 Failure Modes, Idempotency and Tests (5 min), Pass 5 Architecture and Constructive Coaching Tone (3 min). Below is an explicit Skip bar for formatting, variable renaming, and lint issues.</desc>
+
+      <rect x="10" y="16" width="124" height="108" rx="8" fill="color-mix(in srgb, var(--error) 12%, var(--card))" stroke="var(--error)" stroke-width="1.5" />
+      <text x="72" y="38" text-anchor="middle" fill="var(--error)" font-size="10.5" font-weight="700">PASS 1 · 9 MIN</text>
+      <text x="72" y="60" text-anchor="middle" fill="var(--foreground)" font-size="12" font-weight="700">Correctness</text>
+      <text x="72" y="77" text-anchor="middle" fill="var(--foreground)" font-size="12" font-weight="700">&amp; Races</text>
+      <text x="72" y="102" text-anchor="middle" fill="var(--muted-foreground)" font-size="10">TOCTOU, locks, edge</text>
+
+      <rect x="140" y="16" width="124" height="108" rx="8" fill="color-mix(in srgb, var(--warning) 13%, var(--card))" stroke="var(--warning)" stroke-width="1.5" />
+      <text x="202" y="38" text-anchor="middle" fill="var(--warning)" font-size="10.5" font-weight="700">PASS 2 · 7 MIN</text>
+      <text x="202" y="60" text-anchor="middle" fill="var(--foreground)" font-size="12" font-weight="700">AuthZ &amp;</text>
+      <text x="202" y="77" text-anchor="middle" fill="var(--foreground)" font-size="12" font-weight="700">Security</text>
+      <text x="202" y="102" text-anchor="middle" fill="var(--muted-foreground)" font-size="10">IDOR, SQLi, PII logs</text>
+
+      <rect x="270" y="16" width="124" height="108" rx="8" fill="color-mix(in srgb, var(--chart-2) 13%, var(--card))" stroke="var(--chart-2)" stroke-width="1.5" />
+      <text x="332" y="38" text-anchor="middle" fill="var(--chart-2)" font-size="10.5" font-weight="700">PASS 3 · 6 MIN</text>
+      <text x="332" y="60" text-anchor="middle" fill="var(--foreground)" font-size="12" font-weight="700">Queries &amp;</text>
+      <text x="332" y="77" text-anchor="middle" fill="var(--foreground)" font-size="12" font-weight="700">Bounds</text>
+      <text x="332" y="102" text-anchor="middle" fill="var(--muted-foreground)" font-size="10">N+1, pools, memory</text>
+
+      <rect x="400" y="16" width="124" height="108" rx="8" fill="color-mix(in srgb, var(--primary) 13%, var(--card))" stroke="var(--primary)" stroke-width="1.5" />
+      <text x="462" y="38" text-anchor="middle" fill="var(--primary)" font-size="10.5" font-weight="700">PASS 4 · 5 MIN</text>
+      <text x="462" y="60" text-anchor="middle" fill="var(--foreground)" font-size="12" font-weight="700">Failures &amp;</text>
+      <text x="462" y="77" text-anchor="middle" fill="var(--foreground)" font-size="12" font-weight="700">Tests</text>
+      <text x="462" y="102" text-anchor="middle" fill="var(--muted-foreground)" font-size="10">Retries, idempotency</text>
+
+      <rect x="530" y="16" width="120" height="108" rx="8" fill="color-mix(in srgb, var(--success) 13%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+      <text x="590" y="38" text-anchor="middle" fill="var(--success)" font-size="10.5" font-weight="700">PASS 5 · 3 MIN</text>
+      <text x="590" y="60" text-anchor="middle" fill="var(--foreground)" font-size="12" font-weight="700">Coaching</text>
+      <text x="590" y="77" text-anchor="middle" fill="var(--foreground)" font-size="12" font-weight="700">&amp; Priority</text>
+      <text x="590" y="102" text-anchor="middle" fill="var(--muted-foreground)" font-size="10">Blocker vs nit label</text>
+
+      <rect x="10" y="142" width="640" height="36" rx="8" fill="var(--content)" stroke="var(--border)" stroke-dasharray="4 3" />
+      <text x="330" y="164" text-anchor="middle" fill="var(--muted-foreground)" font-size="11.5">Delegate to CI / Linters (0 min): import order, semicolons, minor variable naming preferences</text>
+    </svg>
+    <figcaption><strong>Figure 8.1.</strong> In Google and Meta EM Code Review loops, reviewers explicitly grade both <em>technical depth</em> (Passes 1–4) and <em>engineering leadership</em> (Pass 5: clearly separating merge-blockers from optional suggestions without condescension).</figcaption>
+  </figure>
+
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">2. Worked Audit: Spot the 4 Sev-1 Bugs in This AI-Generated Refund Handler</h3>
+    <p class="measure text-[var(--muted-foreground)]">
+      Read Listing 8.1 line by line <strong class="text-[var(--foreground)]">before</strong> reading the annotated audit below it. It compiles cleanly, passes strict TypeScript, and even has clean variable names—yet shipping it will lose real money within an hour.
+    </p>
+    <div>
+      <p class="code-caption">Listing 8.1 · src/billing/refund.ts — Plausible AI-Generated PR Diff (Contains 4 Sev-1 Bugs)</p>
+<pre class="book-code"><code>01  export async function issueBatchRefunds(req: AuthRequest, res: Response) {
+02    const { orderIds, reason } = req.body;
+03    console.log("Processing batch refund", { user: req.user, body: req.body });
+04
+05    const refunded: string[] = [];
+06    await Promise.all(
+07      orderIds.map(async (orderId: string) =&gt; {
+08        try {
+09          const order = await db.queryOne("SELECT * FROM orders WHERE id = $1", [orderId]);
+10          if (!order || order.status === "REFUNDED") return;
+11
+12          await stripe.refunds.create({ charge: order.chargeId, reason });
+13          await db.execute("UPDATE orders SET status = 'REFUNDED' WHERE id = $1", [orderId]);
+14          refunded.push(orderId);
+15        } catch (err) {
+16          console.error("Refund failed for order", orderId, err);
+17        }
+18      })
+19    );
+20    return res.status(200).json({ refunded });
+21  }</code></pre>
+    </div>
+
+    <div class="space-y-3 measure text-sm text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-base text-[var(--foreground)]">Senior EM Line-by-Line Audit (Exactly How to Deliver It in an Interview)</h4>
+      <ol class="list-decimal pl-5 space-y-2.5">
+        <li>
+          <strong class="text-[var(--foreground)]">[BLOCKER · AUTHZ_BYPASS · Line 9]:</strong> <code class="inline-code">WHERE id = $1</code> has no tenant/owner predicate (<code class="inline-code">AND org_id = $2</code>). Any authenticated customer can pass another tenant's <code class="inline-code">orderId</code> and trigger unauthorized refunds. <em>Fix:</em> Scope every query by <code class="inline-code">req.user.orgId</code> and enforce RBAC role <code class="inline-code">billing:refund</code>.
+        </li>
+        <li>
+          <strong class="text-[var(--foreground)]">[BLOCKER · CONCURRENCY_RACE &amp; Double Refund · Lines 9–13]:</strong> Classic TOCTOU race + non-idempotent external call. Two simultaneous clicks both read <code class="inline-code">status = 'PAID'</code>, both call <code class="inline-code">stripe.refunds.create</code> (charging us twice!), and if the DB update on line 13 fails after Stripe succeeds, state diverges permanently. <em>Fix:</em> Atomically transition <code class="inline-code">UPDATE orders SET status = 'REFUND_PENDING' WHERE id = $1 AND org_id = $2 AND status = 'PAID' RETURNING *</code> first, pass <code class="inline-code">idempotencyKey: `refund:${order.id}`</code> to Stripe, then mark <code class="inline-code">REFUNDED</code>.
+        </li>
+        <li>
+          <strong class="text-[var(--foreground)]">[BLOCKER · N_PLUS_ONE_QUERY &amp; Pool Exhaustion · Lines 6–9]:</strong> Unbounded <code class="inline-code">orderIds</code> array fans out <em>N</em> simultaneous DB queries and Stripe calls via <code class="inline-code">Promise.all</code>—a 500-order payload exhausts the Postgres connection pool and hits Stripe 429s. <em>Fix:</em> Cap batch size (e.g., max 50), fetch/claim in a single batched <code class="inline-code">WHERE id = ANY($1)</code> query, and process Stripe calls with bounded concurrency (e.g., 5 workers) or an async job queue.
+        </li>
+        <li>
+          <strong class="text-[var(--foreground)]">[BLOCKER · SILENT_FAILURE_PII · Lines 3 &amp; 15–20]:</strong> Line 3 dumps full <code class="inline-code">req.user</code> and <code class="inline-code">req.body</code> into logs (leaking PII/tokens). Worse, lines 15–20 swallow every failure and still return HTTP <code class="inline-code">200 OK</code>, hiding failed refunds from callers and retry monitors. <em>Fix:</em> Log only <code class="inline-code">userId</code> + <code class="inline-code">orderCount</code>, return per-order <code class="inline-code">failed: [{ orderId, code }]</code> with HTTP <code class="inline-code">207 Multi-Status</code> (or enqueue durable jobs returning <code class="inline-code">202 Accepted</code>).
+        </li>
+      </ol>
+      <blockquote class="callout-rule text-[var(--foreground)]">
+        <strong>Coaching Wrap-Up (Pass 5):</strong> "The control flow is clean and easy to read—great starting structure. Let's hold merging until we lock down the tenant check, atomic state claim + Stripe idempotency key, bounded batch size, and partial-failure reporting. Happy to pair for 15 minutes on the SQL state transition if helpful."
+      </blockquote>
+    </div>
+  </section>
+
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">3. Today's Coding Pattern: Hard Sliding Window (<code class="inline-code">need / have</code> Contract)</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        <strong>Minimum Window Substring</strong> is the crown-jewel sliding-window template: expand <code class="inline-code">right</code> until the window satisfies all target character counts (<code class="inline-code">have == need</code>), then greedily shrink <code class="inline-code">left</code> while <code class="inline-code">have == need</code> holds, recording the shortest valid window at each step. Mastering this one invariant unlocks nearly every substring-matching interview prompt.
+      </p>
+    </div>
+    <div>
+      <p class="code-caption">Listing 8.2 · Python — Minimum Window Substring (NeetCode / LC #76)</p>
+<pre class="book-code"><code>from collections import Counter, defaultdict
+
+def min_window(s: str, t: str) -&gt; str:
+    """
+    Invariant: `need` = number of distinct required characters in `t`.
+    `have` = how many of those distinct characters currently satisfy
+    window[ch] &gt;= target[ch]. Shrink `left` only while `have == need`.
+    Time: O(|s| + |t|) | Space: O(|s| + |t|)
+    """
+    if not t or len(t) &gt; len(s):
+        return ""
+
+    target = Counter(t)
+    window: dict[str, int] = defaultdict(int)
+    need = len(target)
+    have = 0
+
+    best_len = float("inf")
+    best_span = (0, 0)
+    left = 0
+
+    for right, ch in enumerate(s):
+        window[ch] += 1
+        if ch in target and window[ch] == target[ch]:
+            have += 1
+
+        while have == need:
+            if (right - left + 1) &lt; best_len:
+                best_len = right - left + 1
+                best_span = (left, right)
+
+            out_ch = s[left]
+            window[out_ch] -= 1
+            if out_ch in target and window[out_ch] &lt; target[out_ch]:
+                have -= 1
+            left += 1
+
+    return "" if best_len == float("inf") else s[best_span[0] : best_span[1] + 1]</code></pre>
+    </div>
+  </section>
+
+  <section class="refs-box measure space-y-2 text-sm text-[var(--muted-foreground)]">
+    <h3 class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">Optional Further Reading</h3>
+    <ul class="list-disc pl-5 space-y-1">
+      <li><a href="https://google.github.io/eng-practices/review/reviewer/" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Google Engineering Practices — How to Do a Code Review</a> — Gold-standard bar for technical rigor and constructive tone.</li>
+      <li><a href="https://stripe.com/blog/idempotency" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Stripe Engineering — Designing Robust APIs with Idempotency</a> — Preventing double-charges and double-refunds on retries.</li>
+    </ul>
+  </section>
+
+  <label class="day-complete-box">
+    <input type="checkbox" class="day-done-check" data-day="8" />
+    <span class="day-done-body space-y-0.5">
+      <span class="day-done-title block font-semibold text-sm">Mark Day 8 Read</span>
+      <span class="block text-xs text-[var(--muted-foreground)]">6 AI bug signatures, 5-Pass EM Review Protocol, worked 4-bug refund audit, and LC #76 template.</span>
+    </span>
+  </label>
+</article>

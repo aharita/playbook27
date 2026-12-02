@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light dark" />
+  <title><!-- {{PAGE_TITLE}} --></title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body class="m-0 p-0 antialiased" data-total-built="<!-- {{TOTAL_BUILT}} -->">
+  <a href="#page-content" class="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:px-3 focus:py-2 focus:rounded-md focus:bg-[var(--primary)] focus:text-[var(--primary-foreground)]">
+    Skip to content
+  </a>
+
+  <!-- Compact Sticky Strip for Narrow Viewports (< lg) -->
+  <header class="mobile-bar lg:hidden border-b border-[var(--border)]">
+    <div class="max-w-[740px] mx-auto px-5 py-2.5 flex items-center justify-between gap-3 text-xs">
+      <a href="./index.html" class="font-semibold text-[var(--foreground)] no-underline hover:text-[var(--primary)] truncate">
+        ← Contents
+      </a>
+      <div class="flex items-center gap-3 shrink-0">
+        <!-- {{MOBILE_RIGHT_NAV}} -->
+        <span data-progress-count class="font-mono font-semibold tabular-nums text-[var(--muted-foreground)]">0 / 90</span>
+      </div>
+    </div>
+  </header>
+
+  <div class="max-w-[1160px] mx-auto lg:grid lg:grid-cols-[276px_minmax(0,1fr)]">
+
+    <!-- Sticky Book Sidebar (Desktop) -->
+    <aside tabindex="0" aria-label="Book progress and chapter navigation" class="hidden lg:flex lg:flex-col lg:sticky lg:top-0 lg:h-screen border-r border-[var(--border)] p-5 space-y-4 overflow-y-auto">
+      <div class="space-y-2 pb-3 border-b border-[var(--border)]">
+        <a href="./index.html" class="font-bold text-sm tracking-tight text-[var(--foreground)] no-underline hover:text-[var(--primary)] block">
+          The 2027 Technical Generalist
+        </a>
+        <p class="text-xs text-[var(--muted-foreground)]"><!-- {{BUILD_STATUS}} --></p>
+        <div class="flex items-center justify-between text-xs text-[var(--muted-foreground)] pt-1">
+          <span>Completed</span>
+          <span data-progress-count class="font-mono font-semibold tabular-nums text-[var(--primary)]">0 / 90</span>
+        </div>
+        <progress data-progress-bar class="book-progress" value="0" max="90" aria-label="90-day eBook completion progress">0%</progress>
+        <a data-continue-link href="./day-01.html" class="block text-xs text-[var(--primary)] hover:underline truncate pt-0.5">
+          Continue: Day 1 →
+        </a>
+      </div>
+
+      <nav aria-label="90-Day Book Chapters" class="space-y-0.5 flex-1">
+        <!-- {{SIDEBAR_NAV}} -->
+      </nav>
+
+      <div class="pt-3 border-t border-[var(--border)]">
+        <button type="button" data-reset-progress class="text-xs underline text-[var(--muted-foreground)] hover:text-[var(--foreground)] bg-transparent border-0 p-0 cursor-pointer">
+          Reset saved progress
+        </button>
+      </div>
+    </aside>
+
+    <!-- Main Single-Page Reading Canvas -->
+    <main id="page-content" class="max-w-[740px] w-full mx-auto px-5 sm:px-10 py-10 sm:py-14 space-y-12">
+      <!-- {{PAGE_CONTENT}} -->
+
+      <!-- {{PAGE_PAGINATION}} -->
+
+      <footer class="pt-8 border-t border-[var(--border)] flex flex-wrap items-center justify-between gap-4 text-xs text-[var(--muted-foreground)]">
+        <span>The 2027 Technical Generalist · Progress saves locally in your browser.</span>
+        <button type="button" data-reset-progress class="underline hover:text-[var(--foreground)] bg-transparent border-0 p-0 cursor-pointer">
+          Reset saved progress
+        </button>
+      </footer>
+    </main>
+  </div>
+
+  <script>
+    (function () {
+      'use strict';
+      const STORAGE_KEY = 'generalist_90day_ebook_v1';
+      const TOTAL_BOOK_DAYS = 90;
+      const totalBuilt = Number(document.body.dataset.totalBuilt || '0');
+      const dayLinks = Array.from(document.querySelectorAll('a[data-day-link]'));
+      const pageCheck = document.querySelector('input.day-done-check[data-day]');
+
+      function pad2(n) {
+        return String(n).padStart(2, '0');
+      }
+
+      function loadDone() {
+        try {
+          const raw = localStorage.getItem(STORAGE_KEY);
+          const arr = raw ? JSON.parse(raw) : [];
+          return new Set(Array.isArray(arr) ? arr.map(String) : []);
+        } catch {
+          return new Set();
+        }
+      }
+
+      function saveDone(set) {
+        try { localStorage.setItem(STORAGE_KEY, JSON.stringify(Array.from(set))); } catch {}
+      }
+
+      const done = loadDone();
+      if (pageCheck) {
+        pageCheck.checked = done.has(pageCheck.dataset.day);
+      }
+
+      function findNextUnreadDay() {
+        for (let d = 1; d <= totalBuilt; d++) {
+          if (!done.has(String(d))) return d;
+        }
+        return null;
+      }
+
+      function renderProgress() {
+        const count = done.size;
+        const pct = Math.round((count / TOTAL_BOOK_DAYS) * 100);
+
+        document.querySelectorAll('[data-progress-bar]').forEach(bar => {
+          bar.max = TOTAL_BOOK_DAYS;
+          bar.value = count;
+          bar.textContent = `${pct}%`;
+        });
+
+        document.querySelectorAll('[data-progress-count]').forEach(el => {
+          el.textContent = `${count} / ${TOTAL_BOOK_DAYS}`;
+        });
+
+        dayLinks.forEach(link => {
+          link.classList.toggle('is-completed', done.has(link.dataset.dayLink));
+        });
+
+        const nextDay = findNextUnreadDay();
+        document.querySelectorAll('[data-continue-link]').forEach(link => {
+          if (nextDay !== null) {
+            link.textContent = count === 0 ? `Start Day ${nextDay} →` : `Continue: Day ${nextDay} →`;
+            link.setAttribute('href', `./day-${pad2(nextDay)}.html`);
+          } else if (totalBuilt > 0) {
+            link.textContent = `All ${totalBuilt} built days completed ✓`;
+            link.setAttribute('href', './index.html');
+          }
+        });
+      }
+
+      if (pageCheck) {
+        pageCheck.addEventListener('change', () => {
+          if (pageCheck.checked) done.add(pageCheck.dataset.day);
+          else done.delete(pageCheck.dataset.day);
+          saveDone(done);
+          renderProgress();
+        });
+      }
+
+      document.querySelectorAll('[data-reset-progress]').forEach(btn => {
+        let armed = false;
+        let timer = null;
+        btn.addEventListener('click', () => {
+          if (!armed) {
+            armed = true;
+            btn.textContent = 'Click again to confirm reset';
+            timer = setTimeout(() => {
+              armed = false;
+              btn.textContent = 'Reset saved progress';
+            }, 4000);
+            return;
+          }
+          clearTimeout(timer);
+          armed = false;
+          btn.textContent = 'Reset saved progress';
+          done.clear();
+          saveDone(done);
+          if (pageCheck) pageCheck.checked = false;
+          renderProgress();
+        });
+      });
+
+      const activeSidebarLink = document.querySelector('aside a[aria-current="page"]');
+      if (activeSidebarLink) {
+        activeSidebarLink.scrollIntoView({ block: 'nearest' });
+      }
+
+      renderProgress();
+    })();
+  </script>
+</body>
+</html>

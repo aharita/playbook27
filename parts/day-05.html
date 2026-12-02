@@ -1,0 +1,393 @@
+<article id="day-5" tabindex="-1" data-part="1" data-nav="Day 5 · Production AI Evals" data-time="~60 min (80/20)" class="space-y-10">
+  <header class="space-y-3 measure">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 5 of 90 · Part I: AI-Native Engineering · ~48 min reading + ~12 min coding</p>
+    <h2 class="day-heading font-bold">Production AI Evals: Error-Analysis-First, Binary Judges &amp; CI Merge Gates</h2>
+    <p class="text-[var(--muted-foreground)]">
+      Why generic 1–5 "helpfulness" dashboards fail in production, how open and axial error analysis exposes real failure modes, how to calibrate binary LLM-as-a-Judge evaluators with TPR/TNR math, and the variable sliding-window invariant.
+    </p>
+  </header>
+
+  <section class="nutshell-box measure space-y-2.5">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Read your traces before buying tools:</strong> Collect 25–50 real cases, open-code every failure by hand, and cluster into 4–6 concrete binary defect categories sorted by frequency.</li>
+      <li><strong class="text-[var(--foreground)]">Push checks down the 3-Tier Pyramid:</strong> Tier 1 deterministic code checks ($0, ms) &rarr; Tier 2 golden Recall &amp; FPR metrics &rarr; Tier 3 binary <code class="inline-code">PASS / FAIL</code> LLM judges.</li>
+      <li><strong class="text-[var(--foreground)]">Never trust an uncalibrated LLM judge:</strong> Validate judge TPR and TNR (&ge; 90% each) against held-out human labels before putting it in a CI gate.</li>
+      <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Variable-size sliding window (<em>Longest Substring Without Repeating Characters</em>) and the classic <code class="inline-code">"abba"</code> stale-index trap.</li>
+    </ul>
+  </section>
+
+  <!-- SECTION 1 -->
+  <section class="measure space-y-4 text-[var(--muted-foreground)]">
+    <h3 class="section-heading font-bold text-[var(--foreground)]">1. Why "Vibes" and Generic 1–5 Likert Scores Fail in Production</h3>
+    <p>
+      Classical software fails deterministically: a unit test asserts <code class="inline-code">expect(tax(100)).toBe(8.25)</code> and either passes or fails cleanly. AI systems fail probabilistically across an unbounded natural-language and code input space. When teams ship their first LLM feature, they routinely make one of two expensive mistakes:
+    </p>
+    <ul class="list-disc pl-5 space-y-2">
+      <li><strong class="text-[var(--foreground)]">Mistake A — "Vibe Checking" 3 Happy Paths:</strong> Trying three hand-crafted examples in a playground, seeing good responses, and shipping to production—only to discover on Monday morning that real traffic triggers malformed JSON, hallucinated line citations, and 40% false alarms.</li>
+      <li><strong class="text-[var(--foreground)]">Mistake B — Generic 1–5 Vendor Dashboards:</strong> Wiring an off-the-shelf eval platform to score <em>"helpfulness: 4.1 / 5"</em> and <em>"faithfulness: 3.9 / 5."</em> Likert scales suffer severe central-tendency clustering (LLMs love outputting 3 or 4), produce terrible inter-annotator agreement, and tell an engineer <strong class="text-[var(--foreground)]">zero concrete facts</strong> about what bug to fix next.</li>
+    </ul>
+    <blockquote class="callout-rule text-[var(--foreground)] font-medium">
+      Error-Analysis-First Law (Hamel Husain &amp; Shreya Shankar): Look at 100% of your failing traces yourself first. Build domain-specific binary evals strictly for the failure modes you actually observe—never generic scores.
+    </blockquote>
+    <p>
+      Follow this exact four-step <strong class="text-[var(--foreground)]">Error-Analysis Loop</strong> every time you build, ship, or inherit an AI workflow:
+    </p>
+    <ol class="list-decimal pl-5 space-y-2">
+      <li><strong class="text-[var(--foreground)]">Assemble a Balanced Golden Set (25–50 real cases):</strong> For <code class="inline-code">PR-Guard</code>, include <em>both</em> positives (15 real diffs with Sev-1 races, N+1 loops, IDORs, swallowed errors) and tricky negatives (10 clean diffs using safe parameterized SQL or deliberate lock-free idempotency) so you measure both <strong>Recall</strong> and <strong>False Positive Rate (FPR)</strong>.</li>
+      <li><strong class="text-[var(--foreground)]">Open Coding (Manual Trace Inspection):</strong> Run your prototype across all cases and read every output yourself. Write blunt, specific notes in a spreadsheet: <em>"Cited line 84 which wasn't in diff," "Flagged naming nitpick despite SPEC," "Missed TOCTOU check-then-act across helper call."</em></li>
+      <li><strong class="text-[var(--foreground)]">Axial Coding (Cluster &amp; Count):</strong> Merge your raw notes into 4–6 mutually exclusive failure modes and rank them by count. Always engineer fixes for the #1 highest-frequency failure mode first—never guess.</li>
+      <li><strong class="text-[var(--foreground)]">Enforce via the 3-Tier CI Pyramid:</strong> Turn every structural/grounding failure into a free Tier 1 code assertion; gate prompt and model upgrades on Tier 2 golden Recall &amp; FPR; reserve Tier 3 binary LLM judges strictly for nuanced semantic quality.</li>
+    </ol>
+  </section>
+
+  <!-- Figure 5.1: 3-Tier Eval Pyramid & Error-Analysis Flywheel -->
+  <figure class="book-figure">
+    <svg viewBox="0 0 660 248" class="w-full h-auto" role="img" aria-labelledby="fig51-title fig51-desc">
+      <title id="fig51-title">Figure 5.1: 3-Tier AI Evaluation Pyramid and Trace-Driven Error-Analysis Flywheel</title>
+      <desc id="fig51-desc">Left side displays a 3-tier evaluation pyramid: wide base Tier 1 Deterministic Code Assertions (free, milliseconds, every commit), middle Tier 2 Golden Precision and Recall Gate (Recall >= 85%, FPR <= 15%), and small top Tier 3 Calibrated Binary LLM-as-a-Judge. Right side displays the 4-step Error-Analysis Flywheel: capture 25-50 traces, open code every bad trace, axial code binary failure counts, patch SPEC or context and re-run CI gate.</desc>
+
+      <text x="172" y="22" text-anchor="middle" fill="var(--foreground)" font-size="12.5" font-weight="700">3-TIER CI EVAL PYRAMID</text>
+
+      <!-- Tier 3 -->
+      <polygon points="172,38 242,96 102,96" fill="color-mix(in srgb, var(--chart-3) 18%, var(--card))" stroke="var(--chart-3)" stroke-width="1.6" />
+      <text x="172" y="74" text-anchor="middle" fill="var(--chart-3)" font-size="10.5" font-weight="700">TIER 3</text>
+      <text x="172" y="89" text-anchor="middle" fill="var(--foreground)" font-size="10.5" font-weight="600">Binary Judge</text>
+
+      <!-- Tier 2 -->
+      <polygon points="96,102 248,102 288,160 56,160" fill="color-mix(in srgb, var(--chart-2) 16%, var(--card))" stroke="var(--chart-2)" stroke-width="1.6" />
+      <text x="172" y="127" text-anchor="middle" fill="var(--chart-2)" font-size="11" font-weight="700">TIER 2 · GOLDEN SET (PR GATE)</text>
+      <text x="172" y="146" text-anchor="middle" fill="var(--foreground)" font-size="11.5">Recall &ge; 85%  ·  FPR &le; 15%</text>
+
+      <!-- Tier 1 -->
+      <polygon points="50,166 294,166 332,226 12,226" fill="color-mix(in srgb, var(--success) 15%, var(--card))" stroke="var(--success)" stroke-width="1.6" />
+      <text x="172" y="191" text-anchor="middle" fill="var(--success)" font-size="11" font-weight="700">TIER 1 · DETERMINISTIC CODE ($0 · ms)</text>
+      <text x="172" y="210" text-anchor="middle" fill="var(--foreground)" font-size="11.5">JSON schema · Real diff line · Latency · Call cap</text>
+
+      <line x1="354" y1="16" x2="354" y2="232" stroke="var(--card-border)" stroke-dasharray="4 4" />
+
+      <text x="508" y="22" text-anchor="middle" fill="var(--foreground)" font-size="12.5" font-weight="700">ERROR-ANALYSIS FLYWHEEL</text>
+
+      <rect x="378" y="42" width="260" height="38" rx="8" fill="color-mix(in srgb, var(--primary) 12%, var(--card))" stroke="var(--primary)" stroke-width="1.4" />
+      <text x="508" y="65" text-anchor="middle" fill="var(--foreground)" font-size="12" font-weight="600">1. Capture 25–50 real prod / golden traces</text>
+
+      <line x1="508" y1="80" x2="508" y2="94" stroke="var(--muted-foreground)" stroke-width="1.5" />
+      <polygon points="504,94 508,100 512,94" fill="var(--muted-foreground)" />
+
+      <rect x="378" y="100" width="260" height="38" rx="8" fill="color-mix(in srgb, var(--chart-4) 12%, var(--card))" stroke="var(--chart-4)" stroke-width="1.4" />
+      <text x="508" y="123" text-anchor="middle" fill="var(--foreground)" font-size="12" font-weight="600">2. Open Coding: inspect every bad trace</text>
+
+      <line x1="508" y1="138" x2="508" y2="152" stroke="var(--muted-foreground)" stroke-width="1.5" />
+      <polygon points="504,152 508,158 512,152" fill="var(--muted-foreground)" />
+
+      <rect x="378" y="158" width="260" height="38" rx="8" fill="color-mix(in srgb, var(--chart-2) 12%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+      <text x="508" y="181" text-anchor="middle" fill="var(--foreground)" font-size="12" font-weight="600">3. Axial Coding: count binary failure modes</text>
+
+      <text x="508" y="218" text-anchor="middle" fill="var(--success)" font-size="11.5" font-weight="600">4. Patch SPEC / Context / Tools &rarr; Re-run Gate</text>
+    </svg>
+    <figcaption><strong>Figure 5.1.</strong> Put 80% of your assertion budget into Tier 1 deterministic checks and Tier 2 golden recall/FPR metrics. Add Tier 3 binary LLM judges only for subjective criteria code cannot verify.</figcaption>
+  </figure>
+
+  <!-- SECTION 2 -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">2. Calibrating LLM-as-a-Judge (Preventing "False Confidence" Evals)</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Sometimes a failure mode genuinely requires semantic judgment—for example, checking whether <code class="inline-code">PR-Guard</code>'s suggested remediation in <code class="inline-code">finding.fix</code> is safe and actually fixes the concurrency race instead of proposing broken pseudo-code. That is where a <strong class="text-[var(--foreground)]">Tier 3 Binary LLM-as-a-Judge</strong> shines—provided you obey three strict engineering rules:
+      </p>
+      <ol class="list-decimal pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]">Strictly Binary (<code class="inline-code">PASS / FAIL</code>) on ONE narrow criterion:</strong> Never ask one judge to score five dimensions at once. Write a single focused rubric with explicit pass/fail examples, and force the judge to emit a 1-sentence rationale <em>before</em> its verdict.</li>
+        <li><strong class="text-[var(--foreground)]">Defeat Self-Preference &amp; Verbosity Bias:</strong> Models subtly favor outputs written in their own style or longer paragraphs. Whenever possible, evaluate outputs with a <em>different</em> model family (or stronger reasoning tier) and explicitly instruct the judge to ignore length and polish.</li>
+        <li><strong class="text-[var(--foreground)]">Measure Judge TPR &amp; TNR on Held-Out Human Labels:</strong> Treat your LLM judge like a classifier! Split 60 human-labeled traces into 15 few-shot examples (for the judge prompt) + 15 dev cases (to iterate rubric wording) + <strong class="text-[var(--foreground)]">30 untouched test cases</strong>. Only trust the judge in CI once both <strong>True Positive Rate (TPR) &ge; 90%</strong> and <strong>True Negative Rate (TNR) &ge; 90%</strong> against human ground truth (Figure 5.2).</li>
+      </ol>
+    </div>
+
+    <!-- Figure 5.2: Confusion Matrix & Calibration Math -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 218" class="w-full h-auto" role="img" aria-labelledby="fig52-title fig52-desc">
+        <title id="fig52-title">Figure 5.2: Confusion Matrix for Both Product Evals and LLM Judge Calibration</title>
+        <desc id="fig52-desc">Left side displays a 2x2 confusion matrix: Human Label PASS vs FAIL on rows, Judge Verdict PASS vs FAIL on columns, showing True Positives (TP), False Negatives (FN), False Positives (FP), and True Negatives (TN). Right side summarizes exact calibration formulas: TPR = TP / (TP + FN) >= 90%, TNR = TN / (TN + FP) >= 90%, and for PR-Guard product gates: Recall >= 85% and Clean FPR <= 15%.</desc>
+
+        <!-- Left: 2x2 Matrix -->
+        <text x="190" y="20" text-anchor="middle" fill="var(--foreground)" font-size="12" font-weight="700">JUDGE vs. HUMAN GROUND TRUTH</text>
+        <text x="150" y="42" text-anchor="middle" fill="var(--muted-foreground)" font-size="11" font-weight="600">Judge: PASS</text>
+        <text x="274" y="42" text-anchor="middle" fill="var(--muted-foreground)" font-size="11" font-weight="600">Judge: FAIL</text>
+
+        <text x="76" y="88" text-anchor="end" fill="var(--muted-foreground)" font-size="11" font-weight="600">Human: PASS</text>
+        <rect x="88" y="52" width="120" height="66" rx="8" fill="color-mix(in srgb, var(--success) 16%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="148" y="80" text-anchor="middle" fill="var(--success)" font-size="15" font-weight="700">TP</text>
+        <text x="148" y="100" text-anchor="middle" fill="var(--muted-foreground)" font-size="10.5">Correct Pass</text>
+
+        <rect x="214" y="52" width="120" height="66" rx="8" fill="color-mix(in srgb, var(--warning) 13%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
+        <text x="274" y="80" text-anchor="middle" fill="var(--warning)" font-size="15" font-weight="700">FN</text>
+        <text x="274" y="100" text-anchor="middle" fill="var(--muted-foreground)" font-size="10.5">Overly Harsh</text>
+
+        <text x="76" y="160" text-anchor="end" fill="var(--muted-foreground)" font-size="11" font-weight="600">Human: FAIL</text>
+        <rect x="88" y="124" width="120" height="66" rx="8" fill="color-mix(in srgb, var(--error) 14%, var(--card))" stroke="var(--error)" stroke-width="1.5" />
+        <text x="148" y="152" text-anchor="middle" fill="var(--error)" font-size="15" font-weight="700">FP</text>
+        <text x="148" y="172" text-anchor="middle" fill="var(--muted-foreground)" font-size="10.5">Missed Failure!</text>
+
+        <rect x="214" y="124" width="120" height="66" rx="8" fill="color-mix(in srgb, var(--success) 16%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="274" y="152" text-anchor="middle" fill="var(--success)" font-size="15" font-weight="700">TN</text>
+        <text x="274" y="172" text-anchor="middle" fill="var(--muted-foreground)" font-size="10.5">Correct Catch</text>
+
+        <!-- Right: Formulas -->
+        <rect x="358" y="34" width="290" height="156" rx="10" fill="var(--content)" stroke="var(--border)" stroke-width="1.3" />
+        <text x="376" y="58" fill="var(--primary)" font-size="11" font-weight="700">JUDGE ALIGNMENT THRESHOLDS</text>
+        <text x="376" y="82" fill="var(--foreground)" font-size="12" font-family="monospace">TPR = TP / (TP + FN) &ge; 90%</text>
+        <text x="376" y="104" fill="var(--foreground)" font-size="12" font-family="monospace">TNR = TN / (TN + FP) &ge; 90%</text>
+
+        <line x1="376" y1="120" x2="630" y2="120" stroke="var(--border)" />
+        <text x="376" y="140" fill="var(--chart-2)" font-size="11" font-weight="700">PR-GUARD PRODUCT MERGE GATE</text>
+        <text x="376" y="162" fill="var(--foreground)" font-size="12" font-family="monospace">Bug Recall = TP / (TP+FN) &ge; 85%</text>
+        <text x="376" y="180" fill="var(--foreground)" font-size="12" font-family="monospace">Clean FPR  = FP / (FP+TN) &le; 15%</text>
+      </svg>
+      <figcaption><strong>Figure 5.2.</strong> Never measure accuracy alone on imbalanced datasets: if 90% of traces pass, a broken judge that blindly outputs <code class="inline-code">PASS</code> gets 90% accuracy with 0% TNR! Tracking <em>both</em> TPR and TNR exposes lazy judges instantly.</figcaption>
+    </figure>
+
+    <div tabindex="0" role="region" aria-labelledby="t51-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t51-cap">Table 5.1. Production AI evaluation tiers, runtime cost, and CI enforcement policy.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Eval Tier</th>
+            <th scope="col">Speed &amp; Cost</th>
+            <th scope="col">What It Catches</th>
+            <th scope="col">CI Enforcement Policy</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Tier 1 · Deterministic</th>
+            <td data-label="Speed &amp; Cost">&lt; 50ms · $0</td>
+            <td data-label="What It Catches">Broken JSON, hallucinated file/line numbers, latency/tool budget overrun, secret leaks.</td>
+            <td data-label="CI Policy">Hard block on 100% of PRs.</td>
+          </tr>
+          <tr>
+            <th scope="row">Tier 2 · Golden Metrics</th>
+            <td data-label="Speed &amp; Cost">10–30s · pennies</td>
+            <td data-label="What It Catches">Missed Sev-1 regressions (Recall drop) and noisy alerts on clean diffs (FPR spike).</td>
+            <td data-label="CI Policy">Hard block on prompt, tool, or model changes.</td>
+          </tr>
+          <tr>
+            <th scope="row">Tier 3 · Binary Judge</th>
+            <td data-label="Speed &amp; Cost">15–45s · low</td>
+            <td data-label="What It Catches">Whether remediation code in <code class="inline-code">fix</code> is safe, minimal, and actually solves the root cause.</td>
+            <td data-label="CI Policy">Nightly / release gate (only after TPR &amp; TNR &ge; 90%).</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- SECTION 3 -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">3. Worked Production Code: <code class="inline-code">PR-Guard</code> CI Eval Gate &amp; Judge Calibrator</h3>
+    <p class="measure text-[var(--muted-foreground)]">
+      Listing 5.1 is a zero-dependency Python harness combining Tier 1 grounding invariants, Tier 2 Precision/Recall/FPR merge gating, and a <code class="inline-code">calibrate_judge()</code> helper so your team never ships an unvalidated LLM judge.
+    </p>
+    <div>
+      <p class="code-caption">Listing 5.1 · evals/run_eval.py — Deterministic + Golden CI Gate &amp; Judge TPR/TNR Calibrator</p>
+<pre class="book-code"><code>import json
+import sys
+from pathlib import Path
+
+ALLOWED_CATEGORIES = {
+    "CONCURRENCY_RACE",
+    "N_PLUS_ONE_QUERY",
+    "AUTHZ_BYPASS",
+    "SILENT_FAILURE_PII",
+}
+
+def check_tier1(output: dict, valid_diff_lines: dict[str, set[int]]) -&gt; list[str]:
+    """Tier 1: Fast, $0 deterministic invariants checked on every output."""
+    errors = []
+    findings = output.get("findings")
+    if not isinstance(findings, list):
+        return ["Missing or non-list 'findings' key"]
+
+    for i, f in enumerate(findings):
+        file_path, line, cat = f.get("file"), f.get("line"), f.get("category")
+        if cat not in ALLOWED_CATEGORIES:
+            errors.append(f"finding[{i}]: invalid category {cat!r}")
+        if file_path not in valid_diff_lines:
+            errors.append(f"finding[{i}]: hallucinated file {file_path!r}")
+        elif line not in valid_diff_lines[file_path]:
+            errors.append(f"finding[{i}]: line {line} not in added/modified diff hunks")
+    return errors
+
+
+def calibrate_judge(pairs: list[tuple[bool, bool]]) -&gt; dict[str, float | bool]:
+    """
+    Validate a binary LLM judge against held-out human labels:
+    Each pair is (human_pass, judge_pass). Require BOTH TPR and TNR &gt;= 0.90.
+    """
+    tp = sum(1 for h, j in pairs if h and j)
+    fn = sum(1 for h, j in pairs if h and not j)
+    tn = sum(1 for h, j in pairs if not h and not j)
+    fp = sum(1 for h, j in pairs if not h and j)
+
+    tpr = tp / max(tp + fn, 1)
+    tnr = tn / max(tn + fp, 1)
+    return {"tpr": tpr, "tnr": tnr, "calibrated": tpr &gt;= 0.90 and tnr &gt;= 0.90}
+
+
+def evaluate_run(golden_path: Path, predictions_path: Path) -&gt; int:
+    golden = [json.loads(line) for line in golden_path.read_text().splitlines() if line.strip()]
+    preds = {p["case_id"]: p["output"] for p in map(json.loads, predictions_path.read_text().splitlines()) if p}
+
+    tier1_failures = 0
+    tp = fn = fp = tn = 0
+
+    for case in golden:
+        cid = case["case_id"]
+        out = preds.get(cid, {})
+        diff_lines = {k: set(v) for k, v in case["valid_diff_lines"].items()}
+
+        t1_errs = check_tier1(out, diff_lines)
+        if t1_errs:
+            tier1_failures += 1
+            print(f"[TIER-1 FAIL] {cid}: {t1_errs}")
+
+        predicted_cats = {f.get("category") for f in out.get("findings", [])}
+        expected_cat = case.get("expected_category")  # None for clean PRs
+
+        if expected_cat is not None:
+            if expected_cat in predicted_cats:
+                tp += 1
+            else:
+                fn += 1
+                print(f"[MISS / FN]   {cid}: expected {expected_cat}, got {predicted_cats}")
+        else:
+            if predicted_cats:
+                fp += 1
+                print(f"[NOISE / FP]  {cid}: clean PR wrongly flagged {predicted_cats}")
+            else:
+                tn += 1
+
+    recall = tp / max(tp + fn, 1)
+    fpr = fp / max(fp + tn, 1)
+    print(f"\nSUMMARY | Tier-1 Errors: {tier1_failures} | Recall: {recall:.1%} ({tp}/{tp+fn}) | Clean FPR: {fpr:.1%} ({fp}/{fp+tn})")
+
+    if tier1_failures &gt; 0 or recall &lt; 0.85 or fpr &gt; 0.15:
+        print("MERGE GATE: FAILED")
+        return 1
+    print("MERGE GATE: PASSED")
+    return 0
+
+if __name__ == "__main__":
+    sys.exit(evaluate_run(Path("evals/golden.jsonl"), Path("evals/predictions.jsonl")))</code></pre>
+    </div>
+
+    <p class="measure text-sm text-[var(--muted-foreground)]">
+      <strong class="text-[var(--foreground)]">EM Long-Term Flywheel:</strong> Treat <code class="inline-code">golden.jsonl</code> exactly like a unit-test regression suite. Every time a production bug slips past your AI system—or an engineer clicks "False Alarm" on a clean PR—anonymize that trace and append it as a permanent test case. Within one quarter, your eval suite becomes a proprietary competitive moat that makes switching models safe in an afternoon.
+    </p>
+  </section>
+
+  <!-- SECTION 4: 20% CODING BLOCK (~12 MIN) -->
+  <section class="space-y-5 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-2">
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~12 Minutes</p>
+      <h3 class="section-heading font-bold">4. Pattern #5: Variable-Size Sliding Window &amp; The Stale-Index Trap</h3>
+      <p class="text-[var(--muted-foreground)]">
+        Sliding-window algorithms maintain a contiguous slice <code class="inline-code">s[left .. right]</code> obeying a strict invariant (here: <em>zero duplicate characters inside the window</em>). Expand <code class="inline-code">right</code> one index per iteration; when <code class="inline-code">ch = s[right]</code> collides with a prior index inside the active window, jump <code class="inline-code">left</code> directly to <code class="inline-code">last_seen[ch] + 1</code> in <code class="inline-code">O(1)</code> instead of shrinking step-by-step.
+      </p>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 5.2 · Python — Variable Sliding Window (LC #3 Longest Substring Without Repeating Characters)</p>
+<pre class="book-code"><code>def length_of_longest_substring(s: str) -&gt; int:
+    """
+    Invariant: s[left .. right] contains strictly unique characters at the end
+    of every loop iteration. `last_seen[ch]` records the latest index of `ch`.
+    Time: O(n) | Space: O(min(n, alphabet_size))
+    """
+    last_seen: dict[str, int] = {}
+    left = 0
+    best = 0
+
+    for right, ch in enumerate(s):
+        # CRITICAL GUARD: ignore stale sightings strictly to the left of `left`
+        if ch in last_seen and last_seen[ch] &gt;= left:
+            left = last_seen[ch] + 1
+        last_seen[ch] = right
+        best = max(best, right - left + 1)
+
+    return best</code></pre>
+    </div>
+
+    <div tabindex="0" role="region" aria-labelledby="t52-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t52-cap">Table 5.2. Inline Dry-Run Trace on <code class="inline-code">s = "abba"</code> — showing exactly why <code class="inline-code">last_seen[ch] &gt;= left</code> is mandatory.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Step</th>
+            <th scope="col"><code class="inline-code">right</code> / <code class="inline-code">ch</code></th>
+            <th scope="col">Guard Check</th>
+            <th scope="col"><code class="inline-code">left</code> &rarr; Window</th>
+            <th scope="col"><code class="inline-code">best</code></th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">1</th>
+            <td data-label="right / ch">0 / <code class="inline-code">'a'</code></td>
+            <td data-label="Guard Check">Not in <code class="inline-code">last_seen</code></td>
+            <td data-label="left -> Window">0 &rarr; <code class="inline-code">"a"</code></td>
+            <td data-label="best">1</td>
+          </tr>
+          <tr>
+            <th scope="row">2</th>
+            <td data-label="right / ch">1 / <code class="inline-code">'b'</code></td>
+            <td data-label="Guard Check">Not in <code class="inline-code">last_seen</code></td>
+            <td data-label="left -> Window">0 &rarr; <code class="inline-code">"ab"</code></td>
+            <td data-label="best">2</td>
+          </tr>
+          <tr>
+            <th scope="row">3</th>
+            <td data-label="right / ch">2 / <code class="inline-code">'b'</code></td>
+            <td data-label="Guard Check"><code class="inline-code">last_seen['b']=1 &ge; 0</code> &rarr; jump!</td>
+            <td data-label="left -> Window">2 &rarr; <code class="inline-code">"b"</code></td>
+            <td data-label="best">2</td>
+          </tr>
+          <tr>
+            <th scope="row">4</th>
+            <td data-label="right / ch">3 / <code class="inline-code">'a'</code></td>
+            <td data-label="Guard Check"><code class="inline-code">last_seen['a']=0 &lt; 2</code> (stale! ignored)</td>
+            <td data-label="left -> Window">2 &rarr; <code class="inline-code">"ba"</code></td>
+            <td data-label="best">2</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="measure text-sm text-[var(--muted-foreground)]">
+      Without <code class="inline-code">last_seen[ch] &gt;= left</code> (or equivalently <code class="inline-code">left = max(left, last_seen[ch] + 1)</code>), Step 4 pulls <code class="inline-code">left</code> backward from 2 to 1 and falsely reports <code class="inline-code">"bba"</code> as length 3!
+    </p>
+  </section>
+
+  <!-- SECTION 5: RAPID RETENTION CHECK -->
+  <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
+    <h3 class="section-heading font-bold">5. 3-Minute Rapid Retention Check</h3>
+    <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Why is measuring only overall accuracy on a binary LLM judge dangerous?</strong> On skewed data (e.g., 92% passing traces), a broken judge that blindly outputs <code class="inline-code">PASS</code> scores 92% accuracy while missing 100% of real failures (TNR = 0%). Always validate <em>both</em> TPR and TNR (&ge; 90%).</li>
+      <li><strong class="text-[var(--foreground)]">What is the difference between Open Coding and Axial Coding in AI error analysis?</strong> Open coding is reading raw failed traces and writing blunt defect notes; axial coding clusters those notes into 4–6 clean, countable binary categories to prioritize fixes by frequency.</li>
+      <li><strong class="text-[var(--foreground)]">What input immediately catches a buggy sliding-window pointer jump in LC #3?</strong> <code class="inline-code">"abba"</code>—the second <code class="inline-code">'a'</code> has a stale <code class="inline-code">last_seen</code> index strictly left of <code class="inline-code">left</code>.</li>
+    </ol>
+  </section>
+
+  <section class="refs-box measure space-y-2 text-sm text-[var(--muted-foreground)]">
+    <h3 class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">Optional Further Reading</h3>
+    <ul class="list-disc pl-5 space-y-1">
+      <li><a href="https://hamel.dev/blog/posts/evals/" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Hamel Husain — Your AI Product Needs Evals</a> — Canonical field guide on open/axial error analysis and calibrated binary judges.</li>
+      <li><a href="https://www.oreilly.com/library/view/ai-engineering/9781098166298/" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Chip Huyen — AI Engineering (O'Reilly, 2025)</a> — Deep treatment of evaluation pipelines, judge biases, and production monitoring.</li>
+    </ul>
+  </section>
+
+  <label class="day-complete-box">
+    <input type="checkbox" class="day-done-check" data-day="5" />
+    <span class="day-done-body space-y-0.5">
+      <span class="day-done-title block font-semibold text-sm">Mark Day 5 Complete</span>
+      <span class="block text-xs text-[var(--muted-foreground)]">Completed error-analysis-first evals, 3-tier CI pyramid, TPR/TNR judge calibration, and sliding-window trace.</span>
+    </span>
+  </label>
+</article>

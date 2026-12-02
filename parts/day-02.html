@@ -1,0 +1,393 @@
+<article id="day-2" tabindex="-1" data-part="1" data-nav="Day 2 · Spec-Driven Development" data-time="~60 min (80/20)" class="space-y-10">
+  <header class="space-y-3 measure">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 2 of 90 · Part I: AI-Native Engineering · ~48 min reading + ~12 min coding</p>
+    <h2 class="day-heading font-bold">Spec-Driven Development (SDD), Agent Governance &amp; Machine-Verifiable Invariants</h2>
+    <p class="text-[var(--muted-foreground)]">
+      Why casual "vibe coding" causes production rework spikes, how to write one-page <code class="inline-code">SPEC.md</code> and <code class="inline-code">AGENTS.md</code> contracts that constrain coding agents, how to roll out SDD across a 12+ engineer org without bureaucracy, and linear-time frequency bucket sort.
+    </p>
+  </header>
+
+  <section class="nutshell-box measure space-y-2.5">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">LLMs optimize for local plausibility, not global invariants:</strong> Without written bounds, agents invent silent catch blocks, speculative abstractions, and bloated diffs that inflate DORA Deployment Rework.</li>
+      <li><strong class="text-[var(--foreground)]">Explicit Non-Goals are the #1 steering lever:</strong> Telling an agent what it is <em>forbidden</em> to build eliminates 80% of noise and review fatigue.</li>
+      <li><strong class="text-[var(--foreground)]">Three-layer agent governance:</strong> Standing repo rules (<code class="inline-code">AGENTS.md</code>) + feature contract (<code class="inline-code">SPEC.md</code>) + deterministic CI verification (types, tests, eval gates).</li>
+      <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> <code class="inline-code">O(n)</code> frequency bucket sort vs. <code class="inline-code">O(n log k)</code> min-heap vs. streaming Count-Min Sketch (<em>Top K Frequent Elements</em>).</li>
+    </ul>
+  </section>
+
+  <!-- SECTION 1 -->
+  <section class="measure space-y-4 text-[var(--muted-foreground)]">
+    <h3 class="section-heading font-bold text-[var(--foreground)]">1. Why Conversational "Vibe Coding" Fails in Real Organizations</h3>
+    <p>
+      In a greenfield hackathon, conversational prompting feels magical: type <em>"Build a GitHub PR review bot with webhooks and Postgres"</em> and watch working code stream onto the screen. In a 3-year-old multi-tenant production codebase maintained by 14 engineers, that exact habit triggers severe instability. DORA's 2025–2026 findings quantified the paradox: teams that adopted AI coding tools without specification and testing discipline increased PR volume while simultaneously driving up <strong class="text-[var(--foreground)]">deployment rework rate, incident frequency, and code churn</strong>.
+    </p>
+    <p>
+      Four concrete mechanisms explain why chat-driven coding degrades codebases:
+    </p>
+    <ol class="list-decimal pl-5 space-y-2">
+      <li><strong class="text-[var(--foreground)]">Silent Assumption Invention:</strong> Every requirement you omit from a prompt gets silently filled in by the model's statistical prior—often picking unjittered retries, swallowed exceptions, in-memory caches with no TTL, or missing tenant filters.</li>
+      <li><strong class="text-[var(--foreground)]">Ephemeral Intent (Context Amnesia):</strong> When architectural decisions live inside one engineer's disposable chat transcript, the next engineer (or next agent session) has zero visibility into <em>why</em> a constraint existed and accidentally deletes it a week later.</li>
+      <li><strong class="text-[var(--foreground)]">Reviewer Overload:</strong> Asking a peer to review an 850-line AI-generated PR with no upfront contract turns code review into rubber-stamping—nobody has the mental bandwidth to reverse-engineer intent from 22 touched files.</li>
+      <li><strong class="text-[var(--foreground)]">Speculative Over-Engineering:</strong> Left unconstrained, coding agents eagerly add unnecessary adapter layers, extra npm/pip dependencies, and formatting rewrites across untouched lines.</li>
+    </ol>
+    <p>
+      <strong class="text-[var(--foreground)]">Spec-Driven Development (SDD)</strong> fixes all four problems by inverting the workflow. Humans invest 15–30 minutes upfront authoring a version-controlled, machine-verifiable specification (<code class="inline-code">SPEC.md</code>) backed by repo-wide standing rules (<code class="inline-code">AGENTS.md</code>). Implementation code becomes a constrained artifact generated against—and audited deterministically against—that contract.
+    </p>
+  </section>
+
+  <!-- Figure 2.1: Vibe Coding vs Spec-Driven Development -->
+  <figure class="book-figure">
+    <svg viewBox="0 0 660 228" class="w-full h-auto" role="img" aria-labelledby="fig21-title fig21-desc">
+      <title id="fig21-title">Figure 2.1: Conversational Vibe Coding vs. Spec-Driven Development</title>
+      <desc id="fig21-desc">Two-row comparison diagram. Top row shows Vibe Coding: vague chat prompt produces an unbounded 900-line PR, triggers reviewer fatigue and rubber-stamp approval, and results in production rework spikes. Bottom row shows Spec-Driven Development: versioned SPEC.md plus AGENTS.md feeds a scoped agent plan, produces small atomic diffs, passes automated type/test/eval gates, and ends with fast invariant-focused human audit.</desc>
+
+      <text x="14" y="24" fill="var(--error)" font-size="11.5" font-weight="700">ANTI-PATTERN · CONVERSATIONAL VIBE CODING</text>
+      <rect x="14" y="34" width="138" height="48" rx="8" fill="color-mix(in srgb, var(--error) 10%, var(--card))" stroke="var(--error)" stroke-width="1.3" />
+      <text x="83" y="55" text-anchor="middle" fill="var(--foreground)" font-size="12" font-weight="600">Vague Chat Prompt</text>
+      <text x="83" y="72" text-anchor="middle" fill="var(--muted-foreground)" font-size="10.5">Ephemeral, no bounds</text>
+
+      <line x1="152" y1="58" x2="178" y2="58" stroke="var(--error)" stroke-width="1.6" />
+      <polygon points="178,54 186,58 178,62" fill="var(--error)" />
+
+      <rect x="186" y="34" width="142" height="48" rx="8" fill="color-mix(in srgb, var(--error) 10%, var(--card))" stroke="var(--error)" stroke-width="1.3" />
+      <text x="257" y="55" text-anchor="middle" fill="var(--foreground)" font-size="12" font-weight="600">900-Line Giant PR</text>
+      <text x="257" y="72" text-anchor="middle" fill="var(--muted-foreground)" font-size="10.5">Invented abstractions</text>
+
+      <line x1="328" y1="58" x2="354" y2="58" stroke="var(--error)" stroke-width="1.6" />
+      <polygon points="354,54 362,58 354,62" fill="var(--error)" />
+
+      <rect x="362" y="34" width="136" height="48" rx="8" fill="color-mix(in srgb, var(--error) 10%, var(--card))" stroke="var(--error)" stroke-width="1.3" />
+      <text x="430" y="55" text-anchor="middle" fill="var(--foreground)" font-size="12" font-weight="600">Rubber-Stamp LGTM</text>
+      <text x="430" y="72" text-anchor="middle" fill="var(--muted-foreground)" font-size="10.5">Reviewer fatigue</text>
+
+      <line x1="498" y1="58" x2="524" y2="58" stroke="var(--error)" stroke-width="1.6" />
+      <polygon points="524,54 532,58 524,62" fill="var(--error)" />
+
+      <rect x="532" y="34" width="114" height="48" rx="8" fill="color-mix(in srgb, var(--error) 16%, var(--card))" stroke="var(--error)" stroke-width="1.6" />
+      <text x="589" y="55" text-anchor="middle" fill="var(--error)" font-size="12" font-weight="700">Rework Spike</text>
+      <text x="589" y="72" text-anchor="middle" fill="var(--muted-foreground)" font-size="10.5">Prod regressions</text>
+
+      <line x1="14" y1="106" x2="646" y2="106" stroke="var(--card-border)" stroke-dasharray="4 4" />
+
+      <text x="14" y="130" fill="var(--success)" font-size="11.5" font-weight="700">2027 STANDARD · SPEC-DRIVEN DEVELOPMENT (SDD)</text>
+      <rect x="14" y="140" width="138" height="64" rx="8" fill="color-mix(in srgb, var(--primary) 13%, var(--card))" stroke="var(--primary)" stroke-width="1.5" />
+      <text x="83" y="162" text-anchor="middle" fill="var(--foreground)" font-size="12" font-weight="700">1. SPEC + AGENTS</text>
+      <text x="83" y="179" text-anchor="middle" fill="var(--muted-foreground)" font-size="10.5">Invariants, non-goals,</text>
+      <text x="83" y="194" text-anchor="middle" fill="var(--muted-foreground)" font-size="10.5">schemas &amp; budgets</text>
+
+      <line x1="152" y1="172" x2="178" y2="172" stroke="var(--primary)" stroke-width="1.6" />
+      <polygon points="178,168 186,172 178,176" fill="var(--primary)" />
+
+      <rect x="186" y="140" width="142" height="64" rx="8" fill="color-mix(in srgb, var(--chart-2) 12%, var(--card))" stroke="var(--chart-2)" stroke-width="1.5" />
+      <text x="257" y="162" text-anchor="middle" fill="var(--foreground)" font-size="12" font-weight="700">2. Scoped Plan</text>
+      <text x="257" y="179" text-anchor="middle" fill="var(--muted-foreground)" font-size="10.5">Approve plan first;</text>
+      <text x="257" y="194" text-anchor="middle" fill="var(--muted-foreground)" font-size="10.5">atomic reviewable diffs</text>
+
+      <line x1="328" y1="172" x2="354" y2="172" stroke="var(--chart-2)" stroke-width="1.6" />
+      <polygon points="354,168 362,172 354,176" fill="var(--chart-2)" />
+
+      <rect x="362" y="140" width="136" height="64" rx="8" fill="color-mix(in srgb, var(--chart-3) 12%, var(--card))" stroke="var(--chart-3)" stroke-width="1.5" />
+      <text x="430" y="162" text-anchor="middle" fill="var(--foreground)" font-size="12" font-weight="700">3. Automated Gate</text>
+      <text x="430" y="179" text-anchor="middle" fill="var(--muted-foreground)" font-size="10.5">Types, unit tests,</text>
+      <text x="430" y="194" text-anchor="middle" fill="var(--muted-foreground)" font-size="10.5">golden eval suite</text>
+
+      <line x1="498" y1="172" x2="524" y2="172" stroke="var(--success)" stroke-width="1.6" />
+      <polygon points="524,168 532,172 524,176" fill="var(--success)" />
+
+      <rect x="532" y="140" width="114" height="64" rx="8" fill="color-mix(in srgb, var(--success) 14%, var(--card))" stroke="var(--success)" stroke-width="1.6" />
+      <text x="589" y="162" text-anchor="middle" fill="var(--success)" font-size="12" font-weight="700">4. Human Audit</text>
+      <text x="589" y="179" text-anchor="middle" fill="var(--muted-foreground)" font-size="10.5">Audit invariants</text>
+      <text x="589" y="194" text-anchor="middle" fill="var(--muted-foreground)" font-size="10.5">&amp; merge fast</text>
+    </svg>
+    <figcaption><strong>Figure 2.1.</strong> SDD reallocates human cognitive budget from typing boilerplate to specifying unambiguous invariants before code exists and auditing invariant compliance at merge time.</figcaption>
+  </figure>
+
+  <!-- SECTION 2 -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">2. The 5-Part Anatomy of a Machine-Verifiable <code class="inline-code">SPEC.md</code></h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        A great engineering spec is <strong class="text-[var(--foreground)]">not</strong> a 12-page waterfall PRD. It fits on a single screen (~40–60 lines of Markdown), lives in Git beside the code, and answers five exact questions so neither an AI coding agent nor a human peer has to guess:
+      </p>
+      <ol class="list-decimal pl-5 space-y-1.5">
+        <li><strong class="text-[var(--foreground)]">Narrow Goal &amp; Taxonomy:</strong> Enumerates the exact behaviors or failure classes in scope.</li>
+        <li><strong class="text-[var(--foreground)]">Explicit Non-Goals:</strong> Draws hard red lines forbidding style churn, unrequested libraries, or write permissions.</li>
+        <li><strong class="text-[var(--foreground)]">Strict Input / Output Contracts:</strong> Concrete JSON schemas, TypeScript interfaces, or SQL DDL—zero hand-waving prose.</li>
+        <li><strong class="text-[var(--foreground)]">Operational Bounds &amp; Degraded Modes:</strong> Concrete ceilings for p95 latency, token caps, tool-call budgets, retry limits, and exact fallback behavior when dependencies fail.</li>
+        <li><strong class="text-[var(--foreground)]">Quantitative Merge Gate:</strong> Objective CI pass/fail thresholds (unit tests, precision/recall, false-positive ceiling) that decide whether a change is shippable.</li>
+      </ol>
+    </div>
+
+    <div tabindex="0" role="region" aria-labelledby="t21-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t21-cap">Table 2.1. Converting vague conversational prompts into deterministic, agent-verifiable spec clauses.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Dimension</th>
+            <th scope="col">Vague Prompt (Causes Drift)</th>
+            <th scope="col">Machine-Verifiable SPEC Clause</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Scope</th>
+            <td data-label="Vague Prompt">"Review PRs for any bugs or code quality issues."</td>
+            <td data-label="SPEC Clause">Flag strictly 4 Sev-1 classes (Race, N+1, AuthZ, Silent Failure/PII). Zero style/lint comments.</td>
+          </tr>
+          <tr>
+            <th scope="row">Context</th>
+            <td data-label="Vague Prompt">"Read the repo so you understand the code."</td>
+            <td data-label="SPEC Clause">Hard cap: 4,000 tokens/file, 16,000/PR. Max 3 read-only MCP lookups (&le; 120 lines each).</td>
+          </tr>
+          <tr>
+            <th scope="row">Output</th>
+            <td data-label="Vague Prompt">"Return a structured summary of issues."</td>
+            <td data-label="SPEC Clause">Strict JSON matching <code class="inline-code">AuditResponseSchema</code>; every <code class="inline-code">(file, line)</code> must exist in diff hunks.</td>
+          </tr>
+          <tr>
+            <th scope="row">Failures</th>
+            <td data-label="Vague Prompt">"Handle API errors gracefully."</td>
+            <td data-label="SPEC Clause">On 429/5xx: max 2 full-jitter retries (&le; 9s timeout), then return <code class="inline-code">status: "DEGRADED"</code> + skipped list.</td>
+          </tr>
+          <tr>
+            <th scope="row">Quality Bar</th>
+            <td data-label="Vague Prompt">"Make sure it's accurate and helpful."</td>
+            <td data-label="SPEC Clause">CI blocks merge unless golden Recall &ge; 85%, clean-PR FPR &le; 15%, and schema validity = 100%.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- SECTION 3 -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">3. Three-Layer Agent Governance (<code class="inline-code">AGENTS.md</code> + <code class="inline-code">SPEC.md</code> + CI)</h3>
+    <p class="measure text-[var(--muted-foreground)]">
+      Repeating repository conventions in every feature spec causes drift. Separate <strong class="text-[var(--foreground)]">standing organizational laws</strong> (what holds true for every PR in the repository—kept in a short <code class="inline-code">AGENTS.md</code> at the repo root) from <strong class="text-[var(--foreground)]">feature contracts</strong> (<code class="inline-code">SPEC.md</code>), and back both with deterministic automated checks. Treat prose rules as guidance and CI checks as law.
+    </p>
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 198" class="w-full h-auto" role="img" aria-labelledby="fig22-title fig22-desc">
+        <title id="fig22-title">Figure 2.2: The 3-Layer Agent Governance Stack</title>
+        <desc id="fig22-desc">Three nested governance layers from top to bottom. Layer 1 Repository Standing Rules (AGENTS.md: language, strict typing, zero unauthorized dependencies, mandatory test command). Layer 2 Feature Contract (SPEC.md: exact invariants, non-goals, JSON schemas, latency and token bounds). Layer 3 Deterministic Enforcement (CI Fitness Functions: TypeScript/mypy, lint, unit/security tests, and golden eval merge gate).</desc>
+
+        <rect x="16" y="10" width="628" height="50" rx="8" fill="color-mix(in srgb, var(--chart-2) 13%, var(--card))" stroke="var(--chart-2)" stroke-width="1.5" />
+        <text x="34" y="31" fill="var(--chart-2)" font-size="11" font-weight="700">LAYER 1 · REPOSITORY STANDING RULES (AGENTS.md)</text>
+        <text x="34" y="49" fill="var(--foreground)" font-size="12">Tech stack, forbidden deps, prompt-cache rules, required verification command (~20 lines max)</text>
+
+        <rect x="16" y="72" width="628" height="50" rx="8" fill="color-mix(in srgb, var(--primary) 13%, var(--card))" stroke="var(--primary)" stroke-width="1.5" />
+        <text x="34" y="93" fill="var(--primary)" font-size="11" font-weight="700">LAYER 2 · FEATURE CONTRACT (SPEC.md)</text>
+        <text x="34" y="111" fill="var(--foreground)" font-size="12">Exact goal, explicit non-goals, strict schemas, latency/tool budgets, degraded behavior</text>
+
+        <rect x="16" y="134" width="628" height="54" rx="8" fill="color-mix(in srgb, var(--success) 14%, var(--card))" stroke="var(--success)" stroke-width="1.6" />
+        <text x="34" y="156" fill="var(--success)" font-size="11" font-weight="700">LAYER 3 · DETERMINISTIC ENFORCEMENT (CI FITNESS FUNCTIONS)</text>
+        <text x="34" y="175" fill="var(--foreground)" font-size="12">Compiler/types + security/path-jail tests + golden eval suite (blocks merge automatically)</text>
+      </svg>
+      <figcaption><strong>Figure 2.2.</strong> Keep <code class="inline-code">AGENTS.md</code> ruthlessly short (~20–40 lines). Bloated 500-line instruction files trigger context rot and get ignored by agents; promote critical rules to Layer 3 linters or tests instead.</figcaption>
+    </figure>
+  </section>
+
+  <!-- SECTION 4 -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">4. Worked Case Study: <code class="inline-code">PR-Guard</code> SPEC.md &amp; AGENTS.md</h3>
+    <p class="measure text-[var(--muted-foreground)]">
+      Throughout Part I (Days 2–10), we use one running production case study—<strong class="text-[var(--foreground)]">PR-Guard</strong>, an eval-gated AI Pull Request Risk Auditor—so every concept is grounded in realistic production artifacts rather than abstract theory. Read Listing 2.1 carefully and notice how every clause eliminates a specific failure class.
+    </p>
+    <div>
+      <p class="code-caption">Listing 2.1 · SPEC.md — Complete Production Contract for PR-Guard</p>
+<pre class="book-code"><code># SPEC.md — PR-Guard (Eval-Gated AI Pull Request Risk Auditor)
+
+## 1. Goal
+Given a unified Git diff for a pull request, emit high-precision findings strictly for 4 Sev-1 bug classes:
+1. CONCURRENCY_RACE   — TOCTOU check-then-act, missing locks, shared mutable state
+2. N_PLUS_ONE_QUERY   — DB or RPC calls inside loops without batching/preload
+3. AUTHZ_BYPASS       — Missing tenant/owner check (IDOR), privilege escalation, SQL injection
+4. SILENT_FAILURE_PII — Swallowed exceptions hiding partial writes, hardcoded secrets, or PII in logs
+
+## 2. Explicit Non-Goals (Strictly Forbidden)
+- NEVER comment on formatting, naming conventions, import sorting, or linter rules.
+- NEVER ingest the entire repository. Hard context cap: 4,000 tokens per changed file.
+- NEVER modify repository files or auto-commit fixes (strictly read-only analyzer).
+
+## 3. Strict Output Contract (JSON Schema)
+Return ONLY valid JSON matching:
+{
+  "findings": [
+    {
+      "file": "string (must exist in diff)",
+      "line": "integer (must be an added/modified line in diff hunk)",
+      "category": "CONCURRENCY_RACE | N_PLUS_ONE_QUERY | AUTHZ_BYPASS | SILENT_FAILURE_PII",
+      "severity": "HIGH | CRITICAL",
+      "evidence": "string (exact 1-2 line code quote from diff)",
+      "fix": "string (concrete minimal remediation)"
+    }
+  ],
+  "skipped_files": ["string"]
+}
+
+## 4. Operational Bounds &amp; Failure Modes
+- Latency budget: p95 &lt; 10s per PR (max 15 files analyzed concurrently with concurrency=3).
+- Tool call cap: max 3 read-only MCP calls per file; truncate every tool response to 120 lines.
+- Provider 429/5xx: exponential backoff (2 retries max, jittered), then return partial report with status="DEGRADED".
+
+## 5. Quantitative Merge Gate (CI Enforced)
+- Schema validity: 100% of outputs parse cleanly + 100% of cited (file, line) pairs exist in the diff.
+- Golden suite (25 curated PRs: 15 real Sev-1 bugs + 10 clean PRs):
+  - Recall &gt;= 85% on planted Sev-1 bugs
+  - False Positive Rate &lt;= 15% on clean PRs</code></pre>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 2.2 · AGENTS.md — Repository Standing Rules for Coding Agents</p>
+<pre class="book-code"><code># AGENTS.md — PR-Guard Engineering Rules
+- Language: TypeScript (strict mode, Node 22+, zero external frameworks beyond zod &amp; @modelcontextprotocol/sdk).
+- Never embed timestamps, random UUIDs, or dynamic dates in the system prompt (breaks prompt caching).
+- Every LLM call MUST pass through src/router.ts and enforce explicit max_tokens + timeout_ms.
+- Before marking any task done, run: `npm run typecheck &amp;&amp; npm test`.</code></pre>
+    </div>
+
+    <div class="callout-warn measure space-y-2 text-sm text-[var(--muted-foreground)]">
+      <p><strong class="text-[var(--foreground)]">Postmortem Snapshot — Why Every Clause Above Exists:</strong></p>
+      <p>
+        In 2025, a mid-stage fintech shipped an AI PR reviewer without Section 2 (Non-Goals) or Section 4 (Degraded Status). On day one, it posted 47 naming and formatting nitpicks on a routine refactor, burying the one real IDOR bug in line 210. On day three, a 9,000-line migration exceeded the model window, threw a caught timeout, and posted a green checkmark ("0 issues found!"). Engineers disabled the bot by Friday. <strong class="text-[var(--foreground)]">Non-goals + explicit <code class="inline-code">skipped_files</code> + <code class="inline-code">DEGRADED</code> status</strong> completely prevent that failure mode.
+      </p>
+    </div>
+  </section>
+
+  <!-- SECTION 5: EM LEADERSHIP BRIDGE -->
+  <section class="measure space-y-3 text-[var(--muted-foreground)]">
+    <h3 class="section-heading font-bold text-[var(--foreground)]">5. Leading SDD Adoption as an EM (Without Creating Waterfall)</h3>
+    <p>
+      If you ask a 12-person team to write a formal document for every 20-line bug fix, velocity stalls and engineers revolt. Use the <strong class="text-[var(--foreground)]">15-Minute Spec Rule</strong>:
+    </p>
+    <ul class="list-disc pl-5 space-y-1.5">
+      <li><strong class="text-[var(--foreground)]">Small changes (&lt; 0.5 day):</strong> No separate spec—just a crisp PR description with explicit test cases.</li>
+      <li><strong class="text-[var(--foreground)]">Multi-file features, schema changes, or AI workflows (&ge; 1 day):</strong> Spend 15 minutes drafting a 40-line <code class="inline-code">SPEC.md</code> and get a 5-minute peer/EM sanity check <em>before</em> unleashing coding agents. Reviewing a 40-line spec catches architectural mistakes 10&times; cheaper than reviewing a 900-line generated diff.</li>
+    </ul>
+  </section>
+
+  <!-- SECTION 6: 20% CODING BLOCK (~12 MIN) -->
+  <section class="space-y-5 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-2">
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~12 Minutes</p>
+      <h3 class="section-heading font-bold">6. Pattern #2: <code class="inline-code">O(n)</code> Frequency Bucket Sort vs. Min-Heap vs. Streaming</h3>
+      <p class="text-[var(--muted-foreground)]">
+        Given an integer array <code class="inline-code">nums</code> and integer <em>k</em>, return the <em>k</em> most frequent elements. Most engineers immediately reach for a min-heap (<code class="inline-code">O(n log k)</code>)—which is great when data streams infinitely. For a finite array of size <em>n</em>, exploiting one hidden bound beats the heap: <strong class="text-[var(--foreground)]">no value can appear more than <em>n</em> times</strong>. Indexing <code class="inline-code">buckets[freq]</code> directly gives guaranteed <code class="inline-code">O(n)</code> worst-case time.
+      </p>
+    </div>
+
+    <div tabindex="0" role="region" aria-labelledby="t22-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t22-cap">Table 2.2. Choosing the right Top-K algorithm by workload constraint.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Approach</th>
+            <th scope="col">Time</th>
+            <th scope="col">Space</th>
+            <th scope="col">When to Choose</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Sort frequencies</th>
+            <td data-label="Time"><code class="inline-code">O(n log n)</code></td>
+            <td data-label="Space"><code class="inline-code">O(n)</code></td>
+            <td data-label="When to Choose">Tiny inputs / quick prototype only</td>
+          </tr>
+          <tr>
+            <th scope="row">Min-Heap of size <em>k</em></th>
+            <td data-label="Time"><code class="inline-code">O(n log k)</code></td>
+            <td data-label="Space"><code class="inline-code">O(n + k)</code></td>
+            <td data-label="When to Choose">Very small <em>k</em> or bounded-memory top-<em>k</em> merge across shards</td>
+          </tr>
+          <tr>
+            <th scope="row">Frequency Bucket Sort</th>
+            <td data-label="Time"><code class="inline-code">O(n)</code></td>
+            <td data-label="Space"><code class="inline-code">O(n)</code></td>
+            <td data-label="When to Choose">Optimal worst-case for in-memory batch array (interview gold)</td>
+          </tr>
+          <tr>
+            <th scope="row">Count-Min Sketch + Heap</th>
+            <td data-label="Time"><code class="inline-code">O(1)</code> / event</td>
+            <td data-label="Space"><code class="inline-code">O(w &middot; d + k)</code></td>
+            <td data-label="When to Choose">Unbounded real-time streams (heavy hitters in Part IV)</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 2.3 · Python — O(n) Bucket Sort &amp; O(n log k) Heap Alternative (LC #347 Top K Frequent Elements)</p>
+<pre class="book-code"><code>from collections import Counter
+import heapq
+
+def top_k_frequent_bucket(nums: list[int], k: int) -&gt; list[int]:
+    """
+    Invariant: Every distinct number's frequency lies in [1, len(nums)].
+    buckets[freq] holds all numbers occurring exactly `freq` times.
+    Time: O(n) worst-case | Space: O(n)
+    """
+    counts = Counter(nums)
+    buckets: list[list[int]] = [[] for _ in range(len(nums) + 1)]
+
+    for num, freq in counts.items():
+        buckets[freq].append(num)
+
+    result: list[int] = []
+    for freq in range(len(buckets) - 1, 0, -1):
+        for num in buckets[freq]:
+            result.append(num)
+            if len(result) == k:
+                return result
+    return result
+
+
+def top_k_frequent_heap(nums: list[int], k: int) -&gt; list[int]:
+    """
+    Min-heap variant: maintains only the k highest-frequency items seen so far.
+    Time: O(n log k) | Space: O(n) for Counter + O(k) for heap
+    """
+    counts = Counter(nums)
+    min_heap: list[tuple[int, int]] = []
+    for num, freq in counts.items():
+        heapq.heappush(min_heap, (freq, num))
+        if len(min_heap) &gt; k:
+            heapq.heappop(min_heap)
+    return [num for _, num in min_heap]</code></pre>
+    </div>
+
+    <div class="measure text-sm text-[var(--muted-foreground)] space-y-1.5">
+      <p><strong class="text-[var(--foreground)]">Inline Dry-Run Trace (<code class="inline-code">nums = [1, 1, 1, 2, 2, 3], k = 2</code>):</strong></p>
+      <p>
+        <code class="inline-code">counts = {1: 3, 2: 2, 3: 1}</code> &rarr; <code class="inline-code">buckets = [[], [3], [2], [1], [], [], []]</code> &rarr; reverse scan hits <code class="inline-code">buckets[3]=[1]</code> then <code class="inline-code">buckets[2]=[2]</code> &rarr; length equals <code class="inline-code">k=2</code>, returns <code class="inline-code">[1, 2]</code> in linear time.
+      </p>
+    </div>
+  </section>
+
+  <!-- SECTION 7: RAPID RETENTION CHECK -->
+  <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
+    <h3 class="section-heading font-bold">7. 3-Minute Rapid Retention Check</h3>
+    <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Which single section of a <code class="inline-code">SPEC.md</code> cuts coding-agent noise the fastest?</strong> <em>Explicit Non-Goals</em>—forbidding formatting nitpicks, extra libraries, and full-repo ingestion blocks the majority of unwanted agent improvisation.</li>
+      <li><strong class="text-[var(--foreground)]">Why should <code class="inline-code">AGENTS.md</code> stay under ~40 lines?</strong> Long standing-rule files dilute attention (context rot) and drift from reality; keep <code class="inline-code">AGENTS.md</code> minimal and enforce critical invariants with deterministic CI checks.</li>
+      <li><strong class="text-[var(--foreground)]">Why can't you use frequency bucket sort on an unbounded clickstream?</strong> Bucket sort requires knowing a finite upper bound <em>n</em> to allocate <code class="inline-code">n + 1</code> buckets; unbounded streams need a fixed-memory probabilistic sketch (Count-Min Sketch) + size-<em>k</em> min-heap.</li>
+    </ol>
+  </section>
+
+  <section class="refs-box measure space-y-2 text-sm text-[var(--muted-foreground)]">
+    <h3 class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">Optional Further Reading</h3>
+    <ul class="list-disc pl-5 space-y-1">
+      <li><a href="https://www.anthropic.com/engineering/building-effective-agents" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Anthropic — Building Effective Agents</a> — Composable agent loops, explicit boundaries, and avoiding over-engineering.</li>
+      <li><a href="https://dora.dev/guides/dora-metrics-four-keys/" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">DORA Delivery Performance Metrics</a> — Why throughput without stability guardrails increases deployment rework.</li>
+    </ul>
+  </section>
+
+  <label class="day-complete-box">
+    <input type="checkbox" class="day-done-check" data-day="2" />
+    <span class="day-done-body space-y-0.5">
+      <span class="day-done-title block font-semibold text-sm">Mark Day 2 Complete</span>
+      <span class="block text-xs text-[var(--muted-foreground)]">Completed Spec-Driven Development, 3-layer agent governance, PR-Guard SPEC case study, and Top-K bucket/heap patterns.</span>
+    </span>
+  </label>
+</article>
