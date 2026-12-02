@@ -1,0 +1,493 @@
+<article id="day-29" tabindex="-1" data-part="3" data-nav="Day 29 · Snowflake/UUIDv7, Clocks &amp; Tail Budgets" data-time="~60 min (80/20)" class="space-y-10">
+  <header class="space-y-3 measure">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 29 of 90 · Part III: Transactions, Consensus &amp; Stateful Design · ~48 min reading + ~12 min coding</p>
+    <h2 class="day-heading font-bold">Distributed Unique IDs (Snowflake &amp; UUIDv7), Clock Skew &amp; Tail-Latency Budgets</h2>
+    <p class="text-[var(--muted-foreground)]">
+      Master the silent foundations of large-scale services: bit-level Snowflake vs. RFC 9562 UUIDv7 generation, why wall clocks lie (NTP jumps vs. monotonic clocks, HLC, and TrueTime), Jeff Dean's <em>The Tail at Scale</em> fan-out math with hedged requests and deadline propagation, plus O(1) Min Stack and Circular Queue rings.
+    </p>
+  </header>
+
+  <section class="nutshell-box measure space-y-2.5">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Stop using random UUIDv4 for high-write B-Tree primary keys:</strong> Random keys shatter index locality; choose <strong>UUIDv7 (RFC 9562)</strong> for zero-coordination 128-bit time-ordered IDs, or <strong>64-bit Snowflake</strong> when compact <code class="inline-code">BIGINT</code> index density matters most.</li>
+      <li><strong class="text-[var(--foreground)]">Never measure elapsed time or lease TTLs with wall-clock time:</strong> NTP can step <code class="inline-code">CLOCK_REALTIME</code> backward by hundreds of milliseconds—always use <code class="inline-code">CLOCK_MONOTONIC</code> for durations and guard Snowflake against backward clock jumps.</li>
+      <li><strong class="text-[var(--foreground)]">Fan-out amplifies tail latency exponentially:</strong> If 100 downstream calls each have a 1% chance of stalling at 200ms, <strong>63.4%</strong> of top-level user requests hit a 200ms tail stall (<code class="inline-code">1 - 0.99<sup>100</sup></code>).</li>
+      <li><strong class="text-[var(--foreground)]">Defeat the tail with Hedged Requests + Deadline Propagation:</strong> Hedging read requests past their p95 cuts p99.9 latency by 70–90% for ~5% extra load, while propagating remaining timeout budgets stops zombie downstream work.</li>
+      <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Auxiliary-min invariant (<em>Min Stack</em>, LC #155) and modulo ring buffer (<em>Design Circular Queue</em>, LC #622) in strict <code class="inline-code">O(1)</code> time.</li>
+    </ul>
+  </section>
+
+  <!-- SECTION 1 -->
+  <section class="measure space-y-4 text-[var(--muted-foreground)]">
+    <h3 class="section-heading font-bold text-[var(--foreground)]">1. Distributed Unique ID Generation: Snowflake vs. RFC 9562 UUIDv7 vs. ULID</h3>
+    <p>
+      Generating a unique primary key feels trivial on a single Postgres database (<code class="inline-code">BIGSERIAL</code>). The moment you shard horizontally across 16 databases, support offline PWA clients minting records without network connectivity (Day 14), or run multi-region active-active cells (Day 18), centralized <code class="inline-code">AUTO_INCREMENT</code> collapses: it becomes a single write bottleneck, leaks your exact business order volume to competitors (sequential IDs let anyone subtract Monday's invoice ID from Friday's!), and cannot work offline.
+    </p>
+    <p>
+      Switching blindly to random <code class="inline-code">UUIDv4</code> solves coordination and security, but creates the exact B-Tree storage nightmare you studied on Day 11: random 128-bit keys scatter inserts across every leaf page of your clustered index, blowing out RAM buffer pools and causing severe page-split write amplification. Modern 2026–2027 systems therefore converge on two clean, time-ordered distributed ID architectures:
+    </p>
+    <ul class="list-disc pl-5 space-y-2">
+      <li><strong class="text-[var(--foreground)]">64-Bit Snowflake ID (Twitter, Discord, Instagram, Sonyflake):</strong> Packs a chronological, globally unique ID into a single compact 8-byte signed integer (<code class="inline-code">BIGINT</code>): <strong>1 unused sign bit (0)</strong> + <strong>41-bit millisecond timestamp</strong> (69.7 years from a custom epoch) + <strong>10-bit datacenter/worker ID</strong> (up to 1,024 distinct generators) + <strong>12-bit per-millisecond sequence counter</strong> (4,096 IDs/ms per worker = <strong>4.096M IDs/sec per node</strong>!). Compact 8-byte keys make Postgres/MySQL primary and secondary indexes half the size of 16-byte UUIDs—at the operational cost of assigning unique 10-bit worker IDs (via etcd/Redis lease) and guarding explicitly against backward NTP clock jumps.</li>
+      <li><strong class="text-[var(--foreground)]">128-Bit UUIDv7 (RFC 9562 — 2026 Default Choice):</strong> Standardized in RFC 9562 and natively built into PostgreSQL 18 (<code class="inline-code">uuidv7()</code>), UUIDv7 places a <strong>48-bit Unix millisecond timestamp</strong> (valid until the year 10,889!) in the most significant bits, followed by 4 version bits (<code class="inline-code">0111</code>), 12 sub-millisecond monotonic random bits, 2 RFC variant bits, and 62 cryptographically random bits. You get <strong>zero worker-ID coordination</strong>, offline-first client compatibility, unguessable entropy, AND sequential B-Tree append locality!</li>
+      <li><strong class="text-[var(--foreground)]">ULID (Universally Unique Lexicographically Sortable Identifier):</strong> Functionally close to UUIDv7 (48-bit ms timestamp + 80-bit randomness), encoded into a tidy 26-character case-insensitive Crockford Base32 string (e.g., <code class="inline-code">01J9Z4K8...</code>)—popular in URLs, S3 prefixes, and Stripe-style prefixed IDs (<code class="inline-code">ord_01J9Z...</code>).</li>
+    </ul>
+  </section>
+
+  <!-- Figure 29.1: Bit-Level Snowflake vs UUIDv7 -->
+  <figure class="book-figure">
+    <svg viewBox="0 0 660 198" class="w-full h-auto" role="img" aria-labelledby="fig291-title fig291-desc">
+      <title id="fig291-title">Figure 29.1: Bit-Level Structure of 64-Bit Snowflake vs. 128-Bit RFC 9562 UUIDv7</title>
+      <desc id="fig291-desc">Top strip shows 64-bit Snowflake: 1 sign bit (0), 41-bit ms timestamp (~69 yrs), 10-bit worker/DC ID (1,024 nodes), 12-bit sequence (4,096/ms/node) fitting in 8-byte BIGINT. Bottom strip shows 128-bit UUIDv7: 48-bit Unix ms timestamp (year 10889), 4-bit version 7, 12-bit sub-ms counter/rand, 2-bit variant, 62-bit CSPRNG entropy — zero worker coordination and offline-safe.</desc>
+
+      <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">BIT-LEVEL ANATOMY: COMPACT 64-BIT SNOWFLAKE vs. ZERO-COORDINATION 128-BIT UUIDv7</text>
+
+      <!-- Snowflake Strip (64 bits) -->
+      <text x="14" y="42" fill="var(--primary)" font-size="10" font-weight="700">SNOWFLAKE (64 BITS / 8 BYTES · BIGINT)</text>
+      <rect x="14" y="50" width="22" height="36" rx="3" fill="var(--content)" stroke="var(--border)" />
+      <text x="25" y="72" text-anchor="middle" fill="var(--muted-foreground)" font-size="9" font-family="monospace">0</text>
+
+      <rect x="38" y="50" width="356" height="36" rx="4" fill="color-mix(in srgb, var(--primary) 16%, var(--card))" stroke="var(--primary)" stroke-width="1.4" />
+      <text x="216" y="66" text-anchor="middle" fill="var(--primary)" font-size="10" font-weight="700">41-bit Millisecond Timestamp (Custom Epoch)</text>
+      <text x="216" y="80" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">~69.7 years &bull; Strictly time-sortable B-Tree prefix</text>
+
+      <rect x="398" y="50" width="118" height="36" rx="4" fill="color-mix(in srgb, var(--chart-2) 16%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+      <text x="457" y="66" text-anchor="middle" fill="var(--chart-2)" font-size="9.5" font-weight="700">10b Worker ID</text>
+      <text x="457" y="80" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">1,024 nodes</text>
+
+      <rect x="520" y="50" width="126" height="36" rx="4" fill="color-mix(in srgb, var(--success) 16%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+      <text x="583" y="66" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="700">12b Sequence</text>
+      <text x="583" y="80" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">4,096 / ms / node</text>
+
+      <!-- UUIDv7 Strip (128 bits) -->
+      <text x="14" y="114" fill="var(--success)" font-size="10" font-weight="700">RFC 9562 UUIDv7 (128 BITS / 16 BYTES · ZERO COORDINATION &amp; OFFLINE-SAFE)</text>
+      <rect x="14" y="122" width="246" height="36" rx="4" fill="color-mix(in srgb, var(--primary) 16%, var(--card))" stroke="var(--primary)" stroke-width="1.4" />
+      <text x="137" y="138" text-anchor="middle" fill="var(--primary)" font-size="10" font-weight="700">48-bit Unix ms Timestamp</text>
+      <text x="137" y="152" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">Good until Year 10,889</text>
+
+      <rect x="264" y="122" width="36" height="36" rx="3" fill="var(--content)" stroke="var(--border)" />
+      <text x="282" y="144" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5" font-family="monospace">v7</text>
+
+      <rect x="304" y="122" width="96" height="36" rx="4" fill="color-mix(in srgb, var(--warning) 15%, var(--card))" stroke="var(--warning)" />
+      <text x="352" y="138" text-anchor="middle" fill="var(--warning)" font-size="9" font-weight="700">12b Monotonic</text>
+      <text x="352" y="152" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">Sub-ms order</text>
+
+      <rect x="404" y="122" width="242" height="36" rx="4" fill="color-mix(in srgb, var(--success) 16%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+      <text x="525" y="138" text-anchor="middle" fill="var(--success)" font-size="10" font-weight="700">2b var + 62-bit CSPRNG Random</text>
+      <text x="525" y="152" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">Zero collisions without central worker registry</text>
+
+      <text x="330" y="182" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Rule of Thumb (2026): Default to UUIDv7 for new apps; pick 64-bit Snowflake only when 8B BIGINT index footprint is vital.</text>
+    </svg>
+    <figcaption><strong>Figure 29.1.</strong> Note that JavaScript's IEEE-754 <code class="inline-code">Number</code> only represents integers safely up to 53 bits (<code class="inline-code">2<sup>53</sup> - 1</code>)—always serialize 64-bit Snowflake IDs as strings in JSON APIs (as Discord and X do) or browsers silently round the low 11 bits!</figcaption>
+  </figure>
+
+  <section class="space-y-4">
+    <div tabindex="0" role="region" aria-labelledby="t291-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t291-cap">Table 29.1. Distributed Unique ID Schemes Compared Across Storage, Security &amp; Coordination.</caption>
+        <thead>
+          <tr>
+            <th scope="col">ID Scheme</th>
+            <th scope="col">Size</th>
+            <th scope="col">B-Tree Friendly?</th>
+            <th scope="col">Coordination Needed?</th>
+            <th scope="col">Key Watch-Out</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">DB <code class="inline-code">BIGSERIAL</code></th>
+            <td data-label="Size">8 bytes</td>
+            <td data-label="B-Tree">Excellent</td>
+            <td data-label="Coord">Single primary bottleneck</td>
+            <td data-label="Watch-Out">Leaks business volume; breaks across shards &amp; offline clients</td>
+          </tr>
+          <tr>
+            <th scope="row">UUIDv4 (Random)</th>
+            <td data-label="Size">16 bytes</td>
+            <td data-label="B-Tree">Terrible (random splits)</td>
+            <td data-label="Coord">None</td>
+            <td data-label="Watch-Out">Thrashing buffer pool &amp; 2–3&times; index bloat at 50M+ rows</td>
+          </tr>
+          <tr>
+            <th scope="row">Snowflake (64-bit)</th>
+            <td data-label="Size">8 bytes</td>
+            <td data-label="B-Tree">Excellent</td>
+            <td data-label="Coord">Worker-ID registry (etcd)</td>
+            <td data-label="Watch-Out">Must guard NTP backward clock jumps &amp; serialize as string in JS</td>
+          </tr>
+          <tr>
+            <th scope="row">UUIDv7 (RFC 9562)</th>
+            <td data-label="Size">16 bytes</td>
+            <td data-label="B-Tree">Excellent</td>
+            <td data-label="Coord">None (offline-safe!)</td>
+            <td data-label="Watch-Out">Exposes creation ms timestamp (never use as secret auth token!)</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- SECTION 2: CLOCKS ARE LIES -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">2. Clocks Are Lies in Distributed Systems: NTP, Monotonic Clocks, HLC &amp; TrueTime</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Every computer server carries a cheap quartz crystal oscillator that drifts by 10–50 parts per million—roughly <strong>1 to 4 seconds per day</strong>! To keep servers roughly aligned, daemons run NTP (Network Time Protocol) to synchronize against external time servers. Here is the physical trap that creates notorious production bugs: <strong class="text-[var(--foreground)]">if NTP discovers your server's wall clock (<code class="inline-code">CLOCK_REALTIME</code>) is running 250ms fast, it can jump the wall clock BACKWARD by 250ms in one step!</strong>
+      </p>
+      <p>
+        That single backward jump breaks three common engineering assumptions simultaneously: (1) computing <code class="inline-code">elapsed = Date.now() - startMs</code> produces negative latency or silently extends a 5-second distributed lease lock to 255 seconds! (2) a naive Snowflake ID generator mints colliding duplicate IDs for 250ms, and (3) comparing raw wall-clock timestamps across two servers for Last-Write-Wins (Day 14) lets a server running 80ms fast silently overwrite newer transactions!
+      </p>
+      <p>
+        Staff Engineers handle time cleanly using four specialized clock primitives (Table 29.2): <strong class="text-[var(--foreground)]">Monotonic Clocks</strong> (<code class="inline-code">CLOCK_MONOTONIC</code> / <code class="inline-code">performance.now()</code>) strictly for measuring local elapsed durations and timeouts (guaranteed never to jump backward); <strong class="text-[var(--foreground)]">Hybrid Logical Clocks (HLC)</strong> (CockroachDB, MongoDB) combining physical time with a logical tick counter to guarantee causality without special hardware; <strong class="text-[var(--foreground)]">Google TrueTime</strong> (GPS + atomic clocks returning an explicit uncertainty interval <code class="inline-code">[earliest, latest]</code> where <code class="inline-code">&epsilon; &lt; 7ms</code>, paired with commit-wait for global strict serializability); and <strong class="text-[var(--foreground)]">AWS Time Sync PTP Hardware Clocks</strong> delivering sub-100-microsecond sync on Nitro EC2 instances!
+      </p>
+    </div>
+
+    <!-- Figure 29.2: Wall Clock Jump vs Monotonic & TrueTime -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 186" class="w-full h-auto" role="img" aria-labelledby="fig292-title fig292-desc">
+        <title id="fig292-title">Figure 29.2: NTP Wall-Clock Backward Step vs. Monotonic Clock and Spanner TrueTime Interval</title>
+        <desc id="fig292-desc">Left panel contrasts Wall Clock CLOCK_REALTIME (red jagged drop stepping backward 250ms on NTP sync — breaking elapsed timers &amp; naive Snowflake!) against Monotonic Clock CLOCK_MONOTONIC (green steady rising line — safe for all durations and timeouts). Right panel visualizes Google TrueTime returning explicit uncertainty interval [earliest, latest] with width 2*epsilon (< 7ms), forcing a brief commit-wait until real time passes the commit timestamp.</desc>
+
+        <line x1="336" y1="12" x2="336" y2="176" stroke="var(--border)" stroke-width="1.2" stroke-dasharray="4 4" />
+
+        <!-- Left: Wall vs Monotonic -->
+        <text x="168" y="20" text-anchor="middle" fill="var(--foreground)" font-size="10.5" font-weight="700">WALL CLOCK (NTP JUMP) vs. MONOTONIC</text>
+        <line x1="36" y1="146" x2="314" y2="146" stroke="var(--border)" stroke-width="1.2" />
+        <line x1="36" y1="36" x2="36" y2="146" stroke="var(--border)" stroke-width="1.2" />
+
+        <!-- Monotonic steady line -->
+        <line x1="42" y1="138" x2="306" y2="46" stroke="var(--success)" stroke-width="2.4" />
+        <text x="242" y="54" fill="var(--success)" font-size="9.5" font-weight="700">CLOCK_MONOTONIC</text>
+
+        <!-- Wall clock jagged backward jump -->
+        <polyline points="42,130 162,74 162,108 306,66" fill="none" stroke="var(--error)" stroke-width="2.2" stroke-dasharray="5 2" />
+        <circle cx="162" cy="91" r="4" fill="var(--error)" />
+        <text x="172" y="122" fill="var(--error)" font-size="9.5" font-weight="700">NTP step -250ms!</text>
+        <text x="172" y="136" fill="var(--muted-foreground)" font-size="8.5">(Negative duration / dup IDs)</text>
+
+        <text x="175" y="166" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">NEVER compute timeouts with Date.now()!</text>
+
+        <!-- Right: TrueTime -->
+        <text x="498" y="20" text-anchor="middle" fill="var(--primary)" font-size="10.5" font-weight="700">SPANNER TRUETIME: HONEST UNCERTAINTY</text>
+
+        <line x1="360" y1="86" x2="640" y2="86" stroke="var(--border)" stroke-width="1.5" />
+        <rect x="434" y="64" width="132" height="44" rx="6" fill="color-mix(in srgb, var(--primary) 16%, var(--card))" stroke="var(--primary)" stroke-width="1.6" />
+        <text x="500" y="83" text-anchor="middle" fill="var(--primary)" font-size="10" font-weight="700">[earliest, latest]</text>
+        <text x="500" y="99" text-anchor="middle" fill="var(--foreground)" font-size="9">Width = 2&epsilon; (&lt; 7ms)</text>
+
+        <text x="434" y="124" text-anchor="middle" fill="var(--muted-foreground)" font-size="9" font-family="monospace">t_now - &epsilon;</text>
+        <text x="566" y="124" text-anchor="middle" fill="var(--muted-foreground)" font-size="9" font-family="monospace">t_now + &epsilon;</text>
+
+        <rect x="360" y="136" width="280" height="36" rx="6" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" />
+        <text x="500" y="158" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="700">Commit-Wait ~7ms &rarr; Global Strict Order!</text>
+      </svg>
+      <figcaption><strong>Figure 29.2.</strong> TrueTime's breakthrough isn't having zero clock error—it is <em>explicitly exposing the worst-case error bound <code class="inline-code">&epsilon;</code></em> via GPS + atomic hardware so the database can wait out the uncertainty window safely.</figcaption>
+    </figure>
+
+    <div tabindex="0" role="region" aria-labelledby="t292-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t292-cap">Table 29.2. Choosing the Right Clock Primitive in Distributed Software.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Clock Type</th>
+            <th scope="col">Can Jump Backward?</th>
+            <th scope="col">Safe Uses</th>
+            <th scope="col">Dangerous Anti-Pattern</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Wall Clock (<code class="inline-code">Date.now()</code>)</th>
+            <td data-label="Backward?"><strong>YES</strong> (NTP step / leap sec)</td>
+            <td data-label="Safe">Human UI timestamps, log display, approximate TTLs</td>
+            <td data-label="Danger">Measuring request latency, lease timers, or cross-node LWW</td>
+          </tr>
+          <tr>
+            <th scope="row">Monotonic (<code class="inline-code">performance.now()</code>)</th>
+            <td data-label="Backward?">Never (strictly increasing)</td>
+            <td data-label="Safe">Timeouts, retry backoff, latency histograms, circuit breakers</td>
+            <td data-label="Danger">Meaningless to compare across two different physical servers</td>
+          </tr>
+          <tr>
+            <th scope="row">Hybrid Logical Clock (HLC)</th>
+            <td data-label="Backward?">Never (logical tick advances)</td>
+            <td data-label="Safe">Causal ordering across CockroachDB nodes &amp; offline CRDTs</td>
+            <td data-label="Danger">Does not reflect real external wall-clock causality without TrueTime</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 29.1 · src/ids/snowflake.ts — Clock-Safe 64-Bit Snowflake ID Generator (TypeScript)</p>
+<pre class="book-code"><code class="language-typescript">export class ClockSafeSnowflake {
+  private static readonly CUSTOM_EPOCH_MS = 1704067200000n; // 2024-01-01T00:00:00Z
+  private static readonly MAX_SEQ = 4095n;                  // 12 bits (4,096 / ms)
+  private static readonly MAX_BACKWARD_DRIFT_MS = 10n;
+
+  private lastMs = -1n;
+  private seq = 0n;
+
+  constructor(private readonly workerId: bigint) {
+    if (workerId &lt; 0n || workerId &gt; 1023n) throw new RangeError("workerId must be 0..1023");
+  }
+
+  nextId(): string {
+    let now = BigInt(Date.now());
+
+    // Guard against NTP backward clock step!
+    if (now &lt; this.lastMs) {
+      const drift = this.lastMs - now;
+      if (drift &gt; ClockSafeSnowflake.MAX_BACKWARD_DRIFT_MS) {
+        throw new Error(`Refusing ID mint: NTP clock stepped backward by ${drift}ms`);
+      }
+      while (now &lt; this.lastMs) now = BigInt(Date.now()); // Spin cleanly on tiny drift
+    }
+
+    if (now === this.lastMs) {
+      this.seq = (this.seq + 1n) &amp; ClockSafeSnowflake.MAX_SEQ;
+      if (this.seq === 0n) {
+        while (now &lt;= this.lastMs) now = BigInt(Date.now()); // Wait for next millisecond
+      }
+    } else {
+      this.seq = 0n;
+    }
+
+    this.lastMs = now;
+    const id = ((now - ClockSafeSnowflake.CUSTOM_EPOCH_MS) &lt;&lt; 22n) | (this.workerId &lt;&lt; 12n) | this.seq;
+    return id.toString(); // Always emit as string for safe 64-bit JSON / browser transport!
+  }
+}</code></pre>
+    </div>
+  </section>
+
+  <!-- SECTION 3: TAIL LATENCY AT SCALE -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">3. Jeff Dean's "The Tail at Scale": Fan-Out Math, Hedged Requests &amp; Deadline Propagation</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        In a single-service monolith, a 1% slow query (p99 = 250ms) affects strictly 1% of users. In a distributed microservice or sharded search graph where rendering one page fans out across <code class="inline-code">N</code> independent backend calls, <strong class="text-[var(--foreground)]">tail latency compounds catastrophically</strong>:
+      </p>
+      <blockquote class="callout-rule font-mono text-sm text-[var(--foreground)]">
+        P(user sees &ge; 1 slow leg) = 1 &minus; (0.99)<sup>N</sup> &nbsp;&rarr;&nbsp; N=10: 9.6% &nbsp;|&nbsp; N=50: 39.5% &nbsp;|&nbsp; N=100: 63.4% &nbsp;|&nbsp; N=200: 86.6%!
+      </blockquote>
+      <p>
+        At <code class="inline-code">N = 100</code> shards or services, the <em>median</em> user now suffers your worst p99 GC pause, network packet drop, or noisy-neighbor disk stall! Google's classic paper <em>The Tail at Scale</em> (Jeff Dean &amp; Luiz André Barroso) gives four surgical defenses every Staff Engineer keeps ready:
+      </p>
+      <ol class="list-decimal pl-5 space-y-1.5">
+        <li><strong class="text-[var(--foreground)]">Hedged Requests (Idempotent Reads Only!):</strong> Instead of waiting 250ms for Replica 1 to recover from a GC pause, wait until the normal <strong class="text-[var(--foreground)]">p95 latency</strong> (e.g., 12ms). If Replica 1 hasn't responded yet, immediately fire a duplicate read to Replica 2 and take whichever finishes first! Because only the slowest 5% of calls ever hedge, fleet load rises by strictly <strong>~5%</strong> while p99.9 latency plummets by <strong>70–90%</strong>!</li>
+        <li><strong class="text-[var(--foreground)]">Cascading Deadline Propagation:</strong> Never hardcode isolated 5-second timeouts at every microservice hop! Attach an absolute <code class="inline-code">grpc-timeout</code> / <code class="inline-code">X-Deadline-Epoch-Ms</code> header at the API edge (e.g., 300ms total budget). If hop 1 took 220ms, hop 2 receives strictly 80ms remaining—and if the deadline already expired, downstream services drop the zombie request immediately instead of burning DB CPU for a caller who already hung up!</li>
+        <li><strong class="text-[var(--foreground)]">Good-Enough Partial Responses:</strong> For non-critical widgets (recommendations, secondary metrics), enforce a hard 40ms cut-off and serve a clean cached/partial response rather than holding the entire page hostage for one straggling shard.</li>
+      </ol>
+    </div>
+
+    <!-- Figure 29.3: Tail Latency Amplification Curve -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 198" class="w-full h-auto" role="img" aria-labelledby="fig293-title fig293-desc">
+        <title id="fig293-title">Figure 29.3: Tail-Latency Amplification Across Fan-Out Depth N (1% Per-Node Straggler Rate)</title>
+        <desc id="fig293-desc">Curve plotting overall probability of a slow user request against fan-out count N when each service has a 1% p99 straggler rate. At N=1: 1%. At N=10: 9.6%. At N=50: 39.5%. At N=100: 63.4%. At N=200: 86.6% of all user requests hit tail latency!</desc>
+
+        <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">TAIL AMPLIFICATION CURVE: P(SLOW REQUEST) = 1 &minus; 0.99^N (1% STRAGGLER PER HOP)</text>
+
+        <line x1="62" y1="156" x2="626" y2="156" stroke="var(--border)" stroke-width="1.3" />
+        <line x1="62" y1="34" x2="62" y2="156" stroke="var(--border)" stroke-width="1.3" />
+        <line x1="62" y1="95" x2="626" y2="95" stroke="var(--border)" stroke-width="0.6" stroke-dasharray="3 3" />
+
+        <text x="54" y="40" text-anchor="end" fill="var(--muted-foreground)" font-size="9.5">100%</text>
+        <text x="54" y="99" text-anchor="end" fill="var(--muted-foreground)" font-size="9.5">50%</text>
+        <text x="54" y="159" text-anchor="end" fill="var(--muted-foreground)" font-size="9.5">0%</text>
+
+        <text x="80" y="172" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">N=1</text>
+        <text x="160" y="172" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">N=10</text>
+        <text x="290" y="172" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">N=50</text>
+        <text x="430" y="172" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">N=100</text>
+        <text x="590" y="172" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">N=200</text>
+
+        <!-- Curve (y = 156 - pct*1.22) -->
+        <path d="M 80 155 Q 120 150 160 144 Q 225 130 290 108 Q 360 90 430 79 Q 510 62 590 50" fill="none" stroke="var(--error)" stroke-width="2.6" />
+        <circle cx="80" cy="155" r="3.5" fill="var(--success)" />
+        <circle cx="160" cy="144" r="3.5" fill="var(--warning)" />
+        <text x="160" y="134" text-anchor="middle" fill="var(--warning)" font-size="9.5" font-weight="700">9.6%</text>
+        <circle cx="290" cy="108" r="4" fill="var(--error)" />
+        <text x="290" y="98" text-anchor="middle" fill="var(--error)" font-size="9.5" font-weight="700">39.5%</text>
+        <circle cx="430" cy="79" r="4" fill="var(--error)" />
+        <text x="430" y="68" text-anchor="middle" fill="var(--error)" font-size="10" font-weight="700">63.4%!</text>
+        <circle cx="590" cy="50" r="4.5" fill="var(--error)" />
+        <text x="590" y="40" text-anchor="middle" fill="var(--error)" font-size="10" font-weight="700">86.6%!</text>
+
+        <text x="330" y="191" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Takeaway: Cutting per-service fan-out + adding p95 Hedged Reads protects p99 far better than buying faster CPUs.</text>
+      </svg>
+      <figcaption><strong>Figure 29.3.</strong> This exact curve explains why Local Secondary Index scatter-gather across 100 shards (Day 15) collapses p99 latency unless hedged or replaced with a 1-hop Global Secondary Index.</figcaption>
+    </figure>
+
+    <!-- Figure 29.4: Hedged Requests Visual -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 154" class="w-full h-auto" role="img" aria-labelledby="fig294-title fig294-desc">
+        <title id="fig294-title">Figure 29.4: Hedged Request Timeline Slashing a 240ms Tail Stall Down to 19ms</title>
+        <desc id="fig294-desc">Timeline from 0ms to 240ms. Primary read fires to Replica 1 at t=0ms but hits a 240ms GC pause (red dashed). At t=12ms (the service's p95 threshold), client fires a Hedged Read to Replica 2 (green); Replica 2 responds in 7ms at t=19ms, canceling Replica 1 and slashing end-to-end latency by 12x with strictly 5% fleet overhead.</desc>
+
+        <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">HEDGED READ REQUESTS (IDEMPOTENT READS ONLY) · +5% LOAD &rarr; &minus;85% p99.9 LATENCY</text>
+
+        <text x="14" y="58" fill="var(--error)" font-size="10" font-weight="700">Replica 1 (GC Pause)</text>
+        <rect x="164" y="42" width="462" height="22" rx="4" fill="color-mix(in srgb, var(--error) 12%, var(--card))" stroke="var(--error)" stroke-dasharray="4 2" />
+        <text x="395" y="57" text-anchor="middle" fill="var(--error)" font-size="9.5">Stalled 240ms on GC / disk compaction (ignored!)</text>
+
+        <line x1="244" y1="34" x2="244" y2="118" stroke="var(--primary)" stroke-width="1.5" stroke-dasharray="3 2" />
+        <text x="244" y="132" text-anchor="middle" fill="var(--primary)" font-size="9" font-weight="700">t=12ms (p95 hedge trigger)</text>
+
+        <text x="14" y="98" fill="var(--success)" font-size="10" font-weight="700">Replica 2 (Hedged)</text>
+        <rect x="244" y="82" width="76" height="22" rx="4" fill="color-mix(in srgb, var(--success) 20%, var(--card))" stroke="var(--success)" stroke-width="1.6" />
+        <text x="282" y="97" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="700">7ms OK!</text>
+        <text x="334" y="97" fill="var(--success)" font-size="10" font-weight="700">&rarr; Total = 19ms (12.6&times; faster!)</text>
+
+        <text x="330" y="148" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Guardrail: Enforce a 10% hedge budget (stop hedging during cluster-wide overload so hedging never worsens an outage!).</text>
+      </svg>
+      <figcaption><strong>Figure 29.4.</strong> Never hedge non-idempotent writes, and ALWAYS cap hedging with a service-wide budget (&le; 10% of requests) so a global brownout never triggers double load.</figcaption>
+    </figure>
+  </section>
+
+  <!-- SECTION 4: 20% CODING BLOCK -->
+  <section class="space-y-5 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-2">
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~12 Minutes</p>
+      <h3 class="section-heading font-bold">4. Stateful Design #9: <code class="inline-code">O(1)</code> Invariant Augmentation (<code class="inline-code">Min Stack</code>, LC #155 &amp; <code class="inline-code">Circular Queue</code>, LC #622)</h3>
+      <p class="text-[var(--muted-foreground)]">
+        Two clean foundational Stateful Designs wrap up our individual pattern tour before tomorrow's Part III Capstone:
+      </p>
+      <ul class="list-disc pl-5 space-y-1 text-sm text-[var(--muted-foreground)]">
+        <li><strong class="text-[var(--foreground)]">Min Stack (LC #155):</strong> Store pairs <code class="inline-code">(val, min_so_far)</code> on every push! Because stack elements only pop LIFO, every node remembers the exact global minimum at the time it was pushed—giving strict <code class="inline-code">O(1)</code> <code class="inline-code">push</code>, <code class="inline-code">pop</code>, <code class="inline-code">top</code>, and <code class="inline-code">getMin</code>.</li>
+        <li><strong class="text-[var(--foreground)]">Design Circular Queue (LC #622):</strong> The exact single-threaded sibling of Day 12's lock-free ring buffer! Track <code class="inline-code">head</code>, <code class="inline-code">count</code>, and fixed <code class="inline-code">capacity</code> so <code class="inline-code">tail = (head + count - 1) % capacity</code> and next write slot = <code class="inline-code">(head + count) % capacity</code>—distinguishing <em>Empty</em> (<code class="inline-code">count == 0</code>) from <em>Full</em> (<code class="inline-code">count == capacity</code>) cleanly without wasting a dummy slot!</li>
+      </ul>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 29.2 · Python — O(1) MinStack (LC #155) &amp; Bounded Ring MyCircularQueue (LC #622)</p>
+<pre class="book-code"><code class="language-python">class MinStack:
+    """Every entry caches `(value, min_up_to_here)` -> strict O(1) for all ops."""
+    def __init__(self) -&gt; None:
+        self._stack: list[tuple[int, int]] = []
+
+    def push(self, val: int) -&gt; None:
+        curr_min = val if not self._stack else min(val, self._stack[-1][1])
+        self._stack.append((val, curr_min))
+
+    def pop(self) -&gt; None:
+        self._stack.pop()
+
+    def top(self) -&gt; int:
+        return self._stack[-1][0]
+
+    def getMin(self) -&gt; int:
+        return self._stack[-1][1]
+
+
+class MyCircularQueue:
+    """Fixed-size ring buffer using `(head, count)` — zero wasted sentinel slot. O(1) all ops."""
+    def __init__(self, k: int) -&gt; None:
+        self._buf = [0] * k
+        self._cap = k
+        self._head = 0
+        self._count = 0
+
+    def enQueue(self, value: int) -&gt; bool:
+        if self.isFull():
+            return False
+        write_idx = (self._head + self._count) % self._cap
+        self._buf[write_idx] = value
+        self._count += 1
+        return True
+
+    def deQueue(self) -&gt; bool:
+        if self.isEmpty():
+            return False
+        self._head = (self._head + 1) % self._cap
+        self._count -= 1
+        return True
+
+    def Front(self) -&gt; int:
+        return -1 if self.isEmpty() else self._buf[self._head]
+
+    def Rear(self) -&gt; int:
+        return -1 if self.isEmpty() else self._buf[(self._head + self._count - 1) % self._cap]
+
+    def isEmpty(self) -&gt; bool:
+        return self._count == 0
+
+    def isFull(self) -&gt; bool:
+        return self._count == self._cap</code></pre>
+    </div>
+
+    <!-- Figure 29.5: MinStack & Circular Queue Ring Visual -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 184" class="w-full h-auto" role="img" aria-labelledby="fig295-title fig295-desc">
+        <title id="fig295-title">Figure 29.5: MinStack Tuple Invariant (LC #155) and Circular Queue Modulo Wraparound (LC #622)</title>
+        <desc id="fig295-desc">Left panel (LC #155 MinStack): Stack pushing -2, 0, -3 stores tuples [(-2,-2), (0,-2), (-3,-3)]. Popping (-3,-3) restores min=-2 immediately in O(1). Right panel (LC #622 Circular Queue, cap=4): head=2, count=3 wraps around slots [2, 3, 0] via (2+3)%4 = next write slot 1 cleanly.</desc>
+
+        <line x1="316" y1="12" x2="316" y2="174" stroke="var(--border)" stroke-width="1.2" stroke-dasharray="4 4" />
+
+        <!-- Left: MinStack -->
+        <text x="158" y="20" text-anchor="middle" fill="var(--primary)" font-size="10.5" font-weight="700">LC #155 MIN STACK: (VAL, MIN_SO_FAR)</text>
+        <g font-family="monospace" text-anchor="middle" font-size="10.5">
+          <rect x="64" y="34" width="188" height="28" rx="5" fill="color-mix(in srgb, var(--warning) 16%, var(--card))" stroke="var(--warning)" stroke-width="1.5" />
+          <text x="158" y="52" fill="var(--warning)" font-weight="700">TOP: val=-3 | min=-3</text>
+
+          <rect x="64" y="68" width="188" height="28" rx="5" fill="color-mix(in srgb, var(--success) 14%, var(--card))" stroke="var(--success)" />
+          <text x="158" y="86" fill="var(--foreground)">val= 0 | min=-2</text>
+
+          <rect x="64" y="102" width="188" height="28" rx="5" fill="var(--content)" stroke="var(--border)" />
+          <text x="158" y="120" fill="var(--muted-foreground)">val=-2 | min=-2</text>
+        </g>
+        <text x="158" y="154" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="600">Pop (-3,-3) &rarr; getMin() instantly sees -2!</text>
+
+        <!-- Right: Circular Queue -->
+        <text x="488" y="20" text-anchor="middle" fill="var(--chart-2)" font-size="10.5" font-weight="700">LC #622 CIRCULAR RING (cap=4, head=2, cnt=3)</text>
+        <g font-family="monospace" text-anchor="middle" font-size="10.5">
+          <rect x="348" y="48" width="66" height="44" rx="6" fill="color-mix(in srgb, var(--success) 16%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+          <text x="381" y="66" fill="var(--success)" font-weight="700">30 (R)</text><text x="381" y="83" fill="var(--muted-foreground)" font-size="8.5">idx 0</text>
+
+          <rect x="422" y="48" width="66" height="44" rx="6" fill="var(--content)" stroke="var(--border)" stroke-dasharray="3 2" />
+          <text x="455" y="66" fill="var(--muted-foreground)">free*</text><text x="455" y="83" fill="var(--primary)" font-size="8.5" font-weight="700">write=1</text>
+
+          <rect x="496" y="48" width="66" height="44" rx="6" fill="color-mix(in srgb, var(--primary) 16%, var(--card))" stroke="var(--primary)" stroke-width="1.5" />
+          <text x="529" y="66" fill="var(--primary)" font-weight="700">10 (H)</text><text x="529" y="83" fill="var(--muted-foreground)" font-size="8.5">idx 2</text>
+
+          <rect x="570" y="48" width="66" height="44" rx="6" fill="color-mix(in srgb, var(--chart-2) 14%, var(--card))" stroke="var(--chart-2)" />
+          <text x="603" y="66" fill="var(--foreground)">20</text><text x="603" y="83" fill="var(--muted-foreground)" font-size="8.5">idx 3</text>
+        </g>
+
+        <text x="492" y="122" text-anchor="middle" fill="var(--foreground)" font-size="9.5" font-family="monospace">write = (head + cnt) % 4 = (2 + 3) % 4 = 1</text>
+        <text x="492" y="142" text-anchor="middle" fill="var(--foreground)" font-size="9.5" font-family="monospace">rear  = (head + cnt - 1) % 4 = 0 (val=30)</text>
+        <text x="492" y="164" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">Zero allocations, O(1) cache-friendly contiguous ring!</text>
+      </svg>
+      <figcaption><strong>Figure 29.5.</strong> Tracking <code class="inline-code">(head, count)</code> instead of <code class="inline-code">(head, tail)</code> eliminates the notorious empty-vs-full pointer collision bug completely.</figcaption>
+    </figure>
+  </section>
+
+  <!-- SECTION 5: RAPID RETENTION CHECK -->
+  <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
+    <h3 class="section-heading font-bold">5. 3-Minute Rapid Retention Check</h3>
+    <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Why must 64-bit Snowflake IDs always be serialized as JSON strings when sent to browsers?</strong> JavaScript's IEEE-754 <code class="inline-code">Number</code> only holds exact integers up to 53 bits; passing a raw 64-bit integer silently rounds the low bits and corrupts record IDs.</li>
+      <li><strong class="text-[var(--foreground)]">What happens if your service computes distributed lock lease expiry using <code class="inline-code">Date.now()</code> instead of <code class="inline-code">performance.now()</code>?</strong> An NTP backward step can make elapsed time negative or falsely stretch a 10-second lease into minutes; always measure durations with <code class="inline-code">CLOCK_MONOTONIC</code>.</li>
+      <li><strong class="text-[var(--foreground)]">Why does firing Hedged Requests after the p95 latency cut p99.9 dramatically while barely increasing cluster load?</strong> Strictly the slowest 5% of read calls ever trigger a backup replica request, raising fleet traffic only ~5% while bypassing isolated GC or disk stragglers.</li>
+      <li><strong class="text-[var(--foreground)]">In LC #622, why is tracking <code class="inline-code">(head, count)</code> cleaner than tracking <code class="inline-code">(head, tail)</code>?</strong> When <code class="inline-code">head == tail</code>, you cannot tell whether the ring is completely empty or completely full without sacrificing an extra sentinel slot; <code class="inline-code">count</code> resolves both states in 1 comparison.</li>
+    </ol>
+  </section>
+
+  <section class="refs-box measure space-y-2 text-sm text-[var(--muted-foreground)]">
+    <h3 class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">Optional Further Reading</h3>
+    <ul class="list-disc pl-5 space-y-1">
+      <li><a href="https://research.google/pubs/the-tail-at-scale/" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Jeff Dean &amp; Luiz André Barroso — The Tail at Scale (Google)</a> — The landmark paper on fan-out tail amplification, hedged requests, and tied requests.</li>
+      <li><a href="https://www.rfc-editor.org/rfc/rfc9562.html" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">RFC 9562 — Universally Unique IDentifiers (UUIDv7 Specification)</a> — Official bit layout and sub-millisecond monotonicity standard.</li>
+    </ul>
+  </section>
+
+  <label class="day-complete-box">
+    <input type="checkbox" class="day-done-check" data-day="29" />
+    <span class="day-done-body space-y-0.5">
+      <span class="day-done-title block font-semibold text-sm">Mark Day 29 Complete</span>
+      <span class="block text-xs text-[var(--muted-foreground)]">Completed Snowflake vs. UUIDv7, NTP/HLC/TrueTime clocks, Tail at Scale hedging, and LC #155/#622.</span>
+    </span>
+  </label>
+</article>
