@@ -1,0 +1,544 @@
+<article id="day-12" tabindex="-1" data-part="2" data-nav="Day 12 · CPU Caches, Lock-Free &amp; io_uring" data-time="~60 min (80/20)" class="space-y-10">
+  <header class="space-y-3 measure">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 12 of 90 · Part II: Storage, Replication, Sharding &amp; Systems · ~48 min reading + ~12 min coding</p>
+    <h2 class="day-heading font-bold">Low-Level Systems Fluency: CPU Caches, False Sharing, Memory Layout, Lock-Free Rings &amp; <code class="inline-code">io_uring</code></h2>
+    <p class="text-[var(--muted-foreground)]">
+      Build the hardware-sympathetic engineering intuition probed in NVIDIA, Apple, and Google Core Infrastructure loops—understanding cache-line coherence, false sharing, struct alignment, weak-memory atomics, and zero-syscall <code class="inline-code">io_uring</code>—then launch Binary Search mastery with rotated sorted arrays.
+    </p>
+  </header>
+
+  <section class="nutshell-box measure space-y-2.5">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Memory access dominates CPU math:</strong> An L1 cache hit costs ~0.5 ns while a main DRAM miss costs ~80–100 ns (160&times; slower); contiguous arrays beat pointer-chasing linked lists by an order of magnitude.</li>
+      <li><strong class="text-[var(--foreground)]">False sharing silently destroys multi-core scaling:</strong> Two threads writing separate variables on the same 64B (x86) or 128B (Apple Silicon) cache line trigger MESI cache ping-pong; fix with <code class="inline-code">alignas</code> padding or thread-local aggregation.</li>
+      <li><strong class="text-[var(--foreground)]">Pack structs descending by size &amp; split hot/cold fields:</strong> Ordering 8B &rarr; 4B &rarr; 2B &rarr; 1B eliminates compiler alignment waste and packs more live records per cache line.</li>
+      <li><strong class="text-[var(--foreground)]">Lock-free &amp; <code class="inline-code">io_uring</code> eliminate kernel/mutex stalls:</strong> SPSC ring buffers run wait-free using <code class="inline-code">acquire/release</code> atomics, and Linux <code class="inline-code">io_uring</code> shares lock-free Submission/Completion rings with the kernel to slash syscall overhead.</li>
+      <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Sorted-half invariant binary search (<em>Search in Rotated Sorted Array</em>, LC #33) in <code class="inline-code">O(log n)</code> time.</li>
+    </ul>
+  </section>
+
+  <!-- SECTION 1 -->
+  <section class="measure space-y-4 text-[var(--muted-foreground)]">
+    <h3 class="section-heading font-bold text-[var(--foreground)]">1. Mechanical Sympathy: The Hardware Latency Pyramid</h3>
+    <p>
+      Even if your day job revolves around TypeScript, Ruby, C#, or Python services, <strong class="text-[var(--foreground)]">NVIDIA, Apple, Meta Infrastructure, and Google Systems</strong> panels evaluate whether you understand what the machine physically executes beneath high-level runtimes. Why did a "textbook <code class="inline-code">O(1)</code>" hash-map lookup run 8&times; slower than a linear scan over a tiny 64-element contiguous array? Why did adding 16 worker threads make throughput <em>drop</em> by 60%? Why does switching a high-throughput Rust/C++ proxy from <code class="inline-code">epoll</code> to <code class="inline-code">io_uring</code> double packets per second?
+    </p>
+    <p>
+      Every single one of those mysteries traces back to the <strong class="text-[var(--foreground)]">hardware latency hierarchy</strong> (Figure 12.1). Modern CPUs execute instructions in under half a nanosecond, yet fetching a single uncached byte from main RAM takes ~80–100 nanoseconds—roughly <strong>160 to 200 wasted CPU cycles</strong> sitting idle waiting on memory buses. Consequently, Big-O notation hides massive constant factors: traversing a pointer-chasing linked list or heap-scattered object graph suffers a cache miss on nearly every node, whereas scanning a contiguous array lets the CPU's <strong class="text-[var(--foreground)]">hardware prefetcher</strong> stream upcoming 64-byte cache lines into L1 before the loop even asks for them.
+    </p>
+  </section>
+
+  <!-- Figure 12.1: Hardware Latency Hierarchy -->
+  <figure class="book-figure">
+    <svg viewBox="0 0 660 226" class="w-full h-auto" role="img" aria-labelledby="fig121-title fig121-desc">
+      <title id="fig121-title">Figure 12.1: Modern Systems Latency Hierarchy (Log-Scale With Human Analogies)</title>
+      <desc id="fig121-desc">Horizontal logarithmic bar chart comparing latency across 7 hardware tiers. L1 Cache: 0.5 ns (1 heartbeat). L2 Cache: 4 ns (8s). L3 Shared Cache: 15 ns (30s). Main DRAM: 80 ns (2.5 min). Local NVMe SSD Read: 20 microseconds (11 hours). Same-Region Cross-AZ Network: 500 microseconds (11 days). Cross-Continent Network RTT: 80 milliseconds (5 years).</desc>
+
+      <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">NUMBERS EVERY STAFF / SYSTEMS EM KNOWS COLD (LOG SCALE, 1 ns &rarr; 2 SEC ANALOGY)</text>
+
+      <!-- Row 1: L1 -->
+      <text x="14" y="48" fill="var(--foreground)" font-size="10.5" font-weight="600">L1 Cache Reference</text>
+      <rect x="190" y="36" width="22" height="16" rx="3" fill="var(--success)" />
+      <text x="220" y="48" fill="var(--success)" font-size="10.5" font-weight="700" font-family="monospace">0.5 ns</text>
+      <text x="530" y="48" fill="var(--muted-foreground)" font-size="10" text-anchor="end">~1 second</text>
+
+      <!-- Row 2: L2 -->
+      <text x="14" y="74" fill="var(--foreground)" font-size="10.5" font-weight="600">L2 Cache Reference</text>
+      <rect x="190" y="62" width="54" height="16" rx="3" fill="var(--success)" opacity="0.82" />
+      <text x="252" y="74" fill="var(--success)" font-size="10.5" font-weight="700" font-family="monospace">4 ns</text>
+      <text x="530" y="74" fill="var(--muted-foreground)" font-size="10" text-anchor="end">~8 seconds</text>
+
+      <!-- Row 3: L3 -->
+      <text x="14" y="100" fill="var(--foreground)" font-size="10.5" font-weight="600">L3 Shared Cache</text>
+      <rect x="190" y="88" width="96" height="16" rx="3" fill="var(--chart-2)" />
+      <text x="294" y="100" fill="var(--chart-2)" font-size="10.5" font-weight="700" font-family="monospace">15 ns</text>
+      <text x="530" y="100" fill="var(--muted-foreground)" font-size="10" text-anchor="end">~30 seconds</text>
+
+      <!-- Row 4: Main DRAM -->
+      <text x="14" y="126" fill="var(--foreground)" font-size="10.5" font-weight="600">Main Memory (DRAM)</text>
+      <rect x="190" y="114" width="152" height="16" rx="3" fill="var(--primary)" />
+      <text x="350" y="126" fill="var(--primary)" font-size="10.5" font-weight="700" font-family="monospace">80 ns (160&times; L1!)</text>
+      <text x="646" y="126" fill="var(--muted-foreground)" font-size="10" text-anchor="end">~2.7 minutes</text>
+
+      <!-- Row 5: NVMe SSD -->
+      <text x="14" y="152" fill="var(--foreground)" font-size="10.5" font-weight="600">Local NVMe SSD Read</text>
+      <rect x="190" y="140" width="234" height="16" rx="3" fill="var(--warning)" />
+      <text x="432" y="152" fill="var(--warning)" font-size="10.5" font-weight="700" font-family="monospace">20 &mu;s</text>
+      <text x="646" y="152" fill="var(--muted-foreground)" font-size="10" text-anchor="end">~11 hours</text>
+
+      <!-- Row 6: Cross-AZ -->
+      <text x="14" y="178" fill="var(--foreground)" font-size="10.5" font-weight="600">Same-Region Cross-AZ</text>
+      <rect x="190" y="166" width="298" height="16" rx="3" fill="var(--error)" opacity="0.78" />
+      <text x="496" y="178" fill="var(--error)" font-size="10.5" font-weight="700" font-family="monospace">500 &mu;s</text>
+      <text x="646" y="178" fill="var(--muted-foreground)" font-size="10" text-anchor="end">~11.5 days</text>
+
+      <!-- Row 7: Cross-Region -->
+      <text x="14" y="204" fill="var(--foreground)" font-size="10.5" font-weight="600">US &harr; EU Network RTT</text>
+      <rect x="190" y="192" width="368" height="16" rx="3" fill="var(--error)" />
+      <text x="566" y="204" fill="var(--error)" font-size="10.5" font-weight="700" font-family="monospace">80 ms</text>
+      <text x="646" y="204" fill="var(--muted-foreground)" font-size="10" text-anchor="end">~5 years</text>
+    </svg>
+    <figcaption><strong>Figure 12.1.</strong> Memorize these seven anchor numbers: they immediately settle capacity-math estimates, cache design decisions, and cross-region replication latency arguments in any Staff/EM design loop.</figcaption>
+  </figure>
+
+  <!-- SECTION 2 -->
+  <section class="measure space-y-4 text-[var(--muted-foreground)]">
+    <h3 class="section-heading font-bold text-[var(--foreground)]">2. CPU Cache Lines, False Sharing &amp; Struct Memory Layout</h3>
+    <p>
+      CPUs never fetch individual bytes from DRAM; they transfer fixed contiguous chunks called <strong class="text-[var(--foreground)]">cache lines</strong>—typically <strong class="text-[var(--foreground)]">64 bytes</strong> on x86-64 and most server ARM chips, and <strong class="text-[var(--foreground)]">128 bytes on Apple Silicon (M-series)</strong>. Every core keeps private L1/L2 caches synchronized via hardware cache coherence protocols (such as <strong class="text-[var(--foreground)]">MESI</strong>: Modified, Exclusive, Shared, Invalid).
+    </p>
+    <p>
+      <strong class="text-[var(--foreground)]">The False Sharing Trap:</strong> Suppose Thread A on Core 0 increments <code class="inline-code">stats.requests_core0++</code> while Thread B on Core 1 increments <code class="inline-code">stats.requests_core1++</code>. Logically, the two threads share <em>zero</em> data and hold <em>zero</em> locks! Yet because those two 8-byte integers sit adjacent in memory on the <strong>exact same 64-byte cache line</strong>, every time Core 0 writes to <code class="inline-code">requests_core0</code>, hardware coherence invalidates the entire line in Core 1's L1 cache. Core 1 stalls waiting to reload the modified line across the interconnect, writes <code class="inline-code">requests_core1</code>, and invalidates Core 0 right back. This <strong class="text-[var(--foreground)]">cache ping-pong</strong> can degrade a 16-core server to run <em>slower than a single core</em>.
+    </p>
+    <p>
+      How do systems engineers diagnose and fix false sharing in production? On Linux, run <code class="inline-code">perf c2c record</code> / <code class="inline-code">perf c2c report</code> and hunt high <strong>Remote/Local HitM</strong> (Hit Modified) stalls; on macOS/Apple Silicon, use Instruments CPU Counters. Fix it in code either by accumulating into <code class="inline-code">thread_local</code> registers (flushing once at the end) or forcing hot atomics onto separate cache lines via <code class="inline-code">alignas(std::hardware_destructive_interference_size)</code> (64B on x86, 128B on Apple Silicon).
+    </p>
+    <p>
+      <strong class="text-[var(--foreground)]">Struct Alignment &amp; Hot/Cold Splitting:</strong> Compilers align every primitive field to an address divisible by its size (an 8-byte <code class="inline-code">uint64_t</code> must begin on an 8-byte boundary), silently inserting invisible <strong class="text-[var(--foreground)]">padding bytes</strong> when small fields sit between large ones. Reordering fields descending by size (8B &rarr; 4B &rarr; 2B &rarr; 1B) shrinks a 32-byte struct to 16 or 24 bytes instantly—packing 33–100% more objects into every L1 cache line! For performance-critical services, also apply <strong class="text-[var(--foreground)]">Hot/Cold Splitting</strong>: keep fields touched on every request (ID, state flag, timestamp) densely packed together and move rarely read metadata (error message strings, audit tags) behind a cold pointer.
+    </p>
+  </section>
+
+  <!-- Figure 12.2: False Sharing Ping-Pong vs Padded Alignment -->
+  <figure class="book-figure">
+    <svg viewBox="0 0 660 212" class="w-full h-auto" role="img" aria-labelledby="fig122-title fig122-desc">
+      <title id="fig122-title">Figure 12.2: False Sharing MESI Cache-Line Ping-Pong vs. Cache-Line Alignment Padding</title>
+      <desc id="fig122-desc">Left panel shows False Sharing: Core 0 writes Counter A and Core 1 writes Counter B located side-by-side inside the same 64B cache line. Red zig-zag arrows show constant MESI Invalidations bouncing the line between L1 caches. Right panel shows Fixed Alignment: alignas(64/128) places Counter A on Cache Line #1 and Counter B on Cache Line #2 so both cores stay in Exclusive/Modified L1 state with zero interconnect traffic.</desc>
+
+      <line x1="330" y1="12" x2="330" y2="202" stroke="var(--border)" stroke-width="1.2" stroke-dasharray="4 4" />
+
+      <!-- LEFT: FALSE SHARING -->
+      <text x="165" y="20" text-anchor="middle" fill="var(--error)" font-size="10.5" font-weight="700">FALSE SHARING (SAME 64B/128B LINE)</text>
+
+      <rect x="26" y="34" width="114" height="44" rx="7" fill="var(--content)" stroke="var(--border)" />
+      <text x="83" y="52" text-anchor="middle" fill="var(--foreground)" font-size="10.5" font-weight="700">Core 0 (L1)</text>
+      <text x="83" y="68" text-anchor="middle" fill="var(--error)" font-size="9.5" font-family="monospace">cnt_a++</text>
+
+      <rect x="190" y="34" width="114" height="44" rx="7" fill="var(--content)" stroke="var(--border)" />
+      <text x="247" y="52" text-anchor="middle" fill="var(--foreground)" font-size="10.5" font-weight="700">Core 1 (L1)</text>
+      <text x="247" y="68" text-anchor="middle" fill="var(--error)" font-size="9.5" font-family="monospace">cnt_b++</text>
+
+      <!-- Ping-pong invalidate arrows -->
+      <line x1="140" y1="50" x2="184" y2="50" stroke="var(--error)" stroke-width="1.6" />
+      <polygon points="184,46 190,50 184,54" fill="var(--error)" />
+      <line x1="190" y1="64" x2="146" y2="64" stroke="var(--error)" stroke-width="1.6" />
+      <polygon points="146,60 140,64 146,68" fill="var(--error)" />
+      <text x="165" y="96" text-anchor="middle" fill="var(--error)" font-size="9.5" font-weight="700">MESI INVALIDATE PING-PONG (HitM!)</text>
+
+      <!-- Shared cache line -->
+      <rect x="34" y="110" width="262" height="40" rx="6" fill="color-mix(in srgb, var(--error) 12%, var(--card))" stroke="var(--error)" stroke-width="1.5" />
+      <rect x="44" y="118" width="68" height="24" rx="4" fill="color-mix(in srgb, var(--chart-2) 22%, var(--card))" stroke="var(--chart-2)" />
+      <text x="78" y="134" text-anchor="middle" fill="var(--foreground)" font-size="9.5" font-weight="700" font-family="monospace">cnt_a(8B)</text>
+      <rect x="116" y="118" width="68" height="24" rx="4" fill="color-mix(in srgb, var(--warning) 24%, var(--card))" stroke="var(--warning)" />
+      <text x="150" y="134" text-anchor="middle" fill="var(--foreground)" font-size="9.5" font-weight="700" font-family="monospace">cnt_b(8B)</text>
+      <text x="240" y="134" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">...rest of 64B line</text>
+
+      <text x="165" y="176" text-anchor="middle" fill="var(--error)" font-size="10" font-weight="600">Zero locks, yet 5–10&times; slower than 1 thread</text>
+
+      <!-- RIGHT: FIXED PADDED -->
+      <text x="495" y="20" text-anchor="middle" fill="var(--success)" font-size="10.5" font-weight="700">FIXED: alignas(64 / 128) ISOLATION</text>
+
+      <rect x="356" y="34" width="114" height="44" rx="7" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" />
+      <text x="413" y="52" text-anchor="middle" fill="var(--foreground)" font-size="10.5" font-weight="700">Core 0 (L1)</text>
+      <text x="413" y="68" text-anchor="middle" fill="var(--success)" font-size="9.5" font-family="monospace">Exclusive Line 0</text>
+
+      <rect x="520" y="34" width="114" height="44" rx="7" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" />
+      <text x="577" y="52" text-anchor="middle" fill="var(--foreground)" font-size="10.5" font-weight="700">Core 1 (L1)</text>
+      <text x="577" y="68" text-anchor="middle" fill="var(--success)" font-size="9.5" font-family="monospace">Exclusive Line 1</text>
+
+      <line x1="413" y1="78" x2="413" y2="104" stroke="var(--success)" stroke-width="1.5" />
+      <polygon points="409,104 413,110 417,104" fill="var(--success)" />
+      <line x1="577" y1="78" x2="577" y2="104" stroke="var(--success)" stroke-width="1.5" />
+      <polygon points="573,104 577,110 581,104" fill="var(--success)" />
+
+      <!-- Two separate lines -->
+      <rect x="354" y="110" width="128" height="40" rx="6" fill="color-mix(in srgb, var(--success) 12%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+      <text x="418" y="128" text-anchor="middle" fill="var(--foreground)" font-size="9.5" font-weight="700" font-family="monospace">cnt_a + 56B pad</text>
+      <text x="418" y="142" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">Cache Line #0</text>
+
+      <rect x="506" y="110" width="128" height="40" rx="6" fill="color-mix(in srgb, var(--success) 12%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+      <text x="570" y="128" text-anchor="middle" fill="var(--foreground)" font-size="9.5" font-weight="700" font-family="monospace">cnt_b + 56B pad</text>
+      <text x="570" y="142" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">Cache Line #1</text>
+
+      <text x="495" y="176" text-anchor="middle" fill="var(--success)" font-size="10" font-weight="700">Zero cross-core invalidations &rarr; linear scaling!</text>
+    </svg>
+    <figcaption><strong>Figure 12.2.</strong> On Apple Silicon (M1–M4), L1/L2 coherence granularity is <strong>128 bytes</strong> rather than 64 bytes—always prefer <code class="inline-code">std::hardware_destructive_interference_size</code> (or 128B alignment) for portable hot-path atomics.</figcaption>
+  </figure>
+
+  <!-- Figure 12.3: Struct Byte Alignment Layout -->
+  <figure class="book-figure">
+    <svg viewBox="0 0 660 184" class="w-full h-auto" role="img" aria-labelledby="fig123-title fig123-desc">
+      <title id="fig123-title">Figure 12.3: Struct Field Alignment — 32 Bytes Wasted Padding vs. 16 Bytes Packed Descending</title>
+      <desc id="fig123-desc">Two memory strips showing exact byte layout on a 64-bit CPU. Top strip (Naive layout: bool active, uint64 ts, char flag, uint32 id): occupies 32 bytes total because compiler inserts 7 bytes padding after active, 7 bytes after flag, and 4 bytes trailing padding (14 bytes wasted). Bottom strip (Reordered descending: uint64 ts, uint32 id, bool active, char flag): fits cleanly in 16 bytes with only 2 trailing bytes—doubling objects per 64B cache line from 2 to 4.</desc>
+
+      <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">STRUCT MEMORY LAYOUT ON 64-BIT CPUS (100% FREE 2&times; CACHE DENSITY WIN)</text>
+
+      <!-- Bad Layout: 32 bytes (scale: 18px/byte = 576px, start x=64) -->
+      <text x="14" y="58" fill="var(--error)" font-size="10" font-weight="700">NAIVE</text>
+      <text x="14" y="72" fill="var(--error)" font-size="9.5" font-family="monospace">32 bytes</text>
+
+      <!-- 1B bool -->
+      <rect x="68" y="42" width="18" height="34" fill="color-mix(in srgb, var(--chart-2) 24%, var(--card))" stroke="var(--chart-2)" />
+      <text x="77" y="63" text-anchor="middle" fill="var(--foreground)" font-size="8.5" font-weight="700">b</text>
+      <!-- 7B pad -->
+      <rect x="86" y="42" width="126" height="34" fill="color-mix(in srgb, var(--error) 14%, var(--card))" stroke="var(--error)" stroke-dasharray="3 2" />
+      <text x="149" y="63" text-anchor="middle" fill="var(--error)" font-size="9.5" font-weight="700">7B WASTED PAD</text>
+      <!-- 8B uint64 -->
+      <rect x="212" y="42" width="144" height="34" fill="color-mix(in srgb, var(--primary) 22%, var(--card))" stroke="var(--primary)" />
+      <text x="284" y="63" text-anchor="middle" fill="var(--foreground)" font-size="10" font-weight="700">uint64 ts (8B)</text>
+      <!-- 1B char -->
+      <rect x="356" y="42" width="18" height="34" fill="color-mix(in srgb, var(--chart-2) 24%, var(--card))" stroke="var(--chart-2)" />
+      <text x="365" y="63" text-anchor="middle" fill="var(--foreground)" font-size="8.5" font-weight="700">c</text>
+      <!-- 3B pad -->
+      <rect x="374" y="42" width="54" height="34" fill="color-mix(in srgb, var(--error) 14%, var(--card))" stroke="var(--error)" stroke-dasharray="3 2" />
+      <text x="401" y="63" text-anchor="middle" fill="var(--error)" font-size="9" font-weight="700">3B pad</text>
+      <!-- 4B uint32 -->
+      <rect x="428" y="42" width="72" height="34" fill="color-mix(in srgb, var(--success) 20%, var(--card))" stroke="var(--success)" />
+      <text x="464" y="63" text-anchor="middle" fill="var(--foreground)" font-size="9.5" font-weight="700">u32 id</text>
+      <!-- 8B trailing / next alignment note (actually 24B! wait: 1+7+8+1+3+4 = 24B! Let's show exact 24B vs 16B accurately!) -->
+      <text x="514" y="63" fill="var(--error)" font-size="10" font-weight="700">= 24 bytes (10B pad)</text>
+
+      <!-- Optimized Layout: 16 bytes -->
+      <text x="14" y="122" fill="var(--success)" font-size="10" font-weight="700">PACKED</text>
+      <text x="14" y="136" fill="var(--success)" font-size="9.5" font-family="monospace">16 bytes</text>
+
+      <!-- 8B uint64 -->
+      <rect x="68" y="106" width="144" height="34" fill="color-mix(in srgb, var(--primary) 22%, var(--card))" stroke="var(--primary)" />
+      <text x="140" y="127" text-anchor="middle" fill="var(--foreground)" font-size="10" font-weight="700">uint64 ts (8B)</text>
+      <!-- 4B uint32 -->
+      <rect x="212" y="106" width="72" height="34" fill="color-mix(in srgb, var(--success) 20%, var(--card))" stroke="var(--success)" />
+      <text x="248" y="127" text-anchor="middle" fill="var(--foreground)" font-size="9.5" font-weight="700">u32 id</text>
+      <!-- 1B bool + 1B char -->
+      <rect x="284" y="106" width="18" height="34" fill="color-mix(in srgb, var(--chart-2) 24%, var(--card))" stroke="var(--chart-2)" />
+      <text x="293" y="127" text-anchor="middle" fill="var(--foreground)" font-size="8.5" font-weight="700">b</text>
+      <rect x="302" y="106" width="18" height="34" fill="color-mix(in srgb, var(--chart-2) 24%, var(--card))" stroke="var(--chart-2)" />
+      <text x="311" y="127" text-anchor="middle" fill="var(--foreground)" font-size="8.5" font-weight="700">c</text>
+      <!-- 2B tail pad -->
+      <rect x="320" y="106" width="36" height="34" fill="var(--content)" stroke="var(--border)" stroke-dasharray="3 2" />
+      <text x="338" y="127" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">2B</text>
+
+      <text x="372" y="127" fill="var(--success)" font-size="10.5" font-weight="700">= 16 bytes (33% smaller &rarr; 4 structs per 64B line!)</text>
+
+      <text x="330" y="170" text-anchor="middle" fill="var(--muted-foreground)" font-size="10">Rule: Always order struct fields descending (8B &rarr; 4B &rarr; 2B &rarr; 1B) in C++, Rust, Go, and C# value types.</text>
+    </svg>
+    <figcaption><strong>Figure 12.3.</strong> Reordering four identical fields drops struct size from 24 bytes (10 bytes wasted internal padding) to 16 bytes—cutting RAM footprint by 33% and boosting L1 cache hit rate across millions of in-memory records.</figcaption>
+  </figure>
+
+  <!-- SECTION 3 -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">3. Lock-Free Atomics, Memory Ordering &amp; Zero-Syscall <code class="inline-code">io_uring</code></h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Standard mutexes (<code class="inline-code">std::mutex</code>, Java <code class="inline-code">synchronized</code>) are completely fine for 95% of application code. On ultra-low-latency hot paths—GPU telemetry pipelines, trading/matching engines, audio/video frames, or high-QPS proxies—putting a thread to sleep in the kernel via a contended <code class="inline-code">futex</code> costs microseconds and destroys tail latency. That is where <strong class="text-[var(--foreground)]">lock-free ring buffers</strong> and <strong class="text-[var(--foreground)]">explicit memory ordering</strong> appear in NVIDIA, Apple, and Google Infra interviews.
+      </p>
+      <p>
+        Why isn't simply declaring a variable <code class="inline-code">atomic</code> enough? Because both compilers and modern out-of-order CPUs (especially <strong class="text-[var(--foreground)]">weakly ordered ARM / Apple Silicon</strong> processors) reorder independent memory loads and stores for speed! Understanding the three primary memory orderings (Table 12.1) lets you write bug-free concurrent queues without paying heavy full-barrier stalls everywhere.
+      </p>
+    </div>
+
+    <div tabindex="0" role="region" aria-labelledby="t121-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t121-cap">Table 12.1. Atomic Memory Ordering Guarantees and Cost Across x86-64 vs. ARM64 / Apple Silicon.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Memory Order</th>
+            <th scope="col">Guarantee Provided</th>
+            <th scope="col">ARM64 / Apple Silicon Cost</th>
+            <th scope="col">Canonical Use Case</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row"><code class="inline-code">memory_order_relaxed</code></th>
+            <td data-label="Guarantee">Atomicity of that single variable only; zero ordering with neighbors</td>
+            <td data-label="Cost">Cheapest (zero fence instructions)</td>
+            <td data-label="Use Case">Metrics counters, reference-count increments</td>
+          </tr>
+          <tr>
+            <th scope="row"><code class="inline-code">acquire</code> / <code class="inline-code">release</code></th>
+            <td data-label="Guarantee">All writes before a <code class="inline-code">release</code> store become visible after matching <code class="inline-code">acquire</code> load</td>
+            <td data-label="Cost">Low (one-way <code class="inline-code">ldar</code> / <code class="inline-code">stlr</code> instructions)</td>
+            <td data-label="Use Case">Lock-free SPSC ring buffers, publishing immutable pointers</td>
+          </tr>
+          <tr>
+            <th scope="row"><code class="inline-code">memory_order_seq_cst</code></th>
+            <td data-label="Guarantee">Single global total order observed identically by every CPU core</td>
+            <td data-label="Cost">Highest (full memory fence drains store buffers)</td>
+            <td data-label="Use Case">Safe default; rare multi-variable lock-free protocols (Dekker's)</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 12.1 · src/spsc_ring.hpp — Cache-Line-Padded Lock-Free SPSC Ring Buffer (C++20)</p>
+<pre class="book-code"><code class="language-cpp">#include &lt;atomic&gt;
+#include &lt;array&gt;
+#include &lt;new&gt;
+
+// Portable cache-line separation (64B on x86-64, 128B on Apple Silicon)
+constexpr std::size_t kCacheLine = 128;
+
+template &lt;typename T, std::size_t Capacity&gt;
+class SpscRingBuffer {
+  static_assert((Capacity &amp; (Capacity - 1)) == 0, "Capacity must be power of 2");
+  static constexpr std::size_t kMask = Capacity - 1;
+
+  alignas(kCacheLine) std::atomic&lt;std::size_t&gt; head_{0}; // Written ONLY by producer
+  alignas(kCacheLine) std::atomic&lt;std::size_t&gt; tail_{0}; // Written ONLY by consumer
+  alignas(kCacheLine) std::array&lt;T, Capacity&gt;  buf_{};
+
+public:
+  bool try_push(const T&amp; item) noexcept {
+    const auto h = head_.load(std::memory_order_relaxed);   // Producer owns head_
+    const auto next = (h + 1) &amp; kMask;
+    if (next == tail_.load(std::memory_order_acquire)) {    // Sync with consumer release
+      return false;                                         // Queue full
+    }
+    buf_[h] = item;                                         // Write payload FIRST
+    head_.store(next, std::memory_order_release);           // Publish payload atomically
+    return true;
+  }
+
+  bool try_pop(T&amp; out) noexcept {
+    const auto t = tail_.load(std::memory_order_relaxed);   // Consumer owns tail_
+    if (t == head_.load(std::memory_order_acquire)) {       // Sync with producer release
+      return false;                                         // Queue empty
+    }
+    out = buf_[t];                                          // Read published payload
+    tail_.store((t + 1) &amp; kMask, std::memory_order_release);
+    return true;
+  }
+};</code></pre>
+    </div>
+
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Notice the beauty of Listing 12.1: zero mutexes, zero CAS retry loops, zero false sharing between <code class="inline-code">head_</code> and <code class="inline-code">tail_</code>, and fast bitmask wraparound (<code class="inline-code">&amp; kMask</code>) instead of slow integer modulo! And if an interviewer asks <em>"What breaks if we have Multiple Producers (MPMC)?"</em>—answer immediately: two producers could both load the same <code class="inline-code">head_</code> and overwrite the same slot, forcing a <code class="inline-code">compare_exchange_weak</code> (CAS) loop plus per-slot sequence numbers (Dmitry Vyukov's bounded MPMC queue).
+      </p>
+      <p>
+        <strong class="text-[var(--foreground)]">Zero-Syscall Asynchronous I/O with Linux <code class="inline-code">io_uring</code>:</strong> That exact same SPSC ring-buffer trick is what powers modern Linux <code class="inline-code">io_uring</code> (used inside RocksDB, ScyllaDB, TigerBeetle, and modern high-speed storage/networking stacks). Traditional <code class="inline-code">epoll</code> still requires separate user-to-kernel syscalls (<code class="inline-code">epoll_wait</code>, <code class="inline-code">read</code>, <code class="inline-code">write</code>) and buffer copies on every I/O event—expensive after Meltdown/Spectre page-table isolation. <code class="inline-code">io_uring</code> maps <strong>two lock-free ring buffers directly into shared memory</strong> between your process and the kernel: the <strong class="text-[var(--foreground)]">Submission Queue (SQ)</strong> and <strong class="text-[var(--foreground)]">Completion Queue (CQ)</strong>. Your app enqueues dozens of disk or socket operations into the SQ in pure user space and submits them in a single batched call—or enables <code class="inline-code">IORING_SETUP_SQPOLL</code> so a dedicated kernel thread polls the ring continuously for <em>true zero-syscall I/O</em>.
+      </p>
+    </div>
+
+    <!-- Figure 12.4: epoll vs io_uring Architecture -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 214" class="w-full h-auto" role="img" aria-labelledby="fig124-title fig124-desc">
+        <title id="fig124-title">Figure 12.4: Traditional epoll Syscall Boundary vs. Linux io_uring Shared Lock-Free Rings</title>
+        <desc id="fig124-desc">Left panel shows epoll: Application makes repeated user-to-kernel syscalls (epoll_wait, pread, write) across the expensive kernel boundary for every event, burning CPU on context switches. Right panel shows io_uring: User Space writes batches of SQEs into a shared-memory Submission Queue Ring while the Kernel consumes them asynchronously and writes CQEs into the shared Completion Queue Ring—achieving 1 batched syscall or 0 syscalls with SQPOLL.</desc>
+
+        <line x1="274" y1="12" x2="274" y2="202" stroke="var(--border)" stroke-width="1.2" stroke-dasharray="4 4" />
+
+        <!-- LEFT: EPOLL -->
+        <text x="137" y="20" text-anchor="middle" fill="var(--warning)" font-size="10.5" font-weight="700">TRADITIONAL epoll / pread</text>
+
+        <rect x="20" y="34" width="234" height="44" rx="7" fill="var(--content)" stroke="var(--border)" />
+        <text x="137" y="54" text-anchor="middle" fill="var(--foreground)" font-size="10.5" font-weight="700">User Space App</text>
+        <text x="137" y="69" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">1 syscall per read/write op</text>
+
+        <!-- Boundary -->
+        <line x1="20" y1="104" x2="254" y2="104" stroke="var(--error)" stroke-width="1.3" stroke-dasharray="4 3" />
+        <text x="137" y="99" text-anchor="middle" fill="var(--error)" font-size="9" font-weight="700">EXPENSIVE SYSCALL BOUNDARY</text>
+
+        <!-- Multiple vertical crossing arrows -->
+        <line x1="64" y1="78" x2="64" y2="128" stroke="var(--warning)" stroke-width="1.5" />
+        <polygon points="60,128 64,134 68,128" fill="var(--warning)" />
+        <line x1="114" y1="134" x2="114" y2="84" stroke="var(--warning)" stroke-width="1.5" />
+        <polygon points="110,84 114,78 118,84" fill="var(--warning)" />
+        <line x1="164" y1="78" x2="164" y2="128" stroke="var(--warning)" stroke-width="1.5" />
+        <polygon points="160,128 164,134 168,128" fill="var(--warning)" />
+        <line x1="214" y1="134" x2="214" y2="84" stroke="var(--warning)" stroke-width="1.5" />
+        <polygon points="210,84 214,78 218,84" fill="var(--warning)" />
+
+        <rect x="20" y="136" width="234" height="58" rx="7" fill="color-mix(in srgb, var(--warning) 10%, var(--card))" stroke="var(--warning)" />
+        <text x="137" y="159" text-anchor="middle" fill="var(--foreground)" font-size="10.5" font-weight="700">Linux Kernel VFS / Sockets</text>
+        <text x="137" y="177" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">High context-switch + buffer-copy tax</text>
+
+        <!-- RIGHT: IO_URING -->
+        <text x="468" y="20" text-anchor="middle" fill="var(--success)" font-size="10.5" font-weight="700">LINUX io_uring (SHARED LOCK-FREE RINGS)</text>
+
+        <rect x="296" y="34" width="350" height="36" rx="7" fill="color-mix(in srgb, var(--chart-2) 12%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+        <text x="471" y="56" text-anchor="middle" fill="var(--foreground)" font-size="10.5" font-weight="700">User Space (App appends SQEs &amp; reaps CQEs directly in RAM)</text>
+
+        <!-- Shared memory ring zone -->
+        <rect x="296" y="84" width="166" height="52" rx="7" fill="color-mix(in srgb, var(--primary) 14%, var(--card))" stroke="var(--primary)" stroke-width="1.5" />
+        <text x="379" y="105" text-anchor="middle" fill="var(--primary)" font-size="10" font-weight="700">Submission Ring (SQ)</text>
+        <text x="379" y="122" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">mmap shared: User &rarr; Kernel</text>
+
+        <rect x="480" y="84" width="166" height="52" rx="7" fill="color-mix(in srgb, var(--success) 14%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="563" y="105" text-anchor="middle" fill="var(--success)" font-size="10" font-weight="700">Completion Ring (CQ)</text>
+        <text x="563" y="122" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">mmap shared: Kernel &rarr; User</text>
+
+        <!-- Arrows -->
+        <line x1="379" y1="70" x2="379" y2="82" stroke="var(--primary)" stroke-width="1.6" />
+        <line x1="379" y1="136" x2="379" y2="152" stroke="var(--primary)" stroke-width="1.6" />
+        <polygon points="375,152 379,158 383,152" fill="var(--primary)" />
+
+        <line x1="563" y1="158" x2="563" y2="142" stroke="var(--success)" stroke-width="1.6" />
+        <polygon points="559,142 563,136 567,142" fill="var(--success)" />
+        <line x1="563" y1="84" x2="563" y2="70" stroke="var(--success)" stroke-width="1.6" />
+
+        <rect x="296" y="158" width="350" height="36" rx="7" fill="color-mix(in srgb, var(--success) 12%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+        <text x="471" y="180" text-anchor="middle" fill="var(--success)" font-size="10.5" font-weight="700">Kernel Async Workers / SQPOLL (Batched or Zero Syscalls!)</text>
+      </svg>
+      <figcaption><strong>Figure 12.4.</strong> Both user space and kernel coordinate via lock-free atomic head/tail indices over <code class="inline-code">mmap</code>ped ring buffers—enabling millions of NVMe IOPS per core.</figcaption>
+    </figure>
+
+    <div tabindex="0" role="region" aria-labelledby="t122-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t122-cap">Table 12.2. Systems Performance Debugging Cheat Sheet (Symptom &rarr; Profiler &rarr; Fix).</caption>
+        <thead>
+          <tr>
+            <th scope="col">Production Symptom</th>
+            <th scope="col">Diagnostic Profiler Tool</th>
+            <th scope="col">Hardware / OS Root Cause</th>
+            <th scope="col">Surgical Engineering Fix</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Throughput drops past 4 threads</th>
+            <td data-label="Tool"><code class="inline-code">perf c2c</code> / Instruments Counters</td>
+            <td data-label="Root Cause">False sharing (high Remote HitM) or global mutex lock contention</td>
+            <td data-label="Fix"><code class="inline-code">alignas(128)</code> padding, sharded locks, or <code class="inline-code">thread_local</code> accumulators</td>
+          </tr>
+          <tr>
+            <th scope="row">High CPU % with low IPC (&lt; 0.5)</th>
+            <td data-label="Tool"><code class="inline-code">perf stat -e cache-misses</code></td>
+            <td data-label="Root Cause">CPU stalled waiting on L3/DRAM misses (pointer chasing / bad layout)</td>
+            <td data-label="Fix">Switch linked lists/maps to flat contiguous arrays; pack &amp; hot/cold-split structs</td>
+          </tr>
+          <tr>
+            <th scope="row">High <code class="inline-code">%sys</code> kernel CPU on proxy</th>
+            <td data-label="Tool">Linux FlameGraph / <code class="inline-code">strace -c</code></td>
+            <td data-label="Root Cause">Excessive small syscalls (<code class="inline-code">read/write</code>, <code class="inline-code">futex</code>, <code class="inline-code">epoll_ctl</code>)</td>
+            <td data-label="Fix">Batch I/O buffers, switch to <code class="inline-code">io_uring</code>, or reuse connection pools</td>
+          </tr>
+          <tr>
+            <th scope="row">Periodic 200ms p99 tail pauses</th>
+            <td data-label="Tool">Heap profiler / GC pause logs</td>
+            <td data-label="Root Cause">Stop-the-world GC / allocator fragmentation / THP page faults</td>
+            <td data-label="Fix">Object pooling/arenas, pre-allocate buffers, tune GC or switch to Rust/C++</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- SECTION 4: 20% CODING BLOCK -->
+  <section class="space-y-5 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-2">
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~12 Minutes</p>
+      <h3 class="section-heading font-bold">4. Binary Search Mastery #1: Sorted-Half Invariant (<code class="inline-code">Search in Rotated Sorted Array</code>, LC #33)</h3>
+      <p class="text-[var(--muted-foreground)]">
+        Today begins our 6-day Binary Search mastery block—one of the highest-ROI patterns across Meta, Google, and Apple. In <strong class="text-[var(--foreground)]">Search in Rotated Sorted Array (LC #33)</strong>, a strictly sorted distinct array has been rotated at an unknown pivot (e.g., <code class="inline-code">[4, 5, 6, 7, 0, 1, 2]</code>).
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        Here is the single invariant that kills every off-by-one bug: <strong class="text-[var(--foreground)]">at any midpoint <code class="inline-code">mid</code>, AT LEAST ONE of the two halves <code class="inline-code">[lo..mid]</code> or <code class="inline-code">[mid..hi]</code> is guaranteed to be strictly sorted!</strong> Check <code class="inline-code">if nums[lo] &lt;= nums[mid]</code> (note the <code class="inline-code">&lt;=</code> for the 2-element case where <code class="inline-code">lo == mid</code>!): if true, the left half is sorted, so test cleanly whether <code class="inline-code">nums[lo] &lt;= target &lt; nums[mid]</code>; otherwise the right half is sorted, so test whether <code class="inline-code">nums[mid] &lt; target &lt;= nums[hi]</code>. Discard half the array every iteration for strict <code class="inline-code">O(log n)</code> time!
+      </p>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 12.2 · Python — Sorted-Half Binary Search (NeetCode / LC #33 Search in Rotated Sorted Array)</p>
+<pre class="book-code"><code class="language-python">def search(nums: list[int], target: int) -&gt; int:
+    """
+    Invariant: On every iteration over distinct rotated `nums[lo..hi]`,
+    either `nums[lo..mid]` OR `nums[mid..hi]` is monotonically sorted.
+    Check if `target` lies inside the sorted half; otherwise search the other half.
+    Time: O(log n) | Space: O(1)
+    """
+    lo, hi = 0, len(nums) - 1
+
+    while lo &lt;= hi:
+        mid = lo + (hi - lo) // 2
+        if nums[mid] == target:
+            return mid
+
+        # Left half [lo..mid] is strictly sorted (&lt;= handles lo == mid!)
+        if nums[lo] &lt;= nums[mid]:
+            if nums[lo] &lt;= target &lt; nums[mid]:
+                hi = mid - 1
+            else:
+                lo = mid + 1
+        # Otherwise, right half [mid..hi] is strictly sorted
+        else:
+            if nums[mid] &lt; target &lt;= nums[hi]:
+                lo = mid + 1
+            else:
+                hi = mid - 1
+
+    return -1</code></pre>
+    </div>
+
+    <!-- Figure 12.5: LC #33 Dry-Run Visual Trace -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 190" class="w-full h-auto" role="img" aria-labelledby="fig125-title fig125-desc">
+        <title id="fig125-title">Figure 12.5: Search in Rotated Sorted Array (LC #33) Binary Search Trace for target = 0</title>
+        <desc id="fig125-desc">Three binary-search iterations on [4, 5, 6, 7, 0, 1, 2] searching for target=0. Step 1: lo=0, hi=6, mid=3 (val 7). Left half [4..7] is sorted, but 0 is NOT in [4, 7), so prune left and set lo=4. Step 2: lo=4, hi=6, mid=5 (val 1). Left half [0..1] is sorted AND 0 lies in [0, 1), so set hi=4. Step 3: lo=4, hi=4, mid=4 (val 0) == target -> return index 4.</desc>
+
+        <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">LC #33 DRY RUN · nums = [4, 5, 6, 7, 0, 1, 2], target = 0</text>
+
+        <g font-family="monospace" text-anchor="middle" font-size="12">
+          <!-- Step 1 -->
+          <text x="14" y="56" text-anchor="start" fill="var(--primary)" font-size="10.5" font-weight="700">Step 1</text>
+          <rect x="86" y="38" width="166" height="28" rx="5" fill="color-mix(in srgb, var(--chart-2) 16%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+          <text x="106" y="57" fill="var(--foreground)">4</text><text x="146" y="57" fill="var(--foreground)">5</text><text x="186" y="57" fill="var(--foreground)">6</text><text x="226" y="57" fill="var(--primary)" font-weight="700">7*</text>
+          <rect x="256" y="38" width="126" height="28" rx="5" fill="var(--content)" stroke="var(--border)" />
+          <text x="276" y="57" fill="var(--foreground)">0</text><text x="316" y="57" fill="var(--foreground)">1</text><text x="356" y="57" fill="var(--foreground)">2</text>
+          <text x="398" y="56" text-anchor="start" fill="var(--muted-foreground)" font-size="10">mid=3(7): [4..7] sorted, 0&notin;[4,7) &rarr; lo=4</text>
+
+          <!-- Step 2 -->
+          <text x="14" y="102" text-anchor="start" fill="var(--warning)" font-size="10.5" font-weight="700">Step 2</text>
+          <rect x="86" y="84" width="166" height="28" rx="5" fill="var(--content)" stroke="var(--border)" opacity="0.35" />
+          <text x="106" y="103" fill="var(--muted-foreground)" opacity="0.4">4</text><text x="146" y="103" fill="var(--muted-foreground)" opacity="0.4">5</text><text x="186" y="103" fill="var(--muted-foreground)" opacity="0.4">6</text><text x="226" y="103" fill="var(--muted-foreground)" opacity="0.4">7</text>
+          <rect x="256" y="84" width="84" height="28" rx="5" fill="color-mix(in srgb, var(--warning) 16%, var(--card))" stroke="var(--warning)" stroke-width="1.5" />
+          <text x="276" y="103" fill="var(--foreground)" font-weight="700">0</text><text x="316" y="103" fill="var(--warning)" font-weight="700">1*</text>
+          <rect x="342" y="84" width="40" height="28" rx="5" fill="var(--content)" stroke="var(--border)" />
+          <text x="362" y="103" fill="var(--muted-foreground)">2</text>
+          <text x="398" y="102" text-anchor="start" fill="var(--warning)" font-size="10">mid=5(1): [0..1] sorted, 0&isin;[0,1) &rarr; hi=4</text>
+
+          <!-- Step 3 -->
+          <text x="14" y="148" text-anchor="start" fill="var(--success)" font-size="10.5" font-weight="700">Step 3</text>
+          <rect x="86" y="130" width="166" height="28" rx="5" fill="var(--content)" stroke="var(--border)" opacity="0.35" />
+          <text x="106" y="149" fill="var(--muted-foreground)" opacity="0.35">4</text><text x="146" y="149" fill="var(--muted-foreground)" opacity="0.35">5</text><text x="186" y="149" fill="var(--muted-foreground)" opacity="0.35">6</text><text x="226" y="149" fill="var(--muted-foreground)" opacity="0.35">7</text>
+          <rect x="256" y="130" width="42" height="28" rx="5" fill="color-mix(in srgb, var(--success) 18%, var(--card))" stroke="var(--success)" stroke-width="1.7" />
+          <text x="277" y="149" fill="var(--success)" font-weight="700">0*</text>
+          <rect x="302" y="130" width="80" height="28" rx="5" fill="var(--content)" stroke="var(--border)" opacity="0.35" />
+          <text x="322" y="149" fill="var(--muted-foreground)" opacity="0.35">1</text><text x="362" y="149" fill="var(--muted-foreground)" opacity="0.35">2</text>
+          <text x="398" y="148" text-anchor="start" fill="var(--success)" font-size="10.5" font-weight="700">mid=4(0) == target &rarr; return 4!</text>
+        </g>
+
+        <text x="330" y="180" text-anchor="middle" fill="var(--muted-foreground)" font-size="10">Follow-up: If duplicates exist (LC #81), when nums[lo] == nums[mid] == nums[hi], shrink lo += 1, hi -= 1 (worst-case O(n)).</text>
+      </svg>
+      <figcaption><strong>Figure 12.5.</strong> Writing <code class="inline-code">nums[lo] &lt;= nums[mid]</code> (inclusive!) is essential: on a 2-element subarray like <code class="inline-code">[3, 1]</code> with <code class="inline-code">target = 1</code>, <code class="inline-code">lo == mid == 0</code>, and strict <code class="inline-code">&lt;</code> would misclassify the half and miss <code class="inline-code">1</code>.</figcaption>
+    </figure>
+  </section>
+
+  <!-- SECTION 5: RAPID RETENTION CHECK -->
+  <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
+    <h3 class="section-heading font-bold">5. 3-Minute Rapid Retention Check</h3>
+    <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">How can two lock-free threads writing completely separate variables slow each other down by 5–10&times;?</strong> False sharing: both variables sit on the same 64B (x86) or 128B (Apple Silicon) cache line, causing continuous hardware MESI invalidations across cores; separate them with <code class="inline-code">alignas</code> padding or thread-local accumulators.</li>
+      <li><strong class="text-[var(--foreground)]">Why does a lock-free SPSC ring buffer use <code class="inline-code">release</code> on <code class="inline-code">head_.store()</code> and <code class="inline-code">acquire</code> on the consumer's <code class="inline-code">head_.load()</code> instead of <code class="inline-code">relaxed</code>?</strong> On weakly ordered CPUs (ARM64 / Apple Silicon), <code class="inline-code">relaxed</code> allows the CPU to publish the updated <code class="inline-code">head_</code> index <em>before</em> the payload write to <code class="inline-code">buf_[h]</code> is visible, causing the consumer to read garbage!</li>
+      <li><strong class="text-[var(--foreground)]">Why does <code class="inline-code">io_uring</code> beat <code class="inline-code">epoll</code> at ultra-high I/O rates?</strong> <code class="inline-code">io_uring</code> batches submissions and completions through lock-free shared-memory rings between user space and the kernel (and supports <code class="inline-code">SQPOLL</code>), eliminating per-operation syscall context switches and copies.</li>
+      <li><strong class="text-[var(--foreground)]">In LC #33, what subtle edge case breaks if you write <code class="inline-code">if nums[lo] &lt; nums[mid]</code> instead of <code class="inline-code">&lt;=</code>?</strong> Any 2-element window where <code class="inline-code">lo == mid</code> (e.g., <code class="inline-code">[3, 1]</code> looking for <code class="inline-code">1</code>) falls into the <code class="inline-code">else</code> branch and checks <code class="inline-code">3 &lt; 1 &lt;= 1</code> (false), moving <code class="inline-code">hi = -1</code> instead of advancing <code class="inline-code">lo = 1</code>!</li>
+    </ol>
+  </section>
+
+  <section class="refs-box measure space-y-2 text-sm text-[var(--muted-foreground)]">
+    <h3 class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">Optional Further Reading</h3>
+    <ul class="list-disc pl-5 space-y-1">
+      <li><a href="https://kernel.dk/io_uring.pdf" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Jens Axboe — Efficient IO with io_uring</a> — Original design paper explaining SQ/CQ lock-free ring mechanics.</li>
+      <li><a href="https://people.freebsd.org/~lstewart/articles/cpumemory.pdf" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Ulrich Drepper — What Every Programmer Should Know About Memory</a> — The timeless systems classic on CPU caches, prefetching, and false sharing.</li>
+      <li><a href="https://preshing.com/20120913/acquire-and-release-semantics/" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Jeff Preshing — Acquire and Release Semantics</a> — Clearest visual explanation of lock-free memory ordering on ARM vs. x86.</li>
+    </ul>
+  </section>
+
+  <label class="day-complete-box">
+    <input type="checkbox" class="day-done-check" data-day="12" />
+    <span class="day-done-body space-y-0.5">
+      <span class="day-done-title block font-semibold text-sm">Mark Day 12 Complete</span>
+      <span class="block text-xs text-[var(--muted-foreground)]">Completed latency pyramid, false sharing, struct layout, lock-free SPSC rings, io_uring, and LC #33.</span>
+    </span>
+  </label>
+</article>

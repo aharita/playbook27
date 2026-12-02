@@ -1,0 +1,478 @@
+<article id="day-14" tabindex="-1" data-part="2" data-nav="Day 14 · Offline Sync, CRDTs &amp; Quorums" data-time="~60 min (80/20)" class="space-y-10">
+  <header class="space-y-3 measure">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 14 of 90 · Part II: Storage, Replication, Sharding &amp; Systems · ~48 min reading + ~12 min coding</p>
+    <h2 class="day-heading font-bold">Multi-Leader &amp; Offline-First Sync (CRDTs vs. PowerSync/Electric) &amp; Dynamo Quorums (<code class="inline-code">W + R &gt; N</code>)</h2>
+    <p class="text-[var(--muted-foreground)]">
+      Master the hardest problem in offline-capable PWAs, field-ops mobile apps, and multi-region databases: resolving concurrent disconnected writes cleanly (LWW vs. Field-Level CRDTs vs. server-authoritative outboxes), dissect Dynamo leaderless quorums and their subtle stale-read traps, and master binary search on answer space.
+    </p>
+  </header>
+
+  <section class="nutshell-box measure space-y-2.5">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Every offline-capable PWA / mobile app IS a multi-leader database:</strong> Each disconnected device owns a local leader accepting writes for hours; reconnection triggers asynchronous multi-leader conflict resolution.</li>
+      <li><strong class="text-[var(--foreground)]">Row-level LWW silently loses concurrent edits:</strong> If Device A updates <code class="inline-code">temp</code> and Device B updates <code class="inline-code">notes</code> offline, row LWW wipes one out; upgrade to <strong>field-level LWW-Element-Map CRDTs</strong> or a server-authoritative intent outbox.</li>
+      <li><strong class="text-[var(--foreground)]">Choose the right 2026 sync engine:</strong> Use <strong>PowerSync</strong> (SQLite outbox &rarr; Postgres) for enterprise relational offline apps, <strong>Electric</strong> Shapes for reactive Postgres read streaming, and <strong>Automerge 3.0</strong> CRDTs for collaborative nested documents.</li>
+      <li><strong class="text-[var(--foreground)]">Leaderless <code class="inline-code">W + R &gt; N</code> is NOT magic strong consistency:</strong> Sloppy quorums, clock skew, concurrent writes, and node restorations can still return stale reads—pair quorums with Read Repair and Merkle-Tree Anti-Entropy.</li>
+      <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Monotonic answer-space binary search (<em>Koko Eating Bananas</em>, LC #875) in <code class="inline-code">O(n log M)</code> time.</li>
+    </ul>
+  </section>
+
+  <!-- SECTION 1 -->
+  <section class="measure space-y-4 text-[var(--muted-foreground)]">
+    <h3 class="section-heading font-bold text-[var(--foreground)]">1. Why Offline-First PWAs &amp; Multi-Region Apps Share the Exact Same Hard Problem</h3>
+    <p>
+      In single-leader replication (Day 13), every write passes through one central coordinator, so conflicting concurrent writes are serialized cleanly by row locks. The moment you drop that single leader—either because you run <strong class="text-[var(--foreground)]">multi-region active-active databases</strong> (US-East and EU-Central both accepting local writes at 5ms) OR because you build an <strong class="text-[var(--foreground)]">offline-first React/TypeScript PWA or mobile field app</strong> (where inspectors, warehouse crews, or doctors keep recording data for six hours inside concrete buildings with zero cellular signal)—you have entered <strong class="text-[var(--foreground)]">Multi-Leader Replication</strong>.
+    </p>
+    <p>
+      Think about that connection during Big Tech system-design loops: <strong class="text-[var(--foreground)]">every device holding local IndexedDB or SQLite state is effectively an isolated datacenter with an intermittent network cable</strong>. Accepting local writes offline feels instantaneous (0ms latency, 100% offline availability), but creates one unavoidable engineering challenge the second connectivity returns: <strong class="text-[var(--foreground)]">Write Conflict Convergence</strong>.
+    </p>
+    <p>
+      If User A edits Record #42 while offline on a tablet and User B edits Record #42 while offline on a phone, what should the final state look like when both sync back to PostgreSQL—and how do you guarantee that User A, User B, and the central server all converge to the <em>exact same state</em> regardless of message arrival order or network retries?
+    </p>
+  </section>
+
+  <!-- Figure 14.1: Two Modern Offline-First Sync Architectures -->
+  <figure class="book-figure">
+    <svg viewBox="0 0 660 220" class="w-full h-auto" role="img" aria-labelledby="fig141-title fig141-desc">
+      <title id="fig141-title">Figure 14.1: Modern Offline-First Architectures — Server-Authoritative Outbox vs. Pure CRDT Document Mesh</title>
+      <desc id="fig141-desc">Left panel (Server-Authoritative Sync: PowerSync / Electric + Postgres): Offline PWA/Mobile writes locally to SQLite/IndexedDB + Durable Outbox Queue; on reconnect, Outbox replays idempotent mutations to Backend API enforcing RBAC/business rules into Postgres, which streams logical WAL changes back down to clients. Right panel (CRDT Document Sync: Automerge / Yjs): Clients apply mathematical CRDT ops locally and exchange delta vectors via relay or P2P, converging identically with zero central conflict logic, ideal for collaborative rich text/canvases.</desc>
+
+      <line x1="336" y1="12" x2="336" y2="208" stroke="var(--border)" stroke-width="1.2" stroke-dasharray="4 4" />
+
+      <!-- LEFT: SERVER-AUTHORITATIVE -->
+      <text x="168" y="20" text-anchor="middle" fill="var(--primary)" font-size="10.5" font-weight="700">SERVER-AUTHORITATIVE (POWERSYNC / ELECTRIC)</text>
+
+      <rect x="16" y="34" width="136" height="74" rx="7" fill="color-mix(in srgb, var(--chart-2) 12%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+      <text x="84" y="54" text-anchor="middle" fill="var(--chart-2)" font-size="10" font-weight="700">Offline PWA / Mobile</text>
+      <text x="84" y="72" text-anchor="middle" fill="var(--foreground)" font-size="9.5">Local SQLite WASM</text>
+      <text x="84" y="88" text-anchor="middle" fill="var(--warning)" font-size="9" font-weight="600">+ Durable Outbox Queue</text>
+
+      <!-- Push arrow -->
+      <line x1="152" y1="54" x2="188" y2="54" stroke="var(--warning)" stroke-width="1.5" />
+      <polygon points="188,50 195,54 188,58" fill="var(--warning)" />
+      <text x="172" y="47" text-anchor="middle" fill="var(--warning)" font-size="8.5" font-weight="700">Push</text>
+
+      <!-- Pull arrow -->
+      <line x1="195" y1="88" x2="159" y2="88" stroke="var(--success)" stroke-width="1.5" />
+      <polygon points="159,84 152,88 159,92" fill="var(--success)" />
+      <text x="174" y="102" text-anchor="middle" fill="var(--success)" font-size="8.5" font-weight="700">WAL Sync</text>
+
+      <rect x="196" y="34" width="124" height="74" rx="7" fill="color-mix(in srgb, var(--primary) 13%, var(--card))" stroke="var(--primary)" stroke-width="1.5" />
+      <text x="258" y="54" text-anchor="middle" fill="var(--primary)" font-size="10" font-weight="700">Backend + Postgres</text>
+      <text x="258" y="72" text-anchor="middle" fill="var(--foreground)" font-size="9.5">RBAC &amp; Validation</text>
+      <text x="258" y="88" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">Logical CDC stream</text>
+
+      <rect x="16" y="122" width="304" height="76" rx="7" fill="var(--content)" stroke="var(--border)" />
+      <text x="28" y="142" fill="var(--success)" font-size="9.5" font-weight="700">+ Fits relational B2B/SaaS schemas &amp; strict ACLs</text>
+      <text x="28" y="160" fill="var(--foreground)" font-size="9.5">+ Server enforces business invariants (e.g., inventory &ge; 0)</text>
+      <text x="28" y="178" fill="var(--warning)" font-size="9.5">- Must design explicit merge/conflict rules in backend API</text>
+
+      <!-- RIGHT: CRDT MESH -->
+      <text x="498" y="20" text-anchor="middle" fill="var(--success)" font-size="10.5" font-weight="700">MATHEMATICAL CRDTs (AUTOMERGE / YJS)</text>
+
+      <rect x="356" y="34" width="114" height="58" rx="7" fill="color-mix(in srgb, var(--success) 13%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+      <text x="413" y="55" text-anchor="middle" fill="var(--success)" font-size="10" font-weight="700">Device A</text>
+      <text x="413" y="74" text-anchor="middle" fill="var(--foreground)" font-size="9.5">CRDT State A</text>
+
+      <line x1="470" y1="63" x2="520" y2="63" stroke="var(--success)" stroke-width="1.6" />
+      <polygon points="520,59 527,63 520,67" fill="var(--success)" />
+      <polygon points="477,59 470,63 477,67" fill="var(--success)" />
+      <text x="498" y="54" text-anchor="middle" fill="var(--success)" font-size="8.5" font-weight="700">Merge Ops</text>
+
+      <rect x="528" y="34" width="116" height="58" rx="7" fill="color-mix(in srgb, var(--success) 13%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+      <text x="586" y="55" text-anchor="middle" fill="var(--success)" font-size="10" font-weight="700">Device B</text>
+      <text x="586" y="74" text-anchor="middle" fill="var(--foreground)" font-size="9.5">CRDT State B</text>
+
+      <text x="498" y="110" text-anchor="middle" fill="var(--primary)" font-size="9.5" font-weight="700">merge(A, B) == merge(B, A) (Commutative &amp; Idempotent)</text>
+
+      <rect x="356" y="122" width="288" height="76" rx="7" fill="var(--content)" stroke="var(--border)" />
+      <text x="368" y="142" fill="var(--success)" font-size="9.5" font-weight="700">+ Zero data loss on concurrent nested edits</text>
+      <text x="368" y="160" fill="var(--foreground)" font-size="9.5">+ Works P2P or through dumb stateless relays</text>
+      <text x="368" y="178" fill="var(--warning)" font-size="9.5">- Harder to enforce global SQL foreign keys / quotas</text>
+    </svg>
+    <figcaption><strong>Figure 14.1.</strong> Enterprise B2B apps (strict RBAC, SQL queries, audit trails) overwhelmingly choose Server-Authoritative Sync (PowerSync / Electric); collaborative text, design canvases, and P2P docs choose Automerge/Yjs CRDTs.</figcaption>
+  </figure>
+
+  <!-- SECTION 2 -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">2. Conflict Resolution: Why Row-Level LWW Loses Data &amp; How Field-Level CRDTs Fix It</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        The lazy default in offline apps and distributed key-value stores is <strong class="text-[var(--foreground)]">Row-Level Last-Write-Wins (LWW)</strong>: stamp every row write with a timestamp and keep whichever whole row has the largest number. Even setting aside client clock skew (a tablet's local clock can easily be 4 minutes ahead of NTP—silently overwriting every server update for 4 minutes!), row-level LWW suffers <strong class="text-[var(--foreground)]">catastrophic silent data loss</strong> whenever two people update <em>different columns</em> of the same record offline.
+      </p>
+      <p>
+        Upgrading to <strong class="text-[var(--foreground)]">Conflict-Free Replicated Data Types (CRDTs)</strong> eliminates that trap through three simple mathematical properties—any merge function <code class="inline-code">M(a, b)</code> that is <strong class="text-[var(--foreground)]">Commutative</strong> (<code class="inline-code">M(a, b) = M(b, a)</code>), <strong class="text-[var(--foreground)]">Associative</strong>, and <strong class="inline-code">Idempotent</strong> (<code class="inline-code">M(a, a) = a</code>) guarantees Strong Eventual Consistency across every replica without locks:
+      </p>
+      <ul class="list-disc pl-5 space-y-1.5">
+        <li><strong class="text-[var(--foreground)]">Field-Level LWW-Element-Map:</strong> Stamp <em>every individual field</em> with a <strong class="text-[var(--foreground)]">Hybrid Logical Clock (HLC)</strong> tuple <code class="inline-code">(physicalMs, logicalCounter, nodeId)</code> (breaking ties deterministically by <code class="inline-code">nodeId</code>!). Now Device A editing <code class="inline-code">temperature</code> and Device B editing <code class="inline-code">notes</code> merge cleanly with zero lost fields.</li>
+        <li><strong class="text-[var(--foreground)]">PN-Counter (Positive-Negative Counter):</strong> Never store <code class="inline-code">stock = 42</code> as an LWW overwrite when two warehouses decrement stock offline! Store per-node increment/decrement maps <code class="inline-code">P[node]</code> and <code class="inline-code">N[node]</code>, merging by taking element-wise <code class="inline-code">max()</code> per node; total equals <code class="inline-code">sum(P) - sum(N)</code>. Both decrements survive!</li>
+        <li><strong class="text-[var(--foreground)]">OR-Set (Observed-Remove Set) &amp; Domain Intent Ops:</strong> For checklists, tags, or attachments, attach unique add-tags so an offline add + concurrent remove converges cleanly (typically "add-wins") rather than resurrecting deleted items or losing new photos.</li>
+      </ul>
+    </div>
+
+    <!-- Figure 14.2: Row LWW Silent Data Loss vs Field-Level CRDT Merge -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 212" class="w-full h-auto" role="img" aria-labelledby="fig142-title fig142-desc">
+        <title id="fig142-title">Figure 14.2: Row-Level LWW Silent Data Loss vs. Field-Level LWW-Map CRDT Merge</title>
+        <desc id="fig142-desc">Top baseline record #42: { temp: 36, notes: "OK" }. Offline Device A sets temp=41 at t=10:01; Offline Device B sets notes="Damaged seal" at t=10:02. Bottom Left (Row-Level LWW): Entire row from t=10:02 wins -> { temp: 36, notes: "Damaged seal" } SILENTLY ERASING Device A's critical temp=41 reading! Bottom Right (Field-Level CRDT Map): Compares HLC per field -> { temp: 41 (10:01), notes: "Damaged seal" (10:02) } preserving BOTH concurrent edits with zero data loss.</desc>
+
+        <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">CONCURRENT OFFLINE EDITS TO RECORD #42: BASELINE { temp: 36, notes: "OK" }</text>
+
+        <!-- Two offline devices -->
+        <rect x="34" y="30" width="268" height="44" rx="7" fill="color-mix(in srgb, var(--chart-2) 12%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+        <text x="168" y="48" text-anchor="middle" fill="var(--chart-2)" font-size="10" font-weight="700">OFFLINE DEVICE A (t = 10:01)</text>
+        <text x="168" y="64" text-anchor="middle" fill="var(--foreground)" font-size="10" font-family="monospace">temp: 36 &rarr; 41 (notes unchanged)</text>
+
+        <rect x="358" y="30" width="268" height="44" rx="7" fill="color-mix(in srgb, var(--primary) 12%, var(--card))" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="492" y="48" text-anchor="middle" fill="var(--primary)" font-size="10" font-weight="700">OFFLINE DEVICE B (t = 10:02)</text>
+        <text x="492" y="64" text-anchor="middle" fill="var(--foreground)" font-size="10" font-family="monospace">notes: "OK" &rarr; "Seal broken" (temp=36)</text>
+
+        <!-- Arrows down -->
+        <line x1="168" y1="74" x2="168" y2="106" stroke="var(--error)" stroke-width="1.5" />
+        <polygon points="164,106 168,113 172,106" fill="var(--error)" />
+        <line x1="492" y1="74" x2="492" y2="106" stroke="var(--success)" stroke-width="1.5" />
+        <polygon points="488,106 492,113 496,106" fill="var(--success)" />
+
+        <!-- Left Result: Row LWW -->
+        <rect x="14" y="114" width="306" height="86" rx="8" fill="color-mix(in srgb, var(--error) 10%, var(--card))" stroke="var(--error)" stroke-width="1.5" />
+        <text x="167" y="135" text-anchor="middle" fill="var(--error)" font-size="10.5" font-weight="700">ROW-LEVEL LWW (10:02 OVERWRITES ALL)</text>
+        <text x="167" y="157" text-anchor="middle" fill="var(--foreground)" font-size="10.5" font-family="monospace">{ temp: <tspan fill="var(--error)" font-weight="700">36</tspan>, notes: "Seal broken" }</text>
+        <text x="167" y="182" text-anchor="middle" fill="var(--error)" font-size="10" font-weight="700">SILENT DATA LOSS: temp=41 alert wiped out!</text>
+
+        <!-- Right Result: Field CRDT -->
+        <rect x="340" y="114" width="306" height="86" rx="8" fill="color-mix(in srgb, var(--success) 11%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="493" y="135" text-anchor="middle" fill="var(--success)" font-size="10.5" font-weight="700">FIELD-LEVEL LWW-MAP CRDT (PER-FIELD HLC)</text>
+        <text x="493" y="157" text-anchor="middle" fill="var(--foreground)" font-size="10.5" font-family="monospace">{ temp: <tspan fill="var(--success)" font-weight="700">41</tspan>, notes: <tspan fill="var(--success)" font-weight="700">"Seal broken"</tspan> }</text>
+        <text x="493" y="182" text-anchor="middle" fill="var(--success)" font-size="10" font-weight="700">ZERO DATA LOSS: Both concurrent edits merge!</text>
+      </svg>
+      <figcaption><strong>Figure 14.2.</strong> Even when using a server-authoritative API (PowerSync / custom PWA outbox), sending <em>field-level delta patches</em> with per-field base versions or HLC timestamps eliminates 95% of real-world offline write conflicts.</figcaption>
+    </figure>
+
+    <div tabindex="0" role="region" aria-labelledby="t141-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t141-cap">Table 14.1. Modern 2026 Offline-First &amp; Sync Engine Landscape Comparison.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Technology</th>
+            <th scope="col">Data Model</th>
+            <th scope="col">Conflict Strategy</th>
+            <th scope="col">Best Production Fit</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">PowerSync</th>
+            <td data-label="Model">Relational (SQLite WASM/Mobile &harr; Postgres/MySQL)</td>
+            <td data-label="Conflicts">Server-authoritative outbox API + field-level patch/LWW</td>
+            <td data-label="Fit">Enterprise field-ops PWAs/mobile apps needing complex local SQL + strict RBAC</td>
+          </tr>
+          <tr>
+            <th scope="row">Electric (Shapes)</th>
+            <td data-label="Model">Postgres Logical WAL &rarr; HTTP reactive subsets</td>
+            <td data-label="Conflicts">Read-path streaming; app owns API write validation</td>
+            <td data-label="Fit">Reactive Postgres web apps, dashboards, and real-time AI agent state sync</td>
+          </tr>
+          <tr>
+            <th scope="row">Automerge 3.0 / Yjs</th>
+            <td data-label="Model">Nested JSON / Rich-Text Document CRDTs (Rust/WASM)</td>
+            <td data-label="Conflicts">Automatic mathematical CRDT merge (zero data loss)</td>
+            <td data-label="Fit">Collaborative editors, whiteboards, local-first document workspaces</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 14.1 · src/sync/lww-map-crdt.ts — Deterministic Field-Level LWW-Element-Map With HLC Tie-Breaking (TypeScript)</p>
+<pre class="book-code"><code class="language-typescript">export interface HlcStamp {
+  tsMs: number;      // Hybrid physical wall clock (clamped against drift)
+  counter: number;   // Logical tick for same-ms causality
+  nodeId: string;    // Unique client/device ID for deterministic total-order tie-break
+}
+
+export interface LwwField&lt;V = unknown&gt; {
+  value: V;
+  stamp: HlcStamp;
+}
+
+export type LwwDocument = Record&lt;string, LwwField&gt;;
+
+export function compareHlc(a: HlcStamp, b: HlcStamp): number {
+  if (a.tsMs !== b.tsMs) return a.tsMs - b.tsMs;
+  if (a.counter !== b.counter) return a.counter - b.counter;
+  return a.nodeId &lt; b.nodeId ? -1 : a.nodeId &gt; b.nodeId ? 1 : 0;
+}
+
+/**
+ * Commutative, Associative, Idempotent field-level merge:
+ * mergeDocs(A, B) === mergeDocs(B, A) across all replicas regardless of arrival order.
+ */
+export function mergeLwwDocuments(local: LwwDocument, remote: LwwDocument): LwwDocument {
+  const merged: LwwDocument = { ...local };
+  for (const [field, remoteEntry] of Object.entries(remote)) {
+    const localEntry = merged[field];
+    if (!localEntry || compareHlc(remoteEntry.stamp, localEntry.stamp) &gt; 0) {
+      merged[field] = remoteEntry;
+    }
+  }
+  return merged;
+}</code></pre>
+    </div>
+  </section>
+
+  <!-- SECTION 3 -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">3. Leaderless Replication &amp; Dynamo Quorums (<code class="inline-code">W + R &gt; N</code>) — Plus Hidden Traps</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Amazon's 2007 Dynamo paper pioneered a third replication architecture powering Cassandra, ScyllaDB, Riak, and parts of DynamoDB: <strong class="text-[var(--foreground)]">Leaderless Replication</strong>. There is no single leader failover bottleneck at all—a client (or stateless coordinator node) sends every write in parallel to all <code class="inline-code">N</code> replicas and considers it committed once <code class="inline-code">W</code> replicas acknowledge. On reads, the coordinator queries <code class="inline-code">R</code> replicas in parallel and returns the newest version (using version numbers or causal version vectors).
+      </p>
+      <p>
+        Whenever <strong class="text-[var(--foreground)]"><code class="inline-code">W + R &gt; N</code></strong> (typically <code class="inline-code">N = 3, W = 2, R = 2</code>), the set of replicas written and the set of replicas read are mathematically guaranteed to overlap in at least one node—so you expect to see the latest value. Meanwhile, stale lagging replicas catch up via two self-healing background mechanisms: <strong class="text-[var(--foreground)]">Read Repair</strong> (when a read spots Replica 3 holding an older version than Replica 1, the coordinator writes the fresh version back to Replica 3 asynchronously) and <strong class="text-[var(--foreground)]">Anti-Entropy Merkle Trees</strong> (background processes compare cryptographic hash trees over key ranges so nodes detect and transfer strictly the differing keys in <code class="inline-code">O(log K)</code> bandwidth).
+      </p>
+      <p>
+        <strong class="text-[var(--foreground)]">The Classic Staff-Level Interview Trap (DDIA Ch. 6):</strong> An interviewer asks, <em>"We configured <code class="inline-code">N=3, W=2, R=2</code> in Cassandra. Does that guarantee linearizable strong consistency?"</em> <strong class="text-[var(--foreground)]">NO!</strong> Name these four exact edge cases where <code class="inline-code">W + R &gt; N</code> STILL returns stale data:
+      </p>
+      <ol class="list-decimal pl-5 space-y-1.5">
+        <li><strong class="text-[var(--foreground)]">Sloppy Quorums &amp; Hinted Handoff:</strong> During a network partition, if home replicas are unreachable, the coordinator writes to temporary standby nodes outside the home <code class="inline-code">N</code> ("sloppy quorum") to stay available—meaning the <code class="inline-code">W</code> nodes written and <code class="inline-code">R</code> home nodes read no longer overlap until hinted handoff drains!</li>
+        <li><strong class="text-[var(--foreground)]">Concurrent Writes + Clock Skew:</strong> Two simultaneous writes racing with wall-clock LWW can silently drop one update depending on millisecond clock drift.</li>
+        <li><strong class="text-[var(--foreground)]">Partially Succeeded Failed Writes:</strong> A write succeeds on 1 node and fails on 2 (returning an error to the client), yet the 1 node is NEVER rolled back—so future reads may randomly surface the "failed" write!</li>
+        <li><strong class="text-[var(--foreground)]">Node Restored From Stale Snapshot:</strong> If one of the 2 up-to-date nodes loses its disk and recovers from a backup, the cluster silently drops below <code class="inline-code">W</code> fresh copies until anti-entropy completes.</li>
+      </ol>
+    </div>
+
+    <!-- Figure 14.3: Dynamo Quorum Overlap + Read Repair -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 202" class="w-full h-auto" role="img" aria-labelledby="fig143-title fig143-desc">
+        <title id="fig143-title">Figure 14.3: Dynamo Leaderless Quorum Intersection (N=3, W=2, R=2) and Read Repair</title>
+        <desc id="fig143-desc">Client writes v=7 to N=3 replicas: Node 1 and Node 2 ACK (W=2 committed), while Node 3 is temporarily slow and stays at stale v=6. Next client reads from R=2 nodes (Node 2 holding v=7 and Node 3 holding v=6). Because W+R=4 > N=3, Node 2 overlaps and returns fresh v=7 to client, while coordinator triggers asynchronous Read Repair writing v=7 onto stale Node 3.</desc>
+
+        <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">LEADERLESS QUORUM (N = 3, W = 2, R = 2) + SELF-HEALING READ REPAIR</text>
+
+        <!-- Writer -->
+        <rect x="14" y="40" width="110" height="52" rx="7" fill="color-mix(in srgb, var(--primary) 13%, var(--card))" stroke="var(--primary)" stroke-width="1.5" />
+        <text x="69" y="61" text-anchor="middle" fill="var(--primary)" font-size="10.5" font-weight="700">Writer (W = 2)</text>
+        <text x="69" y="79" text-anchor="middle" fill="var(--foreground)" font-size="9.5" font-family="monospace">PUT x = v7</text>
+
+        <!-- 3 Replicas in Center -->
+        <rect x="242" y="32" width="176" height="38" rx="7" fill="color-mix(in srgb, var(--success) 15%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="330" y="55" text-anchor="middle" fill="var(--success)" font-size="10.5" font-weight="700">Replica 1 · v7 (ACK #1)</text>
+
+        <rect x="242" y="82" width="176" height="42" rx="7" fill="color-mix(in srgb, var(--primary) 18%, var(--card))" stroke="var(--primary)" stroke-width="1.8" />
+        <text x="330" y="100" text-anchor="middle" fill="var(--primary)" font-size="10.5" font-weight="700">Replica 2 · v7 (OVERLAP!)</text>
+        <text x="330" y="116" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">In BOTH W set &amp; R set</text>
+
+        <rect x="242" y="136" width="176" height="42" rx="7" fill="color-mix(in srgb, var(--warning) 13%, var(--card))" stroke="var(--warning)" stroke-width="1.4" stroke-dasharray="4 2" />
+        <text x="330" y="155" text-anchor="middle" fill="var(--warning)" font-size="10.5" font-weight="700">Replica 3 · v6 (Stale)</text>
+        <text x="330" y="170" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">Missed write; repaired on read</text>
+
+        <!-- Write arrows -->
+        <line x1="124" y1="54" x2="235" y2="51" stroke="var(--success)" stroke-width="1.6" />
+        <polygon points="235,47 242,51 235,55" fill="var(--success)" />
+        <line x1="124" y1="70" x2="235" y2="100" stroke="var(--primary)" stroke-width="1.6" />
+        <polygon points="235,96 242,102 233,104" fill="var(--primary)" />
+        <line x1="124" y1="84" x2="235" y2="152" stroke="var(--error)" stroke-width="1.2" stroke-dasharray="3 3" />
+        <text x="166" y="136" fill="var(--error)" font-size="9" font-weight="600">timeout</text>
+
+        <!-- Reader on Right -->
+        <rect x="530" y="76" width="116" height="66" rx="7" fill="color-mix(in srgb, var(--chart-2) 13%, var(--card))" stroke="var(--chart-2)" stroke-width="1.5" />
+        <text x="588" y="97" text-anchor="middle" fill="var(--chart-2)" font-size="10.5" font-weight="700">Reader (R = 2)</text>
+        <text x="588" y="115" text-anchor="middle" fill="var(--foreground)" font-size="9.5">Sees {v7, v6}</text>
+        <text x="588" y="131" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="700">Returns v7!</text>
+
+        <!-- Read arrows -->
+        <line x1="530" y1="98" x2="425" y2="102" stroke="var(--chart-2)" stroke-width="1.6" />
+        <polygon points="425,98 418,102 425,106" fill="var(--chart-2)" />
+        <line x1="530" y1="122" x2="425" y2="150" stroke="var(--chart-2)" stroke-width="1.6" />
+        <polygon points="426,146 418,152 428,154" fill="var(--chart-2)" />
+
+        <!-- Read repair arrow -->
+        <path d="M 530 134 Q 478 186 424 166" fill="none" stroke="var(--success)" stroke-width="1.5" stroke-dasharray="4 2" />
+        <polygon points="427,162 418,164 424,170" fill="var(--success)" />
+        <text x="506" y="188" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="700">Async Read Repair (v7 &rarr; R3)</text>
+      </svg>
+      <figcaption><strong>Figure 14.3.</strong> Quorum tuning is a direct PACELC knob: <code class="inline-code">W=2, R=2</code> tolerates 1 dead node for both reads and writes while overlapping fresh state; <code class="inline-code">W=1, R=3</code> gives blazing writes at the cost of slower reads.</figcaption>
+    </figure>
+
+    <!-- Figure 14.4: Sloppy Quorum Partition Hazard -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 176" class="w-full h-auto" role="img" aria-labelledby="fig144-title fig144-desc">
+        <title id="fig144-title">Figure 14.4: Why Sloppy Quorums Break Naive W + R &gt; N Consistency During Network Partitions</title>
+        <desc id="fig144-desc">Network partition line divides Home Replicas (R1, R2, R3 holding stale v6) from Client A and Standby Nodes (S4, S5). With Sloppy Quorum enabled, Client A writes v7 to S4 and S5 (W=2 succeeds on non-home nodes!). Meanwhile Client B on the left reads R1 and R2 (R=2 succeeds!) and observes stale v6 despite W+R > N until partition heals and Hinted Handoff delivers v7 to home nodes.</desc>
+
+        <text x="14" y="18" fill="var(--error)" font-size="11" font-weight="700">INTERVIEW TRAP: SLOPPY QUORUM BREAKS W + R &gt; N OVERLAP DURING A PARTITION</text>
+
+        <!-- Partition wall -->
+        <line x1="330" y1="30" x2="330" y2="164" stroke="var(--error)" stroke-width="2.2" stroke-dasharray="6 4" />
+        <rect x="278" y="84" width="104" height="22" rx="4" fill="color-mix(in srgb, var(--error) 18%, var(--card))" stroke="var(--error)" />
+        <text x="330" y="99" text-anchor="middle" fill="var(--error)" font-size="9" font-weight="700">NET PARTITION</text>
+
+        <!-- Left Side: Home Nodes -->
+        <rect x="16" y="36" width="246" height="122" rx="8" fill="var(--content)" stroke="var(--border)" />
+        <text x="139" y="55" text-anchor="middle" fill="var(--foreground)" font-size="10" font-weight="700">Home Replicas (N = 3)</text>
+        <text x="139" y="76" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5" font-family="monospace">R1: v6 | R2: v6 | R3: v6</text>
+        <rect x="34" y="96" width="210" height="48" rx="6" fill="color-mix(in srgb, var(--warning) 13%, var(--card))" stroke="var(--warning)" />
+        <text x="139" y="116" text-anchor="middle" fill="var(--warning)" font-size="10" font-weight="700">Reader B queries R1 &amp; R2 (R=2)</text>
+        <text x="139" y="133" text-anchor="middle" fill="var(--foreground)" font-size="9.5">Gets STALE v6 (zero overlap!)</text>
+
+        <!-- Right Side: Sloppy Standby Nodes -->
+        <rect x="398" y="36" width="246" height="122" rx="8" fill="color-mix(in srgb, var(--chart-2) 9%, var(--card))" stroke="var(--chart-2)" />
+        <text x="521" y="55" text-anchor="middle" fill="var(--chart-2)" font-size="10" font-weight="700">Temp Standby Nodes (Sloppy)</text>
+        <text x="521" y="76" text-anchor="middle" fill="var(--foreground)" font-size="9.5" font-family="monospace">S4: v7 (hint) | S5: v7 (hint)</text>
+        <rect x="416" y="96" width="210" height="48" rx="6" fill="color-mix(in srgb, var(--primary) 13%, var(--card))" stroke="var(--primary)" />
+        <text x="521" y="116" text-anchor="middle" fill="var(--primary)" font-size="10" font-weight="700">Writer A writes S4 &amp; S5 (W=2)</text>
+        <text x="521" y="133" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Hinted handoff heals after partition</text>
+      </svg>
+      <figcaption><strong>Figure 14.4.</strong> Sloppy quorums optimize for high write availability (AP in CAP); if you require strict overlap, disable sloppy quorums (strict quorum) or use Raft/Paxos consensus (Part III).</figcaption>
+    </figure>
+
+    <div tabindex="0" role="region" aria-labelledby="t142-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t142-cap">Table 14.2. Tuning Leaderless Quorums (<code class="inline-code">N = 3</code>) for Different Workload Priorities.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Quorum Config</th>
+            <th scope="col">Overlap?</th>
+            <th scope="col">Fault Tolerance</th>
+            <th scope="col">Ideal Workload</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row"><code class="inline-code">W = 2, R = 2</code> (Balanced)</th>
+            <td data-label="Overlap">Yes (<code class="inline-code">4 &gt; 3</code>)</td>
+            <td data-label="Tolerance">Tolerates 1 dead node on R &amp; W</td>
+            <td data-label="Workload">General high-availability KV / metadata stores</td>
+          </tr>
+          <tr>
+            <th scope="row"><code class="inline-code">W = 3, R = 1</code> (Read-Fast)</th>
+            <td data-label="Overlap">Yes (<code class="inline-code">4 &gt; 3</code>)</td>
+            <td data-label="Tolerance">Reads survive 2 dead nodes; writes fail if 1 dies</td>
+            <td data-label="Workload">Read-heavy config / feature flags (rare writes)</td>
+          </tr>
+          <tr>
+            <th scope="row"><code class="inline-code">W = 1, R = 3</code> (Write-Fast)</th>
+            <td data-label="Overlap">Yes (<code class="inline-code">4 &gt; 3</code>)</td>
+            <td data-label="Tolerance">Writes survive 2 dead nodes; reads slow/fragile</td>
+            <td data-label="Workload">High-ingest append telemetry / sensor logs</td>
+          </tr>
+          <tr>
+            <th scope="row"><code class="inline-code">W = 1, R = 1</code> (Eventual)</th>
+            <td data-label="Overlap">No (<code class="inline-code">2 &le; 3</code>)</td>
+            <td data-label="Tolerance">Maximum uptime &amp; lowest latency</td>
+            <td data-label="Workload">View counters, likes, non-critical shopping caches</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- SECTION 4: 20% CODING BLOCK -->
+  <section class="space-y-5 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-2">
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~12 Minutes</p>
+      <h3 class="section-heading font-bold">4. Binary Search Mastery #3: Monotonic Answer Space (<code class="inline-code">Koko Eating Bananas</code>, LC #875)</h3>
+      <p class="text-[var(--muted-foreground)]">
+        One of the biggest Staff-level coding breakthroughs is realizing that <strong class="text-[var(--foreground)]">Binary Search does not require a sorted input array—it works on ANY monotonic feasibility predicate <code class="inline-code">can_finish(x)</code> over an integer answer range <code class="inline-code">[lo .. hi]</code>!</strong>
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        In <strong class="text-[var(--foreground)]">Koko Eating Bananas (LC #875)</strong>—and identically in real capacity problems like <em>"minimum worker concurrency needed to drain N queues within H hours"</em> or <em>"minimum ship capacity to move packages in D days"</em> (LC #1011)—if eating speed <code class="inline-code">k</code> finishes all piles within <code class="inline-code">h</code> hours, then every speed <code class="inline-code">&gt; k</code> ALSO succeeds. That gives a crisp <code class="inline-code">[False, False, ..., False, True, True, ...]</code> feasibility step function! Binary-search the first <code class="inline-code">True</code> across <code class="inline-code">[1 .. max(piles)]</code> using integer ceiling division <code class="inline-code">(p + k - 1) // k</code> (zero floating-point precision risk!).
+      </p>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 14.2 · Python — Binary Search on Monotonic Answer Space (NeetCode / LC #875 Koko Eating Bananas)</p>
+<pre class="book-code"><code class="language-python">def min_eating_speed(piles: list[int], h: int) -&gt; int:
+    """
+    Invariant: `can_finish(k)` is monotonic: False for k &lt; k*, True for k &gt;= k*.
+    Search space is [1 .. max(piles)]. Find the leftmost True (`lo == hi`).
+    Time: O(n * log(max(piles))) | Space: O(1)
+    """
+    def can_finish(speed: int) -&gt; bool:
+        hours = 0
+        for p in piles:
+            hours += (p + speed - 1) // speed   # Exact integer ceil(p / speed)
+            if hours &gt; h:
+                return False
+        return True
+
+    lo, hi = 1, max(piles)
+    while lo &lt; hi:
+        mid = lo + (hi - lo) // 2
+        if can_finish(mid):
+            hi = mid            # `mid` works; try even slower speeds [lo..mid]
+        else:
+            lo = mid + 1        # `mid` too slow; must go strictly faster
+
+    return lo</code></pre>
+    </div>
+
+    <!-- Figure 14.5: LC #875 Feasibility Step Curve -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 186" class="w-full h-auto" role="img" aria-labelledby="fig145-title fig145-desc">
+        <title id="fig145-title">Figure 14.5: Monotonic Answer-Space Feasibility Predicate for LC #875 (piles = [3, 6, 7, 11], h = 8)</title>
+        <desc id="fig145-desc">Horizontal answer space for eating speed k=1..11. Speeds k=1 (27h), k=2 (15h), k=3 (10h) evaluate False (red, exceed h=8). At k=4 (1+2+2+3 = 8h), predicate flips permanently to True (green) for k=4..11. Binary search tests mid=6 (True -> hi=6), mid=3 (False -> lo=4), mid=5 (True -> hi=5), mid=4 (True -> hi=4 == lo) converging on optimal k*=4 in just 4 evaluations.</desc>
+
+        <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">LC #875 ANSWER SPACE · piles = [3, 6, 7, 11], h = 8 &rarr; FIND FIRST TRUE (k* = 4)</text>
+
+        <g font-family="monospace" text-anchor="middle">
+          <!-- False region k=1..3 -->
+          <rect x="24" y="42" width="160" height="58" rx="6" fill="color-mix(in srgb, var(--error) 12%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
+          <text x="54" y="64" fill="var(--error)" font-size="11" font-weight="700">k=1</text><text x="54" y="84" fill="var(--muted-foreground)" font-size="9.5">27h F</text>
+          <text x="104" y="64" fill="var(--error)" font-size="11" font-weight="700">k=2</text><text x="104" y="84" fill="var(--muted-foreground)" font-size="9.5">15h F</text>
+          <text x="154" y="64" fill="var(--error)" font-size="11" font-weight="700">k=3</text><text x="154" y="84" fill="var(--muted-foreground)" font-size="9.5">10h F</text>
+
+          <!-- Boundary k=4 (OPTIMAL!) -->
+          <rect x="192" y="34" width="66" height="72" rx="7" fill="color-mix(in srgb, var(--success) 20%, var(--card))" stroke="var(--success)" stroke-width="2" />
+          <text x="225" y="58" fill="var(--success)" font-size="12" font-weight="700">k*=4</text>
+          <text x="225" y="78" fill="var(--foreground)" font-size="10" font-weight="700">8h TRUE</text>
+          <text x="225" y="96" fill="var(--success)" font-size="9" font-weight="700">ANSWER</text>
+
+          <!-- True region k=5..11 -->
+          <rect x="266" y="42" width="374" height="58" rx="6" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" stroke-width="1.3" />
+          <text x="300" y="64" fill="var(--success)" font-size="11">k=5</text><text x="300" y="84" fill="var(--muted-foreground)" font-size="9.5">8h T</text>
+          <text x="352" y="64" fill="var(--primary)" font-size="11" font-weight="700">k=6*</text><text x="352" y="84" fill="var(--primary)" font-size="9.5">6h T</text>
+          <text x="404" y="64" fill="var(--success)" font-size="11">k=7</text><text x="404" y="84" fill="var(--muted-foreground)" font-size="9.5">5h T</text>
+          <text x="456" y="64" fill="var(--success)" font-size="11">k=8</text><text x="456" y="84" fill="var(--muted-foreground)" font-size="9.5">5h T</text>
+          <text x="512" y="64" fill="var(--muted-foreground)" font-size="11">...</text>
+          <text x="588" y="64" fill="var(--success)" font-size="11">k=11 (hi)</text><text x="588" y="84" fill="var(--muted-foreground)" font-size="9.5">4h T</text>
+        </g>
+
+        <!-- Trace bar -->
+        <rect x="24" y="122" width="616" height="48" rx="7" fill="var(--content)" stroke="var(--border)" />
+        <text x="332" y="142" text-anchor="middle" fill="var(--foreground)" font-size="10.5" font-weight="600">Probe trace: mid=6 (True &rarr; hi=6) &rarr; mid=3 (False &rarr; lo=4) &rarr; mid=5 (True &rarr; hi=5) &rarr; mid=4 (True &rarr; hi=4) &rarr; k*=4</text>
+        <text x="332" y="160" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Same template solves: Capacity To Ship Packages (LC #1011), Split Array Largest Sum (LC #410), Min Max Distance.</text>
+      </svg>
+      <figcaption><strong>Figure 14.5.</strong> Whenever an interview asks for the <em>"minimum capacity / speed / threshold such that condition X holds,"</em> check immediately if <code class="inline-code">feasible(x)</code> is monotonic—you just unlocked an <code class="inline-code">O(n log M)</code> binary search!</figcaption>
+    </figure>
+  </section>
+
+  <!-- SECTION 5: RAPID RETENTION CHECK -->
+  <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
+    <h3 class="section-heading font-bold">5. 3-Minute Rapid Retention Check</h3>
+    <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Why does row-level Last-Write-Wins cause silent data loss in offline field apps, and what replaces it?</strong> Two devices editing different columns offline overwrite the entire row, wiping out the slightly older edit; field-level LWW-Element-Map with per-field HLC timestamps (or server-authoritative delta patches) merges disjoint field updates cleanly.</li>
+      <li><strong class="text-[var(--foreground)]">When should an engineering team pick PowerSync over Automerge CRDTs?</strong> Pick PowerSync for relational B2B/SaaS offline apps needing local SQLite queries, strict server-side RBAC, and Postgres single-source-of-truth invariants; pick Automerge for collaborative rich-text or nested document workspaces.</li>
+      <li><strong class="text-[var(--foreground)]">Name two reasons a Dynamo cluster configured with <code class="inline-code">N = 3, W = 2, R = 2</code> can still return stale data.</strong> (1) Sloppy quorums writing to non-home standby nodes during a network partition break <code class="inline-code">W &cap; R</code> overlap; (2) partially failed writes left unrolled on 1 replica or nodes restored from stale snapshots break the fresh-replica invariant.</li>
+      <li><strong class="text-[var(--foreground)]">In LC #875, why use <code class="inline-code">(p + speed - 1) // speed</code> instead of <code class="inline-code">math.ceil(p / speed)</code>?</strong> Pure integer arithmetic avoids IEEE-754 floating-point precision loss on giant numbers (e.g., <code class="inline-code">10^18</code> in Big Tech scale variants) and executes faster.</li>
+    </ol>
+  </section>
+
+  <section class="refs-box measure space-y-2 text-sm text-[var(--muted-foreground)]">
+    <h3 class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">Optional Further Reading</h3>
+    <ul class="list-disc pl-5 space-y-1">
+      <li><a href="https://www.allthingsdistributed.com/files/amazon-dynamo-sosp2007.pdf" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Amazon Dynamo Paper (SOSP 2007)</a> — Canonical paper on leaderless quorums, sloppy quorums, hinted handoff, and Merkle trees.</li>
+      <li><a href="https://automerge.org/docs/hello/" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Automerge CRDT Documentation</a> — Practical local-first JSON/document CRDT design and columnar storage.</li>
+      <li><a href="https://docs.powersync.com/architecture/overview" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">PowerSync Architecture Overview</a> — Server-authoritative Postgres-to-SQLite offline sync with outbox queues.</li>
+    </ul>
+  </section>
+
+  <label class="day-complete-box">
+    <input type="checkbox" class="day-done-check" data-day="14" />
+    <span class="day-done-body space-y-0.5">
+      <span class="day-done-title block font-semibold text-sm">Mark Day 14 Complete</span>
+      <span class="block text-xs text-[var(--muted-foreground)]">Completed offline-first sync architectures, field-level HLC CRDTs, Dynamo quorums &amp; sloppy-quorum traps, and LC #875.</span>
+    </span>
+  </label>
+</article>

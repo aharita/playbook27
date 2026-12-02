@@ -1,0 +1,554 @@
+<article id="day-15" tabindex="-1" data-part="2" data-nav="Day 15 · Sharding, Consistent Hashing &amp; GSIs" data-time="~60 min (80/20)" class="space-y-10">
+  <header class="space-y-3 measure">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 15 of 90 · Part II: Storage, Replication, Sharding &amp; Systems · ~48 min reading + ~12 min coding</p>
+    <h2 class="day-heading font-bold">Elastic Sharding, Consistent Hashing With Bounded Loads, Resharding &amp; Secondary Indexes</h2>
+    <p class="text-[var(--muted-foreground)]">
+      Break past the single-primary write ceiling (updated for <em>DDIA 2nd Ed., 2026</em>): master key-range vs. hash sharding, Google's Consistent Hashing with Bounded Loads, Local vs. Global Secondary Indexes, zero-downtime Vitess/CockroachDB online shard splits, and virtual-1D 2D-matrix binary search.
+    </p>
+  </header>
+
+  <section class="nutshell-box measure space-y-2.5">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Never shard prematurely—exhaust vertical scaling, read replicas &amp; query tuning first:</strong> Sharding breaks cross-shard SQL joins, foreign keys, and single-node ACID transactions; adopt it strictly when single-primary write IOPS or working-set RAM truly saturates.</li>
+      <li><strong class="text-[var(--foreground)]">Range sharding preserves scans; Hash sharding spreads writes:</strong> Time-ordered range shards melt the rightmost shard under insert bursts; hash shards destroy range queries unless you use a compound key <code class="inline-code">(tenant_id, timestamp)</code>.</li>
+      <li><strong class="text-[var(--foreground)]">Virtual Nodes solve data skew; Bounded Loads solve access skew:</strong> Standard consistent hashing moves only <code class="inline-code">1/N</code> keys on node changes, while adding a <code class="inline-code">1.25&times;</code> load ceiling prevents one viral key from crashing its owning node.</li>
+      <li><strong class="text-[var(--foreground)]">Local vs. Global Secondary Indexes trade read fan-out against write consistency:</strong> Local indexes require scatter-gather across every shard (tail-latency amplification); Global indexes give 1-hop reads but update asynchronously.</li>
+      <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Virtual 1D coordinate mapping (<em>Search a 2D Matrix</em>, LC #74) in <code class="inline-code">O(log(m &times; n))</code> time.</li>
+    </ul>
+  </section>
+
+  <!-- SECTION 1 -->
+  <section class="measure space-y-4 text-[var(--muted-foreground)]">
+    <h3 class="section-heading font-bold text-[var(--foreground)]">1. When to Shard—and Key-Range vs. Hash Sharding Trade-Offs</h3>
+    <p>
+      Replication (Days 13–14) scales <em>read throughput</em> and high availability, but every single write still hits one primary database. Once your workload surpasses what the largest single Postgres or MySQL primary can sustain—typically beyond ~20,000–50,000 complex writes/sec, or multi-terabyte working sets where indexes fall out of RAM—you must split the dataset horizontally across independent machines: <strong class="text-[var(--foreground)]">Sharding</strong> (note: <em>DDIA 2nd Ed., 2026</em> explicitly adopts "sharding" alongside "partitioning" to match modern Big Tech terminology).
+    </p>
+    <p>
+      As an Engineering Manager or Staff Engineer, your very first rule in a system design interview is <strong class="text-[var(--foreground)]">pragmatic restraint</strong>: never jump straight to sharding a 50 GB database when adding a composite index, pooling connections via PgBouncer, moving analytics to read replicas, or upgrading to a 64-vCPU NVMe instance solves the problem for three years with zero distributed-transaction tax! Once sharding is genuinely justified, pick the right key distribution strategy:
+    </p>
+    <ul class="list-disc pl-5 space-y-2">
+      <li><strong class="text-[var(--foreground)]">Key-Range Sharding (HBase, CockroachDB, TiKV, Spanner):</strong> Assign contiguous ranges of sorted keys to each shard (e.g., <code class="inline-code">Shard 1: A–F</code>, <code class="inline-code">Shard 2: G–M</code>). Inside each shard, keys remain sorted so range scans (<code class="inline-code">WHERE ts BETWEEN t1 AND t2</code>) hit just one or two shards fast. <strong class="text-[var(--foreground)]">The Classic Trap:</strong> Sharding purely by timestamp or auto-increment ID funnels <strong>100% of current live writes onto the rightmost shard</strong> while shards 1–9 sit completely idle!</li>
+      <li><strong class="text-[var(--foreground)]">Hash Sharding (DynamoDB, Cassandra, Citus, Vitess):</strong> Pass the shard key through a deterministic non-cryptographic hash (<code class="inline-code">MurmurHash3</code> or <code class="inline-code">xxHash</code>—never language-specific unstable hashes like Java <code class="inline-code">Object.hashCode()</code> or salted Python <code class="inline-code">hash()</code>!) and assign hash ranges to shards. Writes spread evenly across every server, eliminating temporal hotspots, but contiguous range queries must scatter-gather across all shards.</li>
+      <li><strong class="text-[var(--foreground)]">The Compound Key Sweet Spot (B2B SaaS Gold Standard):</strong> Use a <strong class="text-[var(--foreground)]">Composite Primary Key <code class="inline-code">(partition_key, sort_key)</code></strong>—for example <code class="inline-code">(org_id, created_at)</code> or <code class="inline-code">(sensor_id, timestamp)</code>. The database hashes <code class="inline-code">org_id</code> to spread tenants evenly across shards while keeping all events for a single tenant <em>sorted by time inside one shard</em>—giving you local joins, single-shard ACID transactions, AND blazing single-shard time-range queries!</li>
+    </ul>
+  </section>
+
+  <!-- Figure 15.1: Key-Range vs Hash vs Compound Sharding -->
+  <figure class="book-figure">
+    <svg viewBox="0 0 660 208" class="w-full h-auto" role="img" aria-labelledby="fig151-title fig151-desc">
+      <title id="fig151-title">Figure 15.1: Key-Range Hotspot vs. Hash Distribution vs. Compound (Tenant, Time) Sharding</title>
+      <desc id="fig151-desc">Three vertical panels. Left (Pure Timestamp Range): Shards Jan-Feb and Mar-Apr sit at 2% CPU while Today's Shard melts at 100% CPU hotspot. Middle (Pure Hash of Row ID): Writes spread cleanly at 33% CPU across all 3 shards, but querying 'last 7 days for Org #42' must scatter-gather every shard. Right (Compound Key hash(org_id) + sort(ts)): Org #42 lives sorted by timestamp on Shard 2, giving even cross-tenant write spread AND fast 1-shard range scans + local ACID.</desc>
+
+      <!-- Panel 1 -->
+      <rect x="12" y="14" width="204" height="182" rx="8" fill="color-mix(in srgb, var(--error) 8%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
+      <text x="114" y="34" text-anchor="middle" fill="var(--error)" font-size="10" font-weight="700">1. PURE TIMESTAMP RANGE</text>
+      <rect x="26" y="48" width="176" height="24" rx="4" fill="var(--content)" stroke="var(--border)" />
+      <text x="114" y="64" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Shard 1 (Jan–Apr) · 2% CPU</text>
+      <rect x="26" y="78" width="176" height="24" rx="4" fill="var(--content)" stroke="var(--border)" />
+      <text x="114" y="94" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Shard 2 (May–Aug) · 4% CPU</text>
+      <rect x="26" y="108" width="176" height="28" rx="4" fill="color-mix(in srgb, var(--error) 20%, var(--card))" stroke="var(--error)" stroke-width="1.5" />
+      <text x="114" y="126" text-anchor="middle" fill="var(--error)" font-size="10" font-weight="700">Shard 3 (TODAY) · 100% HOT!</text>
+      <text x="114" y="158" text-anchor="middle" fill="var(--foreground)" font-size="9.5">+ Fast time scans</text>
+      <text x="114" y="176" text-anchor="middle" fill="var(--error)" font-size="9.5" font-weight="600">- 100% live writes melt 1 node</text>
+
+      <!-- Panel 2 -->
+      <rect x="228" y="14" width="204" height="182" rx="8" fill="color-mix(in srgb, var(--warning) 8%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
+      <text x="330" y="34" text-anchor="middle" fill="var(--warning)" font-size="10" font-weight="700">2. HASH(EVENT_ID)</text>
+      <rect x="242" y="48" width="176" height="24" rx="4" fill="color-mix(in srgb, var(--success) 13%, var(--card))" stroke="var(--success)" />
+      <text x="330" y="64" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="600">Shard 1 · 33% CPU</text>
+      <rect x="242" y="78" width="176" height="24" rx="4" fill="color-mix(in srgb, var(--success) 13%, var(--card))" stroke="var(--success)" />
+      <text x="330" y="94" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="600">Shard 2 · 33% CPU</text>
+      <rect x="242" y="108" width="176" height="24" rx="4" fill="color-mix(in srgb, var(--success) 13%, var(--card))" stroke="var(--success)" />
+      <text x="330" y="124" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="600">Shard 3 · 33% CPU</text>
+      <text x="330" y="158" text-anchor="middle" fill="var(--success)" font-size="9.5">+ Even write distribution</text>
+      <text x="330" y="176" text-anchor="middle" fill="var(--warning)" font-size="9.5" font-weight="600">- Org queries scatter-gather ALL</text>
+
+      <!-- Panel 3 -->
+      <rect x="444" y="14" width="204" height="182" rx="8" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" stroke-width="1.6" />
+      <text x="546" y="34" text-anchor="middle" fill="var(--success)" font-size="10" font-weight="700">3. COMPOUND (ORG_ID, TS)</text>
+      <rect x="458" y="48" width="176" height="24" rx="4" fill="color-mix(in srgb, var(--primary) 13%, var(--card))" stroke="var(--primary)" />
+      <text x="546" y="64" text-anchor="middle" fill="var(--foreground)" font-size="9.5">Shard 1: Org A, D (sorted by ts)</text>
+      <rect x="458" y="78" width="176" height="24" rx="4" fill="color-mix(in srgb, var(--primary) 13%, var(--card))" stroke="var(--primary)" />
+      <text x="546" y="94" text-anchor="middle" fill="var(--foreground)" font-size="9.5">Shard 2: Org B, E (sorted by ts)</text>
+      <rect x="458" y="108" width="176" height="24" rx="4" fill="color-mix(in srgb, var(--primary) 13%, var(--card))" stroke="var(--primary)" />
+      <text x="546" y="124" text-anchor="middle" fill="var(--foreground)" font-size="9.5">Shard 3: Org C, F (sorted by ts)</text>
+      <text x="546" y="158" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="700">+ 1-shard tenant joins &amp; scans</text>
+      <text x="546" y="176" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">(Isolate 10&times; whale orgs on own shard)</text>
+    </svg>
+    <figcaption><strong>Figure 15.1.</strong> For multi-tenant B2B platforms, sharding by <code class="inline-code">org_id</code> (and clustering by <code class="inline-code">created_at</code> inside each shard) keeps 99% of customer queries single-shard—just plan a dedicated-shard escape hatch for giant "whale" enterprise customers.</figcaption>
+  </figure>
+
+  <section class="space-y-4">
+    <div tabindex="0" role="region" aria-labelledby="t151-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t151-cap">Table 15.1. Shard Key Selection Matrix — Real-World Traps and Mitigations.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Candidate Shard Key</th>
+            <th scope="col">Works Well When</th>
+            <th scope="col">Classic Production Failure</th>
+            <th scope="col">Staff-Level Fix</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row"><code class="inline-code">org_id</code> / <code class="inline-code">tenant_id</code></th>
+            <td data-label="Works">B2B SaaS with strict tenant isolation &amp; joins</td>
+            <td data-label="Failure">One enterprise "whale" tenant generates 40% of total traffic, starving noisy neighbors</td>
+            <td data-label="Fix">Dedicated-cell/shard pinning for whale tenants + compound <code class="inline-code">(org_id, bucket)</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code class="inline-code">user_id</code></th>
+            <td data-label="Works">Consumer social, inbox, user profiles</td>
+            <td data-label="Failure">Celebrity fan-out or cross-user group chats require scatter-gather</td>
+            <td data-label="Fix">Shard messages by <code class="inline-code">channel_id</code>, profiles by <code class="inline-code">user_id</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code class="inline-code">created_at</code> / Auto-ID</th>
+            <td data-label="Works">Cold archival partitions dropped by month</td>
+            <td data-label="Failure">100% live writes hammer newest partition; old shards idle</td>
+            <td data-label="Fix">Prefix with hash/entity key: <code class="inline-code">(device_id, ts)</code> or salted bucket</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- SECTION 2 -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">2. Consistent Hashing, Virtual Nodes &amp; Google's Bounded-Load Safety Valve</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Suppose you route keys across <code class="inline-code">N = 4</code> cache or shard nodes using naive modulo hashing: <code class="inline-code">node = hash(key) % 4</code>. What happens the moment you scale up to <code class="inline-code">N = 5</code> nodes (or 1 node crashes leaving <code class="inline-code">N = 3</code>)? Almost <strong class="text-[var(--foreground)]">75–80% of all keys change owners simultaneously</strong>, causing a catastrophic cache miss storm or terabyte data rebalance across the entire fleet!
+      </p>
+      <p>
+        <strong class="text-[var(--foreground)]">Consistent Hashing</strong> maps both servers and keys onto the same circular ring <code class="inline-code">[0 .. 2<sup>32</sup> - 1]</code>. Each key is owned by the first server found walking clockwise around the ring. When a 5th node joins (or 1 node dies), only the keys falling in its immediate counter-clockwise arc move—roughly <strong class="text-[var(--foreground)]"><code class="inline-code">1 / N</code> of keys</strong> (20% instead of 80%).
+      </p>
+      <p>
+        Two real-world production upgrades turn textbook consistent hashing into Big Tech infrastructure:
+      </p>
+      <ol class="list-decimal pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]">Virtual Nodes (Vnodes — Fixes Data Skew):</strong> Placing only 1 token per physical server on a ring creates wild imbalance (one unlucky node can own 45% of the ring!). Assign every physical machine <strong>100–200 virtual tokens</strong> (<code class="inline-code">"node-a#0" .. "node-a#149"</code>) scattered randomly around the circle. Standard deviation drops below ~5%, and larger hardware instances can simply claim 2&times; more vnodes proportionally!</li>
+        <li><strong class="text-[var(--foreground)]">Consistent Hashing With Bounded Loads (Google / Vimeo — Fixes Access Skew):</strong> Vnodes distribute <em>keys</em> evenly, NOT <em>traffic</em>. If one viral celebrity key or global config key receives 50% of all requests, vnodes still send 100% of that load onto whichever single server owns that arc—crashing it, which cascades the viral key onto the next clockwise server until every server dies like dominoes! Google's 2017 paper solved this cleanly: compute each server's load cap as <code class="inline-code">cap = ceil(1.25 &times; total_in_flight / num_servers)</code>. Walk clockwise from <code class="inline-code">hash(key)</code> and pick the <strong class="text-[var(--foreground)]">first node currently below <code class="inline-code">cap</code></strong>—automatically spilling excess viral traffic safely onto the next ring neighbor while preserving high cache locality!</li>
+      </ol>
+    </div>
+
+    <!-- Figure 15.2: Consistent Hashing Ring + Vnodes + Bounded Load -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 236" class="w-full h-auto" role="img" aria-labelledby="fig152-title fig152-desc">
+        <title id="fig152-title">Figure 15.2: Consistent Hashing Ring With Virtual Nodes and Bounded-Load Overflow</title>
+        <desc id="fig152-desc">Left panel draws a circular hash ring [0..2^32-1] with virtual nodes for Node A (blue), Node B (green), and Node C (purple) interleaved evenly. A hot key hashes near Node A#2; because Node A is at its 1.25x Bounded-Load capacity cap (red), the router walks clockwise to spill excess traffic safely onto Node B#1. Right panel contrasts Naive Modulo (% N moving 80% keys on resize) vs Consistent Hashing + Vnodes (moving only ~1/N = 20% keys).</desc>
+
+        <!-- Ring Center (168, 124), radius 76 -->
+        <text x="168" y="20" text-anchor="middle" fill="var(--foreground)" font-size="10.5" font-weight="700">HASH RING + VNODES + 1.25&times; BOUNDED LOAD</text>
+        <circle cx="168" cy="124" r="76" fill="none" stroke="var(--border)" stroke-width="2.5" />
+        <text x="168" y="120" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5" font-family="monospace">0 .. 2^32-1</text>
+        <text x="168" y="136" text-anchor="middle" fill="var(--primary)" font-size="9" font-weight="700">Clockwise walk &rarr;</text>
+
+        <!-- Vnode dots on ring -->
+        <!-- Top (168, 48): A#1 -->
+        <circle cx="168" cy="48" r="7" fill="var(--chart-2)" />
+        <text x="168" y="36" text-anchor="middle" fill="var(--chart-2)" font-size="9.5" font-weight="700">A#1</text>
+
+        <!-- Top-right (232, 82): B#1 -->
+        <circle cx="232" cy="82" r="7" fill="var(--success)" />
+        <text x="255" y="84" fill="var(--success)" font-size="9.5" font-weight="700">B#1 (Spill!)</text>
+
+        <!-- Bottom-right (234, 162): C#1 -->
+        <circle cx="234" cy="162" r="7" fill="var(--primary)" />
+        <text x="256" y="166" fill="var(--primary)" font-size="9.5" font-weight="700">C#1</text>
+
+        <!-- Bottom (168, 200): A#2 (AT CAP!) -->
+        <circle cx="168" cy="200" r="8" fill="var(--error)" stroke="var(--card)" stroke-width="1.5" />
+        <text x="168" y="220" text-anchor="middle" fill="var(--error)" font-size="9.5" font-weight="700">A#2 (FULL 1.25&times;)</text>
+
+        <!-- Bottom-left (102, 162): B#2 -->
+        <circle cx="102" cy="162" r="7" fill="var(--success)" />
+        <text x="80" y="166" text-anchor="end" fill="var(--success)" font-size="9.5" font-weight="700">B#2</text>
+
+        <!-- Top-left (102, 82): C#2 -->
+        <circle cx="102" cy="82" r="7" fill="var(--primary)" />
+        <text x="80" y="84" text-anchor="end" fill="var(--primary)" font-size="9.5" font-weight="700">C#2</text>
+
+        <!-- Hot key marker at (204, 58) spilling to B#1 -->
+        <rect x="190" y="42" width="10" height="10" transform="rotate(45 195 47)" fill="var(--warning)" />
+        <text x="218" y="46" fill="var(--warning)" font-size="9" font-weight="700">Hot Key</text>
+
+        <!-- Right side comparison -->
+        <line x1="340" y1="14" x2="340" y2="224" stroke="var(--border)" stroke-width="1.2" stroke-dasharray="4 4" />
+        <text x="500" y="20" text-anchor="middle" fill="var(--foreground)" font-size="10.5" font-weight="700">KEYS MOVED WHEN ADDING 1 NODE (N: 4 &rarr; 5)</text>
+
+        <!-- Bar 1: Modulo -->
+        <text x="360" y="56" fill="var(--error)" font-size="10" font-weight="700">Naive hash(k) % N</text>
+        <rect x="360" y="64" width="224" height="24" rx="4" fill="color-mix(in srgb, var(--error) 22%, var(--card))" stroke="var(--error)" />
+        <text x="472" y="80" text-anchor="middle" fill="var(--error)" font-size="10.5" font-weight="700">80% Keys Remapped (Cache Storm!)</text>
+
+        <!-- Bar 2: Consistent Hashing -->
+        <text x="360" y="116" fill="var(--success)" font-size="10" font-weight="700">Consistent Hashing + 150 Vnodes</text>
+        <rect x="360" y="124" width="56" height="24" rx="4" fill="color-mix(in srgb, var(--success) 24%, var(--card))" stroke="var(--success)" />
+        <rect x="416" y="124" width="224" height="24" rx="4" fill="var(--content)" stroke="var(--border)" />
+        <text x="388" y="140" text-anchor="middle" fill="var(--success)" font-size="10" font-weight="700">20%</text>
+        <text x="528" y="140" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">80% stay warm on same node!</text>
+
+        <!-- Bounded Load note box -->
+        <rect x="360" y="168" width="280" height="52" rx="7" fill="color-mix(in srgb, var(--primary) 10%, var(--card))" stroke="var(--primary)" />
+        <text x="372" y="187" fill="var(--primary)" font-size="10" font-weight="700">Bounded-Load Cap Formula (Google):</text>
+        <text x="372" y="205" fill="var(--foreground)" font-size="9.5" font-family="monospace">maxLoad = ceil(1.25 * totalLoad / N)</text>
+      </svg>
+      <figcaption><strong>Figure 15.2.</strong> Consistent hashing with virtual nodes ensures smooth rebalancing, while Google's 1.25&times; bounded load prevents domino-style cascading node crashes during viral hot-key spikes.</figcaption>
+    </figure>
+
+    <div>
+      <p class="code-caption">Listing 15.1 · src/sharding/bounded-hash-ring.ts — Consistent Hash Ring With Virtual Nodes &amp; Bounded Loads (TypeScript)</p>
+<pre class="book-code"><code class="language-typescript">import { createHash } from "node:crypto";
+
+interface RingEntry { hash: number; nodeId: string; }
+
+export class BoundedConsistentHashRing {
+  private ring: RingEntry[] = [];
+  private readonly load = new Map&lt;string, number&gt;();
+  private totalLoad = 0;
+
+  constructor(private readonly vnodes = 150, private readonly loadFactor = 1.25) {}
+
+  private hash32(input: string): number {
+    // Fast deterministic 32-bit digest (use MurmurHash3 / xxHash in hot C++/Rust paths)
+    return createHash("sha256").update(input).digest().readUInt32BE(0);
+  }
+
+  addNode(nodeId: string): void {
+    this.load.set(nodeId, 0);
+    for (let i = 0; i &lt; this.vnodes; i++) {
+      this.ring.push({ hash: this.hash32(`${nodeId}#${i}`), nodeId });
+    }
+    this.ring.sort((a, b) =&gt; a.hash - b.hash);
+  }
+
+  // Binary search first ring entry with hash &gt;= target (wraps to 0)
+  private lowerBound(target: number): number {
+    let lo = 0, hi = this.ring.length;
+    while (lo &lt; hi) {
+      const mid = (lo + hi) &gt;&gt;&gt; 1;
+      if (this.ring[mid].hash &lt; target) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo === this.ring.length ? 0 : lo;
+  }
+
+  acquireNode(key: string): string {
+    const cap = Math.ceil(((this.totalLoad + 1) * this.loadFactor) / this.load.size);
+    const start = this.lowerBound(this.hash32(key));
+    const visited = new Set&lt;string&gt;();
+
+    // Walk clockwise until finding a node below bounded-load cap
+    for (let offset = 0; offset &lt; this.ring.length; offset++) {
+      const candidate = this.ring[(start + offset) % this.ring.length].nodeId;
+      if (visited.has(candidate)) continue;
+      visited.add(candidate);
+
+      if ((this.load.get(candidate) ?? 0) &lt; cap) {
+        this.load.set(candidate, (this.load.get(candidate) ?? 0) + 1);
+        this.totalLoad++;
+        return candidate;
+      }
+    }
+    throw new Error("All ring nodes saturated");
+  }
+
+  releaseNode(nodeId: string): void {
+    this.load.set(nodeId, Math.max(0, (this.load.get(nodeId) ?? 1) - 1));
+    this.totalLoad = Math.max(0, this.totalLoad - 1);
+  }
+}</code></pre>
+    </div>
+  </section>
+
+  <!-- SECTION 3 -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">3. Secondary Indexes on Sharded Data &amp; Zero-Downtime Elastic Resharding</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Primary-key lookups on a sharded database are fast—hash the key, go straight to Shard 4. The hard architectural question is: <strong class="text-[var(--foreground)]">how do you query by a non-shard-key column</strong> (e.g., orders sharded by <code class="inline-code">order_id</code>, queried by <code class="inline-code">WHERE status = 'FAILED'</code> or <code class="inline-code">WHERE email = 'a@b.com'</code>)? There are only two patterns in distributed databases:
+      </p>
+      <ul class="list-disc pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]">Local Secondary Index (Document-Partitioned):</strong> Each shard maintains its own local index covering strictly the rows stored on that shard. Writes stay fast and atomic on a single shard, but reads must <strong class="text-[var(--foreground)]">scatter-gather across ALL shards in parallel</strong> and merge results. Because p99 latency of a fan-out query equals the <em>slowest</em> shard (tail-latency amplification!), scatter-gather breaks down past 30–50 shards.</li>
+        <li><strong class="text-[var(--foreground)]">Global Secondary Index — GSI (Term-Partitioned):</strong> Build a separate index sharded by the <em>indexed value itself</em> (e.g., <code class="inline-code">hash(email)</code> routes all lookups for <code class="inline-code">'a@b.com'</code> straight to one single index shard!). Reads become blazing 1-hop lookups, but a single base-table write may need to update 3 different GSI shards—which is why DynamoDB GSIs and Vitess lookup Vindexes update <strong class="text-[var(--foreground)]">asynchronously</strong> (eventually consistent) to avoid slow cross-shard 2-Phase Commit locks.</li>
+      </ul>
+      <p>
+        <strong class="text-[var(--foreground)]">Elastic Online Resharding (Vitess / CockroachDB / Spanner):</strong> What happens when Shard 2 grows from 200 GB to 2 TB and needs to split into Shards 2A and 2B without taking the business offline? Modern engines run a 4-stage <strong class="text-[var(--foreground)]">VReplication / Range-Split workflow</strong> (Figure 15.4): snapshot-copy key halves to new nodes while streaming live WAL/CDC changes to keep both halves caught up, run background checksum verification (<code class="inline-code">VDiff</code>) to prove 100% row parity, briefly pause writes (~20–100ms), drain the final WAL tail, and atomically flip the routing directory!
+      </p>
+    </div>
+
+    <!-- Figure 15.3: Local vs Global Secondary Index -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 202" class="w-full h-auto" role="img" aria-labelledby="fig153-title fig153-desc">
+        <title id="fig153-title">Figure 15.3: Local Secondary Index (Scatter-Gather) vs. Global Secondary Index (1-Hop Read, Async Write)</title>
+        <desc id="fig153-desc">Left panel shows Local Secondary Index: Query 'WHERE status=FAILED' fans out across Shards 1, 2, 3, 4 simultaneously; fast single-shard writes, but slow tail-latency-amplified reads. Right panel shows Global Secondary Index (GSI): Base write to Shard 1 streams asynchronously to GSI Shard B (owning 'FAILED'). Subsequent reads jump straight to GSI Shard B in 1 single hop.</desc>
+
+        <line x1="330" y1="12" x2="330" y2="192" stroke="var(--border)" stroke-width="1.2" stroke-dasharray="4 4" />
+
+        <!-- LEFT: LOCAL -->
+        <text x="165" y="20" text-anchor="middle" fill="var(--warning)" font-size="10.5" font-weight="700">LOCAL INDEX (SCATTER-GATHER READ)</text>
+
+        <rect x="82" y="32" width="166" height="30" rx="6" fill="var(--content)" stroke="var(--border)" />
+        <text x="165" y="51" text-anchor="middle" fill="var(--foreground)" font-size="9.5" font-family="monospace">WHERE status='FAILED'</text>
+
+        <!-- Fan-out to 4 shards -->
+        <line x1="125" y1="62" x2="48" y2="96" stroke="var(--warning)" stroke-width="1.4" />
+        <line x1="150" y1="62" x2="126" y2="96" stroke="var(--warning)" stroke-width="1.4" />
+        <line x1="180" y1="62" x2="204" y2="96" stroke="var(--warning)" stroke-width="1.4" />
+        <line x1="205" y1="62" x2="282" y2="96" stroke="var(--warning)" stroke-width="1.4" />
+
+        <rect x="18" y="98" width="60" height="44" rx="5" fill="var(--content)" stroke="var(--border)" />
+        <text x="48" y="118" text-anchor="middle" fill="var(--foreground)" font-size="9.5" font-weight="600">Shard 1</text>
+        <text x="48" y="133" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">8ms</text>
+
+        <rect x="96" y="98" width="60" height="44" rx="5" fill="var(--content)" stroke="var(--border)" />
+        <text x="126" y="118" text-anchor="middle" fill="var(--foreground)" font-size="9.5" font-weight="600">Shard 2</text>
+        <text x="126" y="133" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">9ms</text>
+
+        <rect x="174" y="98" width="60" height="44" rx="5" fill="color-mix(in srgb, var(--error) 14%, var(--card))" stroke="var(--error)" />
+        <text x="204" y="118" text-anchor="middle" fill="var(--error)" font-size="9.5" font-weight="700">Shard 3</text>
+        <text x="204" y="133" text-anchor="middle" fill="var(--error)" font-size="8.5" font-weight="700">190ms!</text>
+
+        <rect x="252" y="98" width="60" height="44" rx="5" fill="var(--content)" stroke="var(--border)" />
+        <text x="282" y="118" text-anchor="middle" fill="var(--foreground)" font-size="9.5" font-weight="600">Shard 4</text>
+        <text x="282" y="133" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">7ms</text>
+
+        <text x="165" y="166" text-anchor="middle" fill="var(--error)" font-size="9.5" font-weight="700">Total latency = MAX(all shards) = 190ms</text>
+        <text x="165" y="182" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">Writes stay fast &amp; local (1 shard ACID)</text>
+
+        <!-- RIGHT: GLOBAL GSI -->
+        <text x="495" y="20" text-anchor="middle" fill="var(--success)" font-size="10.5" font-weight="700">GLOBAL INDEX · GSI (1-HOP READ)</text>
+
+        <rect x="412" y="32" width="166" height="30" rx="6" fill="var(--content)" stroke="var(--border)" />
+        <text x="495" y="51" text-anchor="middle" fill="var(--foreground)" font-size="9.5" font-family="monospace">WHERE status='FAILED'</text>
+
+        <!-- Single direct arrow -->
+        <line x1="495" y1="62" x2="495" y2="92" stroke="var(--success)" stroke-width="1.8" />
+        <polygon points="491,92 495,99 499,92" fill="var(--success)" />
+
+        <rect x="366" y="100" width="258" height="44" rx="6" fill="color-mix(in srgb, var(--success) 14%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="495" y="119" text-anchor="middle" fill="var(--success)" font-size="10" font-weight="700">GSI Shard B · owns key 'FAILED'</text>
+        <text x="495" y="135" text-anchor="middle" fill="var(--foreground)" font-size="9.5">1 single hop (8ms!) &rarr; returns matching IDs</text>
+
+        <text x="495" y="166" text-anchor="middle" fill="var(--warning)" font-size="9.5" font-weight="700">Trade-off: Async cross-shard index lag</text>
+        <text x="495" y="182" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">(DynamoDB GSI, Vitess Lookup Vindex)</text>
+      </svg>
+      <figcaption><strong>Figure 15.3.</strong> At 100 shards, if each shard has a 1% chance of a slow GC pause, a Local Index scatter-gather query has a <strong>63% chance</strong> (<code class="inline-code">1 - 0.99<sup>100</sup></code>) of suffering a slow p99 stall on every single request!</figcaption>
+    </figure>
+
+    <!-- Figure 15.4: Zero-Downtime Online Resharding -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 156" class="w-full h-auto" role="img" aria-labelledby="fig154-title fig154-desc">
+        <title id="fig154-title">Figure 15.4: Zero-Downtime Online Shard Split (Vitess VReplication / CockroachDB)</title>
+        <desc id="fig154-desc">Four-step horizontal online resharding flow. Step 1: Copy Snapshot of Shard [0..80] into new Shards [0..40] and [40..80] while live traffic stays on old shard. Step 2: Stream live CDC/WAL delta tail until replication lag drops under 50ms. Step 3: Run VDiff row-checksum parity verification. Step 4: Pause writes ~20ms, drain final delta, atomically swap routing map to new shards, retire old shard.</desc>
+
+        <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">ZERO-DOWNTIME ELASTIC RESHARDING (SPLITTING SHARD [0..80] &rarr; [0..40] + [40..80])</text>
+
+        <rect x="14" y="34" width="144" height="96" rx="8" fill="color-mix(in srgb, var(--chart-2) 11%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+        <text x="86" y="54" text-anchor="middle" fill="var(--chart-2)" font-size="10" font-weight="700">1. BULK SNAPSHOT</text>
+        <text x="86" y="76" text-anchor="middle" fill="var(--foreground)" font-size="10">Copy ranges to</text>
+        <text x="86" y="92" text-anchor="middle" fill="var(--foreground)" font-size="10">2 new shards</text>
+        <text x="86" y="114" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">Zero traffic impact</text>
+
+        <line x1="158" y1="82" x2="174" y2="82" stroke="var(--primary)" stroke-width="1.5" />
+        <polygon points="174,78 180,82 174,86" fill="var(--primary)" />
+
+        <rect x="180" y="34" width="144" height="96" rx="8" fill="color-mix(in srgb, var(--primary) 11%, var(--card))" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="252" y="54" text-anchor="middle" fill="var(--primary)" font-size="10" font-weight="700">2. LIVE CDC TAIL</text>
+        <text x="252" y="76" text-anchor="middle" fill="var(--foreground)" font-size="10">Replay binlog/WAL</text>
+        <text x="252" y="92" text-anchor="middle" fill="var(--foreground)" font-size="10">filtered by key range</text>
+        <text x="252" y="114" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">Wait until lag &lt; 50ms</text>
+
+        <line x1="324" y1="82" x2="340" y2="82" stroke="var(--primary)" stroke-width="1.5" />
+        <polygon points="340,78 346,82 340,86" fill="var(--primary)" />
+
+        <rect x="346" y="34" width="144" height="96" rx="8" fill="color-mix(in srgb, var(--warning) 12%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
+        <text x="418" y="54" text-anchor="middle" fill="var(--warning)" font-size="10" font-weight="700">3. VDIFF PARITY</text>
+        <text x="418" y="76" text-anchor="middle" fill="var(--foreground)" font-size="10">Verify 100% row</text>
+        <text x="418" y="92" text-anchor="middle" fill="var(--foreground)" font-size="10">checksum equality</text>
+        <text x="418" y="114" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">Catch bugs pre-flip</text>
+
+        <line x1="490" y1="82" x2="506" y2="82" stroke="var(--success)" stroke-width="1.6" />
+        <polygon points="506,78 512,82 506,86" fill="var(--success)" />
+
+        <rect x="512" y="34" width="134" height="96" rx="8" fill="color-mix(in srgb, var(--success) 13%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="579" y="54" text-anchor="middle" fill="var(--success)" font-size="10" font-weight="700">4. ATOMIC CUTOVER</text>
+        <text x="579" y="76" text-anchor="middle" fill="var(--foreground)" font-size="10">Pause writes ~20ms;</text>
+        <text x="579" y="92" text-anchor="middle" fill="var(--foreground)" font-size="10">swap shard router</text>
+        <text x="579" y="114" text-anchor="middle" fill="var(--success)" font-size="9" font-weight="700">Reverse sync fallback</text>
+      </svg>
+      <figcaption><strong>Figure 15.4.</strong> Keeping reverse replication active from the new shards back to the old shard for 24 hours after cutover provides a clean instant-rollback parachute if latency regresses.</figcaption>
+    </figure>
+
+    <div tabindex="0" role="region" aria-labelledby="t152-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t152-cap">Table 15.2. How Major Distributed Databases Handle Sharding &amp; Secondary Indexes.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Database</th>
+            <th scope="col">Sharding Strategy</th>
+            <th scope="col">Secondary Index Model</th>
+            <th scope="col">Elastic Rebalancing</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Vitess (MySQL)</th>
+            <td data-label="Sharding">Hash / custom Vindex via VTGate proxy</td>
+            <td data-label="Indexes">Local shard indexes + async Lookup Vindexes (GSI)</td>
+            <td data-label="Rebalance">Online VReplication splits + VDiff</td>
+          </tr>
+          <tr>
+            <th scope="row">CockroachDB / Spanner</th>
+            <td data-label="Sharding">Ordered Key-Range Raft groups (64–512 MB ranges)</td>
+            <td data-label="Indexes">Global secondary indexes updated synchronously via 2PC/Raft</td>
+            <td data-label="Rebalance">Fully automatic range splitting &amp; load-based lease moves</td>
+          </tr>
+          <tr>
+            <th scope="row">Amazon DynamoDB</th>
+            <td data-label="Sharding">Hash(Partition Key) + optional Sort Key</td>
+            <td data-label="Indexes">LSI (sync, same partition) &amp; GSI (async, cross-partition)</td>
+            <td data-label="Rebalance">Automatic transparent partition splits + adaptive capacity</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- SECTION 4: 20% CODING BLOCK -->
+  <section class="space-y-5 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-2">
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~12 Minutes</p>
+      <h3 class="section-heading font-bold">4. Binary Search Mastery #4: Virtual 1D Coordinate Mapping (<code class="inline-code">Search a 2D Matrix</code>, LC #74)</h3>
+      <p class="text-[var(--muted-foreground)]">
+        In <strong class="text-[var(--foreground)]">Search a 2D Matrix (LC #74)</strong>, each row is sorted ascending AND the first integer of every row is strictly greater than the last integer of the previous row. Instead of writing two clunky nested binary searches (one for rows, one for columns), notice that flattening the rows end-to-end produces <strong class="text-[var(--foreground)]">one single sorted 1D array of length <code class="inline-code">m &times; n</code>!</strong>
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        Without allocating a single extra byte of memory, map any virtual 1D index <code class="inline-code">mid &isin; [0 .. m*n - 1]</code> directly back to its 2D coordinates using <code class="inline-code">row, col = divmod(mid, cols)</code> (that is, <code class="inline-code">row = mid // cols</code> and <code class="inline-code">col = mid % cols</code>—never divide by <code class="inline-code">rows</code>!). This achieves optimal <strong class="text-[var(--foreground)]"><code class="inline-code">O(log(m &times; n))</code> time and <code class="inline-code">O(1)</code> space</strong> in 12 clean lines.
+      </p>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 15.2 · Python — Virtual 1D Coordinate Binary Search (NeetCode / LC #74 Search a 2D Matrix)</p>
+<pre class="book-code"><code class="language-python">def search_matrix(matrix: list[list[int]], target: int) -&gt; bool:
+    """
+    Invariant: Because every row starts strictly greater than the previous row's
+    end, the entire m x n matrix forms one virtual sorted 1D array [0 .. m*n - 1].
+    Always divide/mod by `cols` (number of columns), NOT `rows`!
+    Time: O(log(m * n)) | Space: O(1)
+    """
+    if not matrix or not matrix[0]:
+        return False
+
+    rows, cols = len(matrix), len(matrix[0])
+    lo, hi = 0, rows * cols - 1
+
+    while lo &lt;= hi:
+        mid = lo + (hi - lo) // 2
+        r, c = divmod(mid, cols)
+        val = matrix[r][c]
+
+        if val == target:
+            return True
+        if val &lt; target:
+            lo = mid + 1
+        else:
+            hi = mid - 1
+
+    return False</code></pre>
+    </div>
+
+    <!-- Figure 15.5: LC #74 Virtual 1D Mapping Visual -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 192" class="w-full h-auto" role="img" aria-labelledby="fig155-title fig155-desc">
+        <title id="fig155-title">Figure 15.5: Virtual 1D Coordinate Mapping for Search a 2D Matrix (LC #74, target = 3)</title>
+        <desc id="fig155-desc">Left side displays a 3x4 sorted matrix [[1,3,5,7],[10,11,16,20],[23,30,34,60]] annotated with virtual 1D indices 0..11. Right side traces the 3 binary search probes: Probe 1 mid=5 -> divmod(5,4)=(1,1) val=11 > 3 -> hi=4; Probe 2 mid=2 -> (0,2) val=5 > 3 -> hi=1; Probe 3 mid=0 -> (0,0) val=1 < 3 -> lo=1; Probe 4 mid=1 -> (0,1) val=3 == target -> True!</desc>
+
+        <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">LC #74 VIRTUAL 1D MAPPING · rows = 3, cols = 4 &rarr; (r, c) = divmod(mid, 4)</text>
+
+        <!-- 3x4 Matrix Grid (start x=24, y=34, cell 56x40) -->
+        <g font-family="monospace" text-anchor="middle">
+          <!-- Row 0 -->
+          <rect x="24" y="34" width="54" height="40" rx="5" fill="var(--content)" stroke="var(--border)" />
+          <text x="51" y="51" fill="var(--foreground)" font-size="12" font-weight="700">1</text><text x="51" y="66" fill="var(--muted-foreground)" font-size="8.5">idx 0</text>
+
+          <rect x="82" y="34" width="54" height="40" rx="5" fill="color-mix(in srgb, var(--success) 20%, var(--card))" stroke="var(--success)" stroke-width="1.8" />
+          <text x="109" y="51" fill="var(--success)" font-size="12" font-weight="700">3*</text><text x="109" y="66" fill="var(--success)" font-size="8.5" font-weight="700">idx 1</text>
+
+          <rect x="140" y="34" width="54" height="40" rx="5" fill="color-mix(in srgb, var(--warning) 15%, var(--card))" stroke="var(--warning)" />
+          <text x="167" y="51" fill="var(--warning)" font-size="12" font-weight="700">5</text><text x="167" y="66" fill="var(--muted-foreground)" font-size="8.5">idx 2</text>
+
+          <rect x="198" y="34" width="54" height="40" rx="5" fill="var(--content)" stroke="var(--border)" />
+          <text x="225" y="51" fill="var(--foreground)" font-size="12">7</text><text x="225" y="66" fill="var(--muted-foreground)" font-size="8.5">idx 3</text>
+
+          <!-- Row 1 -->
+          <rect x="24" y="78" width="54" height="40" rx="5" fill="var(--content)" stroke="var(--border)" />
+          <text x="51" y="95" fill="var(--foreground)" font-size="12">10</text><text x="51" y="110" fill="var(--muted-foreground)" font-size="8.5">idx 4</text>
+
+          <rect x="82" y="78" width="54" height="40" rx="5" fill="color-mix(in srgb, var(--primary) 16%, var(--card))" stroke="var(--primary)" stroke-width="1.5" />
+          <text x="109" y="95" fill="var(--primary)" font-size="12" font-weight="700">11</text><text x="109" y="110" fill="var(--primary)" font-size="8.5" font-weight="700">idx 5</text>
+
+          <rect x="140" y="78" width="54" height="40" rx="5" fill="var(--content)" stroke="var(--border)" opacity="0.45" />
+          <text x="167" y="95" fill="var(--muted-foreground)" font-size="12">16</text><text x="167" y="110" fill="var(--muted-foreground)" font-size="8.5">idx 6</text>
+
+          <rect x="198" y="78" width="54" height="40" rx="5" fill="var(--content)" stroke="var(--border)" opacity="0.45" />
+          <text x="225" y="95" fill="var(--muted-foreground)" font-size="12">20</text><text x="225" y="110" fill="var(--muted-foreground)" font-size="8.5">idx 7</text>
+
+          <!-- Row 2 -->
+          <rect x="24" y="122" width="54" height="40" rx="5" fill="var(--content)" stroke="var(--border)" opacity="0.35" />
+          <text x="51" y="139" fill="var(--muted-foreground)" font-size="12">23</text><text x="51" y="154" fill="var(--muted-foreground)" font-size="8.5">idx 8</text>
+
+          <rect x="82" y="122" width="54" height="40" rx="5" fill="var(--content)" stroke="var(--border)" opacity="0.35" />
+          <text x="109" y="139" fill="var(--muted-foreground)" font-size="12">30</text><text x="109" y="154" fill="var(--muted-foreground)" font-size="8.5">idx 9</text>
+
+          <rect x="140" y="122" width="54" height="40" rx="5" fill="var(--content)" stroke="var(--border)" opacity="0.35" />
+          <text x="167" y="139" fill="var(--muted-foreground)" font-size="12">34</text><text x="167" y="154" fill="var(--muted-foreground)" font-size="8.5">idx 10</text>
+
+          <rect x="198" y="122" width="54" height="40" rx="5" fill="var(--content)" stroke="var(--border)" opacity="0.35" />
+          <text x="225" y="139" fill="var(--muted-foreground)" font-size="12">60</text><text x="225" y="154" fill="var(--muted-foreground)" font-size="8.5">idx 11</text>
+        </g>
+
+        <!-- Right Trace Panel -->
+        <rect x="276" y="34" width="370" height="128" rx="8" fill="var(--content)" stroke="var(--border)" />
+        <text x="292" y="56" fill="var(--primary)" font-size="10.5" font-weight="700">PROBE TRACE FOR target = 3 (lo=0, hi=11)</text>
+        <text x="292" y="78" fill="var(--primary)" font-size="10" font-family="monospace">1. mid=5 &rarr; divmod(5,4)=(1,1) val=11 &gt; 3 &rarr; hi=4</text>
+        <text x="292" y="100" fill="var(--warning)" font-size="10" font-family="monospace">2. mid=2 &rarr; divmod(2,4)=(0,2) val=5  &gt; 3 &rarr; hi=1</text>
+        <text x="292" y="122" fill="var(--muted-foreground)" font-size="10" font-family="monospace">3. mid=0 &rarr; divmod(0,4)=(0,0) val=1  &lt; 3 &rarr; lo=1</text>
+        <text x="292" y="144" fill="var(--success)" font-size="10.5" font-weight="700" font-family="monospace">4. mid=1 &rarr; divmod(1,4)=(0,1) val=3 == 3 &rarr; TRUE!</text>
+
+        <text x="330" y="182" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Contrast LC #240 (rows &amp; cols sorted independently): start top-right staircase walk in O(m + n) instead of 1D binary search.</text>
+      </svg>
+      <figcaption><strong>Figure 15.5.</strong> Always check whether row <code class="inline-code">i+1</code> strictly exceeds the end of row <code class="inline-code">i</code> (LC #74, <code class="inline-code">O(log(mn))</code>) vs. rows and columns sorted independently (LC #240, <code class="inline-code">O(m + n)</code> top-right staircase elimination).</figcaption>
+    </figure>
+  </section>
+
+  <!-- SECTION 5: RAPID RETENTION CHECK -->
+  <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
+    <h3 class="section-heading font-bold">5. 3-Minute Rapid Retention Check</h3>
+    <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Why does sharding an event table purely by <code class="inline-code">created_at</code> collapse at scale, and what compound key fixes it?</strong> All live inserts hammer the newest time shard while historical shards sit idle; sharding by <code class="inline-code">(org_id, created_at)</code> or <code class="inline-code">(device_id, created_at)</code> spreads writes horizontally while preserving fast single-shard time-range queries.</li>
+      <li><strong class="text-[var(--foreground)]">What problem does Consistent Hashing with Bounded Loads solve that Virtual Nodes alone cannot?</strong> Virtual nodes eliminate <em>data skew</em> (key counts), not <em>access skew</em>; a single viral hot key still melts whichever node owns its vnode unless Bounded Loads (<code class="inline-code">1.25&times;</code> cap) spills overflow traffic clockwise to the next neighbor.</li>
+      <li><strong class="text-[var(--foreground)]">Why are DynamoDB Global Secondary Indexes (GSIs) updated asynchronously instead of synchronously?</strong> A single base-table write may update multiple GSI partitions on different physical machines; enforcing synchronous cross-shard 2PC would destroy write latency and availability whenever any GSI node hiccups.</li>
+      <li><strong class="text-[var(--foreground)]">In LC #74, what classic bug happens if you compute <code class="inline-code">divmod(mid, rows)</code> instead of <code class="inline-code">divmod(mid, cols)</code>?</strong> Every non-square matrix maps out-of-bounds or scrambles row boundaries because each row contains <code class="inline-code">cols</code> elements, not <code class="inline-code">rows</code>!</li>
+    </ol>
+  </section>
+
+  <section class="refs-box measure space-y-2 text-sm text-[var(--muted-foreground)]">
+    <h3 class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">Optional Further Reading</h3>
+    <ul class="list-disc pl-5 space-y-1">
+      <li><a href="https://research.google/blog/consistent-hashing-with-bounded-loads/" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Google Research — Consistent Hashing with Bounded Loads</a> — The exact 1.25&times; overflow safety valve powering modern CDN and load-balancer fleets.</li>
+      <li><a href="https://vitess.io/docs/concepts/vreplication/" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Vitess VReplication &amp; Online Resharding</a> — How YouTube/Slack/PlanetScale split terabyte MySQL shards with zero downtime.</li>
+    </ul>
+  </section>
+
+  <label class="day-complete-box">
+    <input type="checkbox" class="day-done-check" data-day="15" />
+    <span class="day-done-body space-y-0.5">
+      <span class="day-done-title block font-semibold text-sm">Mark Day 15 Complete</span>
+      <span class="block text-xs text-[var(--muted-foreground)]">Completed range vs. hash sharding, bounded-load consistent hashing, local vs. global indexes, online resharding, and LC #74.</span>
+    </span>
+  </label>
+</article>

@@ -1,0 +1,606 @@
+<article id="day-11" tabindex="-1" data-part="2" data-nav="Day 11 · Storage Engines, MVCC &amp; Vector ANN" data-time="~60 min (80/20)" class="space-y-10">
+  <header class="space-y-3 measure">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 11 of 90 · Part II: Storage, Replication, Sharding &amp; Systems · ~48 min reading + ~12 min coding</p>
+    <h2 class="day-heading font-bold">Storage Engines (B-Trees vs. LSM-Trees), Disaggregated S3 Storage, Postgres MVCC &amp; Vector ANN</h2>
+    <p class="text-[var(--muted-foreground)]">
+      Look beneath SQL queries and ORMs into the bytes on NVMe and S3: compare B-Tree and LSM-Tree write/read/space amplification (updated for <em>DDIA 2nd Ed., 2026</em>), master PostgreSQL MVCC dead-tuple bloat and autovacuum, choose between <code class="inline-code">pgvector</code> HNSW and <code class="inline-code">pgvectorscale</code> StreamingDiskANN, and finish with two-pointer water trapping.
+    </p>
+  </header>
+
+  <section class="nutshell-box measure space-y-2.5">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">B-Trees optimize predictable reads; LSM-Trees optimize high-throughput writes:</strong> B-Trees mutate fixed 8–16 KB pages in place (great p99 reads, high random-write amplification); LSM-Trees batch sequential appends into SSTables (blazing writes, background compaction spikes).</li>
+      <li><strong class="text-[var(--foreground)]">Cloud storage is now disaggregated (DDIA 2nd Ed.):</strong> Modern engines (Aurora, Neon, Snowflake, Iceberg) separate stateless compute from durable S3/page-server storage, enabling elastic scaling and copy-on-write database branching.</li>
+      <li><strong class="text-[var(--foreground)]">Postgres MVCC never updates rows in place:</strong> Every <code class="inline-code">UPDATE</code> writes a new tuple version and leaves a dead tuple behind; without aggressive per-table <code class="inline-code">autovacuum</code> tuning, high-churn tables and vector indexes silently bloat and tank latency.</li>
+      <li><strong class="text-[var(--foreground)]">HNSW vs. StreamingDiskANN is a RAM-budget decision:</strong> Use <code class="inline-code">pgvector</code> HNSW (<code class="inline-code">halfvec</code>) below ~10M vectors when the graph fits in RAM; switch to <code class="inline-code">pgvectorscale</code> StreamingDiskANN (Vamana + SBQ on SSD) at 50M+ vectors to avoid the page-eviction latency cliff.</li>
+      <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Two-pointer boundary maximum tracking (<em>Trapping Rain Water</em>, LC #42) in <code class="inline-code">O(n)</code> time and <code class="inline-code">O(1)</code> space.</li>
+    </ul>
+  </section>
+
+  <!-- SECTION 1 -->
+  <section class="measure space-y-4 text-[var(--muted-foreground)]">
+    <h3 class="section-heading font-bold text-[var(--foreground)]">1. B-Trees vs. LSM-Trees: The Physics of Write, Read &amp; Space Amplification</h3>
+    <p>
+      Almost every senior application engineer has tuned a Postgres index or investigated a slow ORM query, yet Big Tech Staff and EM system-design interviews immediately probe one layer deeper: <em>"Why would you choose RocksDB/Cassandra over PostgreSQL/MySQL for a 200,000-writes/sec telemetry ingestion pipeline, and what fails operationally at 3 AM under each engine?"</em> Answering from first principles requires understanding the <strong class="text-[var(--foreground)]">RUM Conjecture</strong> (every storage engine trades off Read overhead, Update/Write amplification, and Memory/Space amplification) across the two foundational OLTP engine families.
+    </p>
+    <p>
+      <strong class="text-[var(--foreground)]">B-Trees (PostgreSQL, MySQL InnoDB, SQL Server, SQLite).</strong> A B-Tree divides storage into fixed-size pages (8 KB in Postgres, 16 KB in InnoDB) organized as a shallow, balanced tree with high branching factor (~500 keys per page). A 4-level B-Tree indexes over <strong>60 billion keys</strong> in at most four page lookups—and because upper internal nodes stay pinned in RAM, point lookups typically need only <strong>1 disk I/O</strong>. Every key exists in <em>one single authoritative location</em>, making row-level locks and strict transactional isolation clean and predictable.
+    </p>
+    <p>
+      The catch is <strong class="text-[var(--foreground)]">write amplification</strong>. Updating a single 20-byte status flag forces the engine to append the change to the Write-Ahead Log (WAL) for crash durability <em>and</em> eventually flush an entire modified 8 KB or 16 KB dirty page back to random disk offsets (plus double-write buffers or full-page writes after checkpoints to prevent torn pages). Under massive random-key write storms—such as UUIDv4 primary keys inserting randomly across the entire tree—B-Tree pages constantly split at 50% fill factor, fragmenting cache locality and saturating SSD write endurance. <em>Immediate production takeaway:</em> use time-ordered IDs (UUIDv7, ULID, or Snowflake) for B-Tree primary keys so inserts append sequentially to the rightmost hot leaf page!
+    </p>
+    <p>
+      <strong class="text-[var(--foreground)]">LSM-Trees — Log-Structured Merge-Trees (RocksDB, Cassandra, ScyllaDB, DynamoDB storage nodes, ClickHouse MergeTree).</strong> An LSM-Tree refuses to overwrite disk pages in place. Incoming writes append straight to a sequential WAL and an in-memory sorted structure called a <strong class="text-[var(--foreground)]">MemTable</strong> (usually a skip list or red-black tree). Once the MemTable hits ~64 MB, the engine freezes it and flushes it sequentially to disk as an immutable sorted file called an <strong class="inline-code">SSTable</strong> (Sorted String Table). Background threads continuously merge overlapping SSTables across tiered levels (<code class="inline-code">L0 &rarr; L1 &rarr; L2</code>) in a process called <strong class="text-[var(--foreground)]">Compaction</strong>, discarding overwritten versions and tombstones.
+    </p>
+    <p>
+      Because every disk write is sequential and batch-compressed, LSM-Trees sustain dramatically higher write throughput and better compression (~2–3&times; smaller on disk) than B-Trees. The trade-off hits on <strong class="text-[var(--foreground)]">reads and tail latency</strong>: reading a key that does not exist could force checking the MemTable and every SSTable level unless accelerated by per-SSTable <strong class="text-[var(--foreground)]">Bloom Filters</strong> (tiny bit arrays that definitively say <em>"key is NOT in this file"</em> with zero false negatives). Worse, if background compaction falls behind heavy write bursts on NVMe, it saturates disk bandwidth and causes brutal p99 latency spikes ("compaction storms")—or even write stalls.
+    </p>
+  </section>
+
+  <!-- Figure 11.1: B-Tree vs LSM-Tree Engine Comparison -->
+  <figure class="book-figure">
+    <svg viewBox="0 0 660 246" class="w-full h-auto" role="img" aria-labelledby="fig111-title fig111-desc">
+      <title id="fig111-title">Figure 11.1: B-Tree In-Place Page Updates vs. LSM-Tree MemTable and SSTable Compaction</title>
+      <desc id="fig111-desc">Side-by-side comparison. Left panel (B-Tree: Postgres/InnoDB): Write appends to WAL and mutates a fixed 8KB/16KB leaf page in place via root -> internal -> leaf pointer traversal. Predictable 1-I/O reads and easy row locks, but high random write amplification and page splits on UUIDv4 keys. Right panel (LSM-Tree: RocksDB/Cassandra): Write appends sequentially to WAL + RAM MemTable, flushes immutable L0 SSTables, and runs background compaction into L1/L2 sorted runs. Reads check Bloom filters to skip non-matching SSTables. Massive sequential write throughput, but background compaction can trigger p99 latency spikes.</desc>
+
+      <line x1="330" y1="12" x2="330" y2="236" stroke="var(--border)" stroke-width="1.2" stroke-dasharray="4 4" />
+
+      <!-- LEFT: B-TREE -->
+      <text x="165" y="20" text-anchor="middle" fill="var(--chart-2)" font-size="11" font-weight="700">B-TREE (POSTGRES / INNODB)</text>
+
+      <!-- Write + WAL -->
+      <rect x="20" y="32" width="110" height="30" rx="6" fill="color-mix(in srgb, var(--chart-2) 14%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+      <text x="75" y="51" text-anchor="middle" fill="var(--foreground)" font-size="10.5" font-weight="700">Write (k, v)</text>
+      <line x1="130" y1="47" x2="178" y2="47" stroke="var(--chart-2)" stroke-width="1.5" />
+      <polygon points="178,43 185,47 178,51" fill="var(--chart-2)" />
+      <rect x="186" y="32" width="124" height="30" rx="6" fill="var(--content)" stroke="var(--border)" />
+      <text x="248" y="51" text-anchor="middle" fill="var(--muted-foreground)" font-size="10">1. Append WAL (fsync)</text>
+
+      <!-- Root page -->
+      <line x1="75" y1="62" x2="155" y2="82" stroke="var(--primary)" stroke-width="1.4" />
+      <rect x="115" y="82" width="100" height="26" rx="5" fill="color-mix(in srgb, var(--primary) 14%, var(--card))" stroke="var(--primary)" />
+      <text x="165" y="99" text-anchor="middle" fill="var(--primary)" font-size="10" font-weight="700">Root Page (RAM)</text>
+
+      <!-- Branching lines -->
+      <line x1="140" y1="108" x2="72" y2="132" stroke="var(--border)" stroke-width="1.3" />
+      <line x1="165" y1="108" x2="165" y2="132" stroke="var(--primary)" stroke-width="1.6" />
+      <line x1="190" y1="108" x2="258" y2="132" stroke="var(--border)" stroke-width="1.3" />
+
+      <!-- Leaf pages -->
+      <rect x="24" y="132" width="84" height="36" rx="5" fill="var(--content)" stroke="var(--border)" />
+      <text x="66" y="148" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Leaf 8KB</text>
+      <text x="66" y="161" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">[001..200]</text>
+
+      <rect x="120" y="132" width="90" height="36" rx="5" fill="color-mix(in srgb, var(--warning) 16%, var(--card))" stroke="var(--warning)" stroke-width="1.5" />
+      <text x="165" y="148" text-anchor="middle" fill="var(--warning)" font-size="9.5" font-weight="700">MUTATE PAGE</text>
+      <text x="165" y="161" text-anchor="middle" fill="var(--foreground)" font-size="9">In-place flush</text>
+
+      <rect x="222" y="132" width="84" height="36" rx="5" fill="var(--content)" stroke="var(--border)" />
+      <text x="264" y="148" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Leaf 8KB</text>
+      <text x="264" y="161" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">[401..999]</text>
+
+      <!-- B-Tree summary -->
+      <rect x="20" y="182" width="292" height="48" rx="7" fill="var(--content)" stroke="var(--border)" />
+      <text x="30" y="200" fill="var(--success)" font-size="10" font-weight="700">+ Fast predictable reads (1 key location)</text>
+      <text x="30" y="218" fill="var(--error)" font-size="10" font-weight="600">- High random write amp; use UUIDv7 keys</text>
+
+      <!-- RIGHT: LSM-TREE -->
+      <text x="495" y="20" text-anchor="middle" fill="var(--success)" font-size="11" font-weight="700">LSM-TREE (ROCKSDB / CASSANDRA)</text>
+
+      <!-- RAM MemTable -->
+      <rect x="350" y="32" width="136" height="34" rx="6" fill="color-mix(in srgb, var(--success) 15%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+      <text x="418" y="48" text-anchor="middle" fill="var(--success)" font-size="10" font-weight="700">1. RAM MemTable</text>
+      <text x="418" y="61" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">+ Sequential WAL</text>
+
+      <rect x="502" y="32" width="140" height="34" rx="6" fill="color-mix(in srgb, var(--primary) 12%, var(--card))" stroke="var(--primary)" stroke-width="1.3" />
+      <text x="572" y="48" text-anchor="middle" fill="var(--primary)" font-size="10" font-weight="700">Bloom Filters</text>
+      <text x="572" y="61" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">Skip absent keys</text>
+
+      <!-- Flush arrow -->
+      <line x1="418" y1="66" x2="418" y2="86" stroke="var(--success)" stroke-width="1.5" />
+      <polygon points="414,86 418,93 422,86" fill="var(--success)" />
+      <text x="430" y="82" fill="var(--muted-foreground)" font-size="9">Sequential flush</text>
+
+      <!-- L0 SSTables -->
+      <rect x="350" y="94" width="292" height="28" rx="5" fill="color-mix(in srgb, var(--chart-2) 12%, var(--card))" stroke="var(--chart-2)" />
+      <text x="496" y="112" text-anchor="middle" fill="var(--foreground)" font-size="10" font-weight="600">L0 Immutable SSTables (newest runs, overlap)</text>
+
+      <!-- Compaction arrow -->
+      <line x1="496" y1="122" x2="496" y2="140" stroke="var(--warning)" stroke-width="1.5" stroke-dasharray="3 2" />
+      <polygon points="492,140 496,147 500,140" fill="var(--warning)" />
+      <text x="506" y="136" fill="var(--warning)" font-size="9" font-weight="600">Async merge compaction</text>
+
+      <!-- L1/L2 SSTables -->
+      <rect x="350" y="148" width="292" height="24" rx="5" fill="var(--content)" stroke="var(--border)" />
+      <text x="496" y="164" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">L1 / L2 Disjoint Sorted Runs (10&times; larger per tier)</text>
+
+      <!-- LSM summary -->
+      <rect x="350" y="182" width="292" height="48" rx="7" fill="var(--content)" stroke="var(--border)" />
+      <text x="360" y="200" fill="var(--success)" font-size="10" font-weight="700">+ Massive sequential write rate &amp; compression</text>
+      <text x="360" y="218" fill="var(--error)" font-size="10" font-weight="600">- Compaction I/O spikes &amp; multi-level reads</text>
+    </svg>
+    <figcaption><strong>Figure 11.1.</strong> On modern NVMe SSDs, both engines are fast at modest load—the architectural split shows up violently at 50K–500K random writes/sec, where B-Tree page-split amplification collides with LSM compaction tail-latency storms.</figcaption>
+  </figure>
+
+  <section class="space-y-4">
+    <div tabindex="0" role="region" aria-labelledby="t111-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t111-cap">Table 11.1. Storage Engine Families Compared (OLTP B-Tree vs. Write-Heavy LSM vs. Analytical Columnar / Iceberg).</caption>
+        <thead>
+          <tr>
+            <th scope="col">Dimension</th>
+            <th scope="col">B-Tree (Postgres, InnoDB)</th>
+            <th scope="col">LSM-Tree (RocksDB, ScyllaDB)</th>
+            <th scope="col">Columnar / Lakehouse (Parquet, Iceberg)</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Write Pattern</th>
+            <td data-label="B-Tree">WAL append + random in-place 8–16 KB page overwrites</td>
+            <td data-label="LSM-Tree">Sequential WAL + RAM MemTable &rarr; immutable SSTable flush</td>
+            <td data-label="Columnar">Bulk immutable batch/micro-batch Parquet files to S3</td>
+          </tr>
+          <tr>
+            <th scope="row">Point Lookup Latency</th>
+            <td data-label="B-Tree">Best &amp; most predictable (1 authoritative leaf page)</td>
+            <td data-label="LSM-Tree">Good with Bloom filters; worst-case spans multiple levels</td>
+            <td data-label="Columnar">Poor for single-row OLTP; built for billion-row scans</td>
+          </tr>
+          <tr>
+            <th scope="row">Primary Bottleneck</th>
+            <td data-label="B-Tree">Write amplification, page splits on random UUIDv4 keys</td>
+            <td data-label="LSM-Tree">Compaction storms competing with live queries for IOPS</td>
+            <td data-label="Columnar">Small-file proliferation &amp; metadata compaction overhead</td>
+          </tr>
+          <tr>
+            <th scope="row">Canonical Fit</th>
+            <td data-label="B-Tree">Core transactional B2B SaaS, ledgers, relational state</td>
+            <td data-label="LSM-Tree">High-ingest telemetry, IoT events, time-series, KV stores</td>
+            <td data-label="Columnar">BI analytics, AI training corpora, historical compliance logs</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- SECTION 2 -->
+  <section class="measure space-y-4 text-[var(--muted-foreground)]">
+    <h3 class="section-heading font-bold text-[var(--foreground)]">2. DDIA 2nd Edition Shift: Disaggregated Compute &amp; Cloud Object Storage (S3)</h3>
+    <p>
+      In the first edition of <em>Designing Data-Intensive Applications</em> (2017), storage engines were analyzed primarily around local disks attached directly to database servers. One of the biggest architectural themes in the <strong class="text-[var(--foreground)]">2026 Second Edition (Kleppmann &amp; Riccomini)</strong> is that <strong class="text-[var(--foreground)]">cloud object storage (AWS S3, GCS, Azure Blob) and disaggregated log-structured storage have fundamentally changed how modern databases scale</strong>.
+    </p>
+    <p>
+      In a classic single-box Postgres deployment, compute (CPU/RAM) and storage (attached EBS volume) are tightly welded together. Adding a read replica requires copying terabytes of disk blocks over the network; vertically scaling CPU requires rebooting the node; and spinning up an isolated staging clone of a 4 TB production database takes hours and doubles your storage bill.
+    </p>
+    <p>
+      Modern cloud-native engines—<strong class="text-[var(--foreground)]">AWS Aurora</strong>, <strong class="text-[var(--foreground)]">Neon Serverless Postgres</strong>, <strong class="text-[var(--foreground)]">Snowflake</strong>, <strong class="text-[var(--foreground)]">WarpStream</strong> (diskless Kafka on S3), and <strong class="text-[var(--foreground)]">Apache Iceberg</strong> lakehouses—break that coupling completely:
+    </p>
+    <ul class="list-disc pl-5 space-y-1.5">
+      <li><strong class="text-[var(--foreground)]">The Log <em>Is</em> the Database (Aurora / Neon):</strong> Stateless Postgres compute nodes never flush dirty 8 KB pages to local disk. Instead, they ship compact <strong class="text-[var(--foreground)]">WAL redo records</strong> over the network to a distributed, multi-AZ storage fleet (Aurora storage nodes or Neon Safekeepers + Pageservers backed by S3). The storage layer applies redo logs asynchronously to reconstruct pages on demand.</li>
+      <li><strong class="text-[var(--foreground)]">Near-Instant Read Replicas &amp; Elastic Compute:</strong> Because storage is shared, spinning up a new read replica mounts the exact same distributed storage layer in seconds with zero terabyte disk copies—and compute nodes can autoscale CPU/RAM up for Monday-morning analytics bursts and scale to zero on idle dev environments.</li>
+      <li><strong class="text-[var(--foreground)]">Copy-on-Write Database Branching:</strong> Because Pageservers version page histories against immutable S3 layers, Neon lets CI pipelines branch a 5 TB production database in <strong>&lt; 2 seconds</strong> at zero extra storage cost—allowing teams to test destructive migrations, query plans, or hybrid-search embedding changes against real data geometry before touching production.</li>
+    </ul>
+  </section>
+
+  <!-- Figure 11.2: Attached-Disk vs Disaggregated Storage/Compute -->
+  <figure class="book-figure">
+    <svg viewBox="0 0 660 220" class="w-full h-auto" role="img" aria-labelledby="fig112-title fig112-desc">
+      <title id="fig112-title">Figure 11.2: Traditional Coupled Database vs. Disaggregated Compute and S3 Storage (Aurora / Neon)</title>
+      <desc id="fig112-desc">Left panel shows Traditional Coupled Postgres: Primary CPU+RAM welded to local EBS volume, replicating full WAL and duplicating entire 4TB disk onto Replica EBS. Right panel shows Disaggregated Cloud-Native DB: Primary Compute, Read Replica, and CI Copy-on-Write Branch are lightweight stateless compute nodes shipping only compact WAL records into a shared Multi-AZ Page Server quorum backed by durable S3 cold tiers.</desc>
+
+      <line x1="274" y1="12" x2="274" y2="208" stroke="var(--border)" stroke-width="1.2" stroke-dasharray="4 4" />
+
+      <!-- LEFT: COUPLED -->
+      <text x="137" y="20" text-anchor="middle" fill="var(--muted-foreground)" font-size="10.5" font-weight="700">CLASSIC COUPLED (EC2 / RDS)</text>
+
+      <rect x="20" y="34" width="104" height="104" rx="8" fill="var(--content)" stroke="var(--border)" stroke-width="1.4" />
+      <text x="72" y="54" text-anchor="middle" fill="var(--foreground)" font-size="10.5" font-weight="700">Primary Node</text>
+      <rect x="30" y="64" width="84" height="24" rx="4" fill="color-mix(in srgb, var(--chart-2) 15%, var(--card))" stroke="var(--chart-2)" />
+      <text x="72" y="80" text-anchor="middle" fill="var(--chart-2)" font-size="9.5" font-weight="600">CPU + RAM</text>
+      <rect x="30" y="96" width="84" height="32" rx="4" fill="color-mix(in srgb, var(--warning) 14%, var(--card))" stroke="var(--warning)" />
+      <text x="72" y="116" text-anchor="middle" fill="var(--warning)" font-size="9.5" font-weight="600">4TB EBS Vol</text>
+
+      <line x1="124" y1="86" x2="152" y2="86" stroke="var(--muted-foreground)" stroke-width="1.4" />
+      <polygon points="152,82 158,86 152,90" fill="var(--muted-foreground)" />
+
+      <rect x="158" y="34" width="102" height="104" rx="8" fill="var(--content)" stroke="var(--border)" stroke-width="1.4" />
+      <text x="209" y="54" text-anchor="middle" fill="var(--foreground)" font-size="10.5" font-weight="700">Replica Node</text>
+      <rect x="168" y="64" width="82" height="24" rx="4" fill="color-mix(in srgb, var(--chart-2) 15%, var(--card))" stroke="var(--chart-2)" />
+      <text x="209" y="80" text-anchor="middle" fill="var(--chart-2)" font-size="9.5" font-weight="600">CPU + RAM</text>
+      <rect x="168" y="96" width="82" height="32" rx="4" fill="color-mix(in srgb, var(--warning) 14%, var(--card))" stroke="var(--warning)" />
+      <text x="209" y="116" text-anchor="middle" fill="var(--warning)" font-size="9.5" font-weight="600">4TB Copy #2</text>
+
+      <rect x="20" y="152" width="240" height="48" rx="6" fill="var(--content)" stroke="var(--border)" />
+      <text x="140" y="171" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Slow replica provisioning (hours);</text>
+      <text x="140" y="187" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">must over-provision CPU &amp; disk together</text>
+
+      <!-- RIGHT: DISAGGREGATED -->
+      <text x="468" y="20" text-anchor="middle" fill="var(--primary)" font-size="10.5" font-weight="700">DISAGGREGATED COMPUTE + S3 STORAGE (AURORA / NEON)</text>
+
+      <!-- 3 Stateless Compute Nodes -->
+      <rect x="296" y="34" width="106" height="40" rx="7" fill="color-mix(in srgb, var(--primary) 15%, var(--card))" stroke="var(--primary)" stroke-width="1.5" />
+      <text x="349" y="51" text-anchor="middle" fill="var(--primary)" font-size="10" font-weight="700">Primary Compute</text>
+      <text x="349" y="66" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">Ships WAL redo only</text>
+
+      <rect x="414" y="34" width="106" height="40" rx="7" fill="color-mix(in srgb, var(--chart-2) 15%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+      <text x="467" y="51" text-anchor="middle" fill="var(--chart-2)" font-size="10" font-weight="700">Read Replica</text>
+      <text x="467" y="66" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">Spins up in &lt; 5s</text>
+
+      <rect x="532" y="34" width="114" height="40" rx="7" fill="color-mix(in srgb, var(--success) 15%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+      <text x="589" y="51" text-anchor="middle" fill="var(--success)" font-size="10" font-weight="700">CI Branch (CoW)</text>
+      <text x="589" y="66" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">Instant zero-copy</text>
+
+      <!-- Arrows down to Shared Page Layer -->
+      <line x1="349" y1="74" x2="349" y2="100" stroke="var(--primary)" stroke-width="1.5" />
+      <polygon points="345,100 349,107 353,100" fill="var(--primary)" />
+      <line x1="467" y1="74" x2="467" y2="100" stroke="var(--chart-2)" stroke-width="1.5" />
+      <polygon points="463,100 467,107 471,100" fill="var(--chart-2)" />
+      <line x1="589" y1="74" x2="589" y2="100" stroke="var(--success)" stroke-width="1.5" />
+      <polygon points="585,100 589,107 593,100" fill="var(--success)" />
+
+      <!-- Multi-AZ Page Server Tier -->
+      <rect x="296" y="108" width="350" height="36" rx="7" fill="color-mix(in srgb, var(--warning) 13%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
+      <text x="471" y="130" text-anchor="middle" fill="var(--foreground)" font-size="10.5" font-weight="700">Multi-AZ Shared Storage Quorum (WAL Safekeepers + Page Cache)</text>
+
+      <line x1="471" y1="144" x2="471" y2="162" stroke="var(--muted-foreground)" stroke-width="1.4" />
+      <polygon points="467,162 471,168 475,162" fill="var(--muted-foreground)" />
+
+      <!-- S3 Cold Object Tier -->
+      <rect x="296" y="169" width="350" height="32" rx="7" fill="color-mix(in srgb, var(--success) 12%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+      <text x="471" y="189" text-anchor="middle" fill="var(--success)" font-size="10.5" font-weight="700">Durable Cloud Object Storage (S3 Immutable Page Layers · 11 9s)</text>
+    </svg>
+    <figcaption><strong>Figure 11.2.</strong> Separating stateless compute from shared log-structured storage unlocks elastic scaling for bursty AI/search workloads and zero-copy branching—at the cost of a small network hop on cold cache misses.</figcaption>
+  </figure>
+
+  <!-- SECTION 3 -->
+  <section class="measure space-y-4 text-[var(--muted-foreground)]">
+    <h3 class="section-heading font-bold text-[var(--foreground)]">3. PostgreSQL Under the Hood: MVCC Dead Tuples, Bloat &amp; Autovacuum</h3>
+    <p>
+      Many production SaaS architectures rely heavily on PostgreSQL—and in Big Tech interviews, being able to explain <em>why a Postgres table slows down 10&times; under high update churn despite having the right indexes</em> instantly signals deep operational ownership.
+    </p>
+    <p>
+      Unlike MySQL InnoDB (which overwrites rows in place and moves older versions into a separate Undo Log), <strong class="text-[var(--foreground)]">PostgreSQL implements MVCC (Multi-Version Concurrency Control) by appending brand-new tuple versions directly inside the main table heap</strong>. Each row carries hidden system headers <code class="inline-code">xmin</code> (transaction ID that created this version) and <code class="inline-code">xmax</code> (transaction ID that deleted or superseded it). When you run <code class="inline-code">UPDATE orders SET status = 'SHIPPED' WHERE id = 42</code>, Postgres marks the old tuple's <code class="inline-code">xmax</code>, inserts a brand-new tuple version, and—unless the update qualifies for a <strong class="text-[var(--foreground)]">HOT (Heap-Only Tuple)</strong> update (meaning zero indexed columns changed and free space remains on the same 8 KB page)—updates <em>every single B-Tree and vector index</em> on the table to point to the new physical location!
+    </p>
+    <p>
+      This design gives Postgres instant rollbacks and non-blocking readers, but creates two notorious production hazards:
+    </p>
+    <ol class="list-decimal pl-5 space-y-2">
+      <li><strong class="text-[var(--foreground)]">Dead-Tuple Table &amp; Index Bloat:</strong> Once no active transaction can see an old tuple version, it becomes a <em>dead tuple</em>. Disk space is NOT reclaimed until <code class="inline-code">autovacuum</code> sweeps the table and its indexes. By default, Postgres waits until <strong>20% of a table is dead</strong> (<code class="inline-code">autovacuum_vacuum_scale_factor = 0.2</code>) before waking up! On a 100-million-row table, waiting for 20 million dead tuples guarantees massive cache pollution, swollen indexes, and collapsing query speed. Even worse, one forgotten idle-in-transaction connection open for 8 hours blocks <code class="inline-code">autovacuum</code> from reclaiming <em>any</em> tuple modified since that transaction began.</li>
+      <li><strong class="text-[var(--foreground)]">Transaction ID (XID) Wraparound:</strong> Postgres transaction IDs are 32-bit integers (~2 billion active transactions before wraparound). If <code class="inline-code">autovacuum</code> is starved by I/O limits or chronic long-running queries, Postgres eventually freezes all writes across the entire cluster to prevent data loss—a classic Sev-0 outage for teams that ignore <code class="inline-code">age(datfrozenxid)</code> metrics!</li>
+    </ol>
+  </section>
+
+  <!-- Figure 11.3: Postgres MVCC Bloat & Autovacuum Cycle -->
+  <figure class="book-figure">
+    <svg viewBox="0 0 660 202" class="w-full h-auto" role="img" aria-labelledby="fig113-title fig113-desc">
+      <title id="fig113-title">Figure 11.3: PostgreSQL MVCC Tuple Versioning, Dead-Tuple Bloat, and Autovacuum Reclamation</title>
+      <desc id="fig113-desc">Three sequential states of an 8KB Postgres heap page. State 1 (Before Update): Tuple v1 (xmin=100, xmax=0) live, indexed by B-Tree/HNSW. State 2 (After 3 Updates): Tuple v1, v2, v3 marked dead (red) while v4 (xmin=103) is live; dead pointers bloat indexes and crowd RAM buffer pool. State 3 (Post-Autovacuum): Dead tuples reclaimed into free space map for reuse (not shrunk to OS until pg_repack/REINDEX CONCURRENTLY), keeping buffer cache dense and fast.</desc>
+
+      <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">WHY POSTGRES TABLES BLOAT UNDER UPDATE CHURN (AND HOW AUTOVACUUM SAVES THEM)</text>
+
+      <!-- State 1 -->
+      <rect x="14" y="32" width="188" height="122" rx="8" fill="var(--content)" stroke="var(--border)" stroke-width="1.4" />
+      <text x="108" y="51" text-anchor="middle" fill="var(--chart-2)" font-size="10" font-weight="700">1. INITIAL 8KB HEAP PAGE</text>
+      <rect x="28" y="62" width="160" height="24" rx="4" fill="color-mix(in srgb, var(--success) 16%, var(--card))" stroke="var(--success)" />
+      <text x="108" y="78" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="700" font-family="monospace">v1 (xmin:100) LIVE</text>
+      <rect x="28" y="92" width="160" height="50" rx="4" fill="var(--card)" stroke="var(--border)" stroke-dasharray="3 2" />
+      <text x="108" y="121" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Free page space</text>
+
+      <line x1="202" y1="93" x2="226" y2="93" stroke="var(--warning)" stroke-width="1.6" />
+      <polygon points="226,89 233,93 226,97" fill="var(--warning)" />
+
+      <!-- State 2: Bloated -->
+      <rect x="234" y="32" width="192" height="122" rx="8" fill="color-mix(in srgb, var(--error) 8%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
+      <text x="330" y="51" text-anchor="middle" fill="var(--error)" font-size="10" font-weight="700">2. AFTER 3 UPDATES (BLOAT)</text>
+      <rect x="248" y="60" width="164" height="18" rx="3" fill="color-mix(in srgb, var(--error) 16%, var(--card))" stroke="var(--error)" />
+      <text x="330" y="72" text-anchor="middle" fill="var(--error)" font-size="8.5" font-family="monospace">v1 (xmax:101) DEAD TUPLE</text>
+      <rect x="248" y="82" width="164" height="18" rx="3" fill="color-mix(in srgb, var(--error) 16%, var(--card))" stroke="var(--error)" />
+      <text x="330" y="94" text-anchor="middle" fill="var(--error)" font-size="8.5" font-family="monospace">v2 (xmax:102) DEAD TUPLE</text>
+      <rect x="248" y="104" width="164" height="18" rx="3" fill="color-mix(in srgb, var(--error) 16%, var(--card))" stroke="var(--error)" />
+      <text x="330" y="116" text-anchor="middle" fill="var(--error)" font-size="8.5" font-family="monospace">v3 (xmax:103) DEAD TUPLE</text>
+      <rect x="248" y="126" width="164" height="20" rx="3" fill="color-mix(in srgb, var(--success) 16%, var(--card))" stroke="var(--success)" />
+      <text x="330" y="139" text-anchor="middle" fill="var(--success)" font-size="8.5" font-weight="700" font-family="monospace">v4 (xmin:103) LIVE</text>
+
+      <line x1="426" y1="93" x2="450" y2="93" stroke="var(--success)" stroke-width="1.6" />
+      <polygon points="450,89 457,93 450,97" fill="var(--success)" />
+
+      <!-- State 3: Vacuumed -->
+      <rect x="458" y="32" width="188" height="122" rx="8" fill="color-mix(in srgb, var(--success) 8%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+      <text x="552" y="51" text-anchor="middle" fill="var(--success)" font-size="10" font-weight="700">3. TUNED AUTOVACUUM</text>
+      <rect x="472" y="62" width="160" height="54" rx="4" fill="var(--card)" stroke="var(--success)" stroke-dasharray="3 2" />
+      <text x="552" y="85" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="600">Reclaimed slots</text>
+      <text x="552" y="101" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">Reusable in Free Space Map</text>
+      <rect x="472" y="124" width="160" height="22" rx="4" fill="color-mix(in srgb, var(--success) 18%, var(--card))" stroke="var(--success)" />
+      <text x="552" y="139" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="700" font-family="monospace">v4 (xmin:103) LIVE</text>
+
+      <rect x="14" y="164" width="632" height="28" rx="6" fill="var(--content)" stroke="var(--border)" />
+      <text x="330" y="182" text-anchor="middle" fill="var(--muted-foreground)" font-size="10">Rule: Override scale_factor = 0.01–0.02 on large high-churn tables + set idle_in_transaction_session_timeout = '5min'.</text>
+    </svg>
+    <figcaption><strong>Figure 11.3.</strong> Standard <code class="inline-code">VACUUM</code> marks dead space reusable inside Postgres without blocking traffic; never run <code class="inline-code">VACUUM FULL</code> in production (it takes an <code class="inline-code">ACCESS EXCLUSIVE</code> lock)—use <code class="inline-code">pg_repack</code> or <code class="inline-code">REINDEX INDEX CONCURRENTLY</code> instead.</figcaption>
+  </figure>
+
+  <!-- SECTION 4 -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">4. Vector ANN Indexes Inside Postgres: <code class="inline-code">pgvector</code> HNSW vs. <code class="inline-code">pgvectorscale</code> DiskANN</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Modern AI-powered platforms must index high-dimensional embeddings (typically 768–1,536 floats per document chunk) alongside relational tenant ACLs and metadata. Exact brute-force cosine similarity scans <code class="inline-code">O(N &times; D)</code> floats—unusable past ~100K rows. Production engines rely on <strong class="text-[var(--foreground)]">Approximate Nearest Neighbor (ANN)</strong> graph indexes that trade 1–3% recall for 100–500&times; faster queries.
+      </p>
+      <p>
+        In 2025–2026 production benchmarks, the architectural decision inside PostgreSQL comes down to two powerhouse index designs:
+      </p>
+      <ul class="list-disc pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]"><code class="inline-code">pgvector</code> HNSW (Hierarchical Navigable Small World):</strong> Builds a multi-layer proximity graph resembling a skip list in 1,536-dimensional space. Queries enter on the sparse top layer to leap rapidly across the vector space, then descend into denser layers to refine nearest neighbors. Using <code class="inline-code">halfvec</code> (FP16) cuts RAM footprint in half with negligible recall loss, and modern <code class="inline-code">pgvector</code> iterative scans fix the classic post-filtering recall drop on tenant-filtered queries. <strong class="text-[var(--foreground)]">The Hard Cliff:</strong> HNSW expects the active graph to stay resident in RAM / OS page cache. Once your index exceeds ~10–15M vectors and spills onto SSD, random pointer-chasing page faults blow p99 latency up by 10–30&times;.</li>
+        <li><strong class="text-[var(--foreground)]"><code class="inline-code">pgvectorscale</code> StreamingDiskANN (Vamana Graph + SBQ):</strong> Built specifically to break HNSW's RAM ceiling inside Postgres. It stores a single-layer SSD-optimized <strong class="text-[var(--foreground)]">Vamana graph</strong> where each node's adjacency list lives contiguously on disk alongside <strong class="text-[var(--foreground)]">Statistical Binary Quantization (SBQ)</strong> compressed codes (~16–32&times; smaller than FP32). Compressed codes stay tiny in RAM for ultra-fast candidate pruning, while SSD reads fetch exact vectors in minimal batched I/Os—handling 50M–100M+ vectors at a fraction of dedicated vector-DB cloud bills.</li>
+      </ul>
+      <p>
+        <strong class="text-[var(--foreground)]">Don't forget MVCC bloat on vector tables!</strong> Because HNSW and DiskANN graphs point directly to Postgres heap tuples, continuously re-embedding or updating rows creates dead graph pointers that degrade both latency and recall. Keep embeddings in a dedicated append-friendly child table tuned with aggressive <code class="inline-code">autovacuum</code> parameters (Listing 11.1).
+      </p>
+    </div>
+
+    <!-- Figure 11.4: HNSW vs StreamingDiskANN Memory & Latency Scaling -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 222" class="w-full h-auto" role="img" aria-labelledby="fig114-title fig114-desc">
+        <title id="fig114-title">Figure 11.4: pgvector HNSW vs. StreamingDiskANN Latency &amp; RAM Scaling Curve</title>
+        <desc id="fig114-desc">Performance curve across vector corpus size (1M, 5M, 10M, 25M, 50M, 100M 1536-dim vectors on a 64GB RAM node). pgvector HNSW (blue) maintains ultra-fast 4-9ms p95 latency while the graph fits in RAM up to ~10M vectors, then hits a sharp vertical RAM-eviction cliff shooting past 140ms. StreamingDiskANN with SBQ (green) starts slightly higher (~11ms) but stays flat and predictable (~18-26ms) all the way past 50M-100M vectors on SSD.</desc>
+
+        <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">VECTOR INDEX SCALING ON 64GB RAM NODE · 1536-DIM EMBEDDINGS (p95 LATENCY)</text>
+
+        <!-- RAM Cliff Shaded Zone -->
+        <rect x="278" y="34" width="356" height="142" fill="color-mix(in srgb, var(--error) 6%, transparent)" />
+        <line x1="278" y1="34" x2="278" y2="176" stroke="var(--error)" stroke-width="1.3" stroke-dasharray="4 3" />
+        <text x="286" y="49" fill="var(--error)" font-size="9.5" font-weight="700">HNSW RAM CEILING (~10–12M vectors)</text>
+
+        <!-- Axes -->
+        <line x1="68" y1="176" x2="634" y2="176" stroke="var(--border)" stroke-width="1.3" />
+        <line x1="68" y1="34" x2="68" y2="176" stroke="var(--border)" stroke-width="1.3" />
+
+        <!-- Y grid -->
+        <line x1="68" y1="129" x2="634" y2="129" stroke="var(--border)" stroke-width="0.6" stroke-dasharray="3 3" />
+        <line x1="68" y1="82" x2="634" y2="82" stroke="var(--border)" stroke-width="0.6" stroke-dasharray="3 3" />
+        <text x="60" y="42" text-anchor="end" fill="var(--muted-foreground)" font-size="9.5">150ms</text>
+        <text x="60" y="86" text-anchor="end" fill="var(--muted-foreground)" font-size="9.5">100ms</text>
+        <text x="60" y="133" text-anchor="end" fill="var(--muted-foreground)" font-size="9.5">50ms</text>
+        <text x="60" y="179" text-anchor="end" fill="var(--muted-foreground)" font-size="9.5">0ms</text>
+
+        <!-- X ticks -->
+        <text x="96" y="192" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">1M</text>
+        <text x="184" y="192" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">5M</text>
+        <text x="278" y="192" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">10M</text>
+        <text x="404" y="192" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">25M</text>
+        <text x="518" y="192" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">50M</text>
+        <text x="614" y="192" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">100M</text>
+
+        <!-- HNSW curve (fast then cliff) -->
+        <path d="M 96 171 L 184 168 L 278 164 Q 324 150 364 96 L 404 42" fill="none" stroke="var(--chart-2)" stroke-width="2.6" />
+        <circle cx="96" cy="171" r="3.5" fill="var(--chart-2)" />
+        <circle cx="278" cy="164" r="3.5" fill="var(--chart-2)" />
+        <circle cx="404" cy="42" r="4" fill="var(--error)" />
+        <text x="414" y="46" fill="var(--error)" font-size="9.5" font-weight="700">HNSW spills to disk (140ms+)</text>
+
+        <!-- StreamingDiskANN curve (steady flat) -->
+        <path d="M 96 165 L 184 163 L 278 160 L 404 156 L 518 152 L 614 146" fill="none" stroke="var(--success)" stroke-width="2.6" />
+        <circle cx="518" cy="152" r="3.5" fill="var(--success)" />
+        <circle cx="614" cy="146" r="4" fill="var(--success)" />
+        <text x="546" y="138" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="700">DiskANN + SBQ (~25ms)</text>
+
+        <!-- Legend -->
+        <line x1="150" y1="210" x2="178" y2="210" stroke="var(--chart-2)" stroke-width="2.5" />
+        <text x="184" y="214" fill="var(--muted-foreground)" font-size="10">pgvector HNSW (In-RAM Graph)</text>
+        <line x1="382" y1="210" x2="410" y2="210" stroke="var(--success)" stroke-width="2.5" />
+        <text x="416" y="214" fill="var(--muted-foreground)" font-size="10">pgvectorscale StreamingDiskANN (SSD + SBQ)</text>
+      </svg>
+      <figcaption><strong>Figure 11.4.</strong> Keeping vectors inside Postgres eliminates dual-write sync bugs and enforces strict SQL tenant ACLs—just pick HNSW vs. DiskANN based on whether your active graph fits comfortably inside RAM.</figcaption>
+    </figure>
+
+    <div tabindex="0" role="region" aria-labelledby="t112-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t112-cap">Table 11.2. Production Vector Index Selection Matrix (2026 Benchmarks &amp; Operational Fit).</caption>
+        <thead>
+          <tr>
+            <th scope="col">Engine / Index</th>
+            <th scope="col">Scale Sweet Spot</th>
+            <th scope="col">Strengths</th>
+            <th scope="col">Operational Trade-Off</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row"><code class="inline-code">pgvector</code> HNSW (<code class="inline-code">halfvec</code>)</th>
+            <td data-label="Scale">&lt; 10M vectors (RAM-resident)</td>
+            <td data-label="Strengths">Single-digit ms p95, transactional ACID + SQL ACL joins, zero extra infra</td>
+            <td data-label="Trade-Off">Severe latency cliff once graph exceeds RAM; heavy index build CPU</td>
+          </tr>
+          <tr>
+            <th scope="row"><code class="inline-code">pgvectorscale</code> DiskANN</th>
+            <td data-label="Scale">10M–100M+ vectors on SSD</td>
+            <td data-label="Strengths">SBQ compression cuts RAM 16–32&times;, keeps ACID Postgres simplicity</td>
+            <td data-label="Trade-Off">Requires extension support + disciplined Postgres autovacuum tuning</td>
+          </tr>
+          <tr>
+            <th scope="row">Dedicated Vector DB (Qdrant / Turbopuffer)</th>
+            <td data-label="Scale">100M–1B+ multi-tenant shards</td>
+            <td data-label="Strengths">Object-storage native (S3) cold tiers, zero Postgres MVCC bloat tax</td>
+            <td data-label="Trade-Off">Eventual-consistency CDC pipeline + separate ACL sync surface (Day 45)</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 11.1 · sql/vector_table_tuning.sql — Production Postgres HNSW + Aggressive MVCC Autovacuum</p>
+<pre class="book-code"><code class="language-sql">-- 1. Isolate embeddings in an append-oriented table with halfvec (50% RAM savings)
+CREATE TABLE document_chunks (
+  id         UUID PRIMARY KEY,                   -- Use UUIDv7 (time-ordered) to stop B-Tree page splits!
+  org_id     UUID NOT NULL,
+  doc_id     UUID NOT NULL,
+  content    TEXT NOT NULL,
+  embedding  HALFVEC(1536) NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+) WITH (
+  -- Trigger autovacuum at 2% dead tuples instead of default 20%, and prevent bloat spikes
+  autovacuum_vacuum_scale_factor = 0.02,
+  autovacuum_vacuum_threshold = 1000,
+  autovacuum_analyze_scale_factor = 0.01,
+  autovacuum_vacuum_cost_limit = 1000
+);
+
+-- 2. Tenant B-Tree index + HNSW cosine index built concurrently (zero write downtime)
+CREATE INDEX CONCURRENTLY idx_chunks_org_doc ON document_chunks (org_id, doc_id);
+CREATE INDEX CONCURRENTLY idx_chunks_emb_hnsw
+  ON document_chunks USING hnsw (embedding halfvec_cosine_ops)
+  WITH (m = 16, ef_construction = 128);
+
+-- 3. Enable iterative scans per query so strict tenant WHERE clauses never return too few hits
+SET LOCAL hnsw.iterative_scan = relaxed_order;</code></pre>
+    </div>
+  </section>
+
+  <!-- SECTION 5: 20% CODING BLOCK -->
+  <section class="space-y-5 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-2">
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~12 Minutes</p>
+      <h3 class="section-heading font-bold">5. Two-Pointer Finale: Boundary Maximum Tracking (<code class="inline-code">Trapping Rain Water</code>, LC #42)</h3>
+      <p class="text-[var(--muted-foreground)]">
+        Yesterday you proved the greedy exchange argument for LC #11. Today's classic Google/Meta hard prompt—<strong class="text-[var(--foreground)]">Trapping Rain Water (LC #42)</strong>—caps off Two Pointers with a clean <code class="inline-code">O(n)</code> time, <code class="inline-code">O(1)</code> space invariant.
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        At any column <code class="inline-code">i</code>, the trapped water equals <code class="inline-code">min(max_left[i], max_right[i]) - height[i]</code>. Instead of allocating two <code class="inline-code">O(n)</code> prefix/suffix arrays, maintain running maxima <code class="inline-code">left_max</code> and <code class="inline-code">right_max</code> from both ends. Here is the key proof: <strong class="text-[var(--foreground)]">whenever <code class="inline-code">left_max &le; right_max</code>, the true right-side maximum for index <code class="inline-code">left</code> can ONLY be &ge; <code class="inline-code">right_max</code> &ge; <code class="inline-code">left_max</code>!</strong> Therefore <code class="inline-code">left_max</code> is guaranteed to be the exact limiting wall at <code class="inline-code">left</code>, letting us accumulate <code class="inline-code">left_max - height[left]</code> immediately and step <code class="inline-code">left += 1</code>.
+      </p>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 11.2 · Python — O(1)-Space Two-Pointer Water Trapping (NeetCode / LC #42)</p>
+<pre class="book-code"><code class="language-python">def trap(height: list[int]) -&gt; int:
+    """
+    Invariant:
+      - `left_max`  = max(height[0..left])
+      - `right_max` = max(height[right..n-1])
+    If `left_max &lt;= right_max`, the true suffix max for `left` is at least
+    `right_max &gt;= left_max`, so `left_max` is guaranteed to be the bottleneck
+    at `left`. Symmetrically when `right_max &lt; left_max`, advance `right`.
+    Time: O(n) | Space: O(1)
+    """
+    if len(height) &lt; 3:
+        return 0
+
+    left, right = 0, len(height) - 1
+    left_max, right_max = height[left], height[right]
+    water = 0
+
+    while left &lt; right:
+        if left_max &lt;= right_max:
+            left += 1
+            left_max = max(left_max, height[left])
+            water += left_max - height[left]
+        else:
+            right -= 1
+            right_max = max(right_max, height[right])
+            water += right_max - height[right]
+
+    return water</code></pre>
+    </div>
+
+    <!-- Figure 11.5: LC #42 Visual Elevation & Water Trapping Map -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 202" class="w-full h-auto" role="img" aria-labelledby="fig115-title fig115-desc">
+        <title id="fig115-title">Figure 11.5: Trapping Rain Water (LC #42) Visual Elevation Profile and Trapped Units</title>
+        <desc id="fig115-desc">Elevation map for height = [0,1,0,2,1,0,1,3,2,1,2,1] across indices 0..11. Dark terrain blocks show bar heights; translucent blue blocks show the 6 trapped water units: 1 unit at idx 2, 1 unit at idx 4, 2 units at idx 5, 1 unit at idx 6, and 1 unit at idx 9. Right callout explains why left_max <= right_max pins the exact water level at left without scanning the unseen middle.</desc>
+
+        <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">LC #42 VISUAL PROFILE · height = [0, 1, 0, 2, 1, 0, 1, 3, 2, 1, 2, 1] &rarr; TOTAL = 6 UNITS</text>
+
+        <!-- Baseline y=164, 1 unit = 34px -->
+        <line x1="28" y1="164" x2="462" y2="164" stroke="var(--border)" stroke-width="1.5" />
+
+        <!-- Water cells (blue) -->
+        <!-- idx 2 (x=104): h=0, water=1 -> y=130..164 -->
+        <rect x="104" y="130" width="30" height="34" fill="color-mix(in srgb, var(--chart-2) 28%, var(--card))" stroke="var(--chart-2)" stroke-width="1.2" />
+        <text x="119" y="151" text-anchor="middle" fill="var(--chart-2)" font-size="11" font-weight="700">+1</text>
+
+        <!-- idx 4 (x=172): h=1, water=1 -> y=96..130 -->
+        <rect x="172" y="96" width="30" height="34" fill="color-mix(in srgb, var(--chart-2) 28%, var(--card))" stroke="var(--chart-2)" stroke-width="1.2" />
+        <text x="187" y="117" text-anchor="middle" fill="var(--chart-2)" font-size="11" font-weight="700">+1</text>
+
+        <!-- idx 5 (x=206): h=0, water=2 -> y=96..164 -->
+        <rect x="206" y="96" width="30" height="68" fill="color-mix(in srgb, var(--chart-2) 28%, var(--card))" stroke="var(--chart-2)" stroke-width="1.2" />
+        <text x="221" y="134" text-anchor="middle" fill="var(--chart-2)" font-size="11" font-weight="700">+2</text>
+
+        <!-- idx 6 (x=240): h=1, water=1 -> y=96..130 -->
+        <rect x="240" y="96" width="30" height="34" fill="color-mix(in srgb, var(--chart-2) 28%, var(--card))" stroke="var(--chart-2)" stroke-width="1.2" />
+        <text x="255" y="117" text-anchor="middle" fill="var(--chart-2)" font-size="11" font-weight="700">+1</text>
+
+        <!-- idx 9 (x=342): h=1, water=1 -> y=96..130 -->
+        <rect x="342" y="96" width="30" height="34" fill="color-mix(in srgb, var(--chart-2) 28%, var(--card))" stroke="var(--chart-2)" stroke-width="1.2" />
+        <text x="357" y="117" text-anchor="middle" fill="var(--chart-2)" font-size="11" font-weight="700">+1</text>
+
+        <!-- Terrain bars (30px wide, 4px gap, start x=36) -->
+        <!-- idx 1: h=1 -->
+        <rect x="70" y="130" width="30" height="34" rx="2" fill="var(--foreground)" opacity="0.72" />
+        <!-- idx 3: h=2 -->
+        <rect x="138" y="96" width="30" height="68" rx="2" fill="var(--foreground)" opacity="0.72" />
+        <!-- idx 4: h=1 -->
+        <rect x="172" y="130" width="30" height="34" rx="2" fill="var(--foreground)" opacity="0.72" />
+        <!-- idx 6: h=1 -->
+        <rect x="240" y="130" width="30" height="34" rx="2" fill="var(--foreground)" opacity="0.72" />
+        <!-- idx 7: h=3 (peak!) -->
+        <rect x="274" y="62" width="30" height="102" rx="2" fill="var(--primary)" />
+        <text x="289" y="54" text-anchor="middle" fill="var(--primary)" font-size="9.5" font-weight="700">Peak(3)</text>
+        <!-- idx 8: h=2 -->
+        <rect x="308" y="96" width="30" height="68" rx="2" fill="var(--foreground)" opacity="0.72" />
+        <!-- idx 9: h=1 -->
+        <rect x="342" y="130" width="30" height="34" rx="2" fill="var(--foreground)" opacity="0.72" />
+        <!-- idx 10: h=2 -->
+        <rect x="376" y="96" width="30" height="68" rx="2" fill="var(--foreground)" opacity="0.72" />
+        <!-- idx 11: h=1 -->
+        <rect x="410" y="130" width="30" height="34" rx="2" fill="var(--foreground)" opacity="0.72" />
+
+        <!-- Index labels -->
+        <g font-family="monospace" font-size="9.5" fill="var(--muted-foreground)" text-anchor="middle">
+          <text x="51" y="180">0</text><text x="85" y="180">1</text><text x="119" y="180">2</text><text x="153" y="180">3</text>
+          <text x="187" y="180">4</text><text x="221" y="180">5</text><text x="255" y="180">6</text><text x="289" y="180" fill="var(--primary)" font-weight="700">7</text>
+          <text x="323" y="180">8</text><text x="357" y="180">9</text><text x="391" y="180">10</text><text x="425" y="180">11</text>
+        </g>
+
+        <!-- Right callout -->
+        <rect x="476" y="42" width="172" height="134" rx="8" fill="var(--content)" stroke="var(--border)" />
+        <text x="562" y="62" text-anchor="middle" fill="var(--primary)" font-size="10" font-weight="700">O(1)-SPACE INVARIANT</text>
+        <text x="486" y="84" fill="var(--muted-foreground)" font-size="9.5">When left_max &le; right_max:</text>
+        <text x="486" y="102" fill="var(--foreground)" font-size="9.5" font-weight="600">true_right_max &ge; right_max</text>
+        <text x="486" y="118" fill="var(--foreground)" font-size="9.5" font-weight="600">&ge; left_max</text>
+        <text x="486" y="140" fill="var(--success)" font-size="9.5" font-weight="700">&rarr; left_max is exact cap!</text>
+        <text x="486" y="160" fill="var(--muted-foreground)" font-size="9">Both pointers meet at Peak(3).</text>
+      </svg>
+      <figcaption><strong>Figure 11.5.</strong> Because the pointer with the smaller boundary max always advances first, the two pointers naturally converge at the global tallest bar (<code class="inline-code">idx = 7</code>) without ever overestimating trapped water.</figcaption>
+    </figure>
+  </section>
+
+  <!-- SECTION 6: RAPID RETENTION CHECK -->
+  <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
+    <h3 class="section-heading font-bold">6. 3-Minute Rapid Retention Check</h3>
+    <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Why do random UUIDv4 primary keys hurt PostgreSQL B-Tree write throughput, and what fixes it?</strong> Random keys scatter inserts across all leaf pages, causing constant cache misses and 50% page splits; switching to time-ordered UUIDv7/ULID appends sequentially to the hot rightmost leaf page.</li>
+      <li><strong class="text-[var(--foreground)]">Why does default Postgres <code class="inline-code">autovacuum</code> fail on a 50-million-row table with frequent updates?</strong> Default <code class="inline-code">scale_factor = 0.2</code> waits for 10 million dead tuples before running, causing severe heap and index bloat; lower it per table to <code class="inline-code">0.01–0.02</code> and kill long idle-in-transaction sessions.</li>
+      <li><strong class="text-[var(--foreground)]">When should you switch from <code class="inline-code">pgvector</code> HNSW to <code class="inline-code">pgvectorscale</code> StreamingDiskANN?</strong> Once your active vector graph (~10M+ 1536-dim embeddings) outgrows RAM and begins thrashing SSD page faults; DiskANN pairs Vamana SSD layout with SBQ quantization to keep latency flat past 50M+ vectors.</li>
+      <li><strong class="text-[var(--foreground)]">In LC #42, why don't we need to know the unseen bars between <code class="inline-code">left</code> and <code class="inline-code">right</code> when <code class="inline-code">left_max &le; right_max</code>?</strong> Any taller bar in the middle could only raise the right-side ceiling further—leaving <code class="inline-code">left_max</code> guaranteed as the exact minimum limiting wall for index <code class="inline-code">left</code>.</li>
+    </ol>
+  </section>
+
+  <section class="refs-box measure space-y-2 text-sm text-[var(--muted-foreground)]">
+    <h3 class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">Optional Further Reading</h3>
+    <ul class="list-disc pl-5 space-y-1">
+      <li><a href="https://www.postgresql.org/docs/current/routine-vacuuming.html" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">PostgreSQL Official Docs — Routine Vacuuming &amp; MVCC</a> — Exact mechanics of dead tuples, visibility maps, and XID wraparound.</li>
+      <li><a href="https://github.com/pgvector/pgvector" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">pgvector Documentation</a> — HNSW parameters (<code class="inline-code">m</code>, <code class="inline-code">ef_construction</code>), <code class="inline-code">halfvec</code>, and iterative filtered scans.</li>
+      <li><a href="https://neon.tech/docs/introduction/architecture-overview" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Neon Architecture — Separating Storage and Compute in Postgres</a> — Safekeepers, Pageservers, and S3-backed zero-copy branching.</li>
+    </ul>
+  </section>
+
+  <label class="day-complete-box">
+    <input type="checkbox" class="day-done-check" data-day="11" />
+    <span class="day-done-body space-y-0.5">
+      <span class="day-done-title block font-semibold text-sm">Mark Day 11 Complete</span>
+      <span class="block text-xs text-[var(--muted-foreground)]">Completed B-Trees vs. LSM-Trees, disaggregated S3 storage, Postgres MVCC/VACUUM, HNSW vs. DiskANN, and LC #42.</span>
+    </span>
+  </label>
+</article>

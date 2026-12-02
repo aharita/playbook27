@@ -1,0 +1,508 @@
+<article id="day-13" tabindex="-1" data-part="2" data-nav="Day 13 · Replication Lag &amp; Read-Your-Writes" data-time="~60 min (80/20)" class="space-y-10">
+  <header class="space-y-3 measure">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 13 of 90 · Part II: Storage, Replication, Sharding &amp; Systems · ~48 min reading + ~12 min coding</p>
+    <h2 class="day-heading font-bold">Single-Leader Replication, WAL &amp; Logical Streams, Lag Anomalies &amp; Failover Hazards</h2>
+    <p class="text-[var(--muted-foreground)]">
+      Bridge single-database application intuition to replicated cloud clusters: dissect synchronous vs. semi-sync vs. async replication, physical WAL vs. logical CDC streams, the three user-facing replication lag bugs (and LSN watermark fixes), split-brain failover traps, and rotated-array minimum binary search.
+    </p>
+  </header>
+
+  <section class="nutshell-box measure space-y-2.5">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Never run 100% synchronous replication across all replicas:</strong> One slow or dead follower halts every write; Big Tech uses <strong>semi-synchronous</strong> (1 sync standby in-region for RPO=0 + async read replicas) or storage quorums.</li>
+      <li><strong class="text-[var(--foreground)]">Logical replication unlocks zero-downtime upgrades:</strong> Physical WAL replication couples storage byte-for-byte to one major Postgres version; logical CDC streams row-level mutations across versions and into Kafka/sync engines.</li>
+      <li><strong class="text-[var(--foreground)]">Adding read replicas immediately introduces 3 silent UX bugs:</strong> Missing your own writes, backward time travel (non-monotonic reads), and out-of-order causality—fix deterministically with LSN watermarks or sticky session routing.</li>
+      <li><strong class="text-[var(--foreground)]">Automated failover risks split-brain data loss:</strong> When an old leader recovers after a network blip, unguarded writes corrupt state unless fenced by an epoch token or hard STONITH power-off.</li>
+      <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Pivot-boundary binary search (<em>Find Minimum in Rotated Sorted Array</em>, LC #153) in <code class="inline-code">O(log n)</code> time.</li>
+    </ul>
+  </section>
+
+  <!-- SECTION 1 -->
+  <section class="measure space-y-4 text-[var(--muted-foreground)]">
+    <h3 class="section-heading font-bold text-[var(--foreground)]">1. Single-Leader Replication: Sync, Semi-Sync &amp; Async Trade-Offs</h3>
+    <p>
+      As soon as a single Postgres or MySQL node outgrows read capacity—or requires high availability across Availability Zones—teams introduce <strong class="text-[var(--foreground)]">Single-Leader (Primary-Replica) Replication</strong>. Every write goes exclusively to the Leader, which records mutations in its replication log and streams them to one or more read-only Followers.
+    </p>
+    <p>
+      The very first design choice interviewers probe is <strong class="text-[var(--foreground)]">replication synchronicity</strong>—which directly determines your Recovery Point Objective (RPO: how many seconds of committed customer writes you can lose if the leader catches fire) versus your p99 write latency and availability:
+    </p>
+    <ul class="list-disc pl-5 space-y-2">
+      <li><strong class="text-[var(--foreground)]">Fully Synchronous (All Followers ACK Before Commit):</strong> Guarantees zero data loss on leader death, but is almost <em>never</em> used across all replicas in production. If even one of five replicas hits a GC pause, disk stall, or AZ brownout, <strong>every write across the entire application blocks</strong>.</li>
+      <li><strong class="text-[var(--foreground)]">Semi-Synchronous (1 Sync Standby + N Async Replicas):</strong> The Big Tech production default for Tier-0 transactional databases (such as Postgres <code class="inline-code">synchronous_commit = on</code> with 1 in-region cross-AZ standby, or AWS RDS Multi-AZ). Writes pay only one ~0.5–1.5ms cross-AZ round-trip to guarantee RPO=0 across AZ failure, while additional read-scaling replicas stream asynchronously without slowing down writes. If the sync standby dies, the primary automatically promotes an async follower to become the new sync standby.</li>
+      <li><strong class="text-[var(--foreground)]">Fully Asynchronous (Leader Commits Locally First):</strong> Delivers the lowest write latency and survives total follower outages effortlessly, even across oceans—but carries a real operational cost: if the leader fails unexpectedly while 400ms of WAL sits unsent in memory, <strong class="text-[var(--foreground)]">those already-acknowledged customer writes are permanently lost</strong> upon failover!</li>
+    </ul>
+  </section>
+
+  <!-- Figure 13.1: Sync vs Semi-Sync vs Async -->
+  <figure class="book-figure">
+    <svg viewBox="0 0 660 226" class="w-full h-auto" role="img" aria-labelledby="fig131-title fig131-desc">
+      <title id="fig131-title">Figure 13.1: Semi-Synchronous Single-Leader Replication (RPO=0 Without Blocking on Slow Read Replicas)</title>
+      <desc id="fig131-desc">Sequence diagram showing a Client writing to the Leader (AZ-a). Leader writes local WAL and replicates synchronously to Follower 1 (AZ-b, 1ms RTT), waiting for Follower 1 ACK before returning HTTP 200 to Client (guaranteeing RPO=0). Concurrently, Leader streams asynchronously to Follower 2 (Read Pool) and Follower 3 (Cross-Region DR, 75ms RTT) without adding 75ms to client write latency.</desc>
+
+      <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">SEMI-SYNCHRONOUS REPLICATION: THE TIER-0 PRODUCTION SWEET SPOT</text>
+
+      <!-- Lifelines -->
+      <rect x="16" y="32" width="84" height="26" rx="5" fill="var(--content)" stroke="var(--border)" />
+      <text x="58" y="49" text-anchor="middle" fill="var(--foreground)" font-size="10.5" font-weight="700">Client</text>
+      <line x1="58" y1="58" x2="58" y2="212" stroke="var(--border)" stroke-width="1.2" />
+
+      <rect x="162" y="32" width="108" height="26" rx="5" fill="color-mix(in srgb, var(--primary) 15%, var(--card))" stroke="var(--primary)" stroke-width="1.5" />
+      <text x="216" y="49" text-anchor="middle" fill="var(--primary)" font-size="10.5" font-weight="700">Leader (AZ-a)</text>
+      <line x1="216" y1="58" x2="216" y2="212" stroke="var(--primary)" stroke-width="1.3" />
+
+      <rect x="336" y="32" width="132" height="26" rx="5" fill="color-mix(in srgb, var(--success) 15%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+      <text x="402" y="49" text-anchor="middle" fill="var(--success)" font-size="10" font-weight="700">Follower 1 · SYNC (AZ-b)</text>
+      <line x1="402" y1="58" x2="402" y2="212" stroke="var(--success)" stroke-width="1.3" />
+
+      <rect x="506" y="32" width="138" height="26" rx="5" fill="color-mix(in srgb, var(--chart-2) 12%, var(--card))" stroke="var(--chart-2)" stroke-width="1.3" />
+      <text x="575" y="49" text-anchor="middle" fill="var(--chart-2)" font-size="10" font-weight="700">Follower 2 · ASYNC (DR)</text>
+      <line x1="575" y1="58" x2="575" y2="212" stroke="var(--chart-2)" stroke-width="1.2" stroke-dasharray="3 3" />
+
+      <!-- 1. Write -->
+      <line x1="58" y1="80" x2="209" y2="80" stroke="var(--primary)" stroke-width="1.6" />
+      <polygon points="209,76 216,80 209,84" fill="var(--primary)" />
+      <text x="137" y="75" text-anchor="middle" fill="var(--foreground)" font-size="9.5" font-weight="600">1. INSERT order</text>
+
+      <!-- 2. Sync replicate to F1 -->
+      <line x1="216" y1="98" x2="395" y2="98" stroke="var(--success)" stroke-width="1.6" />
+      <polygon points="395,94 402,98 395,102" fill="var(--success)" />
+      <text x="309" y="93" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="600">2. Sync WAL (0.6ms)</text>
+
+      <!-- 2b. Async stream to F2 -->
+      <line x1="216" y1="108" x2="568" y2="152" stroke="var(--chart-2)" stroke-width="1.4" stroke-dasharray="4 3" />
+      <polygon points="566,147 575,153 565,156" fill="var(--chart-2)" />
+      <text x="488" y="132" text-anchor="middle" fill="var(--chart-2)" font-size="9">Async stream (75ms RTT)</text>
+
+      <!-- 3. F1 ACK -->
+      <line x1="402" y1="124" x2="223" y2="124" stroke="var(--success)" stroke-width="1.6" />
+      <polygon points="223,120 216,124 223,128" fill="var(--success)" />
+      <text x="309" y="119" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="700">3. fsync ACK (RPO = 0!)</text>
+
+      <!-- 4. Commit ACK to client -->
+      <line x1="216" y1="146" x2="65" y2="146" stroke="var(--primary)" stroke-width="1.8" />
+      <polygon points="65,142 58,146 65,150" fill="var(--primary)" />
+      <text x="137" y="141" text-anchor="middle" fill="var(--primary)" font-size="9.5" font-weight="700">4. 200 OK (~2ms total)</text>
+
+      <!-- Bottom summary -->
+      <rect x="16" y="172" width="628" height="34" rx="6" fill="var(--content)" stroke="var(--border)" />
+      <text x="330" y="193" text-anchor="middle" fill="var(--muted-foreground)" font-size="10">Result: Survives complete AZ-a loss with 0 lost writes, while cross-region DR &amp; read pools never slow down client checkout.</text>
+    </svg>
+    <figcaption><strong>Figure 13.1.</strong> Semi-synchronous replication balances durability (two durable AZ copies on commit) against tail latency (never waiting on distant or overloaded read replicas).</figcaption>
+  </figure>
+
+  <section class="space-y-4">
+    <div tabindex="0" role="region" aria-labelledby="t131-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t131-cap">Table 13.1. Single-Leader Replication Modes &amp; Durability vs. Latency Trade-Offs.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Mode</th>
+            <th scope="col">RPO (Data Loss on Crash)</th>
+            <th scope="col">Write Latency Impact</th>
+            <th scope="col">Operational Risk</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Fully Synchronous</th>
+            <td data-label="RPO">0 (strictly zero)</td>
+            <td data-label="Latency">Worst (bound by slowest replica)</td>
+            <td data-label="Risk">One dead/stalled replica halts all writes globally</td>
+          </tr>
+          <tr>
+            <th scope="row">Semi-Synchronous (1 Sync)</th>
+            <td data-label="RPO">0 across single-AZ loss</td>
+            <td data-label="Latency">+0.5–2ms cross-AZ RTT</td>
+            <td data-label="Risk">Must auto-promote backup sync node if standby drops</td>
+          </tr>
+          <tr>
+            <th scope="row">Fully Asynchronous</th>
+            <td data-label="RPO">Seconds of committed writes</td>
+            <td data-label="Latency">Zero extra network wait</td>
+            <td data-label="Risk">Silent committed-write loss &amp; replication lag anomalies</td>
+          </tr>
+          <tr>
+            <th scope="row">Storage Quorum (Aurora / Spanner)</th>
+            <td data-label="RPO">0 across AZ (4/6 storage nodes)</td>
+            <td data-label="Latency">Low (parallel quorum wait, hides 1–2 slow nodes)</td>
+            <td data-label="Risk">Cloud vendor coupling &amp; cross-AZ I/O pricing</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- SECTION 2 -->
+  <section class="measure space-y-4 text-[var(--muted-foreground)]">
+    <h3 class="section-heading font-bold text-[var(--foreground)]">2. Replication Log Internals: Physical WAL vs. Logical CDC Streams</h3>
+    <p>
+      How do mutations physically travel from Leader to Followers? Understanding the three replication log formats separates teams who suffer 4-hour maintenance windows during major database upgrades from teams who execute <strong class="text-[var(--foreground)]">zero-downtime blue/green Postgres upgrades and real-time event pipelines</strong>:
+    </p>
+    <ol class="list-decimal pl-5 space-y-2">
+      <li><strong class="text-[var(--foreground)]">Statement-Based Replication (Legacy Anti-Pattern):</strong> Ships raw SQL strings (<code class="inline-code">INSERT ... VALUES (NOW(), RANDOM())</code>). Non-deterministic functions, auto-increment races, and triggers diverge silently between Leader and Followers—almost universally abandoned in modern systems.</li>
+      <li><strong class="text-[var(--foreground)]">Physical WAL Shipping (Block/Byte-Level):</strong> Ships exact low-level storage byte modifications ("Page 412, byte offset 88: write hex bytes X"). Fast and faithful, which is why Postgres Streaming Replication uses it by default for HA standbys. <strong class="text-[var(--foreground)]">The Limitation:</strong> Physical WAL is tightly coupled to the exact storage binary format of a single major database version. You <em>cannot</em> replicate Postgres 15 physical WAL directly into Postgres 17, nor can an external consumer (Elasticsearch, Snowflake, Kafka, or an offline sync engine) parse raw storage page bytes.</li>
+      <li><strong class="text-[var(--foreground)]">Logical (Row-Based) Replication &amp; CDC:</strong> Decodes committed WAL records into structured row-level events (<code class="inline-code">{ op: "UPDATE", table: "orders", before: {...}, after: {...}, lsn: "0/1A4F8B0" }</code>). Because logical streams are decoupled from disk-page layout, they unlock <strong>zero-downtime major-version upgrades</strong> (stream Postgres 15 &rarr; Postgres 17 until lag hits &lt; 10ms, pause writes for 2 seconds, flip DNS), cross-engine migrations, and Change Data Capture (CDC via Debezium or Electric) feeding search indexes and caches without fragile dual-writes.</li>
+    </ol>
+  </section>
+
+  <!-- Figure 13.2: Physical WAL vs Logical CDC -->
+  <figure class="book-figure">
+    <svg viewBox="0 0 660 198" class="w-full h-auto" role="img" aria-labelledby="fig132-title fig132-desc">
+      <title id="fig132-title">Figure 13.2: Physical WAL Byte Shipping vs. Logical Row-Level CDC Streams</title>
+      <desc id="fig132-desc">Top path (Physical WAL Shipping): Postgres 16 Leader writes exact page-offset byte diffs straight to Postgres 16 HA Standby—fast, identical binary layout, but cannot cross major versions or feed external systems. Bottom path (Logical Replication / CDC): Logical Decoding slot translates WAL into structured JSON/row change events feeding Postgres 17 zero-downtime upgrade target, Kafka/Debezium event bus, or Electric/PowerSync offline sync engines.</desc>
+
+      <!-- Leader box -->
+      <rect x="14" y="56" width="128" height="86" rx="8" fill="color-mix(in srgb, var(--primary) 13%, var(--card))" stroke="var(--primary)" stroke-width="1.5" />
+      <text x="78" y="84" text-anchor="middle" fill="var(--primary)" font-size="11" font-weight="700">Postgres 16</text>
+      <text x="78" y="102" text-anchor="middle" fill="var(--foreground)" font-size="10.5" font-weight="600">Primary WAL</text>
+      <text x="78" y="122" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Single Source</text>
+
+      <!-- Top Path: Physical -->
+      <line x1="142" y1="78" x2="210" y2="52" stroke="var(--chart-2)" stroke-width="1.6" />
+      <polygon points="208,48 217,49 211,56" fill="var(--chart-2)" />
+
+      <rect x="218" y="20" width="214" height="58" rx="8" fill="color-mix(in srgb, var(--chart-2) 11%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+      <text x="325" y="40" text-anchor="middle" fill="var(--chart-2)" font-size="10" font-weight="700">PHYSICAL WAL STREAM</text>
+      <text x="325" y="57" text-anchor="middle" fill="var(--foreground)" font-size="9.5" font-family="monospace">Page#412 offset 88: 0x4F2A...</text>
+      <text x="325" y="71" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">Same major PG version ONLY</text>
+
+      <line x1="432" y1="49" x2="466" y2="49" stroke="var(--chart-2)" stroke-width="1.6" />
+      <polygon points="466,45 473,49 466,53" fill="var(--chart-2)" />
+
+      <rect x="474" y="20" width="172" height="58" rx="8" fill="var(--content)" stroke="var(--border)" stroke-width="1.4" />
+      <text x="560" y="43" text-anchor="middle" fill="var(--foreground)" font-size="10.5" font-weight="700">PG 16 HA Standby</text>
+      <text x="560" y="61" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Fastest HA &amp; read pools</text>
+
+      <!-- Bottom Path: Logical -->
+      <line x1="142" y1="120" x2="210" y2="146" stroke="var(--success)" stroke-width="1.6" />
+      <polygon points="211,142 217,149 208,150" fill="var(--success)" />
+
+      <rect x="218" y="114" width="214" height="68" rx="8" fill="color-mix(in srgb, var(--success) 12%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+      <text x="325" y="134" text-anchor="middle" fill="var(--success)" font-size="10" font-weight="700">LOGICAL CDC SLOT</text>
+      <text x="325" y="151" text-anchor="middle" fill="var(--foreground)" font-size="9.5" font-family="monospace">{op:"UPD", id:42, st:"PAID"}</text>
+      <text x="325" y="168" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">Storage-independent row stream</text>
+
+      <!-- Fan out right -->
+      <line x1="432" y1="132" x2="466" y2="114" stroke="var(--success)" stroke-width="1.5" />
+      <polygon points="464,111 473,111 467,118" fill="var(--success)" />
+      <line x1="432" y1="158" x2="466" y2="168" stroke="var(--success)" stroke-width="1.5" />
+      <polygon points="467,164 473,170 464,172" fill="var(--success)" />
+
+      <rect x="474" y="96" width="172" height="36" rx="7" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" />
+      <text x="560" y="118" text-anchor="middle" fill="var(--foreground)" font-size="10" font-weight="600">PG 17 Zero-Downtime Upgrade</text>
+
+      <rect x="474" y="144" width="172" height="38" rx="7" fill="color-mix(in srgb, var(--primary) 10%, var(--card))" stroke="var(--primary)" />
+      <text x="560" y="167" text-anchor="middle" fill="var(--foreground)" font-size="10" font-weight="600">Kafka / Search / Offline Sync</text>
+    </svg>
+    <figcaption><strong>Figure 13.2.</strong> Operational caution on Postgres Logical Slots: if a downstream consumer crashes and stops acknowledging LSNs, the replication slot pins WAL files on the primary until disk hits 100%! Always set <code class="inline-code">max_slot_wal_keep_size</code> and alert on slot lag.</figcaption>
+  </figure>
+
+  <!-- SECTION 3 -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">3. The 3 Replication Lag Anomalies (And How to Eliminate Them in Production)</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        In calm steady state, async read replicas lag behind the leader by 5–20 milliseconds—invisible to humans. During a bulk backfill, index creation, or traffic spike, lag stretches to 3–30 seconds. The moment read traffic hits lagging followers without application-level guarantees, users encounter three jarring anomalies that erode trust immediately:
+      </p>
+      <ol class="list-decimal pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]">Reading Stale After Writing (Missing Your Own Writes):</strong> A user clicks <em>Save</em> on an inspection report or profile edit (writes to Leader) and gets redirected to the detail page (reads from a 4-second-lagging Follower). Their edit has "vanished"! <strong class="text-[var(--foreground)]">Guarantee Needed: Read-Your-Writes (RYW) Consistency.</strong></li>
+        <li><strong class="text-[var(--foreground)]">Moving Backward in Time (Non-Monotonic Reads):</strong> A user refreshes a dashboard twice behind a round-robin load balancer. Refresh #1 hits Follower A (lag 50ms) showing Status = <em>Approved</em>; Refresh #2 hits Follower B (lag 8s) showing Status = <em>Pending</em>! <strong class="text-[var(--foreground)]">Guarantee Needed: Monotonic Reads.</strong></li>
+        <li><strong class="text-[var(--foreground)]">Consistent Prefix Violation (Broken Causality):</strong> In partitioned/sharded databases where different shards replicate at different speeds, an observer can read a reply ("Yes, approved!") from Shard 2 before seeing the original question ("Should we ship Lot #99?") from slower Shard 1. <strong class="text-[var(--foreground)]">Guarantee Needed: Consistent Prefix Reads</strong> (keep causally linked writes in the same shard or track causal vector timestamps).</li>
+      </ol>
+    </div>
+
+    <!-- Figure 13.3: The 3 Replication Lag Anomalies -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 206" class="w-full h-auto" role="img" aria-labelledby="fig133-title fig133-desc">
+        <title id="fig133-title">Figure 13.3: The Three User-Facing Replication Lag Anomalies and Their Exact Fixes</title>
+        <desc id="fig133-desc">Three vertical cards. Card 1 (Missing Own Write): User writes name='Alex' to Leader (LSN 500), next GET hits Follower at LSN 480 and returns old name. Fix: Pass session LSN watermark 500; route to Primary if replica LSN < 500. Card 2 (Backward Time Travel): GET #1 hits fresh Follower A (sees Approved), GET #2 hits lagging Follower B (reverts to Pending!). Fix: Hash user/session ID consistently to the SAME replica. Card 3 (Broken Causality): Shard 2 replicates Reply faster than Shard 1 replicates Question, showing answer before question. Fix: Co-locate causally linked entities on the same shard key.</desc>
+
+        <!-- Card 1 -->
+        <rect x="12" y="16" width="204" height="176" rx="8" fill="color-mix(in srgb, var(--error) 8%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
+        <text x="114" y="38" text-anchor="middle" fill="var(--error)" font-size="10.5" font-weight="700">1. MISSING OWN WRITE</text>
+        <text x="114" y="60" text-anchor="middle" fill="var(--foreground)" font-size="10">POST /save &rarr; Leader (LSN 500)</text>
+        <text x="114" y="78" text-anchor="middle" fill="var(--foreground)" font-size="10">GET /view &rarr; Replica (LSN 480)</text>
+        <text x="114" y="100" text-anchor="middle" fill="var(--error)" font-size="10.5" font-weight="700">"Where did my edit go?!"</text>
+        <line x1="26" y1="116" x2="202" y2="116" stroke="var(--border)" stroke-dasharray="3 2" />
+        <text x="114" y="136" text-anchor="middle" fill="var(--success)" font-size="10" font-weight="700">FIX: Read-Your-Writes</text>
+        <text x="114" y="154" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Carry session LSN watermark;</text>
+        <text x="114" y="169" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">fallback to Leader if lag &gt; 0</text>
+
+        <!-- Card 2 -->
+        <rect x="228" y="16" width="204" height="176" rx="8" fill="color-mix(in srgb, var(--warning) 9%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
+        <text x="330" y="38" text-anchor="middle" fill="var(--warning)" font-size="10.5" font-weight="700">2. BACKWARD TIME TRAVEL</text>
+        <text x="330" y="60" text-anchor="middle" fill="var(--foreground)" font-size="10">GET #1 &rarr; Replica A (lag 50ms)</text>
+        <text x="330" y="78" text-anchor="middle" fill="var(--foreground)" font-size="10">GET #2 &rarr; Replica B (lag 8s)</text>
+        <text x="330" y="100" text-anchor="middle" fill="var(--warning)" font-size="10.5" font-weight="700">"Approved reverted to Pending!"</text>
+        <line x1="242" y1="116" x2="418" y2="116" stroke="var(--border)" stroke-dasharray="3 2" />
+        <text x="330" y="136" text-anchor="middle" fill="var(--success)" font-size="10" font-weight="700">FIX: Monotonic Reads</text>
+        <text x="330" y="154" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Pin each user/session hash to</text>
+        <text x="330" y="169" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">the SAME replica (monotonic LSN)</text>
+
+        <!-- Card 3 -->
+        <rect x="444" y="16" width="204" height="176" rx="8" fill="color-mix(in srgb, var(--chart-2) 9%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+        <text x="546" y="38" text-anchor="middle" fill="var(--chart-2)" font-size="10.5" font-weight="700">3. BROKEN CAUSALITY</text>
+        <text x="546" y="60" text-anchor="middle" fill="var(--foreground)" font-size="10">Shard 1 (slow): Q "Ship #99?"</text>
+        <text x="546" y="78" text-anchor="middle" fill="var(--foreground)" font-size="10">Shard 2 (fast): A "Yes, ship!"</text>
+        <text x="546" y="100" text-anchor="middle" fill="var(--chart-2)" font-size="10.5" font-weight="700">"Reply appears before question!"</text>
+        <line x1="458" y1="116" x2="634" y2="116" stroke="var(--border)" stroke-dasharray="3 2" />
+        <text x="546" y="136" text-anchor="middle" fill="var(--success)" font-size="10" font-weight="700">FIX: Consistent Prefix</text>
+        <text x="546" y="154" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Shard by thread/org root key so</text>
+        <text x="546" y="169" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">causal writes share 1 WAL order</text>
+      </svg>
+      <figcaption><strong>Figure 13.3.</strong> Whenever a Rails/Node monolith adds its first read replica, Read-Your-Writes bugs appear within days—solve them systematically in your DB router middleware rather than scattering ad-hoc <code class="inline-code">usePrimary()</code> calls across controllers.</figcaption>
+    </figure>
+
+    <div tabindex="0" role="region" aria-labelledby="t132-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t132-cap">Table 13.2. Production Patterns for Implementing Read-Your-Writes Across Single and Multiple Devices.</caption>
+        <thead>
+          <tr>
+            <th scope="col">RYW Strategy</th>
+            <th scope="col">How It Works</th>
+            <th scope="col">Pros &amp; Trade-Offs</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Time-Window Primary Pinning</th>
+            <td data-label="How">Store <code class="inline-code">last_write_ts</code> in session/cookie; route reads to Primary for 5–10s after any write (Rails default multi-DB pattern)</td>
+            <td data-label="Trade-Offs">Trivial to implement; fails if replica lag spikes past 10s during a heavy batch job</td>
+          </tr>
+          <tr>
+            <th scope="row">Exact WAL LSN Watermark (Gold Standard)</th>
+            <td data-label="How">Return Postgres <code class="inline-code">pg_current_wal_lsn()</code> after write; route reads to a replica only if <code class="inline-code">pg_last_wal_replay_lsn() &gt;= watermark</code></td>
+            <td data-label="Trade-Offs">100% deterministic even during 30s lag spikes; minimal overhead when cached per replica every 200ms</td>
+          </tr>
+          <tr>
+            <th scope="row">Cross-Device User Watermark (Redis)</th>
+            <td data-label="How">Store <code class="inline-code">user:{id}:min_lsn</code> in Redis (TTL 60s) so writes on mobile immediately read fresh on desktop web</td>
+            <td data-label="Trade-Offs">Solves multi-device RYW cleanly; adds 1 sub-ms Redis lookup on authenticated reads</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 13.1 · src/db/ryw-router.ts — Deterministic LSN-Watermark Read-Your-Writes Router (TypeScript)</p>
+<pre class="book-code"><code class="language-typescript">export interface ReplicaHealth {
+  id: string;
+  pool: PgPool;
+  replayedLsn: bigint;   // Refreshed every 200ms via SELECT pg_last_wal_replay_lsn()
+  healthy: boolean;
+}
+
+export class ReadYourWritesRouter {
+  constructor(
+    private readonly primary: PgPool,
+    private readonly replicas: ReplicaHealth[],
+    private readonly watermarkStore: RedisClient
+  ) {}
+
+  // Parse Postgres "0/1A4F8B0" LSN hex string into a comparable 64-bit BigInt
+  private parseLsn(lsn: string): bigint {
+    const [hi, lo] = lsn.split("/");
+    return (BigInt("0x" + hi) &lt;&lt; 32n) | BigInt("0x" + lo);
+  }
+
+  async writeWithWatermark&lt;T&gt;(userId: string, fn: (db: PgPool) =&gt; Promise&lt;T&gt;): Promise&lt;T&gt; {
+    const result = await fn(this.primary);
+    const { rows } = await this.primary.query("SELECT pg_current_wal_lsn() AS lsn");
+    await this.watermarkStore.set(`ryw:${userId}`, rows[0].lsn, { EX: 60 });
+    return result;
+  }
+
+  async selectReadPool(userId: string): Promise&lt;PgPool&gt; {
+    const minLsnRaw = await this.watermarkStore.get(`ryw:${userId}`);
+    const minLsn = minLsnRaw ? this.parseLsn(minLsnRaw) : 0n;
+
+    // Monotonic Reads: hash userId deterministically to the same preferred replica
+    const healthy = this.replicas.filter((r) =&gt; r.healthy);
+    if (healthy.length === 0) return this.primary;
+
+    const preferred = healthy[hashUserId(userId) % healthy.length];
+    if (preferred.replayedLsn &gt;= minLsn) return preferred.pool;
+
+    // Preferred replica is lagging behind user's own write: fall back to Primary safely
+    return this.primary;
+  }
+}</code></pre>
+    </div>
+  </section>
+
+  <!-- SECTION 4 -->
+  <section class="measure space-y-4 text-[var(--muted-foreground)]">
+    <h3 class="section-heading font-bold text-[var(--foreground)]">4. Automated Leader Failover &amp; The Split-Brain Data Corruption Trap</h3>
+    <p>
+      Handling a follower outage is trivial: remove it from the read pool, repair disk, replay WAL from its last checkpoint, and re-admit it. Handling a <strong class="text-[var(--foreground)]">Leader failure</strong> is notoriously treacherous—and a classic Google/Amazon reliability probe: <em>"Your primary database stopped answering health checks for 15 seconds. What can go catastrophically wrong during automated failover?"</em>
+    </p>
+    <ol class="list-decimal pl-5 space-y-2">
+      <li><strong class="text-[var(--foreground)]">False-Positive Failover Under Load:</strong> During peak load, a busy primary might merely stall on a garbage-collection pause or disk checkpoint rather than actually dying. Triggering failover blindly moves load onto a cold follower with empty caches, cascading into a full cluster meltdown.</li>
+      <li><strong class="text-[var(--foreground)]">Split-Brain (Two Active Leaders):</strong> Suppose AZ-a suffers a brief network partition. The failover controller promotes Follower B in AZ-b as the new Leader. Ten seconds later, the partition heals—and old Leader A still believes it is Leader and accepts writes from cached application connections! Without hard fencing, <strong class="text-[var(--foreground)]">both nodes accept conflicting writes simultaneously, permanently corrupting your database</strong>.</li>
+      <li><strong class="text-[var(--foreground)]">Async Data Discard &amp; Auto-Increment Collision:</strong> If Follower B lacked the last 2 seconds of async WAL from old Leader A, promoting B discards those writes—and worse, if B reuses primary-key IDs (e.g., <code class="inline-code">order_id = 9001</code>) that were already cached in Redis or published to Stripe/Kafka under Leader A, downstream systems cross-wire two different customers' orders!</li>
+    </ol>
+    <p>
+      <strong class="text-[var(--foreground)]">How Big Tech prevents Split-Brain:</strong> Use a consensus-backed failover manager (Patroni + etcd/Consul, or Raft inside Aurora/CockroachDB) that enforces <strong class="text-[var(--foreground)]">strict lease timeouts</strong>, monotonic <strong class="inline-code">fencing epochs</strong> rejected by storage nodes (Day 23), and <strong class="text-[var(--foreground)]">STONITH ("Shoot The Other Node In The Head")</strong>—terminating or revoking network/storage access of the deposed primary <em>before</em> opening writes on the newly promoted leader.
+    </p>
+  </section>
+
+  <!-- Figure 13.4: Split-Brain Hazard vs Fenced Failover -->
+  <figure class="book-figure">
+    <svg viewBox="0 0 660 206" class="w-full h-auto" role="img" aria-labelledby="fig134-title fig134-desc">
+      <title id="fig134-title">Figure 13.4: Unfenced Split-Brain Corruption vs. Consensus Lease &amp; Epoch-Fenced Failover</title>
+      <desc id="fig134-desc">Left panel shows Unfenced Split-Brain: Old Leader A freezes briefly, Follower B gets promoted, then A recovers and accepts conflicting writes from stale app pods -> silent data divergence. Right panel shows Consensus-Fenced Failover (Patroni/etcd): Leader A loses its TTL lease and immediately demotes to read-only (or STONITH kills it), while storage rejects any stale write carrying Epoch 4 once Epoch 5 is active on New Leader B.</desc>
+
+      <line x1="330" y1="12" x2="330" y2="196" stroke="var(--border)" stroke-width="1.2" stroke-dasharray="4 4" />
+
+      <!-- LEFT: SPLIT BRAIN -->
+      <text x="165" y="20" text-anchor="middle" fill="var(--error)" font-size="10.5" font-weight="700">UNFENCED FAILOVER &rarr; SPLIT-BRAIN!</text>
+
+      <rect x="22" y="38" width="124" height="58" rx="7" fill="color-mix(in srgb, var(--error) 14%, var(--card))" stroke="var(--error)" stroke-width="1.5" />
+      <text x="84" y="59" text-anchor="middle" fill="var(--error)" font-size="10.5" font-weight="700">Old Leader A</text>
+      <text x="84" y="75" text-anchor="middle" fill="var(--foreground)" font-size="9.5">Wakes up after blip</text>
+      <text x="84" y="89" text-anchor="middle" fill="var(--error)" font-size="9" font-weight="600">Writes id=9001 (Alice)</text>
+
+      <rect x="184" y="38" width="124" height="58" rx="7" fill="color-mix(in srgb, var(--warning) 15%, var(--card))" stroke="var(--warning)" stroke-width="1.5" />
+      <text x="246" y="59" text-anchor="middle" fill="var(--warning)" font-size="10.5" font-weight="700">New Leader B</text>
+      <text x="246" y="75" text-anchor="middle" fill="var(--foreground)" font-size="9.5">Promoted during blip</text>
+      <text x="246" y="89" text-anchor="middle" fill="var(--warning)" font-size="9" font-weight="600">Writes id=9001 (Bob)</text>
+
+      <line x1="84" y1="96" x2="145" y2="134" stroke="var(--error)" stroke-width="1.6" />
+      <line x1="246" y1="96" x2="185" y2="134" stroke="var(--error)" stroke-width="1.6" />
+
+      <rect x="28" y="136" width="274" height="46" rx="7" fill="color-mix(in srgb, var(--error) 13%, var(--card))" stroke="var(--error)" stroke-width="1.5" />
+      <text x="165" y="156" text-anchor="middle" fill="var(--error)" font-size="10.5" font-weight="700">SEV-0: Divergent Ledgers &amp; ID Collision</text>
+      <text x="165" y="172" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Requires painful manual reconciliation</text>
+
+      <!-- RIGHT: FENCED -->
+      <text x="495" y="20" text-anchor="middle" fill="var(--success)" font-size="10.5" font-weight="700">FIXED: LEASE + EPOCH FENCING / STONITH</text>
+
+      <rect x="352" y="38" width="124" height="58" rx="7" fill="var(--content)" stroke="var(--border)" stroke-dasharray="4 2" />
+      <text x="414" y="59" text-anchor="middle" fill="var(--muted-foreground)" font-size="10.5" font-weight="700">Old Leader A</text>
+      <text x="414" y="75" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Lease expired (Epoch 4)</text>
+      <text x="414" y="89" text-anchor="middle" fill="var(--error)" font-size="9" font-weight="700">Demoted RO / STONITH</text>
+
+      <rect x="514" y="38" width="124" height="58" rx="7" fill="color-mix(in srgb, var(--success) 15%, var(--card))" stroke="var(--success)" stroke-width="1.6" />
+      <text x="576" y="59" text-anchor="middle" fill="var(--success)" font-size="10.5" font-weight="700">New Leader B</text>
+      <text x="576" y="75" text-anchor="middle" fill="var(--foreground)" font-size="9.5">Holds etcd lock (Epoch 5)</text>
+      <text x="576" y="89" text-anchor="middle" fill="var(--success)" font-size="9" font-weight="700">Sole authoritative writer</text>
+
+      <line x1="414" y1="96" x2="470" y2="134" stroke="var(--error)" stroke-width="1.4" stroke-dasharray="3 2" />
+      <text x="414" y="122" text-anchor="middle" fill="var(--error)" font-size="9" font-weight="700">Epoch 4 REJECTED</text>
+      <line x1="576" y1="96" x2="520" y2="134" stroke="var(--success)" stroke-width="1.7" />
+
+      <rect x="358" y="136" width="274" height="46" rx="7" fill="color-mix(in srgb, var(--success) 12%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+      <text x="495" y="156" text-anchor="middle" fill="var(--success)" font-size="10.5" font-weight="700">SAFE: Storage Enforces Epoch &ge; 5</text>
+      <text x="495" y="172" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Old Leader replays cleanly via pg_rewind</text>
+    </svg>
+    <figcaption><strong>Figure 13.4.</strong> Never trust a process to fence itself solely on local wall-clock timers; the downstream storage layer or proxy must enforce monotonic epochs (e.g., rejecting Epoch 4 once Epoch 5 exists).</figcaption>
+  </figure>
+
+  <!-- SECTION 5: 20% CODING BLOCK -->
+  <section class="space-y-5 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-2">
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~12 Minutes</p>
+      <h3 class="section-heading font-bold">5. Binary Search Mastery #2: Pivot-Boundary Invariant (<code class="inline-code">Find Minimum in Rotated Sorted Array</code>, LC #153)</h3>
+      <p class="text-[var(--muted-foreground)]">
+        Yesterday you searched for an arbitrary <code class="inline-code">target</code> in a rotated array (LC #33). Today's companion problem—<strong class="text-[var(--foreground)]">Find Minimum in Rotated Sorted Array (LC #153)</strong>—teaches the cleanest <code class="inline-code">while lo &lt; hi</code> convergence template in binary search.
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        Compare <code class="inline-code">nums[mid]</code> directly against the <strong class="text-[var(--foreground)]">rightmost element <code class="inline-code">nums[hi]</code></strong> (never <code class="inline-code">nums[lo]</code>, which breaks on an already-unrotated array like <code class="inline-code">[1, 2, 3, 4]</code>!):
+      </p>
+      <ul class="list-disc pl-5 space-y-1 text-sm text-[var(--muted-foreground)]">
+        <li>If <code class="inline-code">nums[mid] &gt; nums[hi]</code>: <code class="inline-code">mid</code> sits on the elevated left cliff, so the drop-off minimum MUST lie strictly to the right &rarr; <code class="inline-code">lo = mid + 1</code>.</li>
+        <li>Otherwise (<code class="inline-code">nums[mid] &lt;= nums[hi]</code>): <code class="inline-code">mid</code> sits on the right sorted slope, so the minimum is <code class="inline-code">mid</code> itself or somewhere to its left &rarr; <code class="inline-code">hi = mid</code> (keep <code class="inline-code">mid</code> in bounds!).</li>
+      </ul>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 13.2 · Python — Pivot-Boundary Binary Search (NeetCode / LC #153 Find Minimum in Rotated Sorted Array)</p>
+<pre class="book-code"><code class="language-python">def find_min(nums: list[int]) -&gt; int:
+    """
+    Invariant: The global minimum always resides inside the closed interval [lo, hi].
+    Comparing `nums[mid]` vs `nums[hi]` cleanly handles both rotated and unrotated
+    arrays without any extra special cases. Terminates when lo == hi.
+    Time: O(log n) | Space: O(1)
+    """
+    lo, hi = 0, len(nums) - 1
+
+    while lo &lt; hi:
+        mid = lo + (hi - lo) // 2
+        if nums[mid] &gt; nums[hi]:
+            # Minimum is strictly in the right half [mid + 1 .. hi]
+            lo = mid + 1
+        else:
+            # `mid` itself could be the minimum, so keep it: [lo .. mid]
+            hi = mid
+
+    return nums[lo]</code></pre>
+    </div>
+
+    <!-- Figure 13.5: LC #153 Visual Trace -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 184" class="w-full h-auto" role="img" aria-labelledby="fig135-title fig135-desc">
+        <title id="fig135-title">Figure 13.5: Find Minimum in Rotated Sorted Array (LC #153) Convergence Trace</title>
+        <desc id="fig135-desc">Three steps on [4, 5, 6, 7, 0, 1, 2]. Step 1: lo=0, hi=6 (val 2), mid=3 (val 7). Since 7 > 2, drop left cliff -> lo=4. Step 2: lo=4, hi=6 (val 2), mid=5 (val 1). Since 1 <= 2, keep mid -> hi=5. Step 3: lo=4, hi=5 (val 1), mid=4 (val 0). Since 0 <= 1 -> hi=4. Loop exits at lo == hi == 4 -> return nums[4] = 0.</desc>
+
+        <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">LC #153 CONVERGENCE · nums = [4, 5, 6, 7, 0, 1, 2] (COMPARE nums[mid] vs nums[hi])</text>
+
+        <g font-family="monospace" text-anchor="middle" font-size="12">
+          <!-- Step 1 -->
+          <text x="14" y="56" text-anchor="start" fill="var(--warning)" font-size="10.5" font-weight="700">Iter 1</text>
+          <rect x="86" y="38" width="296" height="26" rx="5" fill="var(--content)" stroke="var(--border)" />
+          <text x="106" y="56" fill="var(--foreground)">4</text><text x="146" y="56" fill="var(--foreground)">5</text><text x="186" y="56" fill="var(--foreground)">6</text>
+          <text x="226" y="56" fill="var(--warning)" font-weight="700">7*</text>
+          <text x="266" y="56" fill="var(--foreground)">0</text><text x="306" y="56" fill="var(--foreground)">1</text>
+          <text x="346" y="56" fill="var(--primary)" font-weight="700">2</text>
+          <text x="398" y="56" text-anchor="start" fill="var(--warning)" font-size="10">mid=3(7) &gt; hi=6(2) &rarr; lo = 4</text>
+
+          <!-- Step 2 -->
+          <text x="14" y="98" text-anchor="start" fill="var(--chart-2)" font-size="10.5" font-weight="700">Iter 2</text>
+          <rect x="246" y="80" width="136" height="26" rx="5" fill="color-mix(in srgb, var(--chart-2) 14%, var(--card))" stroke="var(--chart-2)" />
+          <text x="106" y="98" fill="var(--muted-foreground)" opacity="0.35">4</text><text x="146" y="98" fill="var(--muted-foreground)" opacity="0.35">5</text><text x="186" y="98" fill="var(--muted-foreground)" opacity="0.35">6</text><text x="226" y="98" fill="var(--muted-foreground)" opacity="0.35">7</text>
+          <text x="266" y="98" fill="var(--foreground)">0</text><text x="306" y="98" fill="var(--chart-2)" font-weight="700">1*</text><text x="346" y="98" fill="var(--primary)" font-weight="700">2</text>
+          <text x="398" y="98" text-anchor="start" fill="var(--chart-2)" font-size="10">mid=5(1) &le; hi=6(2) &rarr; hi = 5</text>
+
+          <!-- Step 3 -->
+          <text x="14" y="140" text-anchor="start" fill="var(--success)" font-size="10.5" font-weight="700">Iter 3</text>
+          <rect x="246" y="122" width="42" height="26" rx="5" fill="color-mix(in srgb, var(--success) 18%, var(--card))" stroke="var(--success)" stroke-width="1.6" />
+          <text x="106" y="140" fill="var(--muted-foreground)" opacity="0.3">4</text><text x="146" y="140" fill="var(--muted-foreground)" opacity="0.3">5</text><text x="186" y="140" fill="var(--muted-foreground)" opacity="0.3">6</text><text x="226" y="140" fill="var(--muted-foreground)" opacity="0.3">7</text>
+          <text x="267" y="140" fill="var(--success)" font-weight="700">0*</text>
+          <text x="306" y="140" fill="var(--muted-foreground)" opacity="0.45">1</text><text x="346" y="140" fill="var(--muted-foreground)" opacity="0.3">2</text>
+          <text x="398" y="140" text-anchor="start" fill="var(--success)" font-size="10.5" font-weight="700">mid=4(0) &le; hi=5(1) &rarr; hi=4 == lo &rarr; 0!</text>
+        </g>
+
+        <text x="330" y="174" text-anchor="middle" fill="var(--muted-foreground)" font-size="10">Why `hi = mid` (not `mid - 1`): when `mid` lands directly on `0`, subtracting 1 would discard the answer!</text>
+      </svg>
+      <figcaption><strong>Figure 13.5.</strong> Notice why this loop always terminates: integer division floors <code class="inline-code">mid &lt; hi</code> whenever <code class="inline-code">lo &lt; hi</code>, so both <code class="inline-code">lo = mid + 1</code> and <code class="inline-code">hi = mid</code> strictly shrink the interval every step.</figcaption>
+    </figure>
+  </section>
+
+  <!-- SECTION 6: RAPID RETENTION CHECK -->
+  <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
+    <h3 class="section-heading font-bold">6. 3-Minute Rapid Retention Check</h3>
+    <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Why does semi-synchronous replication (1 sync standby + async replicas) beat both fully sync and fully async for Tier-0 databases?</strong> Fully sync halts writes if any single replica stalls; fully async loses committed writes on leader crash; semi-sync guarantees RPO=0 across AZ failure for ~1ms RTT without letting slow read pools hurt write latency.</li>
+      <li><strong class="text-[var(--foreground)]">What critical Postgres production outage can an abandoned Logical Replication Slot cause?</strong> Because Postgres retains WAL files until every active logical slot consumes them, a dead consumer fills the primary's disk to 100% unless protected by <code class="inline-code">max_slot_wal_keep_size</code> and slot-lag alerts.</li>
+      <li><strong class="text-[var(--foreground)]">How does an LSN watermark beat a fixed 5-second primary-read window for Read-Your-Writes?</strong> If replica lag jumps to 18 seconds during an analytical burst, a 5-second cookie routes users back to stale followers prematurely; checking <code class="inline-code">replayed_lsn &gt;= user_min_lsn</code> stays 100% deterministic under any lag.</li>
+      <li><strong class="text-[var(--foreground)]">In LC #153, why do we compare <code class="inline-code">nums[mid]</code> against <code class="inline-code">nums[hi]</code> instead of <code class="inline-code">nums[lo]</code>?</strong> On an unrotated array like <code class="inline-code">[1, 2, 3, 4]</code>, <code class="inline-code">nums[mid] &gt; nums[lo]</code> would mistakenly throw away the left half containing <code class="inline-code">1</code>; comparing against <code class="inline-code">nums[hi]</code> correctly moves <code class="inline-code">hi = mid</code>.</li>
+    </ol>
+  </section>
+
+  <section class="refs-box measure space-y-2 text-sm text-[var(--muted-foreground)]">
+    <h3 class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">Optional Further Reading</h3>
+    <ul class="list-disc pl-5 space-y-1">
+      <li><a href="https://www.postgresql.org/docs/current/high-availability.html" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">PostgreSQL Docs — High Availability, Load Balancing &amp; Replication</a> — Streaming vs. logical replication and <code class="inline-code">synchronous_commit</code> modes.</li>
+      <li><a href="https://patroni.readthedocs.io/en/latest/" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Patroni Architecture Docs</a> — How etcd/Consul consensus leases prevent PostgreSQL split-brain during failover.</li>
+    </ul>
+  </section>
+
+  <label class="day-complete-box">
+    <input type="checkbox" class="day-done-check" data-day="13" />
+    <span class="day-done-body space-y-0.5">
+      <span class="day-done-title block font-semibold text-sm">Mark Day 13 Complete</span>
+      <span class="block text-xs text-[var(--muted-foreground)]">Completed semi-sync replication, WAL vs. logical CDC, 3 lag anomalies + LSN router, split-brain fencing, and LC #153.</span>
+    </span>
+  </label>
+</article>
