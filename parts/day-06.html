@@ -1,36 +1,38 @@
-<article id="day-6" tabindex="-1" data-part="1" data-nav="Day 6 · Tokenomics &amp; Model Routing" data-time="~10 min read" class="space-y-9">
+<article id="day-6" tabindex="-1" data-part="1" data-nav="Day 6 · Tokenomics &amp; Cloud FinOps" data-time="~60 min (80/20)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 6 of 90 · Part I: AI-Native Engineering · ~10 min read</p>
-    <h2 class="day-heading font-bold">AI Unit Economics, Tokenomics &amp; Tiered Model Routing</h2>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 6 of 90 · Part I: AI-Native &amp; Big Tech Ops · ~48 min reading + ~12 min coding</p>
+    <h2 class="day-heading font-bold">AI Unit Economics, Tiered Model Routing &amp; Enterprise Cloud FinOps Audits</h2>
     <p class="text-[var(--muted-foreground)]">
-      Why frontier-only architectures kill gross margins and p95 latency, how a 3-tier cached router cuts AI spend by ~75% without dropping recall, and the lazy max-frequency sliding window.
+      Master both halves of 2027 technical economics: slashing LLM inference bills by ~75% with 3-tier cached routing, running Big Tech Cloud FinOps cost audits when AWS/Azure spend outpaces revenue, framing Build-vs-Buy TCO for executives, and the lazy-max sliding window.
     </p>
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
-      <li><strong class="text-[var(--foreground)]">Output tokens dominate bills and latency:</strong> Decode tokens cost 3–8&times; input tokens and run sequentially; cap <code class="inline-code">maxOutputTokens</code> tightly on every call.</li>
-      <li><strong class="text-[var(--foreground)]">Route in 3 tiers:</strong> Tier 0 code filters ($0) &rarr; Tier 1 fast triage models &rarr; Tier 2 frontier reasoning strictly for high-blast-radius paths (auth, SQL, billing, locks).</li>
-      <li><strong class="text-[var(--foreground)]">Always re-run golden evals on the router:</strong> Cost optimization only counts when Sev-1 recall stays &ge; 85%.</li>
+      <li><strong class="text-[var(--foreground)]">AI Tokenomics Rule:</strong> Output tokens cost 3–8&times; input tokens and run sequentially. Filter deterministically first ($0), triage with fast models second, and escalate strictly high-blast-radius paths (~15%) to frontier reasoning.</li>
+      <li><strong class="text-[var(--foreground)]">Big Tech Cloud FinOps Bar:</strong> Amazon, Google, and Meta routinely grill Staff/EM candidates on <em>"infra cost grew 2&times; faster than revenue—cut 40% without breaking SLAs."</em> Attack the Big Five levers in order: Cost Attribution &rarr; Cross-AZ/Egress &rarr; Over-Provisioned Compute/DB &rarr; Storage/Log Tiering &rarr; Architecture Caching.</li>
+      <li><strong class="text-[var(--foreground)]">Executive Framing:</strong> Never present cost savings as "we saved $21K on old servers" alone—anchor it to <strong>unit economics</strong> (cost per 1,000 requests, gross margin protected, and engineering hours freed from maintaining legacy estates).</li>
+      <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Sliding window with lazy <code class="inline-code">max_freq</code> (<em>Longest Repeating Character Replacement</em>, LC #424) + visual window trace explaining why <code class="inline-code">max_freq</code> never needs to shrink.</li>
     </ul>
   </section>
 
+  <!-- SECTION 1 -->
   <section class="measure space-y-4 text-[var(--muted-foreground)]">
-    <h3 class="section-heading font-bold text-[var(--foreground)]">1. Why Frontier-Only Architectures Fail Margin &amp; Latency Reviews</h3>
+    <h3 class="section-heading font-bold text-[var(--foreground)]">1. Why Frontier-Only AI Architectures Fail Gross-Margin Reviews</h3>
     <p>
-      One of the sharpest differences between a prototype engineer and a 2027 Technical EM or Staff IC shows up the moment an interviewer asks: <em>"Your AI feature works great on 50 test runs. What does it cost at 500,000 requests per day, and what happens to p95 latency?"</em>
+      One of the sharpest dividing lines between a mid-level builder and a Staff IC or Technical EM appears the moment an interviewer pivots from "does it work?" to <strong class="text-[var(--foreground)]">"what does this cost at 10 million calls per month, and how does it scale with revenue?"</strong> In post-ZIRP Big Tech and margin-conscious SaaS, engineering leaders are accountable for unit economics—not just shipping features.
     </p>
     <p>
-      Three economic realities govern every production LLM deployment:
+      Three economic laws govern every production AI workload:
     </p>
     <ol class="list-decimal pl-5 space-y-2">
-      <li><strong class="text-[var(--foreground)]">Output tokens cost 3&times; to 8&times; more than input tokens—and dominate latency:</strong> Prefill (input tokens) runs in parallel on GPUs; decode (output tokens) is sequential and memory-bandwidth bound. Asking a model to write a verbose 800-token chain-of-thought essay for every trivial file multiplies both your bill and your p95 latency.</li>
-      <li><strong class="text-[var(--foreground)]">Most traffic does not need frontier reasoning:</strong> In a typical engineering repo, 40% of changed files are lockfiles, docs, CSS, or static config; another 45% are straightforward UI tweaks or CRUD wiring. Only ~15% touch auth boundaries, database queries, distributed state, or concurrency.</li>
-      <li><strong class="text-[var(--foreground)]">Prompt caching changes the math dramatically:</strong> A byte-stable static prefix (Day 3) reduces repeated input token cost by <strong class="text-[var(--foreground)]">50–90%</strong> and cuts Time-to-First-Token in half. Uncached dynamic preambles burn budget on every single call.</li>
+      <li><strong class="text-[var(--foreground)]">Output tokens dominate both spend and tail latency:</strong> Recall Day 3's hardware split: Prefill (input) runs in parallel, while Decode (output) streams model weights from HBM sequentially one token at a time. Providers price output tokens <strong class="text-[var(--foreground)]">3&times; to 8&times; higher than input tokens</strong>. Letting an agent emit verbose 1,200-token explanations when a 180-token strict JSON object suffices multiplies both your invoice and your p95 wait time.</li>
+      <li><strong class="text-[var(--foreground)]">85% of traffic does not deserve frontier reasoning:</strong> In real engineering repos, ~40% of changed files are lockfiles, docs, styles, or generated artifacts; another ~45% are straightforward UI/CRUD edits. Only ~15% touch authentication, tenant isolation, SQL transactions, payment ledgers, or concurrency locks.</li>
+      <li><strong class="text-[var(--foreground)]">Prompt caching + tiered routing compound multiplicatively:</strong> Byte-stable prefix caching cuts input cost 50–90%, while routing 85% of volume away from frontier models cuts total spend another 70%—shrinking monthly AI bills by nearly an order of magnitude.</li>
     </ol>
     <blockquote class="callout-rule text-[var(--foreground)] font-medium">
-      Production Tokenomics Rule: Never pay frontier-reasoning prices to discover that a file doesn't need frontier reasoning. Filter deterministically first, triage with a fast model second, and escalate selectively.
+      Production Tokenomics Rule: Never pay frontier-reasoning prices just to discover a payload didn't need frontier reasoning. Filter with deterministic code first, triage cheaply second, and reserve frontier capacity for high-blast-radius paths.
     </blockquote>
   </section>
 
@@ -38,33 +40,28 @@
   <figure class="book-figure">
     <svg viewBox="0 0 660 238" class="w-full h-auto" role="img" aria-labelledby="fig61-title fig61-desc">
       <title id="fig61-title">Figure 6.1: 3-Tier Cost and Latency Routing Funnel for PR-Guard</title>
-      <desc id="fig61-desc">Horizontal funnel of 1,000 PR files. Tier 0 Deterministic Pre-Filter drops 40% (docs, lockfiles, tests, formatting) at $0 in under 2ms. Remaining 600 files enter Tier 1 Fast Triage Model (Flash/Mini/Haiku) costing ~$0.0008 per file in 600ms, clearing 450 low-risk files. Only 150 high-risk files (15%, touching auth, SQL, locks, secrets) escalate to Tier 2 Frontier Reasoning Model costing ~$0.015 per file.</desc>
+      <desc id="fig61-desc">Horizontal routing funnel starting with 1,000 PR files. Tier 0 Deterministic Code Filter eliminates 40% (lockfiles, docs, CSS) at $0 in under 2ms. Remaining 600 files enter Tier 1 Fast Triage Model (~$0.0008/file, ~0.6s) clearing 450 low-risk files. Only 150 high-risk files (15% touching auth, SQL, locks, billing) escalate to Tier 2 Frontier Reasoning (~$0.015/file, ~4.5s). Net savings: ~78% lower spend and 3x faster p95 latency at identical Sev-1 recall.</desc>
 
-      <!-- Input -->
       <rect x="10" y="72" width="110" height="86" rx="10" fill="var(--content)" stroke="var(--border)" stroke-width="1.5" />
       <text x="65" y="103" text-anchor="middle" fill="var(--foreground)" font-size="13" font-weight="700">1,000 Files</text>
       <text x="65" y="122" text-anchor="middle" fill="var(--muted-foreground)" font-size="11">Incoming PR</text>
       <text x="65" y="138" text-anchor="middle" fill="var(--muted-foreground)" font-size="11">diff workload</text>
 
-      <!-- Arrow 1 -->
       <line x1="120" y1="115" x2="146" y2="115" stroke="var(--muted-foreground)" stroke-width="1.6" />
       <polygon points="146,111 154,115 146,119" fill="var(--muted-foreground)" />
 
-      <!-- Tier 0 -->
       <rect x="154" y="34" width="144" height="162" rx="10" fill="color-mix(in srgb, var(--success) 12%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
       <text x="226" y="58" text-anchor="middle" fill="var(--success)" font-size="11" font-weight="700">TIER 0 · CODE FILTER</text>
       <text x="226" y="80" text-anchor="middle" fill="var(--foreground)" font-size="12.5" font-weight="700">$0 · &lt; 2 ms</text>
       <text x="226" y="106" text-anchor="middle" fill="var(--muted-foreground)" font-size="11">Drops lockfiles, CSS,</text>
-      <text x="226" y="122" text-anchor="middle" fill="var(--muted-foreground)" font-size="11">docs, comment-only</text>
+      <text x="226" y="122" text-anchor="middle" fill="var(--muted-foreground)" font-size="11">docs, generated code</text>
       <rect x="168" y="142" width="116" height="40" rx="6" fill="var(--card)" stroke="var(--success)" stroke-width="1" />
       <text x="226" y="160" text-anchor="middle" fill="var(--success)" font-size="11.5" font-weight="700">-40% eliminated</text>
       <text x="226" y="175" text-anchor="middle" fill="var(--muted-foreground)" font-size="10.5">600 files continue</text>
 
-      <!-- Arrow 2 -->
       <line x1="298" y1="115" x2="324" y2="115" stroke="var(--chart-2)" stroke-width="1.6" />
       <polygon points="324,111 332,115 324,119" fill="var(--chart-2)" />
 
-      <!-- Tier 1 -->
       <rect x="332" y="34" width="146" height="162" rx="10" fill="color-mix(in srgb, var(--chart-2) 12%, var(--card))" stroke="var(--chart-2)" stroke-width="1.5" />
       <text x="405" y="58" text-anchor="middle" fill="var(--chart-2)" font-size="11" font-weight="700">TIER 1 · FAST TRIAGE</text>
       <text x="405" y="80" text-anchor="middle" fill="var(--foreground)" font-size="12.5" font-weight="700">~$0.0008 · ~0.6s</text>
@@ -74,11 +71,9 @@
       <text x="405" y="160" text-anchor="middle" fill="var(--chart-2)" font-size="11.5" font-weight="700">-45% cleared safe</text>
       <text x="405" y="175" text-anchor="middle" fill="var(--muted-foreground)" font-size="10.5">150 files escalate</text>
 
-      <!-- Arrow 3 -->
       <line x1="478" y1="115" x2="504" y2="115" stroke="var(--primary)" stroke-width="1.8" />
       <polygon points="504,111 512,115 504,119" fill="var(--primary)" />
 
-      <!-- Tier 2 -->
       <rect x="512" y="34" width="138" height="162" rx="10" fill="color-mix(in srgb, var(--primary) 13%, var(--card))" stroke="var(--primary)" stroke-width="1.7" />
       <text x="581" y="58" text-anchor="middle" fill="var(--primary)" font-size="11" font-weight="700">TIER 2 · FRONTIER</text>
       <text x="581" y="80" text-anchor="middle" fill="var(--foreground)" font-size="12.5" font-weight="700">~$0.015 · ~4.5s</text>
@@ -88,17 +83,17 @@
       <text x="581" y="160" text-anchor="middle" fill="var(--primary)" font-size="11.5" font-weight="700">15% high-risk</text>
       <text x="581" y="175" text-anchor="middle" fill="var(--muted-foreground)" font-size="10.5">Auth, SQL, locks</text>
 
-      <!-- Bottom summary -->
       <text x="330" y="222" text-anchor="middle" fill="var(--foreground)" font-size="12" font-weight="600">Net Result: ~75–82% lower inference spend &amp; ~3&times; faster p95 latency at identical Sev-1 recall</text>
     </svg>
-    <figcaption><strong>Figure 6.1.</strong> A tiered router pairs zero-cost static filtering with cheap triage so expensive frontier models focus exclusively on high-blast-radius code paths.</figcaption>
+    <figcaption><strong>Figure 6.1.</strong> Pair zero-cost deterministic path/regex triggers with fast model triage so frontier capacity focuses exclusively on security, transaction, and concurrency surfaces.</figcaption>
   </figure>
 
+  <!-- SECTION 2: COST COMPARISON + WORKED CODE -->
   <section class="space-y-4">
-    <h3 class="section-heading font-bold">2. Worked Back-of-the-Envelope Unit Economics (10,000 PRs / Month)</h3>
+    <h3 class="section-heading font-bold">2. Worked Unit-Economics Math &amp; Cost-Aware Router Implementation</h3>
     <div tabindex="0" role="region" aria-labelledby="t61-cap" class="table-wrapper">
       <table class="book-table">
-        <caption id="t61-cap">Table 6.1. Monthly cost &amp; latency math assuming 5 changed files per PR (50,000 files/month), 2,500 input tokens + 350 output tokens per analyzed file.</caption>
+        <caption id="t61-cap">Table 6.1. Monthly cost &amp; latency math at 10,000 PRs/month (50,000 changed files; 2,500 input + 350 output tokens/file).</caption>
         <thead>
           <tr>
             <th scope="col">Architecture</th>
@@ -111,40 +106,73 @@
         <tbody>
           <tr>
             <th scope="row">Naive Frontier-Only (Uncached)</th>
-            <td data-label="Files Reaching Frontier">50,000 (100%)</td>
-            <td data-label="Est. Monthly Cost">~$950 – $1,250</td>
-            <td data-label="p95 PR Latency">~18–26s</td>
+            <td data-label="Frontier Files">50,000 (100%)</td>
+            <td data-label="Monthly Cost">~$950 – $1,250</td>
+            <td data-label="p95 Latency">~18–26s</td>
             <td data-label="Sev-1 Recall">~88%</td>
           </tr>
           <tr>
             <th scope="row">Cached Frontier-Only</th>
-            <td data-label="Files Reaching Frontier">50,000 (100%)</td>
-            <td data-label="Est. Monthly Cost">~$480 – $650</td>
-            <td data-label="p95 PR Latency">~13–19s</td>
+            <td data-label="Frontier Files">50,000 (100%)</td>
+            <td data-label="Monthly Cost">~$480 – $650</td>
+            <td data-label="p95 Latency">~13–19s</td>
             <td data-label="Sev-1 Recall">~88%</td>
           </tr>
           <tr>
-            <th scope="row">3-Tier Cached Router (PR-Guard)</th>
-            <td data-label="Files Reaching Frontier">7,500 (15%)</td>
-            <td data-label="Est. Monthly Cost">~$135 – $180</td>
-            <td data-label="p95 PR Latency">~5–8s</td>
+            <th scope="row">3-Tier Cached Router (<code class="inline-code">PR-Guard</code>)</th>
+            <td data-label="Frontier Files">7,500 (15%)</td>
+            <td data-label="Monthly Cost">~$135 – $180</td>
+            <td data-label="p95 Latency">~5–8s</td>
             <td data-label="Sev-1 Recall">~87–89%</td>
           </tr>
         </tbody>
       </table>
     </div>
-    <p class="measure text-sm text-[var(--muted-foreground)]">
-      <strong class="text-[var(--foreground)]">Critical Safeguard:</strong> Never trust an AI router blindly without running your <strong class="text-[var(--foreground)]">Day 5 Golden Eval Suite</strong> on the routed system! If Tier 1 mistakenly clears a subtle auth bypass before Tier 2 sees it, your Tier 2 recall gate catches the leak immediately—and you add a deterministic keyword/path trigger (<code class="inline-code">/auth|billing|sql|lock/i</code>) to force Tier 2 escalation on sensitive directories.
-    </p>
-  </section>
 
-  <section class="space-y-4">
-    <h3 class="section-heading font-bold">3. Worked Production Code: <code class="inline-code">PR-Guard</code> Cost-Aware Tiered Router</h3>
+    <!-- Figure 6.2: Cost Breakdown Bar Chart (Input vs Output vs Cache Savings) -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 202" class="w-full h-auto" role="img" aria-labelledby="fig62-title fig62-desc">
+        <title id="fig62-title">Figure 6.2: Monthly AI Cost Breakdown Across Naive, Cached, and 3-Tier Routed Architectures</title>
+        <desc id="fig62-desc">Stacked horizontal bar chart comparing monthly inference costs at 50,000 files/month. Naive Frontier Uncached totals $1,100 ($375 input + $725 output). Cached Frontier drops input to $90 while output remains $725 ($815 total — showing why caching alone cannot fix verbose outputs). 3-Tier Cached Router drops total spend to $158 ($38 triage + $120 selective frontier).</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="11.5" font-weight="700">MONTHLY SPEND ANATOMY (50,000 FILES) · WHY OUTPUT TOKENS DOMINATE</text>
+
+        <!-- Legend -->
+        <rect x="370" y="34" width="12" height="12" rx="2" fill="var(--chart-2)" />
+        <text x="388" y="44" fill="var(--muted-foreground)" font-size="10.5">Input tokens</text>
+        <rect x="466" y="34" width="12" height="12" rx="2" fill="var(--error)" opacity="0.82" />
+        <text x="484" y="44" fill="var(--muted-foreground)" font-size="10.5">Output tokens</text>
+        <rect x="572" y="34" width="12" height="12" rx="2" fill="var(--success)" />
+        <text x="590" y="44" fill="var(--muted-foreground)" font-size="10.5">Triage</text>
+
+        <!-- Row 1: Naive $1,100 (scale: $1 = 0.34px -> 374px) -->
+        <text x="14" y="80" fill="var(--foreground)" font-size="12" font-weight="600">Naive Frontier (Uncached)</text>
+        <rect x="200" y="64" width="128" height="22" rx="3" fill="var(--chart-2)" />
+        <rect x="330" y="64" width="246" height="22" rx="3" fill="var(--error)" opacity="0.82" />
+        <text x="586" y="80" fill="var(--error)" font-size="12" font-weight="700" font-family="monospace">$1,100</text>
+
+        <!-- Row 2: Cached Frontier $815 (input $90=31px, output $725=246px -> notice output unchanged!) -->
+        <text x="14" y="124" fill="var(--foreground)" font-size="12" font-weight="600">Cached Frontier Only</text>
+        <rect x="200" y="108" width="31" height="22" rx="3" fill="var(--chart-2)" />
+        <rect x="233" y="108" width="246" height="22" rx="3" fill="var(--error)" opacity="0.82" />
+        <text x="489" y="124" fill="var(--warning)" font-size="12" font-weight="700" font-family="monospace">$815 (-26%)</text>
+
+        <!-- Row 3: 3-Tier Router $158 (triage $38=13px, frontier $120=41px) -->
+        <text x="14" y="168" fill="var(--foreground)" font-size="12" font-weight="600">3-Tier Cached Router</text>
+        <rect x="200" y="152" width="13" height="22" rx="3" fill="var(--success)" />
+        <rect x="215" y="152" width="41" height="22" rx="3" fill="var(--primary)" />
+        <text x="266" y="168" fill="var(--success)" font-size="12" font-weight="700" font-family="monospace">$158 (-86% total)</text>
+
+        <text x="330" y="196" text-anchor="middle" fill="var(--muted-foreground)" font-size="10.5">Caching shrinks input only; routing + concise JSON schemas are required to cut expensive output decode tokens.</text>
+      </svg>
+      <figcaption><strong>Figure 6.2.</strong> Notice why prompt caching alone only cuts ~26% when output tokens are large: cutting <em>who</em> generates output tokens via routing delivers the real step-change.</figcaption>
+    </figure>
+
     <div>
-      <p class="code-caption">Listing 6.1 · src/router.ts — Deterministic Risk Escalation + Token Cost Ledger</p>
+      <p class="code-caption">Listing 6.1 · src/router.ts — Deterministic Risk Escalation + Live Cost Ledger (TypeScript)</p>
 <pre class="book-code"><code>export type ModelTier = "skip" | "fast_triage" | "frontier_deep";
 
-// High-blast-radius paths or diff markers always bypass triage straight to frontier
+// High-blast-radius paths or diff markers ALWAYS bypass triage straight to frontier
 const HIGH_RISK_PATH = /(auth|rbac|acl|billing|payment|ledger|migration|sql|crypto|session)/i;
 const HIGH_RISK_DIFF = /(SELECT\s+.*FROM|FOR\s+UPDATE|BEGIN|COMMIT|mutex|lock|Promise\.all|jwt|secret|password|eval\()/i;
 const DOC_OR_STYLE_ONLY = /\.(md|txt|css|scss|less|json|ya?ml)$/i;
@@ -181,7 +209,7 @@ export function routeFileDiff(filePath: string, patch: string): RouteDecision {
   };
 }
 
-// Per-1M token pricing table (keep configurable via env/config, never hardcoded silently)
+// Keep per-1M pricing table configurable via env/config so vendor price drops auto-reflect
 const RATES_PER_M = {
   fast_triage:   { input: 0.30, cachedInput: 0.08, output: 1.50 },
   frontier_deep: { input: 3.00, cachedInput: 0.30, output: 15.00 },
@@ -201,22 +229,213 @@ export function estimateCallCostUsd(
     </div>
   </section>
 
+  <!-- SECTION 3: BIG TECH CLOUD FINOPS COST AUDIT PLAYBOOK -->
   <section class="space-y-4">
-    <h3 class="section-heading font-bold">4. Today's Coding Pattern: Sliding Window with Lazy <code class="inline-code">max_freq</code></h3>
+    <h3 class="section-heading font-bold">3. Big Tech Cloud FinOps: Auditing a Multi-Million-Dollar AWS / Azure Bill</h3>
     <div class="measure space-y-3 text-[var(--muted-foreground)]">
       <p>
-        In <strong>Longest Repeating Character Replacement</strong>, a window <code class="inline-code">[left .. right]</code> can be made uniform with at most <em>k</em> replacements iff <strong class="text-[var(--foreground)]"><code class="inline-code">(window_len - max_freq) &le; k</code></strong>. The clever <code class="inline-code">O(n)</code> insight: you <strong class="text-[var(--foreground)]">never need to recompute <code class="inline-code">max_freq</code> downward</strong> when incrementing <code class="inline-code">left</code>, because a smaller <code class="inline-code">max_freq</code> could never produce a strictly longer valid window than the best length already seen!
+        In Amazon SDM, Google L6/L7, and Meta Staff loops, one of the highest-frequency open-ended prompts is: <strong class="text-[var(--foreground)]"><em>"Over the last two quarters, our cloud bill grew 2.2&times; faster than active users and revenue—we don't know where the leak is. Walk me through how you audit and cut 35–40% without hurting reliability."</em></strong>
+      </p>
+      <p>
+        Junior engineers jump straight into micro-optimizing a loop or switching instance families. Staff Engineers and Technical EMs run a <strong class="text-[var(--foreground)]">systematic 5-step FinOps Audit</strong>—treating cloud spend as an engineering telemetry problem first and a purchasing problem second:
+      </p>
+      <ol class="list-decimal pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]">Step 1 — Attribution &amp; Unit Cost Baseline (Week 1):</strong> You cannot cut what nobody owns. Enforce mandatory resource tags (<code class="inline-code">team</code>, <code class="inline-code">service</code>, <code class="inline-code">env</code>, <code class="inline-code">tenant_tier</code>) and compute <strong class="text-[var(--foreground)]">Unit Cost</strong> (e.g., <em>dollars per 1M API requests</em> or <em>dollars per active customer/month</em>). Raw bill totals hide whether growth came from healthy customer expansion or runaway waste.</li>
+        <li><strong class="text-[var(--foreground)]">Step 2 — Hunt Silent Network &amp; Observability Leaks (Fastest 15–25% Win):</strong> On AWS and Azure, <strong class="text-[var(--foreground)]">Cross-AZ data transfer ($0.01–$0.02/GB each way)</strong>, NAT Gateway egress charges, and <strong class="text-[var(--foreground)]">high-cardinality debug logging / Datadog custom metrics</strong> routinely consume 20–35% of a mid-to-large infra bill! Enabling VPC Gateway Endpoints for S3/Blob, topology-aware Kubernetes routing, and dropping debug logs / sampling traces at 5% often slashes six figures in a single sprint with zero app rewrites.</li>
+        <li><strong class="text-[var(--foreground)]">Step 3 — Idle Estates, Zombie Environments &amp; Legacy Retirements:</strong> Staging/QA clusters running 24/7 (168 hrs/wk instead of 50 hrs/wk), orphaned EBS/managed disks, unattached load balancers, and half-migrated legacy estates (old VMs, Service Bus/Cosmos/Synapse clusters kept "just in case") burn 15–20% of spend while simultaneously draining on-call and patching hours.</li>
+        <li><strong class="text-[var(--foreground)]">Step 4 — Architectural Levers (Right-Sizing, Storage Tiering &amp; Query/Cache Fixes):</strong> Right-size over-provisioned Postgres/SQL Server instances using p95 CPU + IOPS telemetry, move cold audit/event logs older than 30 days from hot SSD/Cosmos/SQL into object storage (S3 Intelligent-Tiering / Azure Cool &amp; Archive — 80–95% cheaper), and fix top-5 expensive DB queries or add Redis/edge caching.</li>
+        <li><strong class="text-[var(--foreground)]">Step 5 — Commitment Purchasing (LAST, Never First!):</strong> Only <em>after</em> removing waste and right-sizing, lock in 1-year Savings Plans / Reserved Instances for your steady baseline (~65% of compute) and Spot/Preemptible VMs for stateless batch/ETL/Sidekiq workers—never buy RIs for bloated legacy architecture you plan to retire!</li>
+      </ol>
+    </div>
+
+    <!-- Figure 6.3: Enterprise Cloud Spend Waterfall -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 226" class="w-full h-auto" role="img" aria-labelledby="fig63-title fig63-desc">
+        <title id="fig63-title">Figure 6.3: Enterprise Cloud FinOps Savings Waterfall ($2.0M/yr &rarr; $1.16M/yr, -42%)</title>
+        <desc id="fig63-desc">Waterfall chart reducing a $2.0M/year cloud bill to $1.16M/year across 4 ordered engineering levers: starting baseline $2.00M, minus $280K from Cross-AZ/NAT/Log cardinality cleanup, minus $220K from Zombie staging + legacy estate retirement, minus $190K from DB right-sizing + cold storage tiering + Redis caching, minus $150K from Savings Plans and Spot batch workers, landing at $1.16M/yr (-42%) with identical SLAs.</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="11.5" font-weight="700">FINOPS WATERFALL · CUTTING A $2.0M/YR CLOUD BILL BY 42% WITHOUT TOUCHING SLAs</text>
+        <line x1="42" y1="176" x2="646" y2="176" stroke="var(--border)" stroke-width="1.3" />
+
+        <!-- Baseline: $2.00M (h=136, y=40) -->
+        <rect x="52" y="40" width="82" height="136" rx="5" fill="var(--muted-foreground)" opacity="0.55" />
+        <text x="93" y="34" text-anchor="middle" fill="var(--foreground)" font-size="11.5" font-weight="700" font-family="monospace">$2.00M</text>
+        <text x="93" y="193" text-anchor="middle" fill="var(--foreground)" font-size="10.5" font-weight="600">Baseline</text>
+        <text x="93" y="207" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Current run-rate</text>
+
+        <!-- Step 1: -$280K (19px drop: y=40..59) -->
+        <rect x="154" y="40" width="80" height="20" rx="4" fill="var(--success)" />
+        <text x="194" y="34" text-anchor="middle" fill="var(--success)" font-size="11" font-weight="700" font-family="monospace">-$280K</text>
+        <text x="194" y="193" text-anchor="middle" fill="var(--foreground)" font-size="10.5" font-weight="600">Egress &amp; Logs</text>
+        <text x="194" y="207" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">AZ/NAT/sampling</text>
+
+        <!-- Step 2: -$220K (15px drop: y=60..75) -->
+        <rect x="254" y="60" width="80" height="16" rx="4" fill="var(--success)" />
+        <text x="294" y="54" text-anchor="middle" fill="var(--success)" font-size="11" font-weight="700" font-family="monospace">-$220K</text>
+        <text x="294" y="193" text-anchor="middle" fill="var(--foreground)" font-size="10.5" font-weight="600">Legacy &amp; Idle</text>
+        <text x="294" y="207" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Retire &amp; schedule</text>
+
+        <!-- Step 3: -$190K (13px drop: y=76..89) -->
+        <rect x="354" y="76" width="80" height="14" rx="4" fill="var(--chart-2)" />
+        <text x="394" y="70" text-anchor="middle" fill="var(--chart-2)" font-size="11" font-weight="700" font-family="monospace">-$190K</text>
+        <text x="394" y="193" text-anchor="middle" fill="var(--foreground)" font-size="10.5" font-weight="600">Right-Size/Tier</text>
+        <text x="394" y="207" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">DB, cache, cold</text>
+
+        <!-- Step 4: -$150K (11px drop: y=90..101) -->
+        <rect x="454" y="90" width="80" height="11" rx="4" fill="var(--primary)" />
+        <text x="494" y="84" text-anchor="middle" fill="var(--primary)" font-size="11" font-weight="700" font-family="monospace">-$150K</text>
+        <text x="494" y="193" text-anchor="middle" fill="var(--foreground)" font-size="10.5" font-weight="600">Commitments</text>
+        <text x="494" y="207" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Savings + Spot</text>
+
+        <!-- Final: $1.16M (h=75, y=101..176) -->
+        <rect x="554" y="101" width="84" height="75" rx="5" fill="color-mix(in srgb, var(--primary) 22%, var(--card))" stroke="var(--primary)" stroke-width="1.8" />
+        <text x="596" y="94" text-anchor="middle" fill="var(--primary)" font-size="12" font-weight="700" font-family="monospace">$1.16M</text>
+        <text x="596" y="143" text-anchor="middle" fill="var(--primary)" font-size="12.5" font-weight="700">-42%</text>
+        <text x="596" y="193" text-anchor="middle" fill="var(--primary)" font-size="10.5" font-weight="700">New Run-Rate</text>
+        <text x="596" y="207" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Same p99 SLA</text>
+      </svg>
+      <figcaption><strong>Figure 6.3.</strong> Execute architectural waste removal (Steps 1–3) <em>before</em> buying Savings Plans or Reserved Instances so you never lock in 1-year commitments on oversized legacy resources.</figcaption>
+    </figure>
+  </section>
+
+  <!-- SECTION 4: BUILD VS BUY TCO & EXECUTIVE FRAMING -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">4. Build vs. Buy TCO &amp; Framing Financial Impact Like an M2 / Director</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Most engineers evaluate Build vs. Buy strictly by comparing the vendor's SaaS license against raw cloud server cost—forgetting that <strong class="text-[var(--foreground)]">1 fully loaded senior engineer in the US costs ~$220K–$350K/year</strong> (salary + equity + benefits + opportunity cost of features not shipped!). Whenever you defend a Build-vs-Buy call to a VP or Bar Raiser, calculate <strong class="text-[var(--foreground)]">3-Year Total Cost of Ownership (TCO)</strong> across four terms:
+      </p>
+      <blockquote class="callout-rule font-mono text-sm text-[var(--foreground)]">
+        3-Yr Build TCO = Initial Eng Build + (Ongoing Maintenance FTEs &times; 3) + Infra/On-Call + Compliance/CVE Tax<br/>
+        3-Yr Buy TCO   = Annual License &times; 3 (with growth tier) + Integration Eng + Migration/Lock-In Exit Risk
+      </blockquote>
+      <p>
+        <strong class="text-[var(--foreground)]">The Strategic Rule:</strong> <em>Buy</em> commodity infrastructure that is NOT your differentiating moat (Auth/SSO, observability ingestion, billing/tax, BI tooling, base LLM inference APIs); <em>Build</em> strictly where the workflow encodes your proprietary business logic, domain data advantage, or regulatory differentiation—or when vendor unit pricing turns punitive at scale.
       </p>
     </div>
+
+    <!-- Figure 6.4: Build vs Buy Decision Quadrant -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 212" class="w-full h-auto" role="img" aria-labelledby="fig64-title fig64-desc">
+        <title id="fig64-title">Figure 6.4: Executive Build vs. Buy Decision Matrix (Strategic Differentiation vs. Operational Complexity)</title>
+        <desc id="fig64-desc">2x2 quadrant matrix. Top-left (High Differentiation, Lower Complexity): BUILD IN-HOUSE (domain scoring, proprietary workflows, eval suites). Top-right (High Differentiation, High Complexity): HYBRID / BUILD ON MANAGED PRIMITIVES (AI features built on cloud LLM APIs + Postgres/pgvector). Bottom-left (Low Differentiation, Lower Complexity): BUY SAAS / OSS (Auth0, Fastlane, CI/CD, BI). Bottom-right (Low Differentiation, High Complexity): NEVER BUILD — BUY MANAGED (Kafka/MSK, multi-region DBs, observability storage, payments).</desc>
+
+        <!-- Axes -->
+        <line x1="330" y1="22" x2="330" y2="196" stroke="var(--border)" stroke-width="1.4" />
+        <line x1="20" y1="109" x2="640" y2="109" stroke="var(--border)" stroke-width="1.4" />
+
+        <text x="330" y="14" text-anchor="middle" fill="var(--foreground)" font-size="10.5" font-weight="700">HIGH STRATEGIC DIFFERENTIATION (YOUR MOAT)</text>
+        <text x="330" y="208" text-anchor="middle" fill="var(--muted-foreground)" font-size="10.5" font-weight="600">LOW DIFFERENTIATION (COMMODITY UTILITY)</text>
+
+        <!-- Top-Left: Build -->
+        <rect x="28" y="28" width="292" height="74" rx="8" fill="color-mix(in srgb, var(--success) 13%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+        <text x="44" y="50" fill="var(--success)" font-size="11.5" font-weight="700">BUILD IN-HOUSE</text>
+        <text x="44" y="70" fill="var(--foreground)" font-size="11.5">Core domain workflows, scoring models,</text>
+        <text x="44" y="88" fill="var(--muted-foreground)" font-size="10.5">offline UX, proprietary eval suites</text>
+
+        <!-- Top-Right: Hybrid -->
+        <rect x="340" y="28" width="292" height="74" rx="8" fill="color-mix(in srgb, var(--primary) 13%, var(--card))" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="356" y="50" fill="var(--primary)" font-size="11.5" font-weight="700">COMPOSE ON MANAGED PRIMITIVES</text>
+        <text x="356" y="70" fill="var(--foreground)" font-size="11.5">Custom AI routers/RAG on managed DBs,</text>
+        <text x="356" y="88" fill="var(--muted-foreground)" font-size="10.5">cloud LLM APIs &amp; serverless queues</text>
+
+        <!-- Bottom-Left: Buy SaaS -->
+        <rect x="28" y="117" width="292" height="74" rx="8" fill="var(--content)" stroke="var(--border)" stroke-width="1.3" />
+        <text x="44" y="139" fill="var(--muted-foreground)" font-size="11.5" font-weight="700">BUY SAAS / STANDARD OSS</text>
+        <text x="44" y="159" fill="var(--foreground)" font-size="11.5">Auth/SSO, CI runners, feature flags,</text>
+        <text x="44" y="177" fill="var(--muted-foreground)" font-size="10.5">BI dashboards, mobile release tooling</text>
+
+        <!-- Bottom-Right: Never Build -->
+        <rect x="340" y="117" width="292" height="74" rx="8" fill="color-mix(in srgb, var(--error) 10%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
+        <text x="356" y="139" fill="var(--error)" font-size="11.5" font-weight="700">NEVER BUILD (HIGH OPS TRAP)</text>
+        <text x="356" y="159" fill="var(--foreground)" font-size="11.5">Self-hosted payment rails, raw email,</text>
+        <text x="356" y="177" fill="var(--muted-foreground)" font-size="10.5">bespoke Kafka/K8s control planes at &lt;50 eng</text>
+      </svg>
+      <figcaption><strong>Figure 6.4.</strong> Always include ongoing maintenance, CVE patching, and on-call opportunity cost—retiring a legacy self-hosted service often saves 5&times; more in engineering capacity than the raw cloud invoice alone.</figcaption>
+    </figure>
+
+    <div class="measure space-y-3 text-[var(--muted-foreground)] pt-2">
+      <h4 class="font-bold text-base text-[var(--foreground)]">Per-Tenant Spend Guardrails, Kill Switches &amp; Unit-Economics Governance</h4>
+      <p>
+        Traditional SaaS infrastructure fails loudly when overloaded (high CPU or slow queries). Usage-priced LLM APIs and serverless data warehouses fail <strong class="text-[var(--foreground)]">silently on your credit card</strong>: a single runaway retry loop, an unthrottled tenant bulk-import, or an agent stuck in a 40-turn tool cycle can burn $25,000 over a holiday weekend while every uptime dashboard stays green.
+      </p>
+      <p>
+        Senior EMs pair 3-tier routing with three mandatory runtime FinOps guardrails before opening an AI or usage-billed feature to enterprise customers:
+      </p>
+      <ul class="list-disc pl-5 space-y-1.5">
+        <li><strong class="text-[var(--foreground)]">Per-Tenant Daily Token Budgets (Redis Counters):</strong> Track cumulative USD-equivalent token burn per <code class="inline-code">org_id</code> in real time. At <strong>70%</strong> of daily allocation emit a FinOps alert; at <strong>90%</strong> automatically downgrade non-critical calls from Tier 2 Frontier to Tier 1 Triage; at <strong>100%</strong> return HTTP <code class="inline-code">429</code> with a clean quota message instead of silently subsidizing unbounded loops.</li>
+        <li><strong class="text-[var(--foreground)]">Hard Per-Workflow Step &amp; Token Ceilings:</strong> Never run an unbounded <code class="inline-code">while (!done)</code> agent loop in production. Cap every workflow with strict <code class="inline-code">maxTurns</code> (e.g., 6), <code class="inline-code">maxOutputTokens</code>, and <code class="inline-code">maxTotalUsdPerJob</code> guards inside the orchestrator.</li>
+        <li><strong class="text-[var(--foreground)]">Monthly Gross Margin Reviews With Finance:</strong> Track AI/cloud COGS as a percentage of ARR per product tier. Enterprise SaaS typically targets <strong>75–85% gross margin</strong>; if an unoptimized AI feature pushes COGS above 25% of subscription revenue, escalate immediately to caching, routing, or usage-based tier pricing rather than letting negative unit economics scale with sales.</li>
+      </ul>
+    </div>
+
+    <div tabindex="0" role="region" aria-labelledby="t62-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t62-cap">Table 6.2. Executive Cloud &amp; AI FinOps Scorecard (KPIs Reviewed Monthly by Staff/EM &amp; Finance).</caption>
+        <thead>
+          <tr>
+            <th scope="col">FinOps Metric</th>
+            <th scope="col">Healthy Target</th>
+            <th scope="col">What a Spike Signals</th>
+            <th scope="col">Automated Engineering Guardrail</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Unit Cost per 1M Requests</th>
+            <td data-label="Target">Flat or &minus;5% QoQ</td>
+            <td data-label="Signal">N+1 query regression, cache drop, or cross-AZ chatty RPC introduced in recent release</td>
+            <td data-label="Guardrail">Weekly unit-cost anomaly alert (&gt; 15% WoW delta) routed to owning service team</td>
+          </tr>
+          <tr>
+            <th scope="row">AI Inference COGS / ARR</th>
+            <td data-label="Target">&le; 10–15% of tier ARR</td>
+            <td data-label="Signal">Frontier overuse, verbose output schemas, or broken prefix cache hit rate</td>
+            <td data-label="Guardrail">Per-tenant Redis spend cap + automatic Tier 2 &rarr; Tier 1 downgrade at 90% budget</td>
+          </tr>
+          <tr>
+            <th scope="row">Prompt Prefix Cache Hit Rate</th>
+            <td data-label="Target">&ge; 80% on steady traffic</td>
+            <td data-label="Signal">Dynamic timestamp/UUID leaked into system prompt prefix (Day 3 anti-pattern)</td>
+            <td data-label="Guardrail">CI test asserting byte-identical static prefix across consecutive synthetic calls</td>
+          </tr>
+          <tr>
+            <th scope="row">Unallocated Cloud Spend %</th>
+            <td data-label="Target">&lt; 5% of total bill</td>
+            <td data-label="Signal">Untagged shadow environments, orphaned disks, or shared NAT/logging buckets</td>
+            <td data-label="Guardrail">Terraform/IaC policy gate blocking deploys missing <code class="inline-code">team</code> &amp; <code class="inline-code">service</code> tags</td>
+          </tr>
+          <tr>
+            <th scope="row">Non-Prod Off-Hours Spend</th>
+            <td data-label="Target">&lt; 35% of 24/7 rate</td>
+            <td data-label="Signal">QA/staging clusters and GPU sandboxes burning idle overnight and weekends</td>
+            <td data-label="Guardrail">Automated scale-to-zero scheduler (7 PM–7 AM + weekends) with Slack override</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- SECTION 5: 20% CODING BLOCK (~12 MIN) -->
+  <section class="space-y-5 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-2">
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~12 Minutes</p>
+      <h3 class="section-heading font-bold">5. Pattern #6: Sliding Window with Lazy <code class="inline-code">max_freq</code> (LC #424)</h3>
+      <p class="text-[var(--muted-foreground)]">
+        In <strong>Longest Repeating Character Replacement</strong>, a window <code class="inline-code">[left .. right]</code> can become uniform with at most <em>k</em> edits iff <strong class="text-[var(--foreground)]"><code class="inline-code">(window_len - max_freq) &le; k</code></strong>. Why don't we need to scan all 26 buckets to lower <code class="inline-code">max_freq</code> when incrementing <code class="inline-code">left</code>? Because we only care about finding a window <em>strictly longer</em> than the best seen so far—which mathematically requires a strictly higher <code class="inline-code">max_freq</code>! Keeping <code class="inline-code">max_freq</code> monotonically non-decreasing yields strict <code class="inline-code">O(n)</code> time and <code class="inline-code">O(1)</code> space.
+      </p>
+    </div>
+
     <div>
-      <p class="code-caption">Listing 6.2 · Python — Lazy Max-Frequency Window (NeetCode / LC #424 Longest Repeating Character Replacement)</p>
+      <p class="code-caption">Listing 6.2 · Python — Lazy Max-Frequency Window (LC #424 Longest Repeating Character Replacement)</p>
 <pre class="book-code"><code>from collections import defaultdict
 
 def character_replacement(s: str, k: int) -&gt; int:
     """
-    Invariant: `max_freq` tracks the highest single-character count seen in
-    any valid window so far. When `window_len - max_freq &gt; k`, shifting `left`
-    by 1 keeps the window size non-shrinking at the best achievable upper bound.
+    Invariant: `max_freq` stores the highest single-char count observed in any
+    window so far. Because `window_len = max_freq + k` is the theoretical ceiling
+    for the current `max_freq`, shrinking `left` by 1 when invalid preserves the
+    best window width without ever needing to recompute `max_freq` downward.
     Time: O(n) | Space: O(1) (at most 26 uppercase ASCII letters)
     """
     counts: dict[str, int] = defaultdict(int)
@@ -236,21 +455,81 @@ def character_replacement(s: str, k: int) -&gt; int:
 
     return best</code></pre>
     </div>
+
+    <!-- Figure 6.5: Visual Trace on s = "AABABBA", k = 1 -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 186" class="w-full h-auto" role="img" aria-labelledby="fig65-title fig65-desc">
+        <title id="fig65-title">Figure 6.5: Lazy max_freq Sliding Window Trace on s = "AABABBA", k = 1</title>
+        <desc id="fig65-desc">Three key snapshots of s = A-A-B-A-B-B-A with k = 1. Snapshot 1 [0..3] 'AABA': len 4, max_freq=3 ('A'), 4-3=1 <= 1 valid (best=4). Snapshot 2 [0..4] 'AABAB': len 5, max_freq=3, 5-3=2 > 1 invalid so left shifts to 1 giving [1..4] 'ABAB' (len 4). Snapshot 3 [2..5] 'BABB': max_freq stays 3 ('B' reaches 3), len 4 valid (best=4). Window never shrinks below best=4.</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="11.5" font-weight="700">LAZY max_freq TRACE · s = "A A B A B B A", k = 1 (BEST LENGTH = 4)</text>
+
+        <g font-family="monospace" text-anchor="middle">
+          <!-- Row 1: r=3 [0..3] AABA -->
+          <text x="14" y="58" text-anchor="start" fill="var(--success)" font-size="11" font-weight="700">r=3 valid</text>
+          <rect x="104" y="40" width="38" height="28" rx="5" fill="color-mix(in srgb, var(--success) 18%, var(--card))" stroke="var(--success)" stroke-width="1.5" /><text x="123" y="59" fill="var(--success)" font-size="13" font-weight="700">A</text>
+          <rect x="146" y="40" width="38" height="28" rx="5" fill="color-mix(in srgb, var(--success) 18%, var(--card))" stroke="var(--success)" stroke-width="1.5" /><text x="165" y="59" fill="var(--success)" font-size="13" font-weight="700">A</text>
+          <rect x="188" y="40" width="38" height="28" rx="5" fill="color-mix(in srgb, var(--warning) 18%, var(--card))" stroke="var(--warning)" stroke-width="1.5" /><text x="207" y="59" fill="var(--warning)" font-size="13" font-weight="700">B</text>
+          <rect x="230" y="40" width="38" height="28" rx="5" fill="color-mix(in srgb, var(--success) 18%, var(--card))" stroke="var(--success)" stroke-width="1.5" /><text x="249" y="59" fill="var(--success)" font-size="13" font-weight="700">A</text>
+          <rect x="272" y="40" width="38" height="28" rx="5" fill="var(--content)" stroke="var(--border)" /><text x="291" y="59" fill="var(--muted-foreground)" font-size="13">B</text>
+          <rect x="314" y="40" width="38" height="28" rx="5" fill="var(--content)" stroke="var(--border)" /><text x="333" y="59" fill="var(--muted-foreground)" font-size="13">B</text>
+          <rect x="356" y="40" width="38" height="28" rx="5" fill="var(--content)" stroke="var(--border)" /><text x="375" y="59" fill="var(--muted-foreground)" font-size="13">A</text>
+          <text x="410" y="58" text-anchor="start" fill="var(--foreground)" font-size="11">len 4 - maxF 3 = 1 &le; k &rarr; best=4</text>
+
+          <!-- Row 2: r=4 invalid -> shift L=1 -->
+          <text x="14" y="102" text-anchor="start" fill="var(--warning)" font-size="11" font-weight="700">r=4 shift</text>
+          <rect x="104" y="84" width="38" height="28" rx="5" fill="var(--content)" stroke="var(--border)" opacity="0.5" /><text x="123" y="103" fill="var(--muted-foreground)" font-size="13">A</text>
+          <rect x="146" y="84" width="38" height="28" rx="5" fill="color-mix(in srgb, var(--primary) 16%, var(--card))" stroke="var(--primary)" stroke-width="1.5" /><text x="165" y="103" fill="var(--primary)" font-size="13" font-weight="700">A</text>
+          <rect x="188" y="84" width="38" height="28" rx="5" fill="color-mix(in srgb, var(--primary) 16%, var(--card))" stroke="var(--primary)" stroke-width="1.5" /><text x="207" y="103" fill="var(--primary)" font-size="13" font-weight="700">B</text>
+          <rect x="230" y="84" width="38" height="28" rx="5" fill="color-mix(in srgb, var(--primary) 16%, var(--card))" stroke="var(--primary)" stroke-width="1.5" /><text x="249" y="103" fill="var(--primary)" font-size="13" font-weight="700">A</text>
+          <rect x="272" y="84" width="38" height="28" rx="5" fill="color-mix(in srgb, var(--primary) 16%, var(--card))" stroke="var(--primary)" stroke-width="1.5" /><text x="291" y="103" fill="var(--primary)" font-size="13" font-weight="700">B</text>
+          <rect x="314" y="84" width="38" height="28" rx="5" fill="var(--content)" stroke="var(--border)" /><text x="333" y="103" fill="var(--muted-foreground)" font-size="13">B</text>
+          <rect x="356" y="84" width="38" height="28" rx="5" fill="var(--content)" stroke="var(--border)" /><text x="375" y="103" fill="var(--muted-foreground)" font-size="13">A</text>
+          <text x="410" y="102" text-anchor="start" fill="var(--warning)" font-size="11">len 5 - 3 &gt; 1 &rarr; L=1 (maxF stays 3!)</text>
+
+          <!-- Row 3: r=5 [2..5] BABB -->
+          <text x="14" y="146" text-anchor="start" fill="var(--success)" font-size="11" font-weight="700">r=5 valid</text>
+          <rect x="104" y="128" width="38" height="28" rx="5" fill="var(--content)" stroke="var(--border)" opacity="0.5" /><text x="123" y="147" fill="var(--muted-foreground)" font-size="13">A</text>
+          <rect x="146" y="128" width="38" height="28" rx="5" fill="var(--content)" stroke="var(--border)" opacity="0.5" /><text x="165" y="147" fill="var(--muted-foreground)" font-size="13">A</text>
+          <rect x="188" y="128" width="38" height="28" rx="5" fill="color-mix(in srgb, var(--success) 18%, var(--card))" stroke="var(--success)" stroke-width="1.5" /><text x="207" y="147" fill="var(--success)" font-size="13" font-weight="700">B</text>
+          <rect x="230" y="128" width="38" height="28" rx="5" fill="color-mix(in srgb, var(--warning) 18%, var(--card))" stroke="var(--warning)" stroke-width="1.5" /><text x="249" y="147" fill="var(--warning)" font-size="13" font-weight="700">A</text>
+          <rect x="272" y="128" width="38" height="28" rx="5" fill="color-mix(in srgb, var(--success) 18%, var(--card))" stroke="var(--success)" stroke-width="1.5" /><text x="291" y="147" fill="var(--success)" font-size="13" font-weight="700">B</text>
+          <rect x="314" y="128" width="38" height="28" rx="5" fill="color-mix(in srgb, var(--success) 18%, var(--card))" stroke="var(--success)" stroke-width="1.5" /><text x="333" y="147" fill="var(--success)" font-size="13" font-weight="700">B</text>
+          <rect x="356" y="128" width="38" height="28" rx="5" fill="var(--content)" stroke="var(--border)" /><text x="375" y="147" fill="var(--muted-foreground)" font-size="13">A</text>
+          <text x="410" y="146" text-anchor="start" fill="var(--success)" font-size="11">counts['B']=3, len 4 valid &rarr; best=4</text>
+        </g>
+
+        <text x="330" y="176" text-anchor="middle" fill="var(--muted-foreground)" font-size="10.5">To beat best=4, some character must hit count 4 — so stale max_freq=3 never inflates the final answer.</text>
+      </svg>
+      <figcaption><strong>Figure 6.5.</strong> Even though <code class="inline-code">"ABAB"</code> in Step 2 actually has max count 2, keeping <code class="inline-code">max_freq = 3</code> keeps the window locked at width 4 so we only grow again if a true count of 4 appears.</figcaption>
+    </figure>
+  </section>
+
+  <!-- SECTION 6: RAPID RETENTION CHECK -->
+  <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
+    <h3 class="section-heading font-bold">6. 3-Minute Rapid Retention Check</h3>
+    <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Why does prompt caching alone fail to cut an LLM bill by 80% when responses are long?</strong> Caching discounts input prefill only; output decode tokens cost 3–8&times; more—so tiered routing + concise schemas are needed to shrink output volume.</li>
+      <li><strong class="text-[var(--foreground)]">In a Cloud FinOps audit, why do Savings Plans / Reserved Instances come LAST?</strong> Buying 1-year commitments before fixing cross-AZ egress, retiring zombie/legacy estates, and right-sizing DBs locks you into paying for waste.</li>
+      <li><strong class="text-[var(--foreground)]">What cost is most commonly omitted in naive Build-vs-Buy comparisons?</strong> Fully loaded engineering maintenance, CVE patching, and on-call opportunity cost (~$220K–$350K/yr per US senior FTE).</li>
+      <li><strong class="text-[var(--foreground)]">Why doesn't LC #424 need to recompute <code class="inline-code">max_freq</code> downward when shrinking <code class="inline-code">left</code>?</strong> Because beating the current <code class="inline-code">best</code> window requires finding a strictly larger <code class="inline-code">max_freq</code>; keeping the historical max holds window width at <code class="inline-code">best</code> in <code class="inline-code">O(1)</code>.</li>
+    </ol>
   </section>
 
   <section class="refs-box measure space-y-2 text-sm text-[var(--muted-foreground)]">
     <h3 class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">Optional Further Reading</h3>
     <ul class="list-disc pl-5 space-y-1">
+      <li><a href="https://www.finops.org/framework/" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">FinOps Foundation Framework</a> — Cloud unit economics, tagging attribution, and engineering-led cost optimization.</li>
       <li><a href="https://ai.google.dev/gemini-api/docs/caching" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Context Caching Economics (Google Gemini Docs)</a> — Implicit vs. explicit caching and prefix cost mechanics.</li>
-      <li><a href="https://docs.anthropic.com/en/docs/build-with-claude/prompt-caching" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Prompt Caching Architecture (Anthropic Docs)</a> — Cache write vs. cache read multipliers at scale.</li>
+      <li><a href="https://docs.anthropic.com/en/docs/build-with-claude/prompt-caching" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Prompt Caching Architecture (Anthropic Docs)</a> — Cache write vs. read cost multipliers at scale.</li>
     </ul>
   </section>
 
   <label class="day-complete-box">
     <input type="checkbox" class="day-done-check" data-day="6" />
     <span class="day-done-body space-y-0.5">
-      <span class="day-done-title block font-semibold text-sm">Mark Day 6 Read</span>
-      <span class="block text-xs text-[var(--muted-foreground)]">Tokenomics math, 3-tier cost/latency routing funnel, deterministic risk triggers, and lazy-max window.</span>
+      <span class="day-done-title block font-semibold text-sm">Mark Day 6 Complete</span>
+      <span class="block text-xs text-[var(--muted-foreground)]">Completed AI tokenomics, 3-tier routing, Big Tech Cloud FinOps waterfall, Build-vs-Buy TCO, and LC #424.</span>
     </span>
   </label>
 </article>

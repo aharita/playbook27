@@ -57,15 +57,15 @@ fs.mkdirSync(partsDir, { recursive: true });
 fs.mkdirSync(outDir, { recursive: true });
 
 const PART_META = {
-  1: { title: "Part I · AI-Native Engineering & PR-Guard", range: "Days 1–10", start: 1, end: 10 },
-  2: { title: "Part II · Storage, Replication & Sharding", range: "Days 11–20", start: 11, end: 20 },
-  3: { title: "Part III · Transactions, Async Reliability & Stateful Design", range: "Days 21–30", start: 21, end: 30 },
-  4: { title: "Part IV · Classic Architectures & Trees Mastery", range: "Days 31–40", start: 31, end: 40 },
-  5: { title: "Part V · AI Architectures & Graph Algorithms", range: "Days 41–50", start: 41, end: 50 },
-  6: { title: "Part VI · AI Coding, Code Review, Intervals & Heaps", range: "Days 51–60", start: 51, end: 60 },
-  7: { title: "Part VII · Binary Search, Stacks, DP & Practical Coding", range: "Days 61–70", start: 61, end: 70 },
-  8: { title: "Part VIII · Flattened Orgs, Metrics & High-Leverage EM", range: "Days 71–80", start: 71, end: 80 },
-  9: { title: "Part IX · Executive Stories, Hiring & Calibration Mocks", range: "Days 81–90", start: 81, end: 90 }
+  1: { title: "Part I · AI-Native, Big Tech Ops & Strategy", range: "Days 1–10", start: 1, end: 10 },
+  2: { title: "Part II · Storage, Replication, Sharding & Systems", range: "Days 11–20", start: 11, end: 20 },
+  3: { title: "Part III · Transactions, Consensus & Stateful Design", range: "Days 21–30", start: 21, end: 30 },
+  4: { title: "Part IV · Classic Scale Architectures & Trees", range: "Days 31–40", start: 31, end: 40 },
+  5: { title: "Part V · AI/ML Infrastructure & Graphs", range: "Days 41–50", start: 41, end: 50 },
+  6: { title: "Part VI · Code Reviews, Concurrency & Heaps", range: "Days 51–60", start: 51, end: 60 },
+  7: { title: "Part VII · Prod Debugging, Stacks & Dynamic Prog", range: "Days 61–70", start: 61, end: 70 },
+  8: { title: "Part VIII · Flattened Orgs, ROI & Staff Alignment", range: "Days 71–80", start: 71, end: 80 },
+  9: { title: "Part IX · Executive Stories, Hiring & Mocks", range: "Days 81–90", start: 81, end: 90 }
 };
 
 function pad2(n) {

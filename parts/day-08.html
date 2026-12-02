@@ -1,44 +1,196 @@
-<article id="day-8" tabindex="-1" data-part="1" data-nav="Day 8 · Auditing AI Pull Requests" data-time="~12 min read" class="space-y-9">
+<article id="day-8" tabindex="-1" data-part="1" data-nav="Day 8 · EM Reviews &amp; Meta AI Loop" data-time="~60 min (80/20)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 8 of 90 · Part I: AI-Native Engineering · ~12 min read</p>
-    <h2 class="day-heading font-bold">Multi-File Agent Debugging &amp; Auditing AI-Generated Pull Requests</h2>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 8 of 90 · Part I: AI-Native &amp; Big Tech Ops · ~48 min reading + ~12 min coding</p>
+    <h2 class="day-heading font-bold">Google-Style EM Code Review, Meta 3-Panel AI Coding &amp; Org Review SLAs</h2>
     <p class="text-[var(--muted-foreground)]">
-      The 5-Pass EM Code Review Protocol tested at Google, Meta, and Anthropic, the 6 bugs AI coding agents silently inject, a worked 4-bug refund audit, and the <code class="inline-code">need/have</code> hard sliding window.
+      Master the two live-code formats Big Tech uses to evaluate Senior Engineers and EMs in 2026–2027—Meta's 3-panel CoderPad AI brownfield round and Google/Anthropic's live PR audit—then scale code review across 12–15+ engineers when AI doubles PR volume, and finish with the <code class="inline-code">need/have</code> hard sliding window.
     </p>
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Win Meta's 3-panel AI round by orienting first:</strong> Spend minutes 0–8 reading the repo and running existing tests <em>without</em> touching AI chat; use AI surgically for helpers and test cases, and own every pasted line.</li>
       <li><strong class="text-[var(--foreground)]">AI PRs look clean while hiding Sev-1 bugs:</strong> Hunt TOCTOU races, missing tenant IDs (IDOR), unbounded <code class="inline-code">Promise.all</code> fan-out, swallowed errors, missing idempotency keys, and PII log leaks.</li>
-      <li><strong class="text-[var(--foreground)]">Review in 5 disciplined passes:</strong> Correctness/Races &rarr; AuthZ/Security &rarr; Queries/Bounds &rarr; Failures/Tests &rarr; Coaching tone (zero time spent on linter nitpicks).</li>
-      <li><strong class="text-[var(--foreground)]">Senior coaching signal:</strong> Label merge blockers explicitly, propose minimal concrete fixes, and acknowledge clean structure without condescension.</li>
+      <li><strong class="text-[var(--foreground)]">Review in 5 disciplined passes:</strong> Correctness/Races &rarr; AuthZ/Security &rarr; Queries/Bounds &rarr; Failures/Tests &rarr; Coaching tone (zero minutes on linter nitpicks).</li>
+      <li><strong class="text-[var(--foreground)]">Scale review past 10 engineers through systems, not heroics:</strong> Cap PR size (&le; 300 lines), automate mechanical checks, enforce a 4-hour p90 first-response SLA, and delegate routine merges via <code class="inline-code">CODEOWNERS</code>.</li>
+      <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Hard variable sliding window using the exact-crossing <code class="inline-code">need / have</code> contract (<em>Minimum Window Substring</em>, LC #76).</li>
     </ul>
   </section>
 
+  <!-- SECTION 1 -->
   <section class="measure space-y-4 text-[var(--muted-foreground)]">
-    <h3 class="section-heading font-bold text-[var(--foreground)]">1. The 6 Classic Signatures of AI-Generated Bugs</h3>
+    <h3 class="section-heading font-bold text-[var(--foreground)]">1. Meta's 3-Panel CoderPad AI-Enabled Brownfield Round</h3>
     <p>
-      Human junior engineers tend to write messy code with obvious syntax or naming problems. Coding agents write <strong class="text-[var(--foreground)]">polished, cleanly typed, well-commented code that hides catastrophic production flaws</strong>. Because AI PRs look superficially trustworthy, reviewers drop their guard—driving the DORA Deployment Rework spikes you saw on Day 2.
+      For over a decade, technical interviews tested greenfield whiteboard puzzles in a blank editor. Starting in late 2025 and expanding across Meta, Stripe, Anthropic, and modern Series B–D loops in 2026–2027, a second live format became standard alongside classic algorithms: the <strong class="text-[var(--foreground)]">AI-enabled brownfield coding round</strong>.
     </p>
     <p>
-      Train your eyes to hunt these six specific failure signatures first on every PR (and in every live code-review interview):
+      At Meta specifically, candidates (including E5/E6 Staff Engineers and M1/M2 Engineering Managers) receive a 60-minute CoderPad environment split into three side-by-side panels: (1) a multi-file repository tree and code editor containing 10–25 unfamiliar source files, (2) a live terminal with an existing unit/integration test suite, and (3) a <strong class="text-[var(--foreground)]">chat-only AI assistant</strong>. Crucially, the chat assistant <em>cannot directly edit repository files or execute shell commands</em>—you decide what context to feed it, what snippets to adopt, and how to verify every change against real tests.
+    </p>
+    <p>
+      Interviewers are not testing whether you can prompt an LLM to write code for you; they are testing <strong class="text-[var(--foreground)]">real-world engineering judgment under time pressure</strong>. Experienced leaders often stumble here not from lack of skill, but from two opposite mistakes: either refusing to touch the AI assistant out of pride (running out of time on Part 3), or pasting the entire prompt into chat at minute 1 and drowning in hallucinated imports and broken assumptions.
+    </p>
+    <p>
+      Run this exact four-phase 60-minute playbook whenever you enter a brownfield AI coding session:
     </p>
     <ol class="list-decimal pl-5 space-y-2">
-      <li><strong class="text-[var(--foreground)]">TOCTOU Check-Then-Act Races:</strong> Reading a balance or quota in query #1, checking it in application memory, and writing in query #2 without a row lock or atomic conditional update.</li>
-      <li><strong class="text-[var(--foreground)]">Missing Tenant / Owner Isolation (IDOR):</strong> Querying <code class="inline-code">WHERE id = $1</code> without scoping <code class="inline-code">AND org_id = $auth.orgId</code>—letting any logged-in user mutate another company's record.</li>
-      <li><strong class="text-[var(--foreground)]">Unbounded Async Fan-Out &amp; N+1 Queries:</strong> Wrapping an RPC or SQL call in <code class="inline-code">Promise.all(items.map(...))</code>—looks fast in a 3-item unit test, exhausts DB connections in production.</li>
-      <li><strong class="text-[var(--foreground)]">Swallowed Errors Masquerading as Success:</strong> Catching an exception, logging <code class="inline-code">console.error</code>, and returning <code class="inline-code">null</code> or HTTP 200—causing silent data loss or partial writes.</li>
-      <li><strong class="text-[var(--foreground)]">Missing Idempotency on External Side Effects:</strong> Calling Stripe/email/webhooks inside retryable handlers without an idempotency key—double-charging users on transient network timeouts.</li>
-      <li><strong class="text-[var(--foreground)]">Unbounded In-Memory Caches &amp; PII Logging:</strong> Storing per-request objects in a module-level <code class="inline-code">Map</code> with no TTL/LRU eviction, or logging full request bodies containing JWTs or card tokens.</li>
+      <li><strong class="text-[var(--foreground)]">Minutes 0–8 · Zero-AI Orientation &amp; Green Baseline:</strong> Do not open the AI chat yet. Scan the directory layout, read the entry point and core data models, and run the existing test command immediately to confirm a clean green baseline. Narrate the architecture aloud in 60 seconds ("Requests enter <code class="inline-code">router.ts</code>, hydrate state via <code class="inline-code">Store</code>, and serialize errors using <code class="inline-code">AppError</code>").</li>
+      <li><strong class="text-[var(--foreground)]">Minutes 8–22 · Part 1 Minimal Slice + First Test:</strong> Requirements arrive progressively (Parts 1 through 3 or 4). Ship the cleanest minimal implementation for Part 1 while strictly matching existing codebase conventions, add one focused unit test, and run the suite to verify zero regressions.</li>
+      <li><strong class="text-[var(--foreground)]">Minutes 22–45 · Parts 2–3 with Surgical AI Leverage:</strong> Use the chat assistant for high-leverage bounded tasks—generating table-driven edge-case tests, translating a state transition table into a pure helper, or clarifying an unfamiliar library signature. Paste only the exact relevant interface or failing stack trace into chat, inspect every generated line before copying it in, and re-run tests after every 15–20 lines changed.</li>
+      <li><strong class="text-[var(--foreground)]">Minutes 45–60 · Edge-Case Hardening &amp; Full Line Ownership:</strong> Pause feature work 10 minutes before the bell if needed to verify concurrency, empty/malformed inputs, and time/space complexity. Be ready for the interviewer to point at any AI-assisted helper and ask, <em>"Why does line 47 use a Map here, and what happens if two requests hit it concurrently?"</em> If you cannot defend a line from first principles, do not paste it.</li>
     </ol>
   </section>
 
-  <!-- Figure 8.1: 5-Pass EM Code Review Protocol -->
+  <!-- Figure 8.1: Meta 3-Panel CoderPad Workspace & 60-Minute Cadence -->
   <figure class="book-figure">
-    <svg viewBox="0 0 660 194" class="w-full h-auto" role="img" aria-labelledby="fig81-title fig81-desc">
-      <title id="fig81-title">Figure 8.1: The 5-Pass Senior EM Code Review Protocol (30-Minute Allocation)</title>
-      <desc id="fig81-desc">Horizontal 5-step progression for auditing a PR or live code review interview. Pass 1 Correctness and Concurrency (9 min), Pass 2 AuthZ and Security (7 min), Pass 3 Scale, Queries and Resource Bounds (6 min), Pass 4 Failure Modes, Idempotency and Tests (5 min), Pass 5 Architecture and Constructive Coaching Tone (3 min). Below is an explicit Skip bar for formatting, variable renaming, and lint issues.</desc>
+    <svg viewBox="0 0 660 250" class="w-full h-auto" role="img" aria-labelledby="fig81-title fig81-desc">
+      <title id="fig81-title">Figure 8.1: Meta 3-Panel AI Brownfield Environment and 60-Minute Execution Cadence</title>
+      <desc id="fig81-desc">Top half shows the 3-panel CoderPad workspace: Left panel (10-25 file tree + code editor), Middle panel (Live Shell + existing test suite runner), Right panel (Chat-only AI assistant that cannot edit files or run commands directly). Bottom half shows the 60-minute timeline divided into 4 phases: 0-8m Orient + Green Baseline (Zero AI), 8-22m Part 1 Minimal Slice, 22-45m Parts 2-3 Surgical AI + Tight Test Loop, 45-60m Audit, Edge Cases &amp; Defend Every Line.</desc>
+
+      <!-- Workspace Header -->
+      <text x="14" y="18" fill="var(--primary)" font-size="10.5" font-weight="700">3-PANEL BROWNFIELD WORKSPACE (AI CANNOT DIRECTLY EDIT FILES OR RUN TESTS)</text>
+
+      <!-- Panel 1: Editor -->
+      <rect x="14" y="28" width="212" height="106" rx="8" fill="color-mix(in srgb, var(--chart-2) 10%, var(--card))" stroke="var(--chart-2)" stroke-width="1.5" />
+      <text x="120" y="48" text-anchor="middle" fill="var(--chart-2)" font-size="10.5" font-weight="700">PANEL 1 · MULTI-FILE EDITOR</text>
+      <text x="26" y="70" fill="var(--foreground)" font-size="11" font-family="monospace">src/  (10–25 existing files)</text>
+      <text x="26" y="88" fill="var(--muted-foreground)" font-size="10.5">&bull; Read existing types &amp; conventions</text>
+      <text x="26" y="105" fill="var(--muted-foreground)" font-size="10.5">&bull; Keep diffs small &amp; idiomatic</text>
+      <text x="26" y="122" fill="var(--muted-foreground)" font-size="10.5">&bull; You manually apply every edit</text>
+
+      <!-- Panel 2: Terminal / Tests -->
+      <rect x="236" y="28" width="204" height="106" rx="8" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+      <text x="338" y="48" text-anchor="middle" fill="var(--success)" font-size="10.5" font-weight="700">PANEL 2 · SHELL &amp; TESTS</text>
+      <text x="248" y="70" fill="var(--foreground)" font-size="11" font-family="monospace">$ npm test / pytest -q</text>
+      <text x="248" y="88" fill="var(--muted-foreground)" font-size="10.5">&bull; Run at minute 2 (baseline!)</text>
+      <text x="248" y="105" fill="var(--muted-foreground)" font-size="10.5">&bull; Ground truth after every edit</text>
+      <text x="248" y="122" fill="var(--muted-foreground)" font-size="10.5">&bull; Feed exact trace on failure</text>
+
+      <!-- Panel 3: Chat-only AI -->
+      <rect x="450" y="28" width="196" height="106" rx="8" fill="color-mix(in srgb, var(--primary) 10%, var(--card))" stroke="var(--primary)" stroke-width="1.5" />
+      <text x="548" y="48" text-anchor="middle" fill="var(--primary)" font-size="10.5" font-weight="700">PANEL 3 · CHAT-ONLY AI</text>
+      <text x="462" y="70" fill="var(--foreground)" font-size="11" font-weight="600">Bounded Helper Only</text>
+      <text x="462" y="88" fill="var(--muted-foreground)" font-size="10.5">&bull; Great: boilerplate, test cases</text>
+      <text x="462" y="105" fill="var(--muted-foreground)" font-size="10.5">&bull; Bad: blind multi-file rewrites</text>
+      <text x="462" y="122" fill="var(--error)" font-size="10.5" font-weight="600">&bull; You own 100% of pasted code</text>
+
+      <!-- Timeline Section -->
+      <text x="14" y="160" fill="var(--foreground)" font-size="10.5" font-weight="700">WINNING 60-MINUTE PACING TIMELINE</text>
+
+      <!-- 0-8m -->
+      <rect x="14" y="170" width="102" height="66" rx="7" fill="color-mix(in srgb, var(--chart-2) 13%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+      <text x="65" y="189" text-anchor="middle" fill="var(--chart-2)" font-size="10" font-weight="700">0–8 MIN</text>
+      <text x="65" y="207" text-anchor="middle" fill="var(--foreground)" font-size="11.5" font-weight="700">Orient (No AI)</text>
+      <text x="65" y="224" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Map repo + tests</text>
+
+      <!-- 8-22m -->
+      <rect x="124" y="170" width="144" height="66" rx="7" fill="color-mix(in srgb, var(--primary) 13%, var(--card))" stroke="var(--primary)" stroke-width="1.4" />
+      <text x="196" y="189" text-anchor="middle" fill="var(--primary)" font-size="10" font-weight="700">8–22 MIN</text>
+      <text x="196" y="207" text-anchor="middle" fill="var(--foreground)" font-size="11.5" font-weight="700">Part 1 Minimal Slice</text>
+      <text x="196" y="224" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Clean diff + unit test</text>
+
+      <!-- 22-45m -->
+      <rect x="276" y="170" width="214" height="66" rx="7" fill="color-mix(in srgb, var(--warning) 13%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
+      <text x="383" y="189" text-anchor="middle" fill="var(--warning)" font-size="10" font-weight="700">22–45 MIN</text>
+      <text x="383" y="207" text-anchor="middle" fill="var(--foreground)" font-size="11.5" font-weight="700">Parts 2–3 · Surgical AI Loop</text>
+      <text x="383" y="224" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Prompt &rarr; inspect &rarr; edit &rarr; run tests</text>
+
+      <!-- 45-60m -->
+      <rect x="498" y="170" width="148" height="66" rx="7" fill="color-mix(in srgb, var(--success) 13%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+      <text x="572" y="189" text-anchor="middle" fill="var(--success)" font-size="10" font-weight="700">45–60 MIN</text>
+      <text x="572" y="207" text-anchor="middle" fill="var(--foreground)" font-size="11.5" font-weight="700">Harden &amp; Defend</text>
+      <text x="572" y="224" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Edge cases, O(n), locks</text>
+    </svg>
+    <figcaption><strong>Figure 8.1.</strong> Candidates fail AI-enabled brownfield rounds most often in minutes 0–8 (by prompting before understanding the existing codebase) and minutes 45–60 (by shipping unverified AI glue code they cannot explain).</figcaption>
+  </figure>
+
+  <section class="space-y-4">
+    <div tabindex="0" role="region" aria-labelledby="t81-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t81-cap">Table 8.1. What Passes vs. What Fails an AI-Enabled Brownfield Coding Rubric (Meta / Stripe / Modern Staff &amp; EM Loops).</caption>
+        <thead>
+          <tr>
+            <th scope="col">Evaluation Dimension</th>
+            <th scope="col">Strong Hire Signal (Staff / EM Bar)</th>
+            <th scope="col">No-Hire Red Flag</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Codebase Orientation</th>
+            <td data-label="Strong Signal">Reads entry points &amp; existing tests first, runs the test runner within 3 minutes, and names existing abstractions before editing.</td>
+            <td data-label="Red Flag">Pastes the prompt straight into AI chat at minute 1 without inspecting file structure or existing helpers.</td>
+          </tr>
+          <tr>
+            <th scope="row">Prompting Discipline</th>
+            <td data-label="Strong Signal">Sends narrow, high-context prompts ("Write 5 boundary test cases for this exact signature") and rejects over-engineered output.</td>
+            <td data-label="Red Flag">Uses vague mega-prompts ("Implement Part 2") and repeatedly asks the AI to "fix the error" without reading the stack trace.</td>
+          </tr>
+          <tr>
+            <th scope="row">Verification Rhythm</th>
+            <td data-label="Strong Signal">Runs tests every 2–4 minutes, isolates failing assertions with targeted prints/breakpoints, and keeps the suite green across phases.</td>
+            <td data-label="Red Flag">Writes 150 lines across 4 files before running a single test, then panics debugging cascading type and logic failures.</td>
+          </tr>
+          <tr>
+            <th scope="row">Ownership of Code</th>
+            <td data-label="Strong Signal">Explains time/space complexity, lock semantics, and edge cases of every pasted line; proactively deletes dead AI boilerplate.</td>
+            <td data-label="Red Flag">Says <em>"I'm not sure, the assistant wrote that helper"</em> when probed on a subtle bug or redundant loop.</td>
+          </tr>
+          <tr>
+            <th scope="row">Handling AI Hallucinations</th>
+            <td data-label="Strong Signal">Immediately catches invented API methods or wrong argument orders, drops AI chat, and writes the 15-line fix directly by hand.</td>
+            <td data-label="Red Flag">Enters a 12-minute prompt-retry loop trying to argue the AI out of a hallucinated library method.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- SECTION 2 -->
+  <section class="measure space-y-4 text-[var(--muted-foreground)]">
+    <h3 class="section-heading font-bold text-[var(--foreground)]">2. The 6 Classic Signatures of AI-Generated Sev-1 Bugs</h3>
+    <p>
+      Human junior engineers tend to write visibly rough code with awkward naming, duplicated conditionals, or tangled nesting that immediately raises a reviewer's radar. Coding agents produce the opposite failure mode: <strong class="text-[var(--foreground)]">polished, strictly typed, cleanly formatted code with reassuring comments that silently hides catastrophic production flaws</strong>. Because the diff looks superficially senior, fatigued reviewers skim and click <em>Approve</em>—driving the DORA Deployment Rework spikes you studied on Day 2.
+    </p>
+    <p>
+      Why do LLMs systematically generate the same six defects? Because their training distribution over-indexes on concise, single-tenant, happy-path tutorials and isolated unit tests where only one request runs at a time, database tables have five rows, and third-party APIs return HTTP 200 in 20 milliseconds. That mismatch becomes doubly lethal when teams evolve from single-process web apps into multi-instance horizontally scaled services. Train your eyes to hunt these six signatures first on every PR and in every live code-review interview:
+    </p>
+    <ol class="list-decimal pl-5 space-y-2">
+      <li><strong class="text-[var(--foreground)]">TOCTOU Check-Then-Act Races:</strong> Reading a balance, inventory count, or status in query #1, validating it in application memory, and mutating it in query #2 without a row lock (<code class="inline-code">SELECT ... FOR UPDATE</code>) or atomic conditional update (<code class="inline-code">UPDATE ... WHERE status = 'PAID' RETURNING *</code>). Passes 100% of sequential unit tests; corrupts money under two concurrent requests.</li>
+      <li><strong class="text-[var(--foreground)]">Missing Tenant / Owner Isolation (IDOR):</strong> Querying <code class="inline-code">WHERE id = $1</code> without scoping <code class="inline-code">AND org_id = $auth.orgId</code> (or verifying ownership against the caller's session claims). Any authenticated user who guesses or enumerates a UUID can read or mutate another organization's data.</li>
+      <li><strong class="text-[var(--foreground)]">Unbounded Async Fan-Out &amp; N+1 Pool Exhaustion:</strong> Wrapping a SQL query or HTTP RPC inside <code class="inline-code">Promise.all(items.map(...))</code> or an ORM lazy-loading loop. Looks blazingly fast on a 3-item test fixture; exhausts the Postgres connection pool (typically 20–100 connections per service) and trips upstream <code class="inline-code">429</code> rate limits the first time a customer sends 500 IDs.</li>
+      <li><strong class="text-[var(--foreground)]">Swallowed Errors &amp; Partial Writes Masquerading as 200 OK:</strong> Catching an exception inside a loop or handler, calling <code class="inline-code">console.error</code>, and returning <code class="inline-code">null</code> or HTTP <code class="inline-code">200</code>. Callers believe the batch succeeded, monitoring stays green, and downstream ledgers drift permanently out of sync.</li>
+      <li><strong class="text-[var(--foreground)]">Missing Idempotency on External Side Effects:</strong> Calling Stripe, email gateways, ERP webhooks, or external queues inside retryable handlers without a deterministic idempotency key. Under a transient network timeout after the remote server committed, the automatic retry double-charges or double-ships.</li>
+      <li><strong class="text-[var(--foreground)]">Unbounded In-Memory Caches &amp; PII/Secret Logging:</strong> Storing per-request objects in a module-level <code class="inline-code">Map</code> with no TTL or max-size LRU eviction (guaranteed OOM crash after 72 hours of uptime), or dumping raw <code class="inline-code">req.body</code> / <code class="inline-code">req.headers</code> / <code class="inline-code">req.user</code> straight into structured logs—violating SOC 2, PCI, and GDPR in one line.</li>
+    </ol>
+  </section>
+
+  <!-- SECTION 3 -->
+  <section class="measure space-y-4 text-[var(--muted-foreground)]">
+    <h3 class="section-heading font-bold text-[var(--foreground)]">3. The Google L6 5-Pass EM Code Review Protocol</h3>
+    <p>
+      Google (especially L6 Engineering Manager loops), Stripe, and Anthropic frequently run a dedicated 30–45 minute <strong class="text-[var(--foreground)]">Live Code Review</strong> round. You are handed an 80-to-200-line pull request—typically a realistic backend endpoint, worker, or storage helper—containing four to six deliberately planted defects spanning concurrency, security, data modeling, resilience, and testing.
+    </p>
+    <p>
+      Most candidates read top-to-bottom from line 1 to line 150, commenting on whatever catches their eye first. That linear scan fails for two reasons: you burn ten minutes commenting on minor naming preferences on line 4 before noticing the SQL injection or double-charge race on line 92, and your feedback sounds like an unsorted laundry list rather than prioritized engineering leadership.
+    </p>
+    <p>
+      Instead, run five fast, surgical passes over the diff—announcing your pass structure aloud to the interviewer so they immediately see your mental framework:
+    </p>
+    <ul class="list-disc pl-5 space-y-1.5">
+      <li><strong class="text-[var(--foreground)]">Pass 1 · Correctness &amp; Concurrency (9 min):</strong> Trace state transitions under <em>two simultaneous identical requests</em> and under a process crash halfway through the function. Look for TOCTOU races, off-by-one boundaries, timezone/UTC assumptions, and floating-point money math (cents integers vs IEEE-754 floats).</li>
+      <li><strong class="text-[var(--foreground)]">Pass 2 · AuthZ, Input Validation &amp; Privacy (7 min):</strong> Verify authentication vs. authorization (tenant scoping on every read/write), input bounds (array lengths, payload sizes), injection vectors (SQL/shell/template), and log redaction (no secrets, JWTs, or raw PII).</li>
+      <li><strong class="text-[var(--foreground)]">Pass 3 · Queries, Scale &amp; Resource Bounds (6 min):</strong> Ask <em>"What happens when input size is 10,000 or traffic spikes 10&times;?"</em> Hunt N+1 queries, missing composite indexes, unbounded <code class="inline-code">Promise.all</code> fan-out, missing pagination limits, and unclosed file/DB handles.</li>
+      <li><strong class="text-[var(--foreground)]">Pass 4 · Failure Modes, Idempotency &amp; Tests (5 min):</strong> Check timeout configuration, retry/idempotency behavior on external RPCs, partial-failure status reporting, and whether the accompanying tests actually cover the concurrency and failure branches—not just the happy path.</li>
+      <li><strong class="text-[var(--foreground)]">Pass 5 · Prioritization &amp; Coaching Tone (3 min):</strong> Explicitly separate <strong class="text-[var(--foreground)]">[BLOCKER]</strong> issues from optional <strong class="text-[var(--foreground)]">[SUGGESTION]</strong>s, propose minimal concrete fixes rather than vague criticism, acknowledge what the author did well, and offer to pair on the trickiest fix.</li>
+    </ul>
+  </section>
+
+  <!-- Figure 8.2: 5-Pass EM Code Review Protocol -->
+  <figure class="book-figure">
+    <svg viewBox="0 0 660 194" class="w-full h-auto" role="img" aria-labelledby="fig82-title fig82-desc">
+      <title id="fig82-title">Figure 8.2: The 5-Pass Senior EM Code Review Protocol (30-Minute Allocation)</title>
+      <desc id="fig82-desc">Horizontal 5-step progression for auditing a PR or live code review interview. Pass 1 Correctness and Concurrency (9 min), Pass 2 AuthZ and Security (7 min), Pass 3 Scale, Queries and Resource Bounds (6 min), Pass 4 Failure Modes, Idempotency and Tests (5 min), Pass 5 Architecture and Constructive Coaching Tone (3 min). Below is an explicit Skip bar for formatting, variable renaming, and lint issues.</desc>
 
       <rect x="10" y="16" width="124" height="108" rx="8" fill="color-mix(in srgb, var(--error) 12%, var(--card))" stroke="var(--error)" stroke-width="1.5" />
       <text x="72" y="38" text-anchor="middle" fill="var(--error)" font-size="10.5" font-weight="700">PASS 1 · 9 MIN</text>
@@ -73,17 +225,18 @@
       <rect x="10" y="142" width="640" height="36" rx="8" fill="var(--content)" stroke="var(--border)" stroke-dasharray="4 3" />
       <text x="330" y="164" text-anchor="middle" fill="var(--muted-foreground)" font-size="11.5">Delegate to CI / Linters (0 min): import order, semicolons, minor variable naming preferences</text>
     </svg>
-    <figcaption><strong>Figure 8.1.</strong> In Google and Meta EM Code Review loops, reviewers explicitly grade both <em>technical depth</em> (Passes 1–4) and <em>engineering leadership</em> (Pass 5: clearly separating merge-blockers from optional suggestions without condescension).</figcaption>
+    <figcaption><strong>Figure 8.2.</strong> In Google and Meta EM Code Review loops, panels explicitly grade both <em>technical depth</em> (Passes 1–4) and <em>engineering leadership</em> (Pass 5: clearly separating merge-blockers from optional suggestions without condescension).</figcaption>
   </figure>
 
+  <!-- SECTION 4 -->
   <section class="space-y-4">
-    <h3 class="section-heading font-bold">2. Worked Audit: Spot the 4 Sev-1 Bugs in This AI-Generated Refund Handler</h3>
+    <h3 class="section-heading font-bold">4. Worked Audit: Spot &amp; Fix 4 Sev-1 Bugs in an AI-Generated Refund Handler</h3>
     <p class="measure text-[var(--muted-foreground)]">
-      Read Listing 8.1 line by line <strong class="text-[var(--foreground)]">before</strong> reading the annotated audit below it. It compiles cleanly, passes strict TypeScript, and even has clean variable names—yet shipping it will lose real money within an hour.
+      Read Listing 8.1 line by line using the 5-Pass Protocol <strong class="text-[var(--foreground)]">before</strong> reading the audit and patch below it. It compiles cleanly, passes strict TypeScript, and reads smoothly—yet deploying it to production will lose real money and violate security compliance within an hour.
     </p>
     <div>
       <p class="code-caption">Listing 8.1 · src/billing/refund.ts — Plausible AI-Generated PR Diff (Contains 4 Sev-1 Bugs)</p>
-<pre class="book-code"><code>01  export async function issueBatchRefunds(req: AuthRequest, res: Response) {
+<pre class="book-code"><code class="language-typescript">01  export async function issueBatchRefunds(req: AuthRequest, res: Response) {
 02    const { orderIds, reason } = req.body;
 03    console.log("Processing batch refund", { user: req.user, body: req.body });
 04
@@ -106,45 +259,336 @@
 21  }</code></pre>
     </div>
 
+    <!-- Figure 8.3: TOCTOU Race Sequence Diagram -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 248" class="w-full h-auto" role="img" aria-labelledby="fig83-title fig83-desc">
+        <title id="fig83-title">Figure 8.3: TOCTOU Double-Refund Race vs. Atomic State Claim with Idempotency</title>
+        <desc id="fig83-desc">Left panel shows the broken TOCTOU race: Request A and Request B arrive 4ms apart for Order #42. Both execute SELECT and read status=PAID. Both call stripe.refunds.create without an idempotency key, causing a $200 double refund. Right panel shows the atomic fix: Request A executes UPDATE orders SET status='REFUND_PENDING' WHERE id=42 AND org_id=7 AND status='PAID' RETURNING *, claiming 1 row and calling Stripe with idempotencyKey refund:42. Request B's simultaneous UPDATE matches 0 rows and exits safely.</desc>
+
+        <!-- Divider -->
+        <line x1="330" y1="12" x2="330" y2="236" stroke="var(--border)" stroke-width="1.2" stroke-dasharray="4 4" />
+
+        <!-- LEFT: BROKEN TOCTOU RACE -->
+        <text x="165" y="22" text-anchor="middle" fill="var(--error)" font-size="11" font-weight="700">BROKEN: CHECK-THEN-ACT (TOCTOU RACE)</text>
+
+        <!-- Lifelines -->
+        <rect x="20" y="34" width="70" height="24" rx="5" fill="var(--content)" stroke="var(--border)" />
+        <text x="55" y="50" text-anchor="middle" fill="var(--foreground)" font-size="10.5" font-weight="600">Req A / B</text>
+        <line x1="55" y1="58" x2="55" y2="230" stroke="var(--border)" stroke-width="1.2" />
+
+        <rect x="128" y="34" width="74" height="24" rx="5" fill="var(--content)" stroke="var(--border)" />
+        <text x="165" y="50" text-anchor="middle" fill="var(--foreground)" font-size="10.5" font-weight="600">Postgres</text>
+        <line x1="165" y1="58" x2="165" y2="230" stroke="var(--border)" stroke-width="1.2" />
+
+        <rect x="240" y="34" width="72" height="24" rx="5" fill="var(--content)" stroke="var(--border)" />
+        <text x="276" y="50" text-anchor="middle" fill="var(--foreground)" font-size="10.5" font-weight="600">Stripe API</text>
+        <line x1="276" y1="58" x2="276" y2="230" stroke="var(--border)" stroke-width="1.2" />
+
+        <!-- T=0ms Req A SELECT -->
+        <line x1="55" y1="80" x2="158" y2="80" stroke="var(--chart-2)" stroke-width="1.5" />
+        <polygon points="158,76 165,80 158,84" fill="var(--chart-2)" />
+        <text x="110" y="75" text-anchor="middle" fill="var(--chart-2)" font-size="9.5" font-family="monospace">A: SELECT &rarr; PAID</text>
+
+        <!-- T=4ms Req B SELECT -->
+        <line x1="55" y1="106" x2="158" y2="106" stroke="var(--warning)" stroke-width="1.5" />
+        <polygon points="158,102 165,106 158,110" fill="var(--warning)" />
+        <text x="110" y="101" text-anchor="middle" fill="var(--warning)" font-size="9.5" font-family="monospace">B: SELECT &rarr; PAID</text>
+
+        <!-- Both call Stripe -->
+        <line x1="55" y1="138" x2="269" y2="138" stroke="var(--error)" stroke-width="1.7" />
+        <polygon points="269,134 276,138 269,142" fill="var(--error)" />
+        <text x="195" y="133" text-anchor="middle" fill="var(--error)" font-size="9.5" font-weight="700">A: refund($100) [no key]</text>
+
+        <line x1="55" y1="164" x2="269" y2="164" stroke="var(--error)" stroke-width="1.7" />
+        <polygon points="269,160 276,164 269,168" fill="var(--error)" />
+        <text x="195" y="159" text-anchor="middle" fill="var(--error)" font-size="9.5" font-weight="700">B: refund($100) [no key]</text>
+
+        <rect x="28" y="186" width="274" height="36" rx="6" fill="color-mix(in srgb, var(--error) 14%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
+        <text x="165" y="208" text-anchor="middle" fill="var(--error)" font-size="11" font-weight="700">SEV-1: $200 Refunded on $100 Order</text>
+
+        <!-- RIGHT: FIXED ATOMIC CLAIM -->
+        <text x="495" y="22" text-anchor="middle" fill="var(--success)" font-size="11" font-weight="700">FIXED: ATOMIC CLAIM + IDEMPOTENCY</text>
+
+        <rect x="348" y="34" width="70" height="24" rx="5" fill="var(--content)" stroke="var(--border)" />
+        <text x="383" y="50" text-anchor="middle" fill="var(--foreground)" font-size="10.5" font-weight="600">Req A / B</text>
+        <line x1="383" y1="58" x2="383" y2="230" stroke="var(--border)" stroke-width="1.2" />
+
+        <rect x="456" y="34" width="74" height="24" rx="5" fill="var(--content)" stroke="var(--border)" />
+        <text x="493" y="50" text-anchor="middle" fill="var(--foreground)" font-size="10.5" font-weight="600">Postgres</text>
+        <line x1="493" y1="58" x2="493" y2="230" stroke="var(--border)" stroke-width="1.2" />
+
+        <rect x="568" y="34" width="74" height="24" rx="5" fill="var(--content)" stroke="var(--border)" />
+        <text x="605" y="50" text-anchor="middle" fill="var(--foreground)" font-size="10.5" font-weight="600">Stripe API</text>
+        <line x1="605" y1="58" x2="605" y2="230" stroke="var(--border)" stroke-width="1.2" />
+
+        <!-- Req A atomic claim -->
+        <line x1="383" y1="80" x2="486" y2="80" stroke="var(--success)" stroke-width="1.6" />
+        <polygon points="486,76 493,80 486,84" fill="var(--success)" />
+        <text x="438" y="75" text-anchor="middle" fill="var(--success)" font-size="9" font-family="monospace">A: UPDATE..PAID &rarr; 1 row</text>
+
+        <!-- Req B blocked / 0 rows -->
+        <line x1="383" y1="108" x2="486" y2="108" stroke="var(--muted-foreground)" stroke-width="1.4" stroke-dasharray="3 2" />
+        <polygon points="486,104 493,108 486,112" fill="var(--muted-foreground)" />
+        <text x="438" y="103" text-anchor="middle" fill="var(--muted-foreground)" font-size="9" font-family="monospace">B: UPDATE..PAID &rarr; 0 rows</text>
+
+        <!-- Only A calls Stripe with Idempotency-Key -->
+        <line x1="383" y1="142" x2="598" y2="142" stroke="var(--success)" stroke-width="1.7" />
+        <polygon points="598,138 605,142 598,146" fill="var(--success)" />
+        <text x="518" y="137" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="700">A: key="refund:42" ($100)</text>
+
+        <!-- A finalizes DB -->
+        <line x1="383" y1="168" x2="486" y2="168" stroke="var(--primary)" stroke-width="1.5" />
+        <polygon points="486,164 493,168 486,172" fill="var(--primary)" />
+        <text x="438" y="163" text-anchor="middle" fill="var(--primary)" font-size="9" font-family="monospace">A: SET REFUNDED</text>
+
+        <rect x="356" y="186" width="280" height="36" rx="6" fill="color-mix(in srgb, var(--success) 13%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+        <text x="496" y="208" text-anchor="middle" fill="var(--success)" font-size="11" font-weight="700">SAFE: Exactly-Once Refund + Crash Recovery</text>
+      </svg>
+      <figcaption><strong>Figure 8.3.</strong> Postgres row-level locking on an atomic conditional <code class="inline-code">UPDATE ... WHERE status = 'PAID' RETURNING *</code> guarantees at most one worker claims the order, while Stripe's idempotency key guarantees safe retry if the worker crashes after Stripe commits.</figcaption>
+    </figure>
+
     <div class="space-y-3 measure text-sm text-[var(--muted-foreground)]">
       <h4 class="font-bold text-base text-[var(--foreground)]">Senior EM Line-by-Line Audit (Exactly How to Deliver It in an Interview)</h4>
       <ol class="list-decimal pl-5 space-y-2.5">
         <li>
-          <strong class="text-[var(--foreground)]">[BLOCKER · AUTHZ_BYPASS · Line 9]:</strong> <code class="inline-code">WHERE id = $1</code> has no tenant/owner predicate (<code class="inline-code">AND org_id = $2</code>). Any authenticated customer can pass another tenant's <code class="inline-code">orderId</code> and trigger unauthorized refunds. <em>Fix:</em> Scope every query by <code class="inline-code">req.user.orgId</code> and enforce RBAC role <code class="inline-code">billing:refund</code>.
+          <strong class="text-[var(--foreground)]">[BLOCKER · AUTHZ_BYPASS · Line 9]:</strong> <code class="inline-code">WHERE id = $1</code> has no tenant/owner predicate (<code class="inline-code">AND org_id = $2</code>) and no permission check. Any authenticated customer can submit another tenant's <code class="inline-code">orderId</code> and trigger unauthorized refunds. <em>Fix:</em> Require RBAC capability <code class="inline-code">billing:refund</code> and scope every SQL statement by <code class="inline-code">req.user.orgId</code>.
         </li>
         <li>
-          <strong class="text-[var(--foreground)]">[BLOCKER · CONCURRENCY_RACE &amp; Double Refund · Lines 9–13]:</strong> Classic TOCTOU race + non-idempotent external call. Two simultaneous clicks both read <code class="inline-code">status = 'PAID'</code>, both call <code class="inline-code">stripe.refunds.create</code> (charging us twice!), and if the DB update on line 13 fails after Stripe succeeds, state diverges permanently. <em>Fix:</em> Atomically transition <code class="inline-code">UPDATE orders SET status = 'REFUND_PENDING' WHERE id = $1 AND org_id = $2 AND status = 'PAID' RETURNING *</code> first, pass <code class="inline-code">idempotencyKey: `refund:${order.id}`</code> to Stripe, then mark <code class="inline-code">REFUNDED</code>.
+          <strong class="text-[var(--foreground)]">[BLOCKER · CONCURRENCY_RACE &amp; Double Refund · Lines 9–13]:</strong> Classic TOCTOU race paired with a non-idempotent external write. Two rapid clicks both read <code class="inline-code">status = 'PAID'</code> and both call <code class="inline-code">stripe.refunds.create</code>, issuing two refunds on one charge. Worse, if the app crashes between lines 12 and 13, Postgres still reads <code class="inline-code">PAID</code> forever. <em>Fix:</em> Atomically transition <code class="inline-code">PAID &rarr; REFUND_PENDING</code> in Postgres first, pass <code class="inline-code">idempotencyKey: `refund:${order.id}`</code> to Stripe, then finalize to <code class="inline-code">REFUNDED</code> (with a background sweeper reconciling stale <code class="inline-code">REFUND_PENDING</code> rows safely via the exact same idempotency key).
         </li>
         <li>
-          <strong class="text-[var(--foreground)]">[BLOCKER · N_PLUS_ONE_QUERY &amp; Pool Exhaustion · Lines 6–9]:</strong> Unbounded <code class="inline-code">orderIds</code> array fans out <em>N</em> simultaneous DB queries and Stripe calls via <code class="inline-code">Promise.all</code>—a 500-order payload exhausts the Postgres connection pool and hits Stripe 429s. <em>Fix:</em> Cap batch size (e.g., max 50), fetch/claim in a single batched <code class="inline-code">WHERE id = ANY($1)</code> query, and process Stripe calls with bounded concurrency (e.g., 5 workers) or an async job queue.
+          <strong class="text-[var(--foreground)]">[BLOCKER · N_PLUS_ONE_QUERY &amp; Pool Exhaustion · Lines 2 &amp; 6–9]:</strong> Unvalidated <code class="inline-code">orderIds</code> fans out unbounded parallel DB queries and Stripe RPCs via <code class="inline-code">Promise.all</code>—a 500-order payload saturates the Postgres pool and triggers Stripe <code class="inline-code">429</code> throttling. <em>Fix:</em> Validate schema and cap batch size (e.g., max 50, deduplicated), claim all eligible rows in a single batched <code class="inline-code">WHERE id = ANY($1)</code> statement, and process Stripe calls through a bounded concurrency semaphore (e.g., 5 in-flight)—or enqueue durable background jobs and return <code class="inline-code">202 Accepted</code>.
         </li>
         <li>
-          <strong class="text-[var(--foreground)]">[BLOCKER · SILENT_FAILURE_PII · Lines 3 &amp; 15–20]:</strong> Line 3 dumps full <code class="inline-code">req.user</code> and <code class="inline-code">req.body</code> into logs (leaking PII/tokens). Worse, lines 15–20 swallow every failure and still return HTTP <code class="inline-code">200 OK</code>, hiding failed refunds from callers and retry monitors. <em>Fix:</em> Log only <code class="inline-code">userId</code> + <code class="inline-code">orderCount</code>, return per-order <code class="inline-code">failed: [{ orderId, code }]</code> with HTTP <code class="inline-code">207 Multi-Status</code> (or enqueue durable jobs returning <code class="inline-code">202 Accepted</code>).
+          <strong class="text-[var(--foreground)]">[BLOCKER · SILENT_FAILURE_PII · Lines 3 &amp; 15–20]:</strong> Line 3 logs full <code class="inline-code">req.user</code> and <code class="inline-code">req.body</code>, leaking emails, tokens, and arbitrary customer metadata into log aggregators. Meanwhile, lines 15–20 swallow every exception and return HTTP <code class="inline-code">200 OK</code>, hiding failed refunds from callers and SLO monitors. <em>Fix:</em> Log only <code class="inline-code">orgId</code>, <code class="inline-code">actorId</code>, and <code class="inline-code">orderCount</code>, and return explicit per-order <code class="inline-code">failed: [{ orderId, code }]</code> with HTTP <code class="inline-code">207 Multi-Status</code> when partial failures occur.
         </li>
       </ol>
       <blockquote class="callout-rule text-[var(--foreground)]">
-        <strong>Coaching Wrap-Up (Pass 5):</strong> "The control flow is clean and easy to read—great starting structure. Let's hold merging until we lock down the tenant check, atomic state claim + Stripe idempotency key, bounded batch size, and partial-failure reporting. Happy to pair for 15 minutes on the SQL state transition if helpful."
+        <strong>Coaching Wrap-Up (Pass 5):</strong> "The control flow is clean and easy to follow—great starting structure. Let's hold merging until we lock down the four blockers: tenant scoping, atomic <code class="inline-code">REFUND_PENDING</code> claim + Stripe idempotency key, bounded batch/concurrency limits, and partial-failure reporting without PII logs. Happy to pair for 15 minutes on the batch <code class="inline-code">UPDATE ... RETURNING</code> query if helpful."
       </blockquote>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 8.2 · src/billing/refund.fixed.ts — Hardened Production Patch (All 4 Blockers Resolved)</p>
+<pre class="book-code"><code class="language-typescript">import { z } from "zod";
+
+const BatchRefundSchema = z.object({
+  orderIds: z.array(z.string().uuid()).min(1).max(50),
+  reason: z.enum(["duplicate", "fraudulent", "requested_by_customer"]),
+});
+
+export async function issueBatchRefunds(req: AuthRequest, res: Response) {
+  if (!req.user.permissions.includes("billing:refund")) {
+    return res.status(403).json({ error: "FORBIDDEN" });
+  }
+  const parsed = BatchRefundSchema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: "INVALID_BATCH" });
+
+  const uniqueIds = [...new Set(parsed.data.orderIds)];
+  logger.info("batch_refund_started", {
+    orgId: req.user.orgId, actorId: req.user.id, count: uniqueIds.length,
+  });
+
+  // 1. Single batched, tenant-scoped atomic claim (eliminates IDOR, N+1, and TOCTOU)
+  const claimed = await db.query&lt;{ id: string; charge_id: string }&gt;(
+    `UPDATE orders
+     SET status = 'REFUND_PENDING', updated_at = NOW()
+     WHERE id = ANY($1::uuid[]) AND org_id = $2 AND status = 'PAID'
+     RETURNING id, charge_id`,
+    [uniqueIds, req.user.orgId]
+  );
+
+  const claimedIds = new Set(claimed.map((o) =&gt; o.id));
+  const refunded: string[] = [];
+  const failed: Array&lt;{ orderId: string; code: string }&gt; = uniqueIds
+    .filter((id) =&gt; !claimedIds.has(id))
+    .map((orderId) =&gt; ({ orderId, code: "NOT_ELIGIBLE_OR_NOT_FOUND" }));
+
+  // 2. Bounded concurrency (max 5 in-flight) + deterministic Stripe idempotency key
+  await runWithConcurrency(claimed, 5, async (order) =&gt; {
+    try {
+      await stripe.refunds.create(
+        { charge: order.charge_id, reason: parsed.data.reason },
+        { idempotencyKey: `refund:${req.user.orgId}:${order.id}` }
+      );
+      await db.execute(
+        `UPDATE orders SET status = 'REFUNDED', updated_at = NOW()
+         WHERE id = $1 AND org_id = $2 AND status = 'REFUND_PENDING'`,
+        [order.id, req.user.orgId]
+      );
+      refunded.push(order.id);
+    } catch (err) {
+      // Leave status = REFUND_PENDING for idempotent reconciler if timeout; log safely
+      logger.error("refund_item_failed", { orgId: req.user.orgId, orderId: order.id });
+      failed.push({ orderId: order.id, code: "PROVIDER_ERROR" });
+    }
+  });
+
+  const httpStatus = failed.length === 0 ? 200 : refunded.length &gt; 0 ? 207 : 502;
+  return res.status(httpStatus).json({ refunded, failed });
+}</code></pre>
     </div>
   </section>
 
+  <!-- SECTION 5 -->
+  <section class="measure space-y-4 text-[var(--muted-foreground)]">
+    <h3 class="section-heading font-bold text-[var(--foreground)]">5. Scaling Code Review Across 12–15+ Engineers Without Becoming the Bottleneck</h3>
+    <p>
+      As an Engineering Manager leading a single 5-person squad, you can personally read nearly every pull request and catch architectural drift by sheer proximity. That habit breaks violently when your scope expands to 12–15+ engineers (or two squads managed through Tech Leads), and AI coding tools double weekly PR volume.
+    </p>
+    <p>
+      Apply <strong class="text-[var(--foreground)]">Little's Law</strong> to your review queue: <code class="inline-code">Cycle Time = Work-In-Progress / Review Throughput</code>. If AI raises incoming PRs from 30 to 60 per week while all high-risk reviews funnel through one EM or one overburdened Staff Engineer, queue wait time explodes from 3 hours to 3 days. Engineers respond by batching five unrelated changes into one massive 1,200-line PR so they only suffer the wait once—which causes reviewers to skim and rubber-stamp ("LGTM fatigue"), spiking production incidents.
+    </p>
+    <p>
+      Senior EMs at Google, Meta, and Stripe defeat the AI review bottleneck with four structural mechanisms rather than asking reviewers to work nights:
+    </p>
+    <ol class="list-decimal pl-5 space-y-2">
+      <li><strong class="text-[var(--foreground)]">Enforce Stacked Small PRs (&le; 300 Lines) &amp; a 4-Hour p90 SLA:</strong> Empirical studies (SmartBear/Cisco, Google Eng Practices) show defect detection stays high below 200–400 changed lines and collapses past 800 lines. Make small stacked PRs (built with Graphite, Jujutsu, or plain Git branch chains) the cultural norm, paired with a team-wide SLA of <strong>&le; 4 business hours</strong> for first review response on PRs under 300 lines. Measure p90 pickup time weekly, never average.</li>
+      <li><strong class="text-[var(--foreground)]">Automate Every Mechanical Check Before Human Eyes:</strong> Humans should never comment on formatting, import sorting, unsafe database migrations (missing <code class="inline-code">CONCURRENTLY</code> on Postgres index creation), secret leaks, or basic coverage drops. Push all of those into deterministic CI checks plus your eval-gated <code class="inline-code">PR-Guard</code> pre-filter (Days 2–7) so human reviewers start at Pass 1.</li>
+      <li><strong class="text-[var(--foreground)]">Risk-Tiered <code class="inline-code">CODEOWNERS</code> &amp; Tech Lead Delegation:</strong> Split paths into two explicit tiers. Routine UI/CRUD paths merge on any single peer approval. High-blast-radius paths (<code class="inline-code">auth/</code>, <code class="inline-code">billing/</code>, <code class="inline-code">migrations/</code>, <code class="inline-code">infra/</code>) auto-assign a rotating Tech Lead or Staff reviewer. As an EM managing 12–15+ engineers, step off the mandatory approval path for routine work and instead audit <strong>2–3 strategic diffs per week</strong> to spot systemic quality gaps and coach Tech Leads on review calibration.</li>
+      <li><strong class="text-[var(--foreground)]">Adopt Conventional Comment Prefixes &amp; "Approve With Nits":</strong> Require explicit prefixes—<code class="inline-code">[BLOCKER]</code>, <code class="inline-code">[SUGGESTION]</code>, <code class="inline-code">[QUESTION]</code>, <code class="inline-code">[NIT]</code>. If a PR has zero blockers and only minor polish items, click <em>Approve</em> immediately with <code class="inline-code">[NIT]</code> notes so the author ships without another 4-hour round-trip.</li>
+    </ol>
+  </section>
+
+  <!-- Figure 8.4: PR Size vs Defect Detection & Review Latency -->
+  <figure class="book-figure">
+    <svg viewBox="0 0 660 228" class="w-full h-auto" role="img" aria-labelledby="fig84-title fig84-desc">
+      <title id="fig84-title">Figure 8.4: PR Diff Size vs. Defect Detection Rate and Review Wait Time</title>
+      <desc id="fig84-desc">Dual-curve chart across PR sizes (100, 300, 600, 1000, 1500 changed lines). The green curve (Defect Detection %) stays high at 84% for 100 lines and 76% at 300 lines, then drops sharply to 45% at 600 lines and 22% at 1500 lines (LGTM rubber-stamp zone). The red dashed curve (p90 Wait Time) stays under 4 hours up to 300 lines, then shoots up exponentially to 18h at 600 lines and 52h at 1500 lines. A shaded green sweet-spot band marks 50-300 lines.</desc>
+
+      <text x="14" y="18" fill="var(--foreground)" font-size="11.5" font-weight="700">WHY AI MEGA-PRS DESTROY BOTH QUALITY AND VELOCITY</text>
+
+      <!-- Sweet spot band (x=76 to x=228) -->
+      <rect x="76" y="34" width="152" height="148" fill="color-mix(in srgb, var(--success) 10%, transparent)" />
+      <text x="152" y="49" text-anchor="middle" fill="var(--success)" font-size="10" font-weight="700">SWEET SPOT (&le; 300 LOC)</text>
+
+      <!-- Danger band (x=420 to x=600) -->
+      <rect x="420" y="34" width="180" height="148" fill="color-mix(in srgb, var(--error) 8%, transparent)" />
+      <text x="510" y="49" text-anchor="middle" fill="var(--error)" font-size="10" font-weight="700">LGTM RUBBER-STAMP ZONE</text>
+
+      <!-- Grid & Axes -->
+      <line x1="76" y1="182" x2="600" y2="182" stroke="var(--border)" stroke-width="1.3" />
+      <line x1="76" y1="34" x2="76" y2="182" stroke="var(--success)" stroke-width="1.3" />
+      <line x1="600" y1="34" x2="600" y2="182" stroke="var(--error)" stroke-width="1.3" />
+
+      <line x1="76" y1="145" x2="600" y2="145" stroke="var(--border)" stroke-width="0.6" stroke-dasharray="3 3" />
+      <line x1="76" y1="108" x2="600" y2="108" stroke="var(--border)" stroke-width="0.6" stroke-dasharray="3 3" />
+      <line x1="76" y1="71" x2="600" y2="71" stroke="var(--border)" stroke-width="0.6" stroke-dasharray="3 3" />
+
+      <!-- Left Y Axis labels (Defect Detection %) -->
+      <text x="68" y="42" text-anchor="end" fill="var(--success)" font-size="9.5" font-weight="600">100%</text>
+      <text x="68" y="112" text-anchor="end" fill="var(--success)" font-size="9.5">50%</text>
+      <text x="68" y="184" text-anchor="end" fill="var(--success)" font-size="9.5">0%</text>
+      <text x="16" y="114" fill="var(--success)" font-size="9.5" font-weight="700" transform="rotate(-90 16 114)" text-anchor="middle">Bug Catch %</text>
+
+      <!-- Right Y Axis labels (Wait Time hrs) -->
+      <text x="608" y="42" text-anchor="start" fill="var(--error)" font-size="9.5" font-weight="600">60h</text>
+      <text x="608" y="112" text-anchor="start" fill="var(--error)" font-size="9.5">30h</text>
+      <text x="608" y="184" text-anchor="start" fill="var(--error)" font-size="9.5">0h</text>
+      <text x="648" y="114" fill="var(--error)" font-size="9.5" font-weight="700" transform="rotate(90 648 114)" text-anchor="middle">p90 Wait Time</text>
+
+      <!-- X Axis labels -->
+      <text x="108" y="198" text-anchor="middle" fill="var(--muted-foreground)" font-size="10">100 LOC</text>
+      <text x="218" y="198" text-anchor="middle" fill="var(--muted-foreground)" font-size="10">300 LOC</text>
+      <text x="348" y="198" text-anchor="middle" fill="var(--muted-foreground)" font-size="10">600 LOC</text>
+      <text x="478" y="198" text-anchor="middle" fill="var(--muted-foreground)" font-size="10">1,000 LOC</text>
+      <text x="582" y="198" text-anchor="middle" fill="var(--muted-foreground)" font-size="10">1,500 LOC</text>
+
+      <!-- Curve 1: Defect Detection % (green solid) -->
+      <path d="M 108 58 Q 165 62 218 70 Q 286 88 348 116 Q 418 138 478 147 L 582 152" fill="none" stroke="var(--success)" stroke-width="2.6" />
+      <circle cx="108" cy="58" r="4" fill="var(--success)" />
+      <text x="108" y="74" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="700">84%</text>
+      <circle cx="218" cy="70" r="4" fill="var(--success)" />
+      <text x="218" y="85" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="700">76%</text>
+      <circle cx="348" cy="116" r="4" fill="var(--success)" />
+      <text x="348" y="132" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="700">45%</text>
+      <circle cx="582" cy="152" r="4" fill="var(--success)" />
+      <text x="572" y="168" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="700">20%</text>
+
+      <!-- Curve 2: p90 Wait Time (red dashed) -->
+      <path d="M 108 176 Q 168 174 218 172 Q 290 162 348 138 Q 422 104 478 82 L 582 54" fill="none" stroke="var(--error)" stroke-width="2.4" stroke-dasharray="6 4" />
+      <circle cx="218" cy="172" r="4" fill="var(--error)" />
+      <text x="218" y="162" text-anchor="middle" fill="var(--error)" font-size="9.5" font-weight="700">3.5h</text>
+      <circle cx="348" cy="138" r="4" fill="var(--error)" />
+      <text x="366" y="148" text-anchor="start" fill="var(--error)" font-size="9.5" font-weight="700">18h</text>
+      <circle cx="582" cy="54" r="4" fill="var(--error)" />
+      <text x="560" y="68" text-anchor="middle" fill="var(--error)" font-size="9.5" font-weight="700">52h</text>
+
+      <!-- Legend -->
+      <line x1="168" y1="217" x2="196" y2="217" stroke="var(--success)" stroke-width="2.5" />
+      <text x="202" y="221" fill="var(--muted-foreground)" font-size="10">Human Sev-1 Bug Detection %</text>
+      <line x1="382" y1="217" x2="410" y2="217" stroke="var(--error)" stroke-width="2.3" stroke-dasharray="5 3" />
+      <text x="416" y="221" fill="var(--muted-foreground)" font-size="10">p90 First-Review Wait Time (hrs)</text>
+    </svg>
+    <figcaption><strong>Figure 8.4.</strong> Splitting a 1,200-line AI-assisted feature into four 300-line stacked PRs cuts queue wait time by an order of magnitude while more than tripling real defect catch rate.</figcaption>
+  </figure>
+
   <section class="space-y-4">
-    <h3 class="section-heading font-bold">3. Today's Coding Pattern: Hard Sliding Window (<code class="inline-code">need / have</code> Contract)</h3>
+    <div tabindex="0" role="region" aria-labelledby="t82-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t82-cap">Table 8.2. Adapting Your Code Review Operating Model From 5 Engineers to 15+ Engineers (Managing Through Leads).</caption>
+        <thead>
+          <tr>
+            <th scope="col">Operating Dimension</th>
+            <th scope="col">Single Squad (4–6 Engineers)</th>
+            <th scope="col">Multi-Squad / Wider Span (12–15+ Engineers)</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">EM's Direct PR Role</th>
+            <td data-label="4–6 Eng">Reviews complex or architectural PRs directly; coaches juniors inline.</td>
+            <td data-label="12–15+ Eng">Zero mandatory merge-gate ownership; spot-audits 2–3 strategic diffs/week and calibrates Tech Lead standards.</td>
+          </tr>
+          <tr>
+            <th scope="row">Approval Routing</th>
+            <td data-label="4–6 Eng">Flat peer review across the squad; informal expertise routing.</td>
+            <td data-label="12–15+ Eng">Tiered <code class="inline-code">CODEOWNERS</code>: 1 peer for routine code; rotating Tech Lead / Staff pool for <code class="inline-code">auth/</code>, <code class="inline-code">billing/</code>, <code class="inline-code">migrations/</code>.</td>
+          </tr>
+          <tr>
+            <th scope="row">Health Metrics Tracked</th>
+            <td data-label="4–6 Eng">Weekly check on stuck PRs during standup.</td>
+            <td data-label="12–15+ Eng">Automated p90 time-to-first-review (&le; 4h), PR size distribution (% &gt; 500 LOC), review load Gini concentration, and rework rate.</td>
+          </tr>
+          <tr>
+            <th scope="row">Preventing Hero Burnout</th>
+            <td data-label="4–6 Eng">Ad-hoc reassignment when one senior gets swamped.</td>
+            <td data-label="12–15+ Eng">Round-robin review assignment + protected "review blocks" (e.g., 9:30 AM &amp; 2:00 PM) so deep focus stays intact.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- SECTION 6: 20% CODING BLOCK -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">6. Today's 20% Coding Block (~12 Min): Hard Sliding Window (<code class="inline-code">need / have</code> Contract)</h3>
     <div class="measure space-y-3 text-[var(--muted-foreground)]">
       <p>
-        <strong>Minimum Window Substring</strong> is the crown-jewel sliding-window template: expand <code class="inline-code">right</code> until the window satisfies all target character counts (<code class="inline-code">have == need</code>), then greedily shrink <code class="inline-code">left</code> while <code class="inline-code">have == need</code> holds, recording the shortest valid window at each step. Mastering this one invariant unlocks nearly every substring-matching interview prompt.
+        Yesterday you implemented a <em>fixed-width</em> sliding window (LC #567). Today's crown-jewel interview problem—<strong class="text-[var(--foreground)]">Minimum Window Substring (LC #76)</strong>—completes the sliding-window trilogy with a <em>variable-width minimization</em> window. Expand <code class="inline-code">right</code> until the window satisfies every required character frequency in <code class="inline-code">t</code>, then greedily shrink <code class="inline-code">left</code> <strong class="text-[var(--foreground)]">while</strong> the window remains valid, recording the shortest valid span at every shrink step.
       </p>
+      <p>
+        Notice the exact <code class="inline-code">O(1)</code>-per-step invariant that trips up 60% of candidates when <code class="inline-code">t</code> contains duplicate characters (such as <code class="inline-code">t = "AABC"</code>):
+      </p>
+      <ul class="list-disc pl-5 space-y-1.5">
+        <li><strong class="text-[var(--foreground)]"><code class="inline-code">need = len(target)</code></strong> counts <em>distinct</em> required characters in <code class="inline-code">t</code> (for <code class="inline-code">"AABC"</code>, <code class="inline-code">need = 3</code>, not 4).</li>
+        <li><strong class="text-[var(--foreground)]">Increment <code class="inline-code">have</code> ONLY on exact equality (<code class="inline-code">window[ch] == target[ch]</code>):</strong> If you accidentally write <code class="inline-code">&gt;=</code>, a third <code class="inline-code">'A'</code> increments <code class="inline-code">have</code> a second time and falsely triggers <code class="inline-code">have == need</code> while <code class="inline-code">'C'</code> is still missing!</li>
+        <li><strong class="text-[var(--foreground)]">Decrement <code class="inline-code">have</code> ONLY when dropping strictly below target (<code class="inline-code">window[out_ch] &lt; target[out_ch]</code>):</strong> Because we decrement inside <code class="inline-code">while have == need</code>, removing a surplus copy keeps <code class="inline-code">window[out_ch] &gt;= target[out_ch]</code>, so <code class="inline-code">have</code> stays intact until the exact required copy leaves.</li>
+      </ul>
     </div>
+
     <div>
-      <p class="code-caption">Listing 8.2 · Python — Minimum Window Substring (NeetCode / LC #76)</p>
-<pre class="book-code"><code>from collections import Counter, defaultdict
+      <p class="code-caption">Listing 8.3 · Python — Minimum Window Substring (NeetCode / LC #76)</p>
+<pre class="book-code"><code class="language-python">from collections import Counter, defaultdict
 
 def min_window(s: str, t: str) -&gt; str:
     """
-    Invariant: `need` = number of distinct required characters in `t`.
-    `have` = how many of those distinct characters currently satisfy
-    window[ch] &gt;= target[ch]. Shrink `left` only while `have == need`.
-    Time: O(|s| + |t|) | Space: O(|s| + |t|)
+    Invariant:
+      - `need` = number of distinct required characters in `t`.
+      - `have` = how many distinct required chars currently satisfy window[ch] &gt;= target[ch].
+    Expand `right` until `have == need`, then shrink `left` while `have == need`,
+    recording the shortest valid span at each shrink step.
+    Time: O(|s| + |t|) — each pointer moves at most |s| times | Space: O(|s| + |t|)
     """
     if not t or len(t) &gt; len(s):
         return ""
@@ -160,6 +604,7 @@ def min_window(s: str, t: str) -&gt; str:
 
     for right, ch in enumerate(s):
         window[ch] += 1
+        # Exact == ensures surplus copies never double-increment `have`
         if ch in target and window[ch] == target[ch]:
             have += 1
 
@@ -176,21 +621,91 @@ def min_window(s: str, t: str) -&gt; str:
 
     return "" if best_len == float("inf") else s[best_span[0] : best_span[1] + 1]</code></pre>
     </div>
+
+    <!-- Figure 8.5: LC #76 Visual Dry-Run Trace -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 218" class="w-full h-auto" role="img" aria-labelledby="fig85-title fig85-desc">
+        <title id="fig85-title">Figure 8.5: Minimum Window Substring (LC #76) Dry-Run Trace on s = "ADOBECODEBANC", t = "ABC"</title>
+        <desc id="fig85-desc">Four snapshots sliding across A-D-O-B-E-C-O-D-E-B-A-N-C looking for t="ABC" (need=3). Snapshot 1: Expand to [0..5] "ADOBEC" reaches have=3/3 (best=6). Snapshot 2: Shrink left to 1 ("DOBEC") drops 'A', have=2/3, resume expanding right. Snapshot 3: Expand to [1..10] "DOBECODEBA" regains 'A', have=3/3, shrink past redundant prefix to [5..10] "CODEBA" (len=6). Snapshot 4: Expand right to 12 ('C'), shrink left cleanly to [9..12] "BANC" (have=3/3, optimal len=4).</desc>
+
+        <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">LC #76 DRY RUN · s = "A D O B E C O D E B A N C" (len 13), t = "ABC" (need = 3)</text>
+
+        <g font-family="monospace" text-anchor="middle" font-size="11.5">
+          <!-- Index headers -->
+          <text x="106" y="37" fill="var(--muted-foreground)" font-size="9">0</text>
+          <text x="134" y="37" fill="var(--muted-foreground)" font-size="9">1</text>
+          <text x="162" y="37" fill="var(--muted-foreground)" font-size="9">2</text>
+          <text x="190" y="37" fill="var(--muted-foreground)" font-size="9">3</text>
+          <text x="218" y="37" fill="var(--muted-foreground)" font-size="9">4</text>
+          <text x="246" y="37" fill="var(--muted-foreground)" font-size="9">5</text>
+          <text x="274" y="37" fill="var(--muted-foreground)" font-size="9">6</text>
+          <text x="302" y="37" fill="var(--muted-foreground)" font-size="9">7</text>
+          <text x="330" y="37" fill="var(--muted-foreground)" font-size="9">8</text>
+          <text x="358" y="37" fill="var(--muted-foreground)" font-size="9">9</text>
+          <text x="386" y="37" fill="var(--muted-foreground)" font-size="9">10</text>
+          <text x="414" y="37" fill="var(--muted-foreground)" font-size="9">11</text>
+          <text x="442" y="37" fill="var(--muted-foreground)" font-size="9">12</text>
+
+          <!-- Row 1: [0..5] ADOBEC -->
+          <text x="14" y="61" text-anchor="start" fill="var(--primary)" font-size="10" font-weight="700">1. [0..5]</text>
+          <rect x="94" y="45" width="164" height="24" rx="5" fill="color-mix(in srgb, var(--primary) 16%, var(--card))" stroke="var(--primary)" stroke-width="1.5" />
+          <text x="106" y="61" fill="var(--primary)" font-weight="700">A</text><text x="134" y="61" fill="var(--foreground)">D</text><text x="162" y="61" fill="var(--foreground)">O</text><text x="190" y="61" fill="var(--primary)" font-weight="700">B</text><text x="218" y="61" fill="var(--foreground)">E</text><text x="246" y="61" fill="var(--primary)" font-weight="700">C</text>
+          <text x="274" y="61" fill="var(--muted-foreground)">O</text><text x="302" y="61" fill="var(--muted-foreground)">D</text><text x="330" y="61" fill="var(--muted-foreground)">E</text><text x="358" y="61" fill="var(--muted-foreground)">B</text><text x="386" y="61" fill="var(--muted-foreground)">A</text><text x="414" y="61" fill="var(--muted-foreground)">N</text><text x="442" y="61" fill="var(--muted-foreground)">C</text>
+          <text x="466" y="61" text-anchor="start" fill="var(--primary)" font-size="10" font-weight="700">have=3/3 &rarr; best="ADOBEC"(6)</text>
+
+          <!-- Row 2: [1..5] DOBEC (dropped A) -->
+          <text x="14" y="101" text-anchor="start" fill="var(--warning)" font-size="10" font-weight="700">2. [1..5]</text>
+          <rect x="122" y="85" width="136" height="24" rx="5" fill="color-mix(in srgb, var(--warning) 14%, var(--card))" stroke="var(--warning)" stroke-width="1.4" stroke-dasharray="4 2" />
+          <text x="106" y="101" fill="var(--muted-foreground)" opacity="0.45">A</text><text x="134" y="101" fill="var(--foreground)">D</text><text x="162" y="101" fill="var(--foreground)">O</text><text x="190" y="101" fill="var(--warning)" font-weight="700">B</text><text x="218" y="101" fill="var(--foreground)">E</text><text x="246" y="101" fill="var(--warning)" font-weight="700">C</text>
+          <text x="274" y="101" fill="var(--muted-foreground)">O</text><text x="302" y="101" fill="var(--muted-foreground)">D</text><text x="330" y="101" fill="var(--muted-foreground)">E</text><text x="358" y="101" fill="var(--muted-foreground)">B</text><text x="386" y="101" fill="var(--muted-foreground)">A</text><text x="414" y="101" fill="var(--muted-foreground)">N</text><text x="442" y="101" fill="var(--muted-foreground)">C</text>
+          <text x="466" y="101" text-anchor="start" fill="var(--warning)" font-size="10">-A &rarr; have=2/3 (expand right)</text>
+
+          <!-- Row 3: [5..10] CODEBA (shrunk after regaining A) -->
+          <text x="14" y="141" text-anchor="start" fill="var(--chart-2)" font-size="10" font-weight="700">3. [5..10]</text>
+          <rect x="234" y="125" width="164" height="24" rx="5" fill="color-mix(in srgb, var(--chart-2) 15%, var(--card))" stroke="var(--chart-2)" stroke-width="1.5" />
+          <text x="106" y="141" fill="var(--muted-foreground)" opacity="0.4">A</text><text x="134" y="141" fill="var(--muted-foreground)" opacity="0.4">D</text><text x="162" y="141" fill="var(--muted-foreground)" opacity="0.4">O</text><text x="190" y="141" fill="var(--muted-foreground)" opacity="0.4">B</text><text x="218" y="141" fill="var(--muted-foreground)" opacity="0.4">E</text>
+          <text x="246" y="141" fill="var(--chart-2)" font-weight="700">C</text><text x="274" y="141" fill="var(--foreground)">O</text><text x="302" y="141" fill="var(--foreground)">D</text><text x="330" y="141" fill="var(--foreground)">E</text><text x="358" y="141" fill="var(--chart-2)" font-weight="700">B</text><text x="386" y="141" fill="var(--chart-2)" font-weight="700">A</text>
+          <text x="414" y="141" fill="var(--muted-foreground)">N</text><text x="442" y="141" fill="var(--muted-foreground)">C</text>
+          <text x="466" y="141" text-anchor="start" fill="var(--chart-2)" font-size="10">+A, shrink L=5 &rarr; len=6 (tie)</text>
+
+          <!-- Row 4: [9..12] BANC -> OPTIMAL -->
+          <text x="14" y="183" text-anchor="start" fill="var(--success)" font-size="10" font-weight="700">4. [9..12]</text>
+          <rect x="346" y="167" width="108" height="24" rx="5" fill="color-mix(in srgb, var(--success) 18%, var(--card))" stroke="var(--success)" stroke-width="1.7" />
+          <text x="106" y="183" fill="var(--muted-foreground)" opacity="0.35">A</text><text x="134" y="183" fill="var(--muted-foreground)" opacity="0.35">D</text><text x="162" y="183" fill="var(--muted-foreground)" opacity="0.35">O</text><text x="190" y="183" fill="var(--muted-foreground)" opacity="0.35">B</text><text x="218" y="183" fill="var(--muted-foreground)" opacity="0.35">E</text><text x="246" y="183" fill="var(--muted-foreground)" opacity="0.35">C</text><text x="274" y="183" fill="var(--muted-foreground)" opacity="0.35">O</text><text x="302" y="183" fill="var(--muted-foreground)" opacity="0.35">D</text><text x="330" y="183" fill="var(--muted-foreground)" opacity="0.35">E</text>
+          <text x="358" y="183" fill="var(--success)" font-weight="700">B</text><text x="386" y="183" fill="var(--success)" font-weight="700">A</text><text x="414" y="183" fill="var(--foreground)">N</text><text x="442" y="183" fill="var(--success)" font-weight="700">C</text>
+          <text x="466" y="183" text-anchor="start" fill="var(--success)" font-size="10" font-weight="700">+C, shrink L=9 &rarr; "BANC" (4)!</text>
+        </g>
+        <text x="330" y="210" text-anchor="middle" fill="var(--muted-foreground)" font-size="10">Left and right only move monotonically rightward &rarr; guaranteed O(|s| + |t|) linear runtime</text>
+      </svg>
+      <figcaption><strong>Figure 8.5.</strong> Notice how in Snapshot 3 the window drops the first <code class="inline-code">'B'</code> at index 3 without breaking <code class="inline-code">have == need</code> because a second <code class="inline-code">'B'</code> already entered at index 9—proving why frequency counts (not a boolean set) are required.</figcaption>
+    </figure>
+  </section>
+
+  <!-- SECTION 7: RAPID RETENTION CHECK -->
+  <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
+    <h3 class="section-heading font-bold">7. 3-Minute Rapid Retention Check</h3>
+    <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Why should you avoid opening the AI chat during the first 5–8 minutes of Meta's 3-panel CoderPad round?</strong> Without reading the repo layout and establishing a green test baseline first, you feed vague context to chat, get code that clashes with existing abstractions, and waste 20 minutes debugging phantom mismatches.</li>
+      <li><strong class="text-[var(--foreground)]">Why isn't adding a Stripe idempotency key alone enough to fix the refund handler in Listing 8.1?</strong> Without the atomic Postgres <code class="inline-code">UPDATE ... WHERE org_id = $2 AND status = 'PAID'</code> claim, you still suffer an IDOR security breach, redundant concurrent Stripe traffic, and a race if two requests compute different keys or fail mid-update.</li>
+      <li><strong class="text-[var(--foreground)]">When scaling from 5 to 15 engineers with AI tools, why does reviewing every PR yourself backfire?</strong> By Little's Law, centralizing approvals into one bottleneck drives queue wait times to days, incentivizing engineers to bundle giant 1,000-line PRs where defect detection collapses. Delegate via tiered <code class="inline-code">CODEOWNERS</code>, enforce &le; 300-line stacked PRs, and spot-audit 2–3 strategic diffs per week.</li>
+      <li><strong class="text-[var(--foreground)]">In LC #76, what bug occurs if you write <code class="inline-code">if ch in target and window[ch] &gt;= target[ch]: have += 1</code>?</strong> Surplus copies of a single required letter keep incrementing <code class="inline-code">have</code> until <code class="inline-code">have == need</code> triggers prematurely while other required characters are completely absent from the window.</li>
+    </ol>
   </section>
 
   <section class="refs-box measure space-y-2 text-sm text-[var(--muted-foreground)]">
     <h3 class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">Optional Further Reading</h3>
     <ul class="list-disc pl-5 space-y-1">
-      <li><a href="https://google.github.io/eng-practices/review/reviewer/" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Google Engineering Practices — How to Do a Code Review</a> — Gold-standard bar for technical rigor and constructive tone.</li>
+      <li><a href="https://google.github.io/eng-practices/review/reviewer/" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Google Engineering Practices — How to Do a Code Review</a> — Gold-standard bar for technical rigor, small CLs, and constructive tone.</li>
       <li><a href="https://stripe.com/blog/idempotency" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Stripe Engineering — Designing Robust APIs with Idempotency</a> — Preventing double-charges and double-refunds on retries.</li>
+      <li><a href="https://conventionalcomments.org/" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Conventional Comments</a> — Lightweight prefix convention (<code class="inline-code">blocker:</code>, <code class="inline-code">suggestion:</code>, <code class="inline-code">nitpick:</code>) that eliminates PR ambiguity.</li>
     </ul>
   </section>
 
   <label class="day-complete-box">
     <input type="checkbox" class="day-done-check" data-day="8" />
     <span class="day-done-body space-y-0.5">
-      <span class="day-done-title block font-semibold text-sm">Mark Day 8 Read</span>
-      <span class="block text-xs text-[var(--muted-foreground)]">6 AI bug signatures, 5-Pass EM Review Protocol, worked 4-bug refund audit, and LC #76 template.</span>
+      <span class="day-done-title block font-semibold text-sm">Mark Day 8 Complete</span>
+      <span class="block text-xs text-[var(--muted-foreground)]">Completed Meta 3-panel AI brownfield playbook, 6 AI bug signatures, 5-Pass EM Review, worked refund patch, org review SLAs, and LC #76.</span>
     </span>
   </label>
 </article>

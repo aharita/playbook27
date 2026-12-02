@@ -1,55 +1,52 @@
-<article id="day-7" tabindex="-1" data-part="1" data-nav="Day 7 · Structured Outputs &amp; Resilience" data-time="~10 min read" class="space-y-9">
+<article id="day-7" tabindex="-1" data-part="1" data-nav="Day 7 · Resilience &amp; 3 AM SRE" data-time="~60 min (80/20)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 7 of 90 · Part I: AI-Native Engineering · ~10 min read</p>
-    <h2 class="day-heading font-bold">Structured Outputs, Schema Repair &amp; Resilient LLM Failure Handling</h2>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 7 of 90 · Part I: AI-Native &amp; Big Tech Ops · ~48 min reading + ~12 min coding</p>
+    <h2 class="day-heading font-bold">Resilient Distributed Clients, Structured Outputs &amp; 3 AM High-Scale SRE</h2>
     <p class="text-[var(--muted-foreground)]">
-      Treat external LLM APIs like flaky distributed dependencies: pair constrained JSON decoding with domain grounding, full-jitter retries, and explicit <code class="inline-code">DEGRADED</code> reporting—plus the O(1)-step fixed sliding window.
+      Combine LLM reliability (constrained JSON decoding, domain grounding, full-jitter retries, circuit breakers) with Big Tech's core operational pillar ("what pages you at 3 AM?"): user-journey SLOs, multi-window burn-rate alerts, OpenTelemetry tracing, priority load shedding, and fixed sliding windows.
     </p>
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
-      <li><strong class="text-[var(--foreground)]">Valid JSON &ne; valid facts:</strong> Always run Layer A structural parsing (Zod/Pydantic) <em>and</em> Layer B deterministic grounding (verify cited files/lines actually exist).</li>
-      <li><strong class="text-[var(--foreground)]">Never retry without bounds or jitter:</strong> Cap in-flight calls (concurrency=3), use full-jitter exponential backoff honoring <code class="inline-code">Retry-After</code> (max 2 retries), and limit schema repair to 1 turn.</li>
-      <li><strong class="text-[var(--foreground)]">Fail loudly as <code class="inline-code">DEGRADED</code>:</strong> Never silently return <code class="inline-code">findings: []</code> after a timeout—tell the reviewer which files went unaudited.</li>
+      <li><strong class="text-[var(--foreground)]">Valid JSON &ne; truthful output:</strong> Pair Constrained Decoding (Layer A Zod/Pydantic) with deterministic grounding (Layer B diff/DB verification), bounded concurrency, full-jitter retries, and explicit <code class="inline-code">DEGRADED</code> states.</li>
+      <li><strong class="text-[var(--foreground)]">Never retry without jitter or a circuit breaker:</strong> Synchronized exponential retries multiply outage traffic into a self-inflicted DDoS; circuit breakers fail fast and shed load before worker pools exhaust.</li>
+      <li><strong class="text-[var(--foreground)]">Page on user-journey SLO burn, never raw CPU:</strong> Replace noisy infrastructure threshold alerts with multi-window error-budget burn-rate alerts + trace-correlated OpenTelemetry logs.</li>
+      <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> <code class="inline-code">O(1)</code>-per-step fixed sliding window using a <code class="inline-code">matches</code> counter (<em>Permutation in String</em>, LC #567).</li>
     </ul>
   </section>
 
+  <!-- SECTION 1 -->
   <section class="measure space-y-4 text-[var(--muted-foreground)]">
-    <h3 class="section-heading font-bold text-[var(--foreground)]">1. Why "JSON Mode" Alone Is Not Enough</h3>
+    <h3 class="section-heading font-bold text-[var(--foreground)]">1. Two-Layer Structured Validation &amp; Resilient Distributed Clients</h3>
     <p>
-      Modern LLM APIs support <strong class="text-[var(--foreground)]">Constrained Decoding</strong> (grammar-guided token masking that guarantees syntactically valid JSON matching your schema). Every production app should enable it—never parse raw markdown fences with regexes when strict schema decoding is available.
+      Whether your backend calls an external LLM API, a payment processor, or a partner B2B EDI endpoint, every external dependency exhibits the exact same failure modes: sudden <code class="inline-code">429 Too Many Requests</code> bursts, multi-second tail-latency spikes, silent TCP half-open hangs, and subtly malformed payloads.
     </p>
     <p>
-      However, constrained decoding only guarantees <strong class="text-[var(--foreground)]">structural validity</strong>, never <strong class="text-[var(--foreground)]">domain truth</strong>. A model can emit 100% valid JSON that cites line <code class="inline-code">412</code> of a 90-line file, invents a filename not in the PR, or quotes code that doesn't exist. Production pipelines separate validation into two strict layers:
+      For AI workflows specifically, modern APIs provide <strong class="text-[var(--foreground)]">Constrained Decoding</strong> (grammar-guided token masking guaranteeing syntactically valid JSON). Always enable it—never parse markdown fences with brittle regexes—but remember a crucial truth: <strong class="text-[var(--foreground)]">constrained decoding enforces structure, not factual truth</strong>. Production clients enforce two independent layers:
     </p>
-    <ul class="list-disc pl-5 space-y-2">
-      <li><strong class="text-[var(--foreground)]">Layer A — Structural Validation (Zod / Pydantic):</strong> Enforces exact keys, enum values, string lengths, and <code class="inline-code">.strict()</code> rejection of extra keys.</li>
-      <li><strong class="text-[var(--foreground)]">Layer B — Semantic / Grounding Verification:</strong> Checks every finding against deterministic truth (does <code class="inline-code">finding.file</code> exist in the diff? Is <code class="inline-code">finding.line</code> inside an added/modified hunk? Does <code class="inline-code">finding.evidence</code> match the source lines?).</li>
+    <ul class="list-disc pl-5 space-y-1.5">
+      <li><strong class="text-[var(--foreground)]">Layer A — Structural Contract (Zod / Pydantic):</strong> Strict schema parsing rejecting extra keys, invalid enums, and runaway string lengths.</li>
+      <li><strong class="text-[var(--foreground)]">Layer B — Deterministic Domain Grounding:</strong> Cross-checks every emitted identifier (file path, diff line number, SKU, order ID) against ground truth before downstream consumers see it, allowing at most <strong>1 compact repair turn</strong> on mismatch.</li>
     </ul>
-  </section>
-
-  <section class="measure space-y-4 text-[var(--muted-foreground)]">
-    <h3 class="section-heading font-bold text-[var(--foreground)]">2. Designing for 429s, 5xx Outages &amp; Tail Latency</h3>
     <p>
-      LLM APIs routinely exhibit multi-second latency spikes, sudden HTTP <code class="inline-code">429 Too Many Requests</code> bursts during peak US hours, and silent TCP hangs. Four distributed-systems disciplines prevent cascading outages:
+      Beneath validation sit four distributed-systems survival mechanics—notice how directly these scale up familiar Sidekiq/background-job retry habits to high-concurrency services:
     </p>
-    <ol class="list-decimal pl-5 space-y-2">
-      <li><strong class="text-[var(--foreground)]">Bounded Concurrency Semaphore:</strong> If a PR modifies 15 files, launching 15 parallel LLM calls instantly trips provider TPM (tokens-per-minute) limits. Cap in-flight calls per PR to <code class="inline-code">concurrency = 3</code>.</li>
-      <li><strong class="text-[var(--foreground)]">Exponential Backoff with Full Jitter:</strong> On 429 or 5xx, honor <code class="inline-code">Retry-After</code> if present; otherwise sleep <code class="inline-code">random(0, base * 2<sup>attempt</sup>)</code> for at most 2 retries. Unjittered backoff synchronizes retries across workers into a thundering herd.</li>
-      <li><strong class="text-[var(--foreground)]">Max 1 Targeted Repair Turn:</strong> If semantic validation fails (e.g., wrong line number), feed ONLY the compact error message back once. Never loop indefinitely trying to coax a confused model.</li>
-      <li><strong class="text-[var(--foreground)]">Fail Explicitly as <code class="inline-code">DEGRADED</code>, Never Silently "Clean":</strong> If a file times out after retries, <strong class="text-[var(--foreground)]">never</strong> return <code class="inline-code">findings: []</code> with <code class="inline-code">status: "OK"</code>! Record it in <code class="inline-code">skipped_files</code> with <code class="inline-code">status: "DEGRADED"</code> so the engineer knows manual review is required.</li>
+    <ol class="list-decimal pl-5 space-y-1.5">
+      <li><strong class="text-[var(--foreground)]">Bounded Concurrency Semaphore:</strong> Launching 20 parallel calls for one 20-file PR immediately trips provider TPM limits and starves connection pools. Cap in-flight calls per job (e.g., <code class="inline-code">concurrency = 3</code>).</li>
+      <li><strong class="text-[var(--foreground)]">Explicit Timeouts (<code class="inline-code">AbortSignal.timeout</code>):</strong> Never await a network call with an infinite default timeout; hanging sockets leak memory and wedge worker threads across the entire fleet.</li>
+      <li><strong class="text-[var(--foreground)]">Full-Jitter Backoff + Retry Budgets:</strong> Sleep <code class="inline-code">random(0, base * 2<sup>attempt</sup>)</code> (honoring <code class="inline-code">Retry-After</code>) with max 2 retries and a service-wide retry budget (&le; 10% of total traffic may be retries) so a brownout never amplifies into a total outage.</li>
+      <li><strong class="text-[var(--foreground)]">Fail Loudly as <code class="inline-code">DEGRADED</code>:</strong> Never catch an exhausted timeout and silently return <code class="inline-code">findings: []</code> with <code class="inline-code">200 OK</code>. Emit <code class="inline-code">status: "DEGRADED"</code> with the exact skipped files.</li>
     </ol>
   </section>
 
-  <!-- Figure 7.1: Resilient LLM Call Pipeline -->
+  <!-- Figure 7.1: Resilient Structured-Output Pipeline -->
   <figure class="book-figure">
     <svg viewBox="0 0 660 226" class="w-full h-auto" role="img" aria-labelledby="fig71-title fig71-desc">
       <title id="fig71-title">Figure 7.1: Resilient Structured-Output LLM Execution Pipeline</title>
-      <desc id="fig71-desc">Pipeline diagram. File diff enters a Concurrency Semaphore (max 3 in-flight) with hard timeout, calls the LLM with Constrained JSON Schema. On 429 or 5xx, it routes through Jittered Backoff (max 2 retries) or degrades explicitly to DEGRADED report. On 200 OK, it runs Layer A Zod parse and Layer B Diff Grounding check. Failures get at most 1 targeted repair turn before degrading explicitly; valid grounded findings emit status OK.</desc>
+      <desc id="fig71-desc">Pipeline diagram. File diff enters a Concurrency Semaphore (max 3 in-flight) with AbortSignal timeout, calls the LLM with strict JSON Schema. On 429 or 5xx it enters Full-Jitter Backoff (max 2 retries) or fails loudly to DEGRADED. On 200 OK it runs Layer A Zod parse and Layer B Diff Grounding, giving at most 1 repair turn before degrading explicitly; valid grounded outputs emit status OK.</desc>
 
-      <!-- Step 1: Semaphore -->
       <rect x="12" y="34" width="122" height="68" rx="8" fill="color-mix(in srgb, var(--chart-2) 12%, var(--card))" stroke="var(--chart-2)" stroke-width="1.5" />
       <text x="73" y="58" text-anchor="middle" fill="var(--chart-2)" font-size="10.5" font-weight="700">1. SEMAPHORE</text>
       <text x="73" y="76" text-anchor="middle" fill="var(--foreground)" font-size="12" font-weight="600">max 3 in-flight</text>
@@ -58,7 +55,6 @@
       <line x1="134" y1="68" x2="158" y2="68" stroke="var(--primary)" stroke-width="1.6" />
       <polygon points="158,64 166,68 158,72" fill="var(--primary)" />
 
-      <!-- Step 2: Constrained Call -->
       <rect x="166" y="34" width="142" height="68" rx="8" fill="color-mix(in srgb, var(--primary) 12%, var(--card))" stroke="var(--primary)" stroke-width="1.5" />
       <text x="237" y="58" text-anchor="middle" fill="var(--primary)" font-size="10.5" font-weight="700">2. LLM CALL</text>
       <text x="237" y="76" text-anchor="middle" fill="var(--foreground)" font-size="12" font-weight="600">Strict JSON Schema</text>
@@ -67,7 +63,6 @@
       <line x1="308" y1="68" x2="332" y2="68" stroke="var(--primary)" stroke-width="1.6" />
       <polygon points="332,64 340,68 332,72" fill="var(--primary)" />
 
-      <!-- Step 3: 2-Layer Verify -->
       <rect x="340" y="34" width="154" height="68" rx="8" fill="color-mix(in srgb, var(--chart-3) 12%, var(--card))" stroke="var(--chart-3)" stroke-width="1.5" />
       <text x="417" y="58" text-anchor="middle" fill="var(--chart-3)" font-size="10.5" font-weight="700">3. TWO-LAYER VERIFY</text>
       <text x="417" y="76" text-anchor="middle" fill="var(--foreground)" font-size="12" font-weight="600">Zod + Diff Grounding</text>
@@ -76,13 +71,11 @@
       <line x1="494" y1="68" x2="518" y2="68" stroke="var(--success)" stroke-width="1.8" />
       <polygon points="518,64 526,68 518,72" fill="var(--success)" />
 
-      <!-- Step 4: Verified OK -->
       <rect x="526" y="34" width="122" height="68" rx="8" fill="color-mix(in srgb, var(--success) 15%, var(--card))" stroke="var(--success)" stroke-width="1.6" />
       <text x="587" y="58" text-anchor="middle" fill="var(--success)" font-size="11" font-weight="700">STATUS: OK</text>
       <text x="587" y="77" text-anchor="middle" fill="var(--foreground)" font-size="12" font-weight="600">Verified Findings</text>
       <text x="587" y="93" text-anchor="middle" fill="var(--muted-foreground)" font-size="10.5">Emit to PR review</text>
 
-      <!-- Bottom Failure Paths -->
       <line x1="237" y1="102" x2="237" y2="142" stroke="var(--warning)" stroke-width="1.5" stroke-dasharray="4 3" />
       <polygon points="233,142 237,149 241,142" fill="var(--warning)" />
       <text x="246" y="128" fill="var(--warning)" font-size="10.5" font-weight="600">429 / 5xx / timeout</text>
@@ -99,7 +92,6 @@
       <text x="418" y="173" text-anchor="middle" fill="var(--foreground)" font-size="11.5" font-weight="700">1-Shot Repair Turn</text>
       <text x="418" y="191" text-anchor="middle" fill="var(--muted-foreground)" font-size="10.5">Compact error feedback</text>
 
-      <!-- Exhausted -> Degraded -->
       <line x1="494" y1="179" x2="518" y2="179" stroke="var(--error)" stroke-width="1.6" />
       <polygon points="518,175 526,179 518,183" fill="var(--error)" />
 
@@ -107,24 +99,79 @@
       <text x="587" y="172" text-anchor="middle" fill="var(--error)" font-size="11" font-weight="700">STATUS: DEGRADED</text>
       <text x="587" y="191" text-anchor="middle" fill="var(--muted-foreground)" font-size="10.5">List skipped file loudly</text>
     </svg>
-    <figcaption><strong>Figure 7.1.</strong> Every failure path terminates in a bounded number of retries and degrades visibly rather than silently approving an unaudited file.</figcaption>
+    <figcaption><strong>Figure 7.1.</strong> Every failure branch terminates in bounded steps and degrades transparently rather than silently rubber-stamping an unaudited file.</figcaption>
   </figure>
 
+  <!-- Figure 7.2: Retry Storm vs Full Jitter + Circuit Breaker State Machine -->
+  <figure class="book-figure">
+    <svg viewBox="0 0 660 220" class="w-full h-auto" role="img" aria-labelledby="fig72-title fig72-desc">
+      <title id="fig72-title">Figure 7.2: Synchronized Retry Storm vs. Full Jitter and Circuit Breaker States</title>
+      <desc id="fig72-desc">Left panel compares unjittered exponential backoff (sharp synchronized traffic spikes hitting a struggling upstream at t=1s, 2s, 4s) against full jitter (smooth low-amplitude uniform spread). Right panel shows the 3-state Circuit Breaker machine: CLOSED (normal) trips to OPEN (fail-fast immediately for cooldown window) when error rate exceeds threshold, transitions to HALF-OPEN (probe 1 request) after cooldown, returning to CLOSED on success or OPEN on failure.</desc>
+
+      <!-- Left: Retry Storm vs Jitter -->
+      <text x="155" y="20" text-anchor="middle" fill="var(--foreground)" font-size="11.5" font-weight="700">UNJITTERED SPIKES vs. FULL JITTER</text>
+      <line x1="24" y1="100" x2="288" y2="100" stroke="var(--border)" stroke-width="1.2" />
+      <text x="24" y="42" fill="var(--error)" font-size="10.5" font-weight="700">No jitter: synchronized thundering herd</text>
+      <polyline points="28,100 72,100 76,48 80,100 132,100 136,46 140,100 224,100 228,48 232,100 284,100" fill="none" stroke="var(--error)" stroke-width="2.2" />
+      <text x="76" y="114" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5" font-family="monospace">1s</text>
+      <text x="136" y="114" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5" font-family="monospace">2s</text>
+      <text x="228" y="114" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5" font-family="monospace">4s</text>
+
+      <line x1="24" y1="194" x2="288" y2="194" stroke="var(--border)" stroke-width="1.2" />
+      <text x="24" y="142" fill="var(--success)" font-size="10.5" font-weight="700">Full jitter: random(0, base * 2^attempt)</text>
+      <path d="M 28,194 Q 52,168 82,174 T 146,172 T 212,175 T 284,186" fill="none" stroke="var(--success)" stroke-width="2.5" />
+      <text x="155" y="210" text-anchor="middle" fill="var(--muted-foreground)" font-size="10">Smooth load lets recovering upstream stabilize</text>
+
+      <!-- Divider -->
+      <line x1="310" y1="16" x2="310" y2="206" stroke="var(--card-border)" stroke-dasharray="4 4" />
+
+      <!-- Right: Circuit Breaker State Machine -->
+      <text x="485" y="20" text-anchor="middle" fill="var(--foreground)" font-size="11.5" font-weight="700">CIRCUIT BREAKER STATE MACHINE</text>
+
+      <!-- CLOSED -->
+      <rect x="334" y="42" width="118" height="52" rx="8" fill="color-mix(in srgb, var(--success) 15%, var(--card))" stroke="var(--success)" stroke-width="1.6" />
+      <text x="393" y="64" text-anchor="middle" fill="var(--success)" font-size="12" font-weight="700">CLOSED</text>
+      <text x="393" y="82" text-anchor="middle" fill="var(--muted-foreground)" font-size="10">Normal traffic</text>
+
+      <!-- Arrow CLOSED -> OPEN -->
+      <line x1="452" y1="68" x2="514" y2="68" stroke="var(--error)" stroke-width="1.7" />
+      <polygon points="514,64 522,68 514,72" fill="var(--error)" />
+      <text x="484" y="58" text-anchor="middle" fill="var(--error)" font-size="9.5" font-weight="700">&ge;5 fails</text>
+
+      <!-- OPEN -->
+      <rect x="522" y="42" width="122" height="52" rx="8" fill="color-mix(in srgb, var(--error) 14%, var(--card))" stroke="var(--error)" stroke-width="1.6" />
+      <text x="583" y="64" text-anchor="middle" fill="var(--error)" font-size="12" font-weight="700">OPEN</text>
+      <text x="583" y="82" text-anchor="middle" fill="var(--muted-foreground)" font-size="10">Fail-fast (0ms)</text>
+
+      <!-- Arrow OPEN -> HALF-OPEN -->
+      <path d="M 583,94 L 583,166 L 552,166" fill="none" stroke="var(--warning)" stroke-width="1.6" />
+      <polygon points="552,162 544,166 552,170" fill="var(--warning)" />
+      <text x="615" y="132" text-anchor="middle" fill="var(--warning)" font-size="9.5" font-weight="700">30s cool</text>
+
+      <!-- HALF-OPEN -->
+      <rect x="416" y="140" width="128" height="52" rx="8" fill="color-mix(in srgb, var(--warning) 14%, var(--card))" stroke="var(--warning)" stroke-width="1.6" />
+      <text x="480" y="162" text-anchor="middle" fill="var(--warning)" font-size="12" font-weight="700">HALF-OPEN</text>
+      <text x="480" y="180" text-anchor="middle" fill="var(--muted-foreground)" font-size="10">1 probe request</text>
+
+      <!-- Arrow HALF-OPEN -> CLOSED -->
+      <path d="M 416,166 L 393,166 L 393,102" fill="none" stroke="var(--success)" stroke-width="1.6" />
+      <polygon points="389,102 393,94 397,102" fill="var(--success)" />
+      <text x="364" y="136" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="700">Probe OK</text>
+    </svg>
+    <figcaption><strong>Figure 7.2.</strong> Full jitter stops synchronized retry waves, while a circuit breaker prevents 500 workers from blocking for 9 seconds each against an upstream that is already down.</figcaption>
+  </figure>
+
+  <!-- SECTION 2: WORKED CODE -->
   <section class="space-y-4">
-    <h3 class="section-heading font-bold">3. Worked Production Code: Resilient Client with Jitter &amp; Grounding Guard</h3>
+    <h3 class="section-heading font-bold">2. Worked Production Code: Resilient Client with Jitter, Circuit Breaker &amp; Grounding</h3>
     <div>
-      <p class="code-caption">Listing 7.1 · src/llm-client.ts — Full-Jitter Retry, Grounding Check &amp; Explicit Degradation</p>
+      <p class="code-caption">Listing 7.1 · src/llm-client.ts — Circuit Breaker + Full-Jitter Retry + Diff Grounding (TypeScript)</p>
 <pre class="book-code"><code>import { z } from "zod";
 
 export const FindingSchema = z.object({
   file: z.string().min(1),
   line: z.number().int().positive(),
-  category: z.enum([
-    "CONCURRENCY_RACE",
-    "N_PLUS_ONE_QUERY",
-    "AUTHZ_BYPASS",
-    "SILENT_FAILURE_PII",
-  ]),
+  category: z.enum(["CONCURRENCY_RACE", "N_PLUS_ONE_QUERY", "AUTHZ_BYPASS", "SILENT_FAILURE_PII"]),
   severity: z.enum(["HIGH", "CRITICAL"]),
   evidence: z.string().min(1).max(300),
   fix: z.string().min(1).max(400),
@@ -136,22 +183,36 @@ export const AuditResponseSchema = z.object({
 
 export type AuditResponse = z.infer&lt;typeof AuditResponseSchema&gt;;
 
-export interface GroundedResult {
-  status: "OK" | "DEGRADED";
-  findings: AuditResponse["findings"];
-  degradedReason?: string;
+export class CircuitBreaker {
+  private failures = 0;
+  private openUntil = 0;
+  constructor(private readonly threshold = 5, private readonly cooldownMs = 30_000) {}
+
+  canExecute(now = Date.now()): boolean {
+    return now &gt;= this.openUntil;
+  }
+  recordSuccess() { this.failures = 0; this.openUntil = 0; }
+  recordFailure(now = Date.now()) {
+    this.failures += 1;
+    if (this.failures &gt;= this.threshold) this.openUntil = now + this.cooldownMs;
+  }
 }
 
 const sleep = (ms: number) =&gt; new Promise((r) =&gt; setTimeout(r, ms));
 
 export async function callWithJitteredRetry&lt;T&gt;(
+  breaker: CircuitBreaker,
   fn: (signal: AbortSignal) =&gt; Promise&lt;T&gt;,
   { maxRetries = 2, baseDelayMs = 400, timeoutMs = 9000 } = {}
 ): Promise&lt;T&gt; {
+  if (!breaker.canExecute()) throw new Error("Circuit OPEN: fast-failing upstream call.");
+
   let lastErr: unknown;
   for (let attempt = 0; attempt &lt;= maxRetries; attempt++) {
     try {
-      return await fn(AbortSignal.timeout(timeoutMs));
+      const res = await fn(AbortSignal.timeout(timeoutMs));
+      breaker.recordSuccess();
+      return res;
     } catch (err: any) {
       lastErr = err;
       const status = err?.status ?? 0;
@@ -160,13 +221,13 @@ export async function callWithJitteredRetry&lt;T&gt;(
 
       const retryAfterMs = Number(err?.retryAfterSec) * 1000;
       const expCap = baseDelayMs * Math.pow(2, attempt);
-      // Full jitter spreads concurrent workers uniformly over [0, expCap]
       const delayMs = Number.isFinite(retryAfterMs) &amp;&amp; retryAfterMs &gt; 0
         ? Math.min(retryAfterMs, 5000)
-        : Math.floor(Math.random() * expCap);
+        : Math.floor(Math.random() * expCap); // Full jitter in [0, expCap]
       await sleep(delayMs);
     }
   }
+  breaker.recordFailure();
   throw lastErr;
 }
 
@@ -178,49 +239,281 @@ export function verifyGroundedFindings(
   if (!parsed.success) {
     return { ok: false, errorSummary: parsed.error.issues.map((i) =&gt; `${i.path.join(".")}: ${i.message}`).join("; ") };
   }
-
-  const groundingErrors: string[] = [];
+  const errs: string[] = [];
   for (const f of parsed.data.findings) {
-    const allowedLines = validDiffLines.get(f.file);
-    if (!allowedLines) {
-      groundingErrors.push(`File "${f.file}" is not in the PR diff.`);
-    } else if (!allowedLines.has(f.line)) {
-      groundingErrors.push(`Line ${f.line} in "${f.file}" is not an added/modified diff line.`);
-    }
+    const lines = validDiffLines.get(f.file);
+    if (!lines) errs.push(`File "${f.file}" not in PR diff.`);
+    else if (!lines.has(f.line)) errs.push(`Line ${f.line} in "${f.file}" not in diff hunks.`);
   }
-
-  if (groundingErrors.length &gt; 0) {
-    return { ok: false, errorSummary: groundingErrors.join(" ") };
-  }
-  return { ok: true, data: parsed.data };
+  return errs.length ? { ok: false, errorSummary: errs.join(" ") } : { ok: true, data: parsed.data };
 }</code></pre>
     </div>
   </section>
 
+  <!-- SECTION 3: 3 AM HIGH-SCALE SRE (SLOs, ERROR BUDGETS, BURN-RATE ALERTS) -->
   <section class="space-y-4">
-    <h3 class="section-heading font-bold">4. Today's Coding Pattern: Fixed Sliding Window with <code class="inline-code">matches</code> Counter</h3>
+    <h3 class="section-heading font-bold">3. "What Pages You at 3 AM?": User-Journey SLOs, Error Budgets &amp; Burn-Rate Alerts</h3>
     <div class="measure space-y-3 text-[var(--muted-foreground)]">
       <p>
-        Checking whether a substring of <code class="inline-code">s2</code> is a permutation of <code class="inline-code">s1</code> uses a <strong class="text-[var(--foreground)]">fixed-size window</strong> of length <code class="inline-code">len(s1)</code>. Instead of comparing two 26-element frequency arrays on every shift, maintain a single integer <code class="inline-code">matches</code> counting how many of the 26 letters currently have equal counts in both arrays. Each shift updates only two characters (the entering right char and leaving left char) in strict <code class="inline-code">O(1)</code> time!
+        Amazon, Google, and Meta interviewers ask <em>"How do you know this system is healthy, and what wakes up your on-call engineer?"</em> on almost every Staff/EM loop. Traditional infrastructure alerts (<code class="inline-code">CPU &gt; 80%</code>, <code class="inline-code">Redis memory &gt; 75%</code>, <code class="inline-code">Sidekiq queue &gt; 500</code>) create massive alert fatigue—waking engineers at 3 AM when customers feel zero pain, while missing silent partial failures where CPU sits at 15% and 8% of checkouts return 500s!
+      </p>
+      <p>
+        Google SRE replaced symptom-blind server paging with three linked primitives:
+      </p>
+      <ul class="list-disc pl-5 space-y-1.5">
+        <li><strong class="text-[var(--foreground)]">SLI (Service Level Indicator):</strong> A strict ratio measured on a <em>customer journey</em>: <code class="inline-code">(good events / valid total events)</code>—e.g., <em>"percentage of offline PWA sync requests completing in &lt; 500ms with non-5xx status."</em></li>
+        <li><strong class="text-[var(--foreground)]">SLO (Service Level Objective) &amp; Error Budget:</strong> The reliability target over a rolling 30-day window (e.g., <code class="inline-code">99.9%</code> = <strong class="text-[var(--foreground)]">43.2 minutes</strong> of allowable failure per month). Notice the EM governance superpower: <strong class="text-[var(--foreground)]">Error Budgets end endless product-vs-engineering arguments!</strong> When 70% of budget remains, ship product features fast; when budget hits 0%, feature launches automatically freeze until reliability work restores margin.</li>
+        <li><strong class="text-[var(--foreground)]">Multi-Window Burn-Rate Paging:</strong> Instead of paging on a 1-minute hiccup, page strictly when you are burning through your 30-day error budget dangerously fast—for example, <strong class="text-[var(--foreground)]">2% of the 30-day budget consumed within 1 hour (14.4&times; burn rate) AND confirmed over the last 5 minutes</strong> (so transient self-healing blips never wake anyone up!).</li>
+      </ul>
+    </div>
+
+    <div tabindex="0" role="region" aria-labelledby="t71-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t71-cap">Table 7.1. Availability Nines, 30-day Error Budgets, and Realistic Architectural Cost.</caption>
+        <thead>
+          <tr>
+            <th scope="col">SLO Target</th>
+            <th scope="col">30-Day Error Budget</th>
+            <th scope="col">Architecture Required</th>
+            <th scope="col">Typical Fit</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">99.0% (Two 9s)</th>
+            <td data-label="30-Day Budget">7.2 hours / month</td>
+            <td data-label="Architecture">Single region, standard managed DB + automated restart</td>
+            <td data-label="Typical Fit">Internal tools, batch ETL, async dashboards</td>
+          </tr>
+          <tr>
+            <th scope="row">99.9% (Three 9s)</th>
+            <td data-label="30-Day Budget">43.2 min / month</td>
+            <td data-label="Architecture">Multi-AZ HA, zero-downtime deploys, auto-failover DB</td>
+            <td data-label="Typical Fit">Most B2B SaaS, APIs, mobile backends (sweet spot)</td>
+          </tr>
+          <tr>
+            <th scope="row">99.95%</th>
+            <td data-label="30-Day Budget">21.6 min / month</td>
+            <td data-label="Architecture">Multi-AZ + automated canary rollback + load shedding</td>
+            <td data-label="Typical Fit">Mission-critical B2B workflows, commerce checkout</td>
+          </tr>
+          <tr>
+            <th scope="row">99.99% (Four 9s)</th>
+            <td data-label="30-Day Budget">4.3 min / month</td>
+            <td data-label="Architecture">Active-active multi-region, cell isolation, 2–3&times; infra cost</td>
+            <td data-label="Typical Fit">Core payment rails, auth/identity, cloud control planes</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- Figure 7.3: Multi-Window Burn Rate & Error Budget Visual -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 206" class="w-full h-auto" role="img" aria-labelledby="fig73-title fig73-desc">
+        <title id="fig73-title">Figure 7.3: 30-Day Error Budget Burn-Rate Policy and Multi-Window Alerting</title>
+        <desc id="fig73-desc">Chart showing remaining 30-day error budget from 100% down to 0%. A green steady curve stays healthy (feature shipping continues). A red steep cliff shows a 14.4x burn rate consuming 2% budget in 1 hour, triggering a P1 Page immediately. A dashed horizontal line at 0% marks automatic feature freeze until reliability backlog restores budget.</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="11.5" font-weight="700">99.9% SLO · 30-DAY ERROR BUDGET BURN POLICY (43.2 MIN ALLOWANCE)</text>
+
+        <line x1="48" y1="168" x2="636" y2="168" stroke="var(--border)" stroke-width="1.3" />
+        <line x1="48" y1="36" x2="48" y2="168" stroke="var(--border)" stroke-width="1.3" />
+        <line x1="48" y1="102" x2="636" y2="102" stroke="var(--card-border)" stroke-dasharray="3 4" />
+
+        <g fill="var(--muted-foreground)" font-size="10.5" font-family="monospace">
+          <text x="40" y="40" text-anchor="end">100%</text>
+          <text x="40" y="106" text-anchor="end">50%</text>
+          <text x="40" y="171" text-anchor="end">0%</text>
+          <text x="58" y="186">Day 1</text>
+          <text x="330" y="186" text-anchor="middle">Day 15</text>
+          <text x="612" y="186" text-anchor="end">Day 30</text>
+        </g>
+
+        <!-- Healthy green trajectory -->
+        <polyline points="48,38 190,48 330,66 470,74 630,90" fill="none" stroke="var(--success)" stroke-width="2.6" />
+        <text x="498" y="66" fill="var(--success)" font-size="11" font-weight="700">Healthy burn &rarr; Ship features</text>
+
+        <!-- Steep P1 burn cliff -->
+        <polyline points="48,38 180,44 218,128 242,168" fill="none" stroke="var(--error)" stroke-width="2.6" />
+        <circle cx="198" cy="84" r="5.5" fill="var(--error)" />
+        <rect x="218" y="76" width="234" height="44" rx="7" fill="color-mix(in srgb, var(--error) 12%, var(--card))" stroke="var(--error)" stroke-width="1.3" />
+        <text x="230" y="94" fill="var(--error)" font-size="10.5" font-weight="700">P1 PAGE: 14.4&times; Burn Rate</text>
+        <text x="230" y="110" fill="var(--muted-foreground)" font-size="10">2% budget lost in 1h + 5m check</text>
+
+        <text x="330" y="158" text-anchor="middle" fill="var(--warning)" font-size="10.5" font-weight="700">0% Budget Remaining &rarr; Automatic Feature Freeze (Reliability Sprint Triggered)</text>
+      </svg>
+      <figcaption><strong>Figure 7.3.</strong> Each extra "nine" multiplies architectural complexity and cost by 2–3&times;; never promise 99.99% on a dashboard when 99.9% already delights customers.</figcaption>
+    </figure>
+  </section>
+
+  <!-- SECTION 4: LOAD SHEDDING & OPENTELEMETRY -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">4. Priority Load Shedding &amp; OpenTelemetry Observability</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        <strong class="text-[var(--foreground)]">Priority Load Shedding (Surviving a 10&times; Traffic Spike).</strong> When a flash sale, Monday-morning batch sync, or viral spike hits a backend at 10&times; provisioned capacity, a naive server queues every request until memory OOMs and <em>100% of users get 503s</em>. Resilient Big Tech gateways tag every incoming request with a <strong class="text-[var(--foreground)]">criticality tier</strong> and shed low-priority traffic fast (HTTP <code class="inline-code">503 + Retry-After</code> in &lt; 2ms) the moment queue depth or p95 latency crosses threshold—preserving 100% availability for critical revenue and sync paths!
       </p>
     </div>
+
+    <!-- Figure 7.4: Priority Load Shedding Funnel -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 198" class="w-full h-auto" role="img" aria-labelledby="fig74-title fig74-desc">
+        <title id="fig74-title">Figure 7.4: Priority Load-Shedding Gateway Under 5x Overload</title>
+        <desc id="fig74-desc">Three traffic priority tiers entering an edge concurrency limiter during 5x traffic overload. Tier 0 Critical (Auth, Checkout, Offline Sync Commits) passes 100% to healthy workers. Tier 1 Important (Search, Dashboards) passes 50% with degraded cache-only fallback. Tier 2 Best-Effort (CSV exports, recommendations, debug telemetry) is shed 100% immediately with 503 Retry-After in 1ms so database pools never saturate.</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="11.5" font-weight="700">GRACEFUL DEGRADATION · SHED LOW-CRITICALITY TRAFFIC BEFORE THE DB MELTS</text>
+
+        <!-- Tier 0 -->
+        <rect x="14" y="34" width="212" height="44" rx="7" fill="color-mix(in srgb, var(--success) 14%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="120" y="53" text-anchor="middle" fill="var(--success)" font-size="11" font-weight="700">P0 · CRITICAL (AUTH / COMMITS)</text>
+        <text x="120" y="69" text-anchor="middle" fill="var(--muted-foreground)" font-size="10">Checkout, offline sync writes</text>
+
+        <line x1="226" y1="56" x2="438" y2="56" stroke="var(--success)" stroke-width="2" />
+        <polygon points="438,52 446,56 438,60" fill="var(--success)" />
+        <text x="332" y="49" text-anchor="middle" fill="var(--success)" font-size="10.5" font-weight="700">100% Admitted</text>
+
+        <!-- Tier 1 -->
+        <rect x="14" y="88" width="212" height="44" rx="7" fill="color-mix(in srgb, var(--warning) 13%, var(--card))" stroke="var(--warning)" stroke-width="1.5" />
+        <text x="120" y="107" text-anchor="middle" fill="var(--warning)" font-size="11" font-weight="700">P1 · STANDARD (READ VIEWS)</text>
+        <text x="120" y="123" text-anchor="middle" fill="var(--muted-foreground)" font-size="10">Dashboards, history queries</text>
+
+        <line x1="226" y1="110" x2="438" y2="110" stroke="var(--warning)" stroke-width="1.7" stroke-dasharray="5 3" />
+        <polygon points="438,106 446,110 438,114" fill="var(--warning)" />
+        <text x="332" y="103" text-anchor="middle" fill="var(--warning)" font-size="10.5" font-weight="600">Serve Stale Cache / Throttle</text>
+
+        <!-- Tier 2 -->
+        <rect x="14" y="142" width="212" height="44" rx="7" fill="color-mix(in srgb, var(--error) 11%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
+        <text x="120" y="161" text-anchor="middle" fill="var(--error)" font-size="11" font-weight="700">P2 · BEST-EFFORT (EXPORTS)</text>
+        <text x="120" y="177" text-anchor="middle" fill="var(--muted-foreground)" font-size="10">Bulk reports, AI summaries</text>
+
+        <line x1="226" y1="164" x2="316" y2="164" stroke="var(--error)" stroke-width="1.7" />
+        <text x="332" y="168" fill="var(--error)" font-size="11" font-weight="700">&times; Shed Fast (503 in 1ms)</text>
+
+        <!-- Right: Protected Core -->
+        <rect x="448" y="34" width="198" height="100" rx="10" fill="color-mix(in srgb, var(--primary) 12%, var(--card))" stroke="var(--primary)" stroke-width="1.6" />
+        <text x="547" y="64" text-anchor="middle" fill="var(--primary)" font-size="12" font-weight="700">PROTECTED CORE</text>
+        <text x="547" y="86" text-anchor="middle" fill="var(--foreground)" font-size="11.5">DB Pool &lt; 65% Util</text>
+        <text x="547" y="106" text-anchor="middle" fill="var(--success)" font-size="11" font-weight="700">P0 p99 Stays Green!</text>
+      </svg>
+      <figcaption><strong>Figure 7.4.</strong> Dropping non-critical exports in 1ms at the edge keeps database connection pools healthy so mission-critical writes never go down during a spike.</figcaption>
+    </figure>
+
+    <div tabindex="0" role="region" aria-labelledby="t72-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t72-cap">Table 7.2. OpenTelemetry (OTel) observability discipline—correlating Metrics, Traces, and Logs at 3 AM.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Telemetry Pillar</th>
+            <th scope="col">Best Used For</th>
+            <th scope="col">Cost / Cardinality Trap</th>
+            <th scope="col">3 AM Debugging Rule</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Metrics (RED / USE)</th>
+            <td data-label="Best For">Alerting &amp; SLO burn dashboards (Rate, Errors, Duration)</td>
+            <td data-label="Trap">Never put <code class="inline-code">user_id</code> or <code class="inline-code">order_id</code> as a metric label (explodes time-series cost!)</td>
+            <td data-label="3 AM Rule">Confirms <em>what</em> broke and <em>how big</em> the blast radius is within 60 seconds.</td>
+          </tr>
+          <tr>
+            <th scope="row">Distributed Traces</th>
+            <td data-label="Best For">Pinpointing which downstream hop, lock, or N+1 query added 4.2s to p99</td>
+            <td data-label="Trap">100% trace retention bankrupts storage; use <strong>tail-based sampling</strong> (keep 100% of errors &amp; slow p99s, 2% of fast 200s)</td>
+            <td data-label="3 AM Rule">Propagate W3C <code class="inline-code">traceparent</code> across APIs, queues, and workers to isolate the exact slow span.</td>
+          </tr>
+          <tr>
+            <th scope="row">Structured JSON Logs</th>
+            <td data-label="Best For">Forensic root cause (exact error code, tenant tier, retry count)</td>
+            <td data-label="Trap">Logging full request bodies leaks PII and doubles observability bills</td>
+            <td data-label="3 AM Rule">Always inject <code class="inline-code">trace_id</code> into every log line so one click jumps from metric spike &rarr; trace &rarr; exact error log.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="measure space-y-3 text-[var(--muted-foreground)] pt-2">
+      <h4 class="font-bold text-base text-[var(--foreground)]">High-Scale On-Call Hygiene &amp; Structured Incident Command (IC / Comms / Scribe)</h4>
+      <p>
+        Great alerts are wasted if the moment a Sev-1 page fires at 3 AM, twelve engineers pile into one Slack channel talking over one another while nobody updates enterprise customers or tracks which rollback commands already ran. Google (IMAG), Meta, and Stripe run active high-severity incidents using a strict <strong class="text-[var(--foreground)]">Incident Command System (ICS)</strong> with four decoupled roles:
+      </p>
+      <ul class="list-disc pl-5 space-y-1.5">
+        <li><strong class="text-[var(--foreground)]">Incident Commander (IC):</strong> Owns coordination, decision authority, and time-boxing—and <em>never</em> SSHes into servers or edits SQL directly! Keeping hands off the keyboard preserves strategic bandwidth to ask, <em>"Can we rollback right now to stop customer pain instead of debugging live for another 40 minutes?"</em></li>
+        <li><strong class="text-[var(--foreground)]">Operations / Technical Leads:</strong> Focused engineers diagnosing traces, executing runbooks, flipping feature-flag kill switches, and verifying SLO recovery on dashboards.</li>
+        <li><strong class="text-[var(--foreground)]">Communications Lead:</strong> Publishes crisp, jargon-free internal and external status updates on a fixed cadence (every 15 minutes during Sev-1) so executives, support, and account managers never interrupt technical investigators in DMs.</li>
+        <li><strong class="text-[var(--foreground)]">Scribe:</strong> Records exact UTC timestamps of hypotheses, commands run, and metric inflection points into the incident doc—creating 80% of Day 9's blameless postmortem timeline in real time.</li>
+      </ul>
+      <p>
+        Equally vital for Engineering Managers is <strong class="text-[var(--foreground)]">On-Call Sustainability</strong>: Google SRE caps operational toil at &le; 50% of time and treats <strong>&gt; 2 actionable pages per 12-hour shift</strong> as an immediate leadership bug. Audit your weekly pager log every Monday—delete or retune every non-actionable alert immediately, and rotate ownership fairly across the squad rather than leaning on one tenured hero.
+      </p>
+    </div>
+
+    <div tabindex="0" role="region" aria-labelledby="t73-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t73-cap">Table 7.3. Big Tech Incident Severity Matrix (Sev-0 Through Sev-3) &amp; Response Protocol.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Severity</th>
+            <th scope="col">Customer / Business Impact</th>
+            <th scope="col">Response &amp; Command</th>
+            <th scope="col">Comms Cadence &amp; Follow-Up</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">SEV-0 / Critical</th>
+            <td data-label="Impact">Total outage, active security breach, or ongoing customer data corruption</td>
+            <td data-label="Response">&lt; 5 min page; full IC + Comms + Scribe + VP/Security notified immediately</td>
+            <td data-label="Comms">Updates every 15m; mandatory executive blameless postmortem within 48h</td>
+          </tr>
+          <tr>
+            <th scope="row">SEV-1 / High</th>
+            <td data-label="Impact">Core user journey degraded (&gt; 14.4&times; SLO burn) or major enterprise tier blocked</td>
+            <td data-label="Response">&lt; 10 min page; dedicated IC + Ops Lead + Comms Lead on bridge</td>
+            <td data-label="Comms">Updates every 30m; blameless postmortem + tracked P0/P1 guardrails</td>
+          </tr>
+          <tr>
+            <th scope="row">SEV-2 / Medium</th>
+            <td data-label="Impact">Non-critical feature degraded, slow burn (6&times;), or single-tenant workaround exists</td>
+            <td data-label="Response">Business-hours triage (&lt; 2h) or slow-burn ticket; single owning engineer</td>
+            <td data-label="Comms">Async Slack summary; lightweight root-cause ticket in sprint backlog</td>
+          </tr>
+          <tr>
+            <th scope="row">SEV-3 / Low</th>
+            <td data-label="Impact">Minor UI/reporting glitch, zero SLO burn, zero data or security risk</td>
+            <td data-label="Response">Never pages! Routed straight to normal team backlog triage</td>
+            <td data-label="Comms">Standard ticket lifecycle; batch-reviewed during weekly grooming</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- SECTION 5: 20% CODING BLOCK (~12 MIN) -->
+  <section class="space-y-5 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-2">
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~12 Minutes</p>
+      <h3 class="section-heading font-bold">5. Pattern #7: Fixed Sliding Window with <code class="inline-code">matches</code> Counter (LC #567)</h3>
+      <p class="text-[var(--muted-foreground)]">
+        Checking whether any substring of <code class="inline-code">s2</code> is a permutation of <code class="inline-code">s1</code> uses a <strong class="text-[var(--foreground)]">fixed-size window</strong> of length <code class="inline-code">len(s1)</code>. Instead of comparing two 26-letter arrays on every shift, maintain one integer <code class="inline-code">matches</code> tracking how many of the 26 alphabet slots currently match. Each slide touches only the entering right char and leaving left char in strict <code class="inline-code">O(1)</code> time!
+      </p>
+    </div>
+
     <div>
-      <p class="code-caption">Listing 7.2 · Python — O(1)-Per-Step Fixed Window (NeetCode / LC #567 Permutation in String)</p>
+      <p class="code-caption">Listing 7.2 · Python — O(1)-Per-Step Fixed Window (LC #567 Permutation in String)</p>
 <pre class="book-code"><code>def check_inclusion(s1: str, s2: str) -&gt; bool:
     """
-    Invariant: `matches` equals the number of indices c in [0..25] where
-    need[c] == window[c]. When matches == 26, the current window of length
-    len(s1) is an exact permutation of s1.
-    Time: O(len(s1) + len(s2)) | Space: O(1)
+    Invariant: `matches` equals the number of slots c in [0..25] where
+    need[c] == window[c]. When matches == 26, s2[left..right] is an exact
+    permutation of s1.
+    Time: O(|s1| + |s2|) | Space: O(1)
     """
     if len(s1) &gt; len(s2):
         return False
 
-    need = [0] * 26
-    window = [0] * 26
+    need, window = [0] * 26, [0] * 26
     for i in range(len(s1)):
-        need[ord(s1[i]) - ord('a')] += 1
-        window[ord(s2[i]) - ord('a')] += 1
+        need[ord(s1[i]) - ord("a")] += 1
+        window[ord(s2[i]) - ord("a")] += 1
 
     matches = sum(1 for i in range(26) if need[i] == window[i])
     if matches == 26:
@@ -228,16 +521,14 @@ export function verifyGroundedFindings(
 
     left = 0
     for right in range(len(s1), len(s2)):
-        # Add entering character
-        r_idx = ord(s2[right]) - ord('a')
+        r_idx = ord(s2[right]) - ord("a")
         window[r_idx] += 1
         if window[r_idx] == need[r_idx]:
             matches += 1
         elif window[r_idx] - 1 == need[r_idx]:
             matches -= 1
 
-        # Remove leaving character
-        l_idx = ord(s2[left]) - ord('a')
+        l_idx = ord(s2[left]) - ord("a")
         window[l_idx] -= 1
         if window[l_idx] == need[l_idx]:
             matches += 1
@@ -247,24 +538,78 @@ export function verifyGroundedFindings(
 
         if matches == 26:
             return True
-
     return False</code></pre>
     </div>
+
+    <!-- Figure 7.5: Fixed Sliding Window Visual Trace -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 176" class="w-full h-auto" role="img" aria-labelledby="fig75-title fig75-desc">
+        <title id="fig75-title">Figure 7.5: Fixed Sliding Window Trace on s1 = "ab", s2 = "eidbaooo"</title>
+        <desc id="fig75-desc">Three snapshots sliding a length-2 window across e-i-d-b-a-o-o-o. Initial window [0..1] 'ei' has matches=22 (missing a,b and extra e,i). Window [2..3] 'db' has matches=24 ('b' now matches!). Window [3..4] 'ba' drops 'd' (+1 match) and adds 'a' (+1 match) reaching matches=26 and returning True immediately.</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="11.5" font-weight="700">FIXED WINDOW SLIDE · s1 = "ab" (width 2), s2 = "e i d b a o o o"</text>
+
+        <g font-family="monospace" text-anchor="middle">
+          <!-- Step 0: [0..1] ei -->
+          <text x="14" y="58" text-anchor="start" fill="var(--muted-foreground)" font-size="11" font-weight="700">Init [0..1]</text>
+          <rect x="114" y="40" width="36" height="28" rx="5" fill="color-mix(in srgb, var(--primary) 16%, var(--card))" stroke="var(--primary)" stroke-width="1.5" /><text x="132" y="59" fill="var(--primary)" font-size="13" font-weight="700">e</text>
+          <rect x="154" y="40" width="36" height="28" rx="5" fill="color-mix(in srgb, var(--primary) 16%, var(--card))" stroke="var(--primary)" stroke-width="1.5" /><text x="172" y="59" fill="var(--primary)" font-size="13" font-weight="700">i</text>
+          <rect x="194" y="40" width="36" height="28" rx="5" fill="var(--content)" stroke="var(--border)" /><text x="212" y="59" fill="var(--muted-foreground)" font-size="13">d</text>
+          <rect x="234" y="40" width="36" height="28" rx="5" fill="var(--content)" stroke="var(--border)" /><text x="252" y="59" fill="var(--muted-foreground)" font-size="13">b</text>
+          <rect x="274" y="40" width="36" height="28" rx="5" fill="var(--content)" stroke="var(--border)" /><text x="292" y="59" fill="var(--muted-foreground)" font-size="13">a</text>
+          <rect x="314" y="40" width="36" height="28" rx="5" fill="var(--content)" stroke="var(--border)" /><text x="332" y="59" fill="var(--muted-foreground)" font-size="13">o</text>
+          <text x="368" y="58" text-anchor="start" fill="var(--muted-foreground)" font-size="11">matches = 22 (a,b,e,i off)</text>
+
+          <!-- Step 2: [2..3] db -->
+          <text x="14" y="100" text-anchor="start" fill="var(--warning)" font-size="11" font-weight="700">Slide [2..3]</text>
+          <rect x="114" y="82" width="36" height="28" rx="5" fill="var(--content)" stroke="var(--border)" opacity="0.5" /><text x="132" y="101" fill="var(--muted-foreground)" font-size="13">e</text>
+          <rect x="154" y="82" width="36" height="28" rx="5" fill="var(--content)" stroke="var(--border)" opacity="0.5" /><text x="172" y="101" fill="var(--muted-foreground)" font-size="13">i</text>
+          <rect x="194" y="82" width="36" height="28" rx="5" fill="color-mix(in srgb, var(--warning) 16%, var(--card))" stroke="var(--warning)" stroke-width="1.5" /><text x="212" y="101" fill="var(--warning)" font-size="13" font-weight="700">d</text>
+          <rect x="234" y="82" width="36" height="28" rx="5" fill="color-mix(in srgb, var(--warning) 16%, var(--card))" stroke="var(--warning)" stroke-width="1.5" /><text x="252" y="101" fill="var(--warning)" font-size="13" font-weight="700">b</text>
+          <rect x="274" y="82" width="36" height="28" rx="5" fill="var(--content)" stroke="var(--border)" /><text x="292" y="101" fill="var(--muted-foreground)" font-size="13">a</text>
+          <rect x="314" y="82" width="36" height="28" rx="5" fill="var(--content)" stroke="var(--border)" /><text x="332" y="101" fill="var(--muted-foreground)" font-size="13">o</text>
+          <text x="368" y="100" text-anchor="start" fill="var(--warning)" font-size="11">matches = 24 ('b' aligned; a,d off)</text>
+
+          <!-- Step 3: [3..4] ba -> HIT! -->
+          <text x="14" y="142" text-anchor="start" fill="var(--success)" font-size="11" font-weight="700">Hit  [3..4]</text>
+          <rect x="114" y="124" width="36" height="28" rx="5" fill="var(--content)" stroke="var(--border)" opacity="0.5" /><text x="132" y="143" fill="var(--muted-foreground)" font-size="13">e</text>
+          <rect x="154" y="124" width="36" height="28" rx="5" fill="var(--content)" stroke="var(--border)" opacity="0.5" /><text x="172" y="143" fill="var(--muted-foreground)" font-size="13">i</text>
+          <rect x="194" y="124" width="36" height="28" rx="5" fill="var(--content)" stroke="var(--border)" opacity="0.5" /><text x="212" y="143" fill="var(--muted-foreground)" font-size="13">d</text>
+          <rect x="234" y="124" width="36" height="28" rx="5" fill="color-mix(in srgb, var(--success) 18%, var(--card))" stroke="var(--success)" stroke-width="1.6" /><text x="252" y="143" fill="var(--success)" font-size="13" font-weight="700">b</text>
+          <rect x="274" y="124" width="36" height="28" rx="5" fill="color-mix(in srgb, var(--success) 18%, var(--card))" stroke="var(--success)" stroke-width="1.6" /><text x="292" y="143" fill="var(--success)" font-size="13" font-weight="700">a</text>
+          <rect x="314" y="124" width="36" height="28" rx="5" fill="var(--content)" stroke="var(--border)" /><text x="332" y="143" fill="var(--muted-foreground)" font-size="13">o</text>
+          <text x="368" y="142" text-anchor="start" fill="var(--success)" font-size="11" font-weight="700">+a, -d &rarr; matches == 26 &rarr; True!</text>
+        </g>
+      </svg>
+      <figcaption><strong>Figure 7.5.</strong> Only decrement <code class="inline-code">matches</code> when a slot transitions <em>away</em> from exact equality (<code class="inline-code">window - 1 == need</code> on increment, <code class="inline-code">window + 1 == need</code> on decrement)—never on every mismatch.</figcaption>
+    </figure>
+  </section>
+
+  <!-- SECTION 6: RAPID RETENTION CHECK -->
+  <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
+    <h3 class="section-heading font-bold">6. 3-Minute Rapid Retention Check</h3>
+    <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Why does a 1-hour + 5-minute multi-window burn-rate alert beat both CPU alerts and 5-minute error-rate alerts?</strong> CPU ignores silent app errors, and a raw 5-minute error alert wakes people on self-healing blips; multi-window burn rate confirms sustained customer-impacting budget burn before paging.</li>
+      <li><strong class="text-[var(--foreground)]">Why do you never put <code class="inline-code">user_id</code> or <code class="inline-code">request_id</code> in a Prometheus/Datadog metric label?</strong> Unbounded label cardinality explodes time-series storage and billing; put high-cardinality IDs in structured logs and distributed trace spans instead.</li>
+      <li><strong class="text-[var(--foreground)]">What is the job of a Circuit Breaker vs. Full-Jitter Backoff?</strong> Jitter spreads transient retries evenly; a Circuit Breaker stops calling a dead dependency altogether (0ms fail-fast) so worker pools don't stall behind 9-second timeouts.</li>
+      <li><strong class="text-[var(--foreground)]">Why is tail-based sampling superior to random 2% head sampling for OTel traces?</strong> Head sampling drops 98% of your critical 500 errors and slow p99 outliers; tail sampling retains 100% of errors/slow traces while discarding routine fast 200s.</li>
+    </ol>
   </section>
 
   <section class="refs-box measure space-y-2 text-sm text-[var(--muted-foreground)]">
     <h3 class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">Optional Further Reading</h3>
     <ul class="list-disc pl-5 space-y-1">
-      <li><a href="https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">AWS Builders' Library — Timeouts, Retries, and Backoff with Jitter</a> — The classic mathematical case for full jitter and retry budgets.</li>
-      <li><a href="https://zod.dev/" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Zod Schema Validation</a> — TypeScript-first strict runtime contract parsing.</li>
+      <li><a href="https://sre.google/workbook/alerting-on-slos/" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Google SRE Workbook — Alerting on SLOs</a> — Exact multi-window burn-rate tables used across Big Tech.</li>
+      <li><a href="https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">AWS Builders' Library — Timeouts, Retries &amp; Backoff with Jitter</a> — Canonical math on retry storms and retry budgets.</li>
+      <li><a href="https://opentelemetry.io/docs/concepts/sampling/" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">OpenTelemetry Sampling Concepts</a> — Head vs. tail-based trace sampling at scale.</li>
     </ul>
   </section>
 
   <label class="day-complete-box">
     <input type="checkbox" class="day-done-check" data-day="7" />
     <span class="day-done-body space-y-0.5">
-      <span class="day-done-title block font-semibold text-sm">Mark Day 7 Read</span>
-      <span class="block text-xs text-[var(--muted-foreground)]">Two-layer schema + grounding verification, full-jitter backoff, explicit DEGRADED states, and fixed windows.</span>
+      <span class="day-done-title block font-semibold text-sm">Mark Day 7 Complete</span>
+      <span class="block text-xs text-[var(--muted-foreground)]">Completed resilient structured-output clients, circuit breakers, SLO burn-rate alerting, load shedding, OTel, and LC #567.</span>
     </span>
   </label>
 </article>
