@@ -1,0 +1,542 @@
+<article id="day-37" tabindex="-1" data-part="4" data-nav="Day 37 · Blueprint #7: Global Notification Fan-Out" data-time="~60 min (80/20)" class="space-y-10">
+  <header class="space-y-3 measure">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 37 of 90 · Part IV: Classic Scale Architectures &amp; Trees · ~48 min reading + ~12 min coding</p>
+    <h2 class="day-heading font-bold">Blueprint #7: Global Notification &amp; Push Fan-Out Platform (Priority Lanes, Provider Rate Limits, Quiet Hours &amp; Deduplication)</h2>
+    <p class="text-[var(--muted-foreground)]">
+      Master Amazon, Uber, and Meta's classic multi-channel messaging round: isolating sub-2-second OTP alerts from 50M-user marketing blasts via dedicated priority bulkheads, enforcing user preferences, local quiet hours, and fatigue caps, surviving third-party APNs/FCM/SMS outages with multi-vendor failover, and conquering Binary Tree Maximum Path Sum (LC #124).
+    </p>
+  </header>
+
+  <section class="nutshell-box measure space-y-2.5">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Physically isolate Priority Lanes (P0 vs. P1 vs. P2):</strong> Never route 2FA login codes (<code class="inline-code">P0 &lt; 2s</code>), order receipts (<code class="inline-code">P1 &lt; 30s</code>), and 50M-user promo blasts (<code class="inline-code">P2 best-effort</code>) through the same Kafka topic or worker pool—one marketing campaign will cause head-of-line blocking that locks customers out of logging in!</li>
+      <li><strong class="text-[var(--foreground)]">Deduplication &amp; Fatigue Capping protect brand trust:</strong> Retrying downstream providers guarantees at-least-once delivery—unless you guard every send with a composite <code class="inline-code">idempotency_key</code> in Valkey/DB, enforce sliding per-user fatigue caps (e.g., max 3 promo pushes/day), and defer non-urgent alerts across the recipient's local IANA quiet hours!</li>
+      <li><strong class="text-[var(--foreground)]">Third-party providers are slow, rate-limited, and flaky:</strong> APNs, FCM, Twilio, and SES enforce strict per-tenant RPS caps, reject expired device tokens, and experience regional carrier brownouts—requiring per-provider token buckets, automatic invalid-token pruning (<code class="inline-code">410 Unregistered</code>), and multi-vendor SMS/email failover!</li>
+      <li><strong class="text-[var(--foreground)]">FinOps &amp; SMS Pumping Defense:</strong> Global SMS costs $0.008–$0.15 per message (10,000&times; pricier than mobile push!); an unprotected OTP endpoint invites automated <em>SMS Toll Fraud / Pumping</em> that burns $500,000 overnight without geo-velocity caps and ASN risk checks!</li>
+      <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Binary Tree Maximum Path Sum (LC #124)—separating the global "arch" split sum from the single-branch upward return while pruning negative subtrees via <code class="inline-code">max(0, child)</code>.</li>
+    </ul>
+  </section>
+
+  <!-- SECTION 1 -->
+  <section class="measure space-y-4 text-[var(--muted-foreground)]">
+    <h3 class="section-heading font-bold text-[var(--foreground)]">1. Requirements, FinOps Math &amp; Why Naive Queues Fail (Amazon / Uber / Meta Bar)</h3>
+    <p>
+      "Design a Global Notification Service" looks deceptively simple in Minute 5—just an API, a queue, and workers calling APNs/FCM/Twilio/SES—which is precisely why Staff and Engineering Manager loops use it as a diagnostic filter. Senior candidates draw boxes; Principal candidates immediately zero in on <strong class="text-[var(--foreground)]">priority isolation, multi-million-user fan-out spikes, carrier FinOps/fraud economics, GDPR/TCPA opt-out compliance, and graceful third-party degradation</strong>. Set crisp quantitative targets upfront:
+    </p>
+    <ul class="list-disc pl-5 space-y-1.5">
+      <li><strong class="text-[var(--foreground)]">Volume &amp; Burst Profile:</strong> <strong>500M daily notifications</strong> across four channels: 350M Mobile Push (iOS APNs / Android FCM), 100M Email (SES / SendGrid), 30M In-App WebSocket/SSE badges, and 20M SMS (Twilio / Vonage / Sinch). Average throughput is ~5,800 notifications/sec, but <strong class="text-[var(--foreground)]">burst fan-out</strong> (breaking news, Black Friday flash-sale start, severe weather alert to 20M users inside 60 seconds) spikes ingress to <strong>350,000+ outbound dispatches/sec</strong>!</li>
+      <li><strong class="text-[var(--foreground)]">Strict Tiered Latency SLOs:</strong>
+        <code class="inline-code">P0 Critical</code> (2FA OTP codes, fraud card-decline alerts, security logins): <strong>p99 &lt; 2 seconds</strong>, 99.99% delivery.
+        <code class="inline-code">P1 Transactional</code> (driver arrived, order shipped, payment receipt, direct mention): <strong>p99 &lt; 15 seconds</strong>.
+        <code class="inline-code">P2 Promotional / Digest</code> (marketing campaigns, weekly recaps): <strong>p99 &lt; 15 minutes</strong>, strictly subject to quiet hours and daily user caps.
+      </li>
+      <li><strong class="text-[var(--foreground)]">FinOps &amp; SMS Economics Reality Check:</strong> Mobile Push (APNs/FCM) has effectively $0 direct provider fee; Email (Amazon SES) costs ~$0.10 per 1,000 messages ($10,000/day for 100M emails); SMS costs $0.008 in the US up to $0.12+ internationally—meaning 20M daily SMS costs <strong>$160,000 to $1,000,000+ per day</strong>! Therefore, intelligent channel-cascade routing (attempt free Push / WhatsApp / Passkey first; fall back to SMS strictly when push receipt is unacknowledged after 30s or user explicitly selects SMS) routinely saves an enterprise <strong>$10M–$30M+ annually</strong>!</li>
+    </ul>
+  </section>
+
+  <!-- Figure 37.1: End-to-End Multi-Channel Notification Architecture -->
+  <figure class="book-figure">
+    <svg viewBox="0 0 660 250" class="w-full h-auto" role="img" aria-labelledby="fig371-title fig371-desc">
+      <title id="fig371-title">Figure 37.1: End-to-End Multi-Channel Global Notification Platform With Priority Lanes &amp; Multi-Vendor Dispatchers</title>
+      <desc id="fig371-desc">Event producers call Notification Ingestion API (validates schema, checks composite dedup key in Valkey, splits into three physically isolated Kafka priority topics: P0 Critical, P1 Transactional, P2 Marketing). Dedicated worker fleets enrich templates, check User Preferences/Quiet Hours/Fatigue Caps, and route to Channel-Specific Rate-Limited Dispatchers (APNs HTTP/2, FCM, Primary+Backup SMS, Primary+Backup Email). Provider webhooks feed back into Delivery Audit Log, invalid token pruning, and circuit-breaker health metrics.</desc>
+
+      <defs>
+        <marker id="arr371" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--muted-foreground)" />
+        </marker>
+        <marker id="arr371p" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--primary)" />
+        </marker>
+      </defs>
+
+      <!-- Ingestion & Dedup -->
+      <rect x="10" y="34" width="122" height="128" rx="7" fill="color-mix(in srgb, var(--primary) 10%, var(--card))" stroke="var(--primary)" stroke-width="1.5" />
+      <text x="71" y="54" text-anchor="middle" fill="var(--primary)" font-size="9.5" font-weight="700">Ingestion API</text>
+      <text x="71" y="72" text-anchor="middle" fill="var(--foreground)" font-size="8.3">Schema &amp; Auth</text>
+      <text x="71" y="88" text-anchor="middle" fill="var(--foreground)" font-size="8.3">Dedup Key Gate</text>
+      <text x="71" y="104" text-anchor="middle" fill="var(--foreground)" font-size="8.3">SMS Fraud Guard</text>
+      <text x="71" y="122" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">Campaign Splitter</text>
+      <text x="71" y="144" text-anchor="middle" fill="var(--primary)" font-size="8" font-weight="700">Sync 202 Accepted</text>
+
+      <!-- 3 Isolated Priority Kafka Lanes -->
+      <rect x="156" y="16" width="128" height="44" rx="6" fill="color-mix(in srgb, var(--error) 12%, var(--card))" stroke="var(--error)" stroke-width="1.5" />
+      <text x="220" y="34" text-anchor="middle" fill="var(--error)" font-size="9" font-weight="700">P0 · Critical Topic</text>
+      <text x="220" y="49" text-anchor="middle" fill="var(--foreground)" font-size="8">OTP / Fraud (&lt;2s)</text>
+
+      <rect x="156" y="74" width="128" height="44" rx="6" fill="color-mix(in srgb, var(--warning) 12%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
+      <text x="220" y="92" text-anchor="middle" fill="var(--warning)" font-size="9" font-weight="700">P1 · Transactional</text>
+      <text x="220" y="107" text-anchor="middle" fill="var(--foreground)" font-size="8">Orders / Chat (&lt;15s)</text>
+
+      <rect x="156" y="132" width="128" height="44" rx="6" fill="color-mix(in srgb, var(--chart-2) 10%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+      <text x="220" y="150" text-anchor="middle" fill="var(--chart-2)" font-size="9" font-weight="700">P2 · Marketing Bulk</text>
+      <text x="220" y="165" text-anchor="middle" fill="var(--foreground)" font-size="8">Promos / Digests</text>
+
+      <!-- Enrichment & Policy Engine -->
+      <rect x="312" y="16" width="150" height="160" rx="8" fill="var(--content)" stroke="var(--primary)" stroke-width="1.4" />
+      <text x="387" y="36" text-anchor="middle" fill="var(--primary)" font-size="9.4" font-weight="700">Policy &amp; Render Pool</text>
+      <text x="387" y="54" text-anchor="middle" fill="var(--foreground)" font-size="8.2">1. Opt-Out / TCPA / GDPR</text>
+      <text x="387" y="70" text-anchor="middle" fill="var(--foreground)" font-size="8.2">2. Local Quiet Hours</text>
+      <text x="387" y="86" text-anchor="middle" fill="var(--foreground)" font-size="8.2">3. Fatigue Cap (3/day)</text>
+      <text x="387" y="102" text-anchor="middle" fill="var(--foreground)" font-size="8.2">4. i18n Template Render</text>
+      <text x="387" y="118" text-anchor="middle" fill="var(--foreground)" font-size="8.2">5. Device Token Lookup</text>
+      <rect x="324" y="130" width="126" height="34" rx="4" fill="color-mix(in srgb, var(--success) 12%, var(--card))" stroke="var(--success)" />
+      <text x="387" y="145" text-anchor="middle" fill="var(--success)" font-size="8.2" font-weight="700">Isolated Worker Pods</text>
+      <text x="387" y="158" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.7">Per priority tier!</text>
+
+      <!-- Channel Dispatchers -->
+      <rect x="490" y="16" width="160" height="160" rx="8" fill="color-mix(in srgb, var(--success) 9%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+      <text x="570" y="36" text-anchor="middle" fill="var(--success)" font-size="9.4" font-weight="700">Rate-Limited Dispatch</text>
+      <rect x="502" y="46" width="136" height="24" rx="4" fill="var(--content)" stroke="var(--border)" />
+      <text x="570" y="62" text-anchor="middle" fill="var(--foreground)" font-size="8.2">APNs HTTP/2 + FCM Push</text>
+      <rect x="502" y="76" width="136" height="24" rx="4" fill="var(--content)" stroke="var(--border)" />
+      <text x="570" y="92" text-anchor="middle" fill="var(--foreground)" font-size="8.2">SMS (Twilio &rarr; Vonage)</text>
+      <rect x="502" y="106" width="136" height="24" rx="4" fill="var(--content)" stroke="var(--border)" />
+      <text x="570" y="122" text-anchor="middle" fill="var(--foreground)" font-size="8.2">Email (SES &rarr; SendGrid)</text>
+      <rect x="502" y="136" width="136" height="28" rx="4" fill="var(--content)" stroke="var(--border)" />
+      <text x="570" y="153" text-anchor="middle" fill="var(--warning)" font-size="8" font-weight="700">Per-Vendor Token Bucket</text>
+
+      <!-- Bottom Feedback Strip -->
+      <rect x="10" y="196" width="640" height="44" rx="7" fill="var(--content)" stroke="var(--border)" stroke-width="1.3" />
+      <text x="330" y="214" text-anchor="middle" fill="var(--chart-3)" font-size="9" font-weight="700">CLOSED-LOOP FEEDBACK · DELIVERY RECEIPTS, BOUNCE HANDLING &amp; TOKEN HYGIENE</text>
+      <text x="330" y="230" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.2">APNs 410 / FCM Unregistered &rarr; Tombstone Token | Email Hard Bounce &rarr; Global Suppression List | Carrier 5xx &rarr; Trip Vendor Circuit Breaker</text>
+
+      <!-- Arrows -->
+      <line x1="132" y1="74" x2="155" y2="38" stroke="var(--error)" stroke-width="1.5" marker-end="url(#arr371)" />
+      <line x1="132" y1="96" x2="155" y2="96" stroke="var(--warning)" stroke-width="1.5" marker-end="url(#arr371)" />
+      <line x1="132" y1="118" x2="155" y2="154" stroke="var(--chart-2)" stroke-width="1.5" marker-end="url(#arr371)" />
+      <line x1="284" y1="38" x2="311" y2="56" stroke="var(--primary)" stroke-width="1.5" marker-end="url(#arr371p)" />
+      <line x1="284" y1="96" x2="311" y2="96" stroke="var(--primary)" stroke-width="1.5" marker-end="url(#arr371p)" />
+      <line x1="284" y1="154" x2="311" y2="136" stroke="var(--primary)" stroke-width="1.5" marker-end="url(#arr371p)" />
+      <line x1="462" y1="96" x2="489" y2="96" stroke="var(--primary)" stroke-width="1.6" marker-end="url(#arr371p)" />
+      <line x1="570" y1="176" x2="570" y2="195" stroke="var(--muted-foreground)" stroke-width="1.4" marker-end="url(#arr371)" />
+    </svg>
+    <figcaption><strong>Figure 37.1.</strong> Clean separation of Ingestion, Priority-Isolated Kafka Lanes, Policy/Template Enrichment, Rate-Limited Vendor Dispatchers, and Closed-Loop Feedback keeps P0 authentication alerts sub-2-second even during a 50M-message marketing drop.</figcaption>
+  </figure>
+
+  <!-- SECTION 2 -->
+  <section class="space-y-5">
+    <h3 class="section-heading font-bold">2. Priority Bulkheads, Campaign Fan-Out, User Policies &amp; Multi-Vendor Failover</h3>
+    <div class="measure space-y-4 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">2.1 Priority Isolation &amp; Two-Stage Campaign Fan-Out</h4>
+      <p>
+        The #1 production outage in notification systems happens when Marketing launches a 30-million-user "Flash Sale Starts Now!" campaign at 10:00 AM, flooding a shared notification queue with 30M messages. While workers chew through marketing emails for the next 22 minutes, every customer trying to log in with a 2FA code waits behind 30M promos—causing a full P0 login outage!
+      </p>
+      <p>
+        Eliminate head-of-line blocking structurally using <strong class="text-[var(--foreground)]">End-to-End Priority Bulkheads</strong> (Figure 37.2): separate Kafka topics (<code class="inline-code">notif.p0</code>, <code class="inline-code">notif.p1</code>, <code class="inline-code">notif.p2</code>), separate Kubernetes Deployment worker pools with independent Horizontal Pod Autoscalers, AND separate downstream provider credentials or reserved token-bucket quota slices (for example, reserve 20% of your SES/Twilio contractual RPS exclusively for P0/P1 traffic so P2 bulk dispatchers can never exhaust your vendor's rate limit!).
+      </p>
+      <p>
+        Equally important: how do you ingest a 30-million-user broadcast without an upstream Marketing service making 30M synchronous HTTP calls? Expose a <strong class="text-[var(--foreground)]">Two-Stage Segment Fan-Out API</strong> (<code class="inline-code">POST /v1/campaigns</code>): Marketing passes a single <code class="inline-code">segment_id</code> + template ID. A dedicated <strong class="text-[var(--foreground)]">Campaign Splitter</strong> pages through the segment snapshot (keyset pagination on <code class="inline-code">user_id &gt; last_id</code> in batches of 10,000, persisted via checkpoint cursor so crashes resume without resending Batch #1!), writing compact recipient batches into <code class="inline-code">notif.p2</code> paced strictly to your configured campaign send-rate budget (e.g., 50,000 sends/sec) so downstream app login servers don't get DDoS'd by 30 million users tapping the push banner in the exact same second!
+      </p>
+    </div>
+
+    <!-- Figure 37.2: Priority Bulkheads vs Shared Queue Outage -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 198" class="w-full h-auto" role="img" aria-labelledby="fig372-title fig372-desc">
+        <title id="fig372-title">Figure 37.2: Head-of-Line Blocking in Shared Queues vs. End-to-End Priority Bulkheads &amp; Reserved Vendor Quotas</title>
+        <desc id="fig372-desc">Left panel (Anti-Pattern): Single shared Kafka queue where 30M Marketing messages trap P0 OTP messages behind a 22-minute backlog, causing a login outage. Right panel (Production Bulkhead): Independent P0, P1, and P2 Kafka topics, isolated worker pools, and reserved per-tier provider token-bucket slices (P0 gets guaranteed 20% reserved quota) keeping P0 OTP latency under 1.2s during massive promo blasts.</desc>
+
+        <!-- Left: Anti-Pattern -->
+        <rect x="10" y="14" width="302" height="170" rx="8" fill="color-mix(in srgb, var(--error) 8%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
+        <text x="161" y="34" text-anchor="middle" fill="var(--error)" font-size="9.6" font-weight="700">ANTI-PATTERN: SINGLE SHARED QUEUE</text>
+        <rect x="24" y="52" width="274" height="32" rx="5" fill="var(--content)" stroke="var(--border)" />
+        <rect x="28" y="56" width="212" height="24" rx="3" fill="color-mix(in srgb, var(--chart-2) 22%, var(--card))" stroke="var(--chart-2)" />
+        <text x="134" y="72" text-anchor="middle" fill="var(--foreground)" font-size="8.3" font-weight="700">30,000,000 Promo Messages...</text>
+        <rect x="244" y="56" width="50" height="24" rx="3" fill="color-mix(in srgb, var(--error) 25%, var(--card))" stroke="var(--error)" />
+        <text x="269" y="72" text-anchor="middle" fill="var(--error)" font-size="8.2" font-weight="700">P0 OTP</text>
+        <text x="161" y="108" text-anchor="middle" fill="var(--error)" font-size="8.8" font-weight="700">Head-of-Line Blocking: 22 min OTP delay!</text>
+        <text x="161" y="128" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.2">&bull; Users cannot log in during flash sale</text>
+        <text x="161" y="144" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.2">&bull; Promo blast exhausts 100% of vendor RPS</text>
+        <text x="161" y="160" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.2">&bull; Retries amplify the backlog exponentially</text>
+
+        <!-- Right: Priority Bulkheads -->
+        <rect x="330" y="14" width="320" height="170" rx="8" fill="color-mix(in srgb, var(--success) 9%, var(--card))" stroke="var(--success)" stroke-width="1.6" />
+        <text x="490" y="34" text-anchor="middle" fill="var(--success)" font-size="9.6" font-weight="700">PRODUCTION: END-TO-END BULKHEADS*</text>
+
+        <rect x="344" y="48" width="134" height="26" rx="4" fill="color-mix(in srgb, var(--error) 16%, var(--card))" stroke="var(--error)" />
+        <text x="411" y="65" text-anchor="middle" fill="var(--error)" font-size="8.2" font-weight="700">P0 Topic &rarr; P0 Pool</text>
+        <rect x="490" y="48" width="146" height="26" rx="4" fill="var(--content)" stroke="var(--error)" />
+        <text x="563" y="65" text-anchor="middle" fill="var(--foreground)" font-size="8">Reserved 25% Quota (&lt;2s)</text>
+
+        <rect x="344" y="82" width="134" height="26" rx="4" fill="color-mix(in srgb, var(--warning) 16%, var(--card))" stroke="var(--warning)" />
+        <text x="411" y="99" text-anchor="middle" fill="var(--warning)" font-size="8.2" font-weight="700">P1 Topic &rarr; P1 Pool</text>
+        <rect x="490" y="82" width="146" height="26" rx="4" fill="var(--content)" stroke="var(--warning)" />
+        <text x="563" y="99" text-anchor="middle" fill="var(--foreground)" font-size="8">Reserved 35% Quota (&lt;15s)</text>
+
+        <rect x="344" y="116" width="134" height="26" rx="4" fill="color-mix(in srgb, var(--chart-2) 14%, var(--card))" stroke="var(--chart-2)" />
+        <text x="411" y="133" text-anchor="middle" fill="var(--chart-2)" font-size="8.2" font-weight="700">P2 Topic &rarr; P2 Pool</text>
+        <rect x="490" y="116" width="146" height="26" rx="4" fill="var(--content)" stroke="var(--chart-2)" />
+        <text x="563" y="133" text-anchor="middle" fill="var(--foreground)" font-size="8">Capped 40% + Paced Drip</text>
+
+        <text x="490" y="168" text-anchor="middle" fill="var(--success)" font-size="8.4" font-weight="700">Zero cross-tier interference + smooth ingress pacing!</text>
+      </svg>
+      <figcaption><strong>Figure 37.2.</strong> Isolating both compute pools AND contractual third-party RPS quotas ensures marketing bursts never starve critical security alerts—and pacing P2 drip rates protects your own mobile API from click-back thundering herds!</figcaption>
+    </figure>
+
+    <div class="measure space-y-4 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">2.2 Deduplication, Quiet Hours, Fatigue Capping &amp; Channel Cascades</h4>
+      <p>
+        Nothing drives users to revoke push permissions or mark your domain as spam faster than receiving the same promo push five times at 3:14 AM! Every worker in the <strong class="text-[var(--foreground)]">Policy &amp; Render Pool</strong> evaluates a deterministic four-gate compliance pipeline before invoking any external provider (Figure 37.3):
+      </p>
+      <ol class="list-decimal pl-5 space-y-1.5">
+        <li><strong class="text-[var(--foreground)]">Gate 1 — Hard Legal Suppression &amp; Opt-Out Check:</strong> Query the user's cached preferences (<code class="inline-code">prefs:{user_id}</code> in Valkey backed by DynamoDB/Postgres) plus the global <code class="inline-code">email_hard_bounce</code> and <code class="inline-code">sms_STOP_optout</code> suppression tables. Notice the hierarchy: <code class="inline-code">P0</code> security/legal alerts bypass marketing opt-outs, while <code class="inline-code">P2</code> promotional sends fail-closed on any missing preference or global <code class="inline-code">STOP</code> flag to maintain strict TCPA/CAN-SPAM/GDPR compliance!</li>
+        <li><strong class="text-[var(--foreground)]">Gate 2 — Idempotent Delivery Deduplication:</strong> Acquire an atomic <code class="inline-code">SET dedup:{idempotency_key}:{channel} 1 NX EX 86400</code> lock in Valkey (paired with a durable unique constraint in the delivery audit ledger for critical billing/legal alerts). If Kafka rebalances or an upstream microservice retries an event twice, Gate 2 drops the duplicate silently in 1 ms.</li>
+        <li><strong class="text-[var(--foreground)]">Gate 3 — Sliding User Fatigue Cap &amp; Digest Collapsing:</strong> Track sliding-window counters per user per category (<code class="inline-code">fatigue:{uid}:promo:24h &lt; 3</code>). If a popular creator gets 400 comments in 60 seconds, do <em>not</em> fire 400 individual pushes—collapse rapid same-thread events inside a 30-second debounce window into one smart summary push (<em>"Alex and 47 others commented on your post"</em>)!</li>
+        <li><strong class="text-[var(--foreground)]">Gate 4 — Local IANA Quiet Hours Deferral:</strong> Resolve the recipient's IANA timezone (e.g., <code class="inline-code">America/Los_Angeles</code>, never static UTC offsets that break on Daylight Saving transitions!). If local time falls inside quiet hours (default 22:00–08:00) and priority is <code class="inline-code">P2</code>, reschedule the message onto a durable delay queue (Day 33's time-bucketed scheduler!) targeting <code class="inline-code">08:00 + random_jitter(0..15m)</code> local time!</li>
+      </ol>
+    </div>
+
+    <!-- Figure 37.3: Policy Gate Pipeline & Smart Channel Cascade -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 202" class="w-full h-auto" role="img" aria-labelledby="fig373-title fig373-desc">
+        <title id="fig373-title">Figure 37.3: Four-Gate Policy &amp; Compliance Pipeline With Quiet-Hours Deferral and Cost-Aware Channel Cascade</title>
+        <desc id="fig373-desc">Horizontal 4-gate pipeline on top: Gate 1 Opt-Out &amp; Suppression Check -> Gate 2 Atomic Idempotency Dedup -> Gate 3 Fatigue Cap &amp; 30s Collapse -> Gate 4 IANA Quiet Hours (defers P2 to 08:00+jitter local time). Bottom bar shows Cost-Aware Channel Cascade for high-value alerts: Try Free Push/In-App first -> wait 30s for delivery/ack -> only fall back to paid SMS if undelivered, saving 70%+ SMS spend.</desc>
+
+        <!-- 4 Gates -->
+        <rect x="10" y="16" width="144" height="94" rx="7" fill="color-mix(in srgb, var(--error) 9%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
+        <text x="82" y="36" text-anchor="middle" fill="var(--error)" font-size="9" font-weight="700">1. OPT-OUT &amp; LEGAL</text>
+        <text x="82" y="54" text-anchor="middle" fill="var(--foreground)" font-size="8">TCPA STOP / GDPR</text>
+        <text x="82" y="69" text-anchor="middle" fill="var(--foreground)" font-size="8">Hard-Bounce List</text>
+        <text x="82" y="94" text-anchor="middle" fill="var(--error)" font-size="8" font-weight="700">Fail-Closed on P2!</text>
+
+        <rect x="174" y="16" width="144" height="94" rx="7" fill="color-mix(in srgb, var(--primary) 9%, var(--card))" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="246" y="36" text-anchor="middle" fill="var(--primary)" font-size="9" font-weight="700">2. DEDUP GATE</text>
+        <text x="246" y="54" text-anchor="middle" fill="var(--foreground)" font-size="8" font-family="monospace">SET key NX EX 24h</text>
+        <text x="246" y="69" text-anchor="middle" fill="var(--foreground)" font-size="8">Absorbs Kafka</text>
+        <text x="246" y="83" text-anchor="middle" fill="var(--foreground)" font-size="8">rebalance retries</text>
+        <text x="246" y="99" text-anchor="middle" fill="var(--primary)" font-size="8" font-weight="700">Zero dup pushes</text>
+
+        <rect x="338" y="16" width="144" height="94" rx="7" fill="color-mix(in srgb, var(--warning) 9%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
+        <text x="410" y="36" text-anchor="middle" fill="var(--warning)" font-size="9" font-weight="700">3. FATIGUE &amp; BATCH</text>
+        <text x="410" y="54" text-anchor="middle" fill="var(--foreground)" font-size="8">Max 3 promos/24h</text>
+        <text x="410" y="69" text-anchor="middle" fill="var(--foreground)" font-size="8">30s comment merge:</text>
+        <text x="410" y="83" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">"Alex + 47 others"</text>
+        <text x="410" y="99" text-anchor="middle" fill="var(--warning)" font-size="8" font-weight="700">Protects opt-in rate</text>
+
+        <rect x="502" y="16" width="148" height="94" rx="7" fill="color-mix(in srgb, var(--chart-2) 9%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+        <text x="576" y="36" text-anchor="middle" fill="var(--chart-2)" font-size="9" font-weight="700">4. QUIET HOURS</text>
+        <text x="576" y="54" text-anchor="middle" fill="var(--foreground)" font-size="8">IANA TZ (DST-safe)</text>
+        <text x="576" y="69" text-anchor="middle" fill="var(--foreground)" font-size="8">22:00–08:00 local:</text>
+        <text x="576" y="83" text-anchor="middle" fill="var(--foreground)" font-size="8">Defer P2 &rarr; 08:00</text>
+        <text x="576" y="99" text-anchor="middle" fill="var(--chart-2)" font-size="8" font-weight="700">+ 0..15m jitter!</text>
+
+        <!-- Connectors -->
+        <text x="164" y="66" text-anchor="middle" fill="var(--muted-foreground)" font-size="12" font-weight="700">&rarr;</text>
+        <text x="328" y="66" text-anchor="middle" fill="var(--muted-foreground)" font-size="12" font-weight="700">&rarr;</text>
+        <text x="492" y="66" text-anchor="middle" fill="var(--muted-foreground)" font-size="12" font-weight="700">&rarr;</text>
+
+        <!-- Cost-Aware Fallback Cascade -->
+        <rect x="10" y="128" width="640" height="60" rx="8" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+        <text x="330" y="148" text-anchor="middle" fill="var(--success)" font-size="9.3" font-weight="700">FINOPS CHANNEL CASCADE (SLASHES GLOBAL SMS BILLS BY 70%+)</text>
+        <text x="330" y="167" text-anchor="middle" fill="var(--foreground)" font-size="8.6">Step 1: Free In-App / APNs / FCM Push ($0) &rarr; Wait 30s ack &rarr; Step 2: Email ($0.0001) or WhatsApp &rarr; Step 3: SMS Fallback ($0.01–$0.12) ONLY if critical!</text>
+      </svg>
+      <figcaption><strong>Figure 37.3.</strong> Notice the jitter on 08:00 AM quiet-hours release: without 0–15 minute randomized jitter, millions of deferred notifications in the Eastern Time Zone fire simultaneously at 08:00:00 sharp!</figcaption>
+    </figure>
+
+    <!-- Table 37.1 -->
+    <div tabindex="0" role="region" aria-labelledby="t371-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t371-cap">Table 37.1. Multi-Channel Provider Constraints, FinOps Costs &amp; Operational Hygiene.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Channel</th>
+            <th scope="col">Protocol &amp; Provider</th>
+            <th scope="col">Direct Cost / 1M Sends</th>
+            <th scope="col">Key Technical Constraint &amp; Hygiene</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">iOS Mobile Push</th>
+            <td data-label="Provider">Apple APNs (Persistent HTTP/2 + JWT)</td>
+            <td data-label="Cost">~$0 (infra compute only)</td>
+            <td data-label="Hygiene">Reuse long-lived HTTP/2 streams; immediately prune tokens returning <code class="inline-code">410 Unregistered</code>!</td>
+          </tr>
+          <tr>
+            <th scope="row">Android Push</th>
+            <td data-label="Provider">Firebase FCM HTTP v1 API</td>
+            <td data-label="Cost">~$0 (infra compute only)</td>
+            <td data-label="Hygiene">Set <code class="inline-code">priority: high</code> strictly for P0/P1 or Android Doze throttles your entire app!</td>
+          </tr>
+          <tr>
+            <th scope="row">Transactional / Bulk Email</th>
+            <td data-label="Provider">Amazon SES / SendGrid / Postmark</td>
+            <td data-label="Cost">$100 – $600 / 1M</td>
+            <td data-label="Hygiene">Separate IP pools for P0/P1 vs. P2 so spam complaints never ruin OTP inbox deliverability!</td>
+          </tr>
+          <tr>
+            <th scope="row">SMS / OTP</th>
+            <td data-label="Provider">Twilio + Vonage / Sinch failover</td>
+            <td data-label="Cost">$8,000 – $120,000 / 1M</td>
+            <td data-label="Hygiene">Strict carrier MPS limits + SMS-pumping fraud guard (prefix blocklist, ASN &amp; IP velocity caps)</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="measure space-y-4 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">2.3 Multi-Vendor Failover, Token Hygiene &amp; Email IP-Reputation Isolation</h4>
+      <p>
+        Two operational details instantly signal real-world Staff/EM experience on this blueprint:
+      </p>
+      <ul class="list-disc pl-5 space-y-1.5">
+        <li><strong class="text-[var(--foreground)]">Active-Active Multi-Vendor SMS/Email Routing (Figure 37.4):</strong> Never hard-wire 100% of your P0 OTP SMS through a single aggregator (e.g., Twilio). Maintain at least two live vendors (Twilio + Vonage/Sinch) sending 90%/10% continuous warm canary traffic so backup credentials, sender IDs, and A2P 10DLC registrations stay continuously verified. A closed-loop health router tracks sliding 60-second delivery-receipt conversion rates (<em>not</em> just HTTP 200 API acceptance, because a carrier can return HTTP 202 and silently blackhole SMS!) and shifts country traffic automatically to Vendor B whenever delivery rate drops below 92%!</li>
+        <li><strong class="text-[var(--foreground)]">Email IP Pool Isolation &amp; Dead Device Token Pruning:</strong> Never send password resets from the same sending IP pool as promotional newsletters—one bad marketing campaign pushing complaint rates above Gmail/Yahoo's strict <strong>0.3% spam threshold</strong> will blacklist your IP and land 2FA emails in Junk! Likewise, mobile users uninstall apps constantly; keeping stale APNs/FCM tokens wastes 20–35% of push CPU and risks Apple/Google throttling. Wire provider webhook/response handlers directly to asynchronously tombstone <code class="inline-code">410 Unregistered</code> tokens on first bounce.</li>
+      </ul>
+    </div>
+
+    <!-- Figure 37.4: Multi-Vendor Health Router & Token Pruning Loop -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 186" class="w-full h-auto" role="img" aria-labelledby="fig374-title fig374-desc">
+        <title id="fig374-title">Figure 37.4: Multi-Vendor Closed-Loop Delivery Health Router &amp; Invalid Token Pruning</title>
+        <desc id="fig374-desc">Left shows Weighted Country Router splitting P0 SMS 90% to Primary Vendor A and 10% warm canary to Backup Vendor B. Middle shows Real-Time Delivery Receipt (DLR) Conversion Tracker detecting when Vendor A drops below 92% delivered in country code DE -> automatically tripping circuit breaker and routing 100% DE traffic to Vendor B. Right shows Push Dispatcher catching HTTP 410 Unregistered from APNs/FCM and asynchronously marking device_token tombstoned in Device Store.</desc>
+
+        <!-- Multi-Vendor SMS Router -->
+        <rect x="10" y="14" width="374" height="158" rx="8" fill="color-mix(in srgb, var(--primary) 8%, var(--card))" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="197" y="34" text-anchor="middle" fill="var(--primary)" font-size="9.5" font-weight="700">1. MULTI-VENDOR SMS HEALTH ROUTER (BY COUNTRY)</text>
+
+        <rect x="24" y="54" width="100" height="58" rx="6" fill="var(--content)" stroke="var(--primary)" />
+        <text x="74" y="75" text-anchor="middle" fill="var(--foreground)" font-size="8.6" font-weight="700">Country Router</text>
+        <text x="74" y="90" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">Warm 90/10 split</text>
+        <text x="74" y="103" text-anchor="middle" fill="var(--success)" font-size="7.8">Live canary active</text>
+
+        <rect x="150" y="46" width="108" height="32" rx="5" fill="color-mix(in srgb, var(--error) 14%, var(--card))" stroke="var(--error)" />
+        <text x="204" y="60" text-anchor="middle" fill="var(--error)" font-size="8.2" font-weight="700">Vendor A (Twilio)</text>
+        <text x="204" y="73" text-anchor="middle" fill="var(--error)" font-size="7.6">DLR: 68% &rarr; OPEN!</text>
+
+        <rect x="150" y="88" width="108" height="32" rx="5" fill="color-mix(in srgb, var(--success) 16%, var(--card))" stroke="var(--success)" />
+        <text x="204" y="102" text-anchor="middle" fill="var(--success)" font-size="8.2" font-weight="700">Vendor B (Vonage)</text>
+        <text x="204" y="115" text-anchor="middle" fill="var(--success)" font-size="7.6">DLR: 99.1% &rarr; 100%</text>
+
+        <rect x="276" y="46" width="96" height="74" rx="5" fill="var(--content)" stroke="var(--border)" />
+        <text x="324" y="66" text-anchor="middle" fill="var(--warning)" font-size="8.2" font-weight="700">DLR Monitor</text>
+        <text x="324" y="82" text-anchor="middle" fill="var(--foreground)" font-size="7.8">Tracks carrier</text>
+        <text x="324" y="95" text-anchor="middle" fill="var(--foreground)" font-size="7.8">ACK + OTP</text>
+        <text x="324" y="108" text-anchor="middle" fill="var(--foreground)" font-size="7.8">verify rate!</text>
+
+        <line x1="124" y1="74" x2="149" y2="62" stroke="var(--error)" stroke-width="1.3" stroke-dasharray="3 2" />
+        <line x1="124" y1="90" x2="149" y2="104" stroke="var(--success)" stroke-width="1.8" />
+        <line x1="258" y1="62" x2="275" y2="74" stroke="var(--muted-foreground)" stroke-width="1.2" />
+        <line x1="258" y1="104" x2="275" y2="96" stroke="var(--muted-foreground)" stroke-width="1.2" />
+
+        <text x="197" y="148" text-anchor="middle" fill="var(--foreground)" font-size="8.2">Never trust HTTP 202 alone — alert on actual OTP completion rate!</text>
+
+        <!-- Push Token Hygiene -->
+        <rect x="400" y="14" width="250" height="158" rx="8" fill="color-mix(in srgb, var(--chart-2) 8%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+        <text x="525" y="34" text-anchor="middle" fill="var(--chart-2)" font-size="9.5" font-weight="700">2. DEVICE TOKEN HYGIENE</text>
+
+        <rect x="416" y="48" width="218" height="32" rx="5" fill="var(--content)" stroke="var(--border)" />
+        <text x="525" y="68" text-anchor="middle" fill="var(--foreground)" font-size="8.3">APNs <tspan fill="var(--error)" font-family="monospace">410 Unregistered</tspan> / FCM Error</text>
+
+        <text x="525" y="95" text-anchor="middle" fill="var(--chart-2)" font-size="11" font-weight="700">&darr;</text>
+
+        <rect x="416" y="102" width="218" height="34" rx="5" fill="color-mix(in srgb, var(--success) 12%, var(--card))" stroke="var(--success)" />
+        <text x="525" y="117" text-anchor="middle" fill="var(--success)" font-size="8.3" font-weight="700">Async Prune in Device Registry</text>
+        <text x="525" y="130" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">Deletes stale uninstalled app tokens</text>
+
+        <text x="525" y="156" text-anchor="middle" fill="var(--foreground)" font-size="8.2">Cuts wasted push CPU &amp; throttling 25–35%!</text>
+      </svg>
+      <figcaption><strong>Figure 37.4.</strong> Keeping 10% warm canary traffic on Backup Vendor B prevents the classic 3 AM nightmare where your untouched backup SMS provider fails with expired credentials during a Primary outage.</figcaption>
+    </figure>
+
+    <!-- Table 37.2 -->
+    <div tabindex="0" role="region" aria-labelledby="t372-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t372-cap">Table 37.2. Notification Platform 3 AM Incidents &amp; Automated Kill-Switches.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Incident Scenario</th>
+            <th scope="col">Root Cause</th>
+            <th scope="col">Automated Kill-Switch / Mitigation</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">SMS Pumping / Toll Fraud</th>
+            <td data-label="Root Cause">Bots hammer <code class="inline-code">/send-otp</code> targeting high-cost rev-share prefixes</td>
+            <td data-label="Mitigation">Per-phone/IP/ASN velocity caps + risk-score CAPTCHA + automated country-spend circuit breaker</td>
+          </tr>
+          <tr>
+            <th scope="row">Accidental Duplicate Campaign</th>
+            <td data-label="Root Cause">Buggy cron triggers 20M push blast twice inside 5 minutes</td>
+            <td data-label="Mitigation">Deterministic <code class="inline-code">campaign_id:user_id</code> dedup key + 2-person approval + 1% canary holdback</td>
+          </tr>
+          <tr>
+            <th scope="row">Click-Back Self-DDoS</th>
+            <td data-label="Root Cause">30M users tap push banner simultaneously, crashing Home API</td>
+            <td data-label="Mitigation">Paced campaign drip rate (e.g., 50K/sec over 10 min) + CDN-cached deep-link landing page</td>
+          </tr>
+          <tr>
+            <th scope="row">Silent Carrier Blackhole</th>
+            <td data-label="Root Cause">Vendor returns HTTP 202 but telecom drops OTPs silently</td>
+            <td data-label="Mitigation">Monitor end-to-end <em>OTP Verification Conversion Rate</em> per country &rarr; auto-failover to Vendor B</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- Listing 37.1 -->
+    <div>
+      <p class="code-caption">Listing 37.1 · src/notify/dispatcher.ts — Policy-Gated Dispatcher With Dedup, Quiet-Hours Deferral &amp; Multi-Vendor SMS Failover (TypeScript)</p>
+<pre class="book-code"><code class="language-typescript">export interface NotifyJob {
+  idempotencyKey: string;
+  userId: string;
+  priority: "P0" | "P1" | "P2";
+  channel: "push" | "sms" | "email";
+  countryCode: string;
+  payload: Record&lt;string, string&gt;;
+}
+
+export async function processNotification(
+  job: NotifyJob,
+  deps: { valkey: ValkeyClient; prefs: PrefsRepo; delayQueue: DelayQueue; smsRouter: SmsRouter }
+): Promise&lt;"SENT" | "DEDUPED" | "SUPPRESSED" | "DEFERRED"&gt; {
+  // 1. Legal suppression &amp; user opt-out (P0 security/OTP overrides promo opt-out)
+  const pref = await deps.prefs.get(job.userId);
+  if (job.priority === "P2" &amp;&amp; (!pref || !pref.marketingOptIn || pref.globalSuppression)) {
+    return "SUPPRESSED";
+  }
+
+  // 2. Quiet hours deferral for P2 using recipient's IANA timezone + randomized jitter
+  if (job.priority === "P2" &amp;&amp; isInsideQuietHours(pref.ianaTimezone, Date.now())) {
+    const wakeAtMs = nextLocalMorningMs(pref.ianaTimezone, 8, 0) + Math.floor(Math.random() * 900_000);
+    await deps.delayQueue.schedule(job, wakeAtMs);
+    return "DEFERRED";
+  }
+
+  // 3. Sliding 24h fatigue cap on promotional sends (max 3/day)
+  if (job.priority === "P2") {
+    const count = await deps.valkey.incrWithTtl(`fatigue:${job.userId}:p2:24h`, 86_400);
+    if (count &gt; 3) return "SUPPRESSED";
+  }
+
+  // 4. Atomic deduplication gate (prevents duplicate dispatch on Kafka retry/rebalance)
+  const acquired = await deps.valkey.setNxEx(`dedup:${job.idempotencyKey}:${job.channel}`, "1", 86_400);
+  if (!acquired) return "DEDUPED";
+
+  // 5. Rate-limited dispatch with automatic multi-vendor failover on SMS
+  if (job.channel === "sms") {
+    const primary = deps.smsRouter.pickHealthyVendor(job.countryCode);
+    try {
+      await primary.send(job);
+    } catch (err) {
+      deps.smsRouter.recordFailure(primary.id, job.countryCode);
+      const backup = deps.smsRouter.pickBackupVendor(job.countryCode, primary.id);
+      await backup.send(job); // Guaranteed fallback before exhausting P0 budget!
+    }
+  }
+  return "SENT";
+}</code></pre>
+    </div>
+  </section>
+
+  <!-- SECTION 3: 20% CODING BLOCK -->
+  <section class="space-y-5 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-2">
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~12 Minutes</p>
+      <h3 class="section-heading font-bold">3. Trees Mastery #7: Hard Post-Order Split Invariant (<code class="inline-code">Binary Tree Maximum Path Sum</code> LC #124)</h3>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">LC #124 (Binary Tree Maximum Path Sum)</strong> is Meta and Google's #1 Hard Binary Tree benchmark—and if you already mastered Day 32's <em>Diameter of Binary Tree (LC #543)</em>, you are 90% of the way there! Both problems obey the exact same <strong class="text-[var(--foreground)]">Two-Quantity Post-Order Split Invariant</strong>:
+      </p>
+      <ul class="list-disc pl-5 space-y-1 text-sm text-[var(--muted-foreground)]">
+        <li><strong class="text-[var(--foreground)]">Quantity 1 — Global Arch Candidate (uses BOTH children):</strong> At any node, a valid path can rise from its left subtree, peak at <code class="inline-code">node</code>, and descend into its right subtree: <code class="inline-code">arch = node.val + left_gain + right_gain</code>. Update <code class="inline-code">best = max(best, arch)</code>!</li>
+        <li><strong class="text-[var(--foreground)]">Quantity 2 — Single-Branch Upward Return (uses AT MOST ONE child):</strong> A path continuing upward to <code class="inline-code">node</code>'s parent CANNOT fork into both children—so <code class="inline-code">max_gain(node)</code> returns strictly <code class="inline-code">node.val + max(left_gain, right_gain)</code>!</li>
+        <li><strong class="text-[var(--foreground)]">Negative-Branch Pruning &amp; All-Negative Tree Edge Case:</strong> Clamp negative child contributions with <code class="inline-code">max(0, max_gain(child))</code> so you never drag a path sum downward—AND initialize <code class="inline-code">best = float("-inf")</code> (NEVER <code class="inline-code">0</code>!) so a tree containing exclusively negative values like <code class="inline-code">[-3]</code> returns <code class="inline-code">-3</code> instead of <code class="inline-code">0</code>!</li>
+      </ul>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 37.2 · Python — LC #124 Binary Tree Maximum Path Sum (Strict O(n) Single-Pass Post-Order DFS)</p>
+<pre class="book-code"><code class="language-python">def max_path_sum(root: Optional[TreeNode]) -&gt; int:
+    """
+    LC #124: Separate the global split path (left + node + right) from the
+    single-branch gain returned to parent (node + max(left, right)).
+    Initialize `best = -inf` so all-negative trees (e.g., [-3]) work accurately!
+    Time: O(n) | Space: O(h)
+    """
+    best = float("-inf")
+
+    def max_gain(node: Optional[TreeNode]) -&gt; int:
+        nonlocal best
+        if not node:
+            return 0
+
+        # Ignore negative subtrees by clamping child gains at 0
+        left_gain = max(0, max_gain(node.left))
+        right_gain = max(0, max_gain(node.right))
+
+        # Candidate #1: Arch path peaking at `node` using BOTH branches
+        best = max(best, node.val + left_gain + right_gain)
+
+        # Return #2: Best single downward path extendable by parent
+        return node.val + max(left_gain, right_gain)
+
+    max_gain(root)
+    return int(best)</code></pre>
+    </div>
+
+    <!-- Figure 37.5: LC #124 Arch Path vs Single-Branch Return Trace -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 198" class="w-full h-auto" role="img" aria-labelledby="fig375-title fig375-desc">
+        <title id="fig375-title">Figure 37.5: LC #124 Binary Tree Maximum Path Sum Trace (Negative Root Clamping &amp; Subtree Arch Peak)</title>
+        <desc id="fig375-desc">Tree with Root -10, left child 9, right child 20 (children 15 and 7). At Node 20: left_gain=15, right_gain=7, arch=15+20+7=42 (NEW GLOBAL BEST!), while single-branch return to Root -10 is 20+max(15,7)=35 (cannot fork!). At Root -10: arch=-10+9+35=34 (less than 42), so global maximum remains 42.</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">LC #124 · GLOBAL ARCH (BOTH BRANCHES) VS. UPWARD RETURN (SINGLE BRANCH ONLY!)</text>
+
+        <!-- Tree -->
+        <line x1="168" y1="54" x2="104" y2="96" stroke="var(--border)" stroke-width="1.6" />
+        <line x1="168" y1="54" x2="232" y2="96" stroke="var(--primary)" stroke-width="1.8" stroke-dasharray="4 2" />
+        <line x1="232" y1="96" x2="184" y2="144" stroke="var(--success)" stroke-width="2.8" />
+        <line x1="232" y1="96" x2="282" y2="144" stroke="var(--success)" stroke-width="2.8" />
+
+        <g font-family="monospace" text-anchor="middle" font-size="10.5" font-weight="700">
+          <circle cx="168" cy="54" r="15" fill="color-mix(in srgb, var(--error) 14%, var(--card))" stroke="var(--error)" /><text x="168" y="58" fill="var(--error)">-10</text>
+          <circle cx="104" cy="96" r="14" fill="var(--content)" stroke="var(--border)" /><text x="104" y="100" fill="var(--foreground)">9</text>
+          <circle cx="232" cy="96" r="15" fill="color-mix(in srgb, var(--success) 22%, var(--card))" stroke="var(--success)" stroke-width="2.2" /><text x="232" y="100" fill="var(--success)">20*</text>
+          <circle cx="184" cy="144" r="14" fill="color-mix(in srgb, var(--success) 16%, var(--card))" stroke="var(--success)" /><text x="184" y="148" fill="var(--success)">15</text>
+          <circle cx="282" cy="144" r="14" fill="color-mix(in srgb, var(--success) 16%, var(--card))" stroke="var(--success)" /><text x="282" y="148" fill="var(--success)">7</text>
+        </g>
+
+        <text x="168" y="178" text-anchor="middle" fill="var(--success)" font-size="8.8" font-weight="700">Winning Arch: 15 &rarr; 20 &rarr; 7 = 42!</text>
+
+        <!-- Right Trace Box -->
+        <rect x="336" y="34" width="314" height="150" rx="8" fill="var(--content)" stroke="var(--border)" />
+        <text x="352" y="55" fill="var(--primary)" font-size="9.5" font-weight="700">POST-ORDER RETURN VS. ARCH TRACE</text>
+        <text x="352" y="77" fill="var(--muted-foreground)" font-size="8.8" font-family="monospace">Node 15 : arch=15  | ret=15</text>
+        <text x="352" y="96" fill="var(--muted-foreground)" font-size="8.8" font-family="monospace">Node  7 : arch=7   | ret=7</text>
+        <text x="352" y="117" fill="var(--success)" font-size="8.8" font-weight="700" font-family="monospace">Node 20 : arch=42* | ret=20+15=35</text>
+        <text x="352" y="138" fill="var(--foreground)" font-size="8.8" font-family="monospace">Node -10: arch=34  | ret=-10+35=25</text>
+        <text x="352" y="164" fill="var(--warning)" font-size="8.4" font-weight="700">Trap: Never init best=0 (breaks [-3] tree!)</text>
+      </svg>
+      <figcaption><strong>Figure 37.5.</strong> Notice why <code class="inline-code">Node 20</code> returns <code class="inline-code">35</code> (not <code class="inline-code">42</code>) upward to <code class="inline-code">Node -10</code>: once a path bends through both children (<code class="inline-code">15 &rarr; 20 &rarr; 7</code>), it cannot also travel upward through <code class="inline-code">-10</code> without violating simple-path geometry!</figcaption>
+    </figure>
+  </section>
+
+  <!-- SECTION 4: RAPID RETENTION CHECK -->
+  <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
+    <h3 class="section-heading font-bold">4. 3-Minute Rapid Retention Check</h3>
+    <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Why is a single shared Kafka topic dangerous for a global notification platform?</strong> A 30M-user marketing campaign will trigger head-of-line blocking and exhaust third-party vendor RPS quotas, starving sub-2-second P0 authentication/OTP messages unless you enforce end-to-end priority bulkheads across topics, worker fleets, and reserved provider quotas.</li>
+      <li><strong class="text-[var(--foreground)]">Why does monitoring HTTP 202 acceptance from your SMS provider miss major real-world outages?</strong> Aggregators accept requests asynchronously with HTTP 202 even when downstream telecom carriers silently drop SMS; always track actual <em>delivery-receipt (DLR) and OTP verification conversion rates</em> per country to trigger automatic failover to your warm backup vendor!</li>
+      <li><strong class="text-[var(--foreground)]">How do you prevent a 08:00 AM thundering herd when releasing quiet-hours deferred notifications?</strong> Store each user's IANA timezone (DST-safe), schedule P2 quiet-hours notifications onto a durable delay queue targeting <code class="inline-code">08:00 + random_jitter(0..15m)</code> local time, and enforce paced send caps.</li>
+      <li><strong class="text-[var(--foreground)]">In LC #124, why are the two values computed at every node different?</strong> The global arch candidate can combine <em>both</em> positive subtrees (<code class="inline-code">val + L + R</code>), whereas the value returned to the parent can extend strictly <em>one</em> branch (<code class="inline-code">val + max(L, R)</code>) so the resulting path never forks.</li>
+    </ol>
+  </section>
+
+  <section class="refs-box measure space-y-2 text-sm text-[var(--muted-foreground)]">
+    <h3 class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">Optional Further Reading</h3>
+    <ul class="list-disc pl-5 space-y-1">
+      <li><a href="https://developer.apple.com/documentation/usernotifications/establishing-a-token-based-connection-to-apns" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Apple Developer — Establishing Token-Based HTTP/2 Connections to APNs</a> — Connection pooling, JWT rotation, and <code class="inline-code">410 Unregistered</code> token lifecycle rules.</li>
+      <li><a href="https://firebase.google.com/docs/cloud-messaging/scale-fcm" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Google Firebase — Scaling High-Fanout FCM Push Architectures</a> — Managing batching, backoff, Doze priority budgets, and stale token pruning.</li>
+      <li><a href="https://www.twilio.com/docs/verify/preventing-toll-fraud" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Twilio Engineering — Preventing SMS Pumping &amp; Toll Fraud at Scale</a> — Real-world FinOps defenses for global OTP endpoints.</li>
+    </ul>
+  </section>
+
+  <label class="day-complete-box">
+    <input type="checkbox" class="day-done-check" data-day="37" />
+    <span class="day-done-body space-y-0.5">
+      <span class="day-done-title block font-semibold text-sm">Mark Day 37 Complete</span>
+      <span class="block text-xs text-[var(--muted-foreground)]">Completed Blueprint #7 (Priority Bulkheads, Quiet Hours, Fatigue Caps, Multi-Vendor SMS Failover) &amp; LC #124.</span>
+    </span>
+  </label>
+</article>
