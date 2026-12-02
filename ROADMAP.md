@@ -12,7 +12,7 @@
 | **Part I** | Days 1–10 | AI-Native Engineering, Big Tech Ops & Strategy Foundations | **Live** (`10/10`) |
 | **Part II** | Days 11–20 | Storage Engines, Replication, Sharding & Low-Level Systems | **Live** (`10/10`) |
 | **Part III** | Days 21–30 | Transactions, Consensus, Async Reliability & Stateful Design | **Live** (`10/10`) |
-| **Part IV** | Days 31–40 | Classic Internet-Scale Architectures & Trees/BST Mastery | **In Progress** (`2/10`) |
+| **Part IV** | Days 31–40 | Classic Internet-Scale Architectures & Trees/BST Mastery | **In Progress** (`6/10`) |
 | **Part V** | Days 41–50 | Modern AI/ML Infrastructure Architectures & Graph Mastery | Planned (`0/10`) |
 | **Part VI** | Days 51–60 | Brownfield Code Reviews, Concurrency & Intervals/Heaps | Planned (`0/10`) |
 | **Part VII** | Days 61–70 | Production Debugging, API Craft & Dynamic Programming | Planned (`0/10`) |
@@ -70,10 +70,10 @@
 
 - [x] **Day 31:** Blueprint #1 — High-Contention Flash-Sale & Ticket Booking Engine (Inventory Holds, Waiting Rooms, FinOps & 3 AM Ops) — *Coding: LC #226 Invert Binary Tree & LC #104 Max Depth*
 - [x] **Day 32:** Blueprint #2 — Global Social News Feed (Fan-Out-on-Write vs. Fan-Out-on-Read Hybrid for Celebrities + Ranking Cache) — *Coding: LC #543 Diameter of Binary Tree & LC #110 Balanced Tree*
-- [ ] **Day 33:** Blueprint #3 — Distributed Job Scheduler & Durable Cron (Delay Queues, Lease Heartbeats, Zombie Reaper & Idempotency) — *Coding: LC #102 Binary Tree Level Order Traversal & LC #199 Right Side View*
-- [ ] **Day 34:** Blueprint #4 — Multi-Region Payment Ledger & Settlement Engine (Double-Entry ACID, Stripe Idempotency, Reconciliation & PCI) — *Coding: LC #235 LCA of BST & LC #236 LCA of Binary Tree*
-- [ ] **Day 35:** Blueprint #5 — Real-Time Analytics & Top-K Heavy Hitters (Count-Min Sketch, HyperLogLog, ClickHouse/Pinot Streaming) — *Coding: LC #98 Validate Binary Search Tree & LC #230 Kth Smallest in BST*
-- [ ] **Day 36:** Blueprint #6 — Real-Time Collaborative Editing & Presence (WebSockets, Sticky Gateways, CRDT/OT Sync & Heartbeat Storms) — *Coding: LC #105 Construct Binary Tree from Preorder & Inorder*
+- [x] **Day 33:** Blueprint #3 — Distributed Job Scheduler & Durable Cron (Delay Queues, Lease Heartbeats, Zombie Reaper & Idempotency) — *Coding: LC #102 Binary Tree Level Order Traversal & LC #199 Right Side View*
+- [x] **Day 34:** Blueprint #4 — Multi-Region Payment Ledger & Settlement Engine (Double-Entry ACID, Stripe Idempotency, Reconciliation & PCI) — *Coding: LC #235 LCA of BST & LC #236 LCA of Binary Tree*
+- [x] **Day 35:** Blueprint #5 — Real-Time Analytics & Top-K Heavy Hitters (Count-Min Sketch, HyperLogLog, ClickHouse/Pinot Streaming) — *Coding: LC #98 Validate Binary Search Tree & LC #230 Kth Smallest in BST*
+- [x] **Day 36:** Blueprint #6 — Real-Time Collaborative Editing & Presence (WebSockets, Sticky Gateways, CRDT/OT Sync & Heartbeat Storms) — *Coding: LC #105 Construct Binary Tree from Preorder & Inorder*
 - [ ] **Day 37:** Blueprint #7 — Global Notification & Push Fan-Out Platform (Priority Queues, Provider Rate Limits, Preference Checks & Deduplication) — *Coding: LC #124 Binary Tree Maximum Path Sum*
 - [ ] **Day 38:** Blueprint #8 — Geospatial Dispatch & Proximity Matching (Geohash, Uber H3 Hexagons, PostGIS/Quadtrees & Moving-Object Updates) — *Coding: LC #297 Serialize and Deserialize Binary Tree*
 - [ ] **Day 39:** Blueprint #9 — Global File Sync & Deduplicated Media Pipeline (Content-Addressable Chunks, Presigned S3 URLs, CDN & Delta Sync) — *Coding: LC #212 Word Search II (Trie + Backtracking)*

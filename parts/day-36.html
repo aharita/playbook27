@@ -1,0 +1,564 @@
+<article id="day-36" tabindex="-1" data-part="4" data-nav="Day 36 · Blueprint #6: Collab Editing & Presence" data-time="~60 min (80/20)" class="space-y-10">
+  <header class="space-y-3 measure">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 36 of 90 · Part IV: Classic Scale Architectures &amp; Trees · ~48 min reading + ~12 min coding</p>
+    <h2 class="day-heading font-bold">Blueprint #6: Real-Time Collaborative Editing &amp; Presence (WebSockets, Sticky Gateways, CRDT/OT Sync &amp; Heartbeat Storms)</h2>
+    <p class="text-[var(--muted-foreground)]">
+      Master Figma, Google Docs, Slack, and Discord's iconic real-time architecture round: sustaining 50M concurrent WebSockets across stateless edge gateways, consistent-hashed stateful Document Actors, OT vs. CRDT conflict convergence, preventing O(N<sup>2</sup>) presence fan-out and reconnect thundering herds, and strict O(n) tree reconstruction from traversals.
+    </p>
+  </header>
+
+  <section class="nutshell-box measure space-y-2.5">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Separate dumb WebSocket termination from smart stateful Document Actors:</strong> Terminate millions of long-lived TLS/WebSocket connections on thin edge Gateway pods (100K–500K conns/node via <code class="inline-code">epoll</code>/<code class="inline-code">io_uring</code>), and route all operations for a given <code class="inline-code">doc_id</code> via consistent hashing to a single authoritative in-memory Room/Actor worker!</li>
+      <li><strong class="text-[var(--foreground)]">OT vs. CRDT (2026 Industry Verdict):</strong> Centralized <strong class="text-[var(--foreground)]">Operational Transformation (OT)</strong> needs one server to define total order (Google Docs) and breaks cleanly offline; modern collaborative engines (Figma's LWW tree + fractional indexing; Notion/Linear/Yjs/Automerge sequence <strong class="text-[var(--foreground)]">CRDTs</strong>) converge mathematically without central serialization—unlocking instant local offline edits!</li>
+      <li><strong class="text-[var(--foreground)]">Never broadcast presence O(N<sup>2</sup>) in mega-channels:</strong> Broadcasting every user's online/typing heartbeat to 50,000 workspace members triggers catastrophic fan-out storms; use lazy viewport-scoped subscriptions, 100–250 ms cursor coalescing, and sharded Redis/Actor TTL presence buckets.</li>
+      <li><strong class="text-[var(--foreground)]">Engineer for Graceful Gateway Drains on Day 1:</strong> Deploying a new build kills 500,000 WebSockets simultaneously unless you stagger pod drains over 10–15 minutes and enforce client-side randomized exponential jitter on reconnects!</li>
+      <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Construct Binary Tree from Preorder &amp; Inorder Traversal (LC #105) in strict <code class="inline-code">O(n)</code> time using an <code class="inline-code">O(1)</code> index lookup map and zero-copy subarray indices.</li>
+    </ul>
+  </section>
+
+  <!-- SECTION 1 -->
+  <section class="measure space-y-4 text-[var(--muted-foreground)]">
+    <h3 class="section-heading font-bold text-[var(--foreground)]">1. Requirements &amp; 3-Minute Capacity Math (Figma / Google Docs / Discord Bar)</h3>
+    <p>
+      "Design Google Docs / Figma Multiplayer / Slack Presence" forces a sharp mental shift away from stateless REST request/response APIs into <strong class="text-[var(--foreground)]">stateful, long-lived bidirectional connections, sub-50ms collaborative convergence, memory-resident room state, and asymmetric broadcast fan-out</strong>. Open with clean sizing numbers so your fleet topology writes itself:
+    </p>
+    <ul class="list-disc pl-5 space-y-1.5">
+      <li><strong class="text-[var(--foreground)]">Scale Assumptions:</strong> <strong>50M Daily Active Users</strong>, with <strong>10M concurrent active WebSocket connections</strong> at global peak across <strong>2M simultaneously open documents / channels</strong>. Typical collaborative doc has 2–25 active editors, while extreme "All-Hands / Viral Launch" rooms hit <strong>5,000–50,000 concurrent viewers</strong> (the multiplayer equivalent of the Celebrity Problem!).</li>
+      <li><strong class="text-[var(--foreground)]">Latency &amp; Throughput Budgets:</strong> Local keystrokes render in <strong>&lt; 16 ms (optimistic local apply)</strong>; remote peer edits and cursors propagate globally in <strong>&lt; 100 ms intra-region / &lt; 250 ms cross-region</strong>. At 10M connections averaging 2 edit/cursor frames/sec per active editor (say 20% actively typing/moving mice = 2M active emitters), ingress hits <strong>4M tiny binary WebSocket frames/sec</strong> (~50–120 bytes each = ~320 MB/sec ingress, amplified by average room fan-out of 8&times; to ~2.5 GB/sec egress).</li>
+      <li><strong class="text-[var(--foreground)]">Connection Memory Math (Why Language &amp; Kernel Tuning Matter!):</strong> Each idle TLS + WebSocket socket consumes ~25–40 KB across Linux kernel socket buffers (<code class="inline-code">rmem/wmem</code>) + user-space state in Go/Rust/Elixir (versus 150 KB+ in unoptimized JVM/Node heaps!). At <strong>200,000 connections per 16-GB RAM Gateway pod</strong> (~7 GB socket footprint + headroom), 10M concurrent connections require strictly <strong>50–65 stateless Edge Gateway pods</strong> globally—just ~$30K/month in raw EC2/GKE compute!</li>
+      <li><strong class="text-[var(--foreground)]">The Egress &amp; Presence Trap:</strong> Notice the silent FinOps killer: a naive 10-second heartbeat across 10M users triggers <strong>1,000,000 heartbeats/sec</strong>. If every heartbeat updates a relational DB row or broadcasts to 500 workspace teammates, you trigger 500M messages/sec! Presence MUST stay ephemeral in RAM/Redis/Actors—never written to disk—and pushed strictly to users actively viewing that channel or document!</li>
+    </ul>
+  </section>
+
+  <!-- Figure 36.1: End-to-End Real-Time Collaboration & Presence Architecture -->
+  <figure class="book-figure">
+    <svg viewBox="0 0 660 250" class="w-full h-auto" role="img" aria-labelledby="fig361-title fig361-desc">
+      <title id="fig361-title">Figure 36.1: Decoupled WebSocket Edge Gateways, Consistent-Hashed Document Actors &amp; Ephemeral Presence Architecture</title>
+      <desc id="fig361-desc">Clients connect over persistent TLS/WebSockets through L4 NLB to stateless Edge WebSocket Gateways holding 200K sockets each. Gateways multiplex edits over persistent gRPC streams to Consistent-Hashed Stateful Document Actors (one active leader actor per doc_id holding live CRDT/OT state in RAM) and fan out updates back via Gateways or NATS/Redis Pub/Sub. Document Actors flush batched append-only deltas asynchronously to Postgres/DynamoDB Op-Log and periodic compacted snapshots to S3, while Presence lives separately in sharded TTL memory + lazy viewport subscriptions.</desc>
+
+      <defs>
+        <marker id="arr361" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--muted-foreground)" />
+        </marker>
+        <marker id="arr361p" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--primary)" />
+        </marker>
+      </defs>
+
+      <!-- Clients -->
+      <rect x="10" y="34" width="110" height="120" rx="7" fill="var(--content)" stroke="var(--border)" stroke-width="1.4" />
+      <text x="65" y="55" text-anchor="middle" fill="var(--foreground)" font-size="9.6" font-weight="700">10M Clients</text>
+      <text x="65" y="73" text-anchor="middle" fill="var(--primary)" font-size="8.4">Local CRDT Engine</text>
+      <text x="65" y="88" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.2">IndexedDB Offline</text>
+      <text x="65" y="103" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.2">&lt;16ms Optimistic</text>
+      <text x="65" y="118" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.2">Jittered Reconnect</text>
+      <text x="65" y="138" text-anchor="middle" fill="var(--success)" font-size="8" font-weight="700">Binary Protobuf WS</text>
+
+      <!-- WS Gateways -->
+      <rect x="148" y="20" width="136" height="148" rx="8" fill="color-mix(in srgb, var(--primary) 10%, var(--card))" stroke="var(--primary)" stroke-width="1.5" />
+      <text x="216" y="40" text-anchor="middle" fill="var(--primary)" font-size="9.6" font-weight="700">WS Edge Gateways</text>
+      <text x="216" y="56" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.2">Rust / Go / Elixir</text>
+      <rect x="160" y="66" width="112" height="22" rx="4" fill="var(--content)" stroke="var(--border)" />
+      <text x="216" y="80" text-anchor="middle" fill="var(--foreground)" font-size="8.2">200K sockets / pod</text>
+      <rect x="160" y="94" width="112" height="22" rx="4" fill="var(--content)" stroke="var(--border)" />
+      <text x="216" y="108" text-anchor="middle" fill="var(--foreground)" font-size="8.2">JWT Auth &amp; Rate Cap</text>
+      <rect x="160" y="122" width="112" height="22" rx="4" fill="var(--content)" stroke="var(--border)" />
+      <text x="216" y="136" text-anchor="middle" fill="var(--foreground)" font-size="8.2">Slow-Client Eviction</text>
+      <text x="216" y="160" text-anchor="middle" fill="var(--primary)" font-size="8" font-weight="700">Zero doc state stored!</text>
+
+      <!-- Stateful Document Actors -->
+      <rect x="314" y="14" width="166" height="122" rx="8" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" stroke-width="1.6" />
+      <text x="397" y="34" text-anchor="middle" fill="var(--success)" font-size="9.6" font-weight="700">Document Room Actors</text>
+      <text x="397" y="50" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.2">Consistent-Hashed by doc_id</text>
+      <text x="397" y="68" text-anchor="middle" fill="var(--foreground)" font-size="8.4">&bull; 1 Leader Actor / active doc</text>
+      <text x="397" y="84" text-anchor="middle" fill="var(--foreground)" font-size="8.4">&bull; In-RAM CRDT/OT Merge</text>
+      <text x="397" y="100" text-anchor="middle" fill="var(--foreground)" font-size="8.4">&bull; Authoritative ACL Check</text>
+      <text x="397" y="116" text-anchor="middle" fill="var(--success)" font-size="8.2" font-weight="700">&bull; Fencing Lease (etcd/Raft)</text>
+
+      <!-- Ephemeral Presence & PubSub -->
+      <rect x="314" y="152" width="166" height="84" rx="8" fill="color-mix(in srgb, var(--chart-2) 10%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+      <text x="397" y="171" text-anchor="middle" fill="var(--chart-2)" font-size="9.4" font-weight="700">Presence &amp; Pub/Sub Bus</text>
+      <text x="397" y="188" text-anchor="middle" fill="var(--foreground)" font-size="8.3">Sharded Valkey / NATS</text>
+      <text x="397" y="203" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.1">250ms Coalesced Cursors</text>
+      <text x="397" y="218" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.1">Lazy Viewport Subscriptions</text>
+
+      <!-- Durable Storage -->
+      <rect x="508" y="14" width="142" height="122" rx="8" fill="var(--content)" stroke="var(--border)" stroke-width="1.4" />
+      <text x="579" y="34" text-anchor="middle" fill="var(--warning)" font-size="9.5" font-weight="700">Durable Persistence</text>
+      <rect x="520" y="46" width="118" height="34" rx="4" fill="var(--card)" stroke="var(--border)" />
+      <text x="579" y="60" text-anchor="middle" fill="var(--foreground)" font-size="8.3" font-weight="700">Op-Log (PG/DDB)</text>
+      <text x="579" y="73" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">500ms batched deltas</text>
+      <rect x="520" y="90" width="118" height="34" rx="4" fill="var(--card)" stroke="var(--border)" />
+      <text x="579" y="104" text-anchor="middle" fill="var(--foreground)" font-size="8.3" font-weight="700">S3 Snapshots</text>
+      <text x="579" y="117" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">Compacted every 1K ops</text>
+
+      <!-- Viewer Fanout Tier -->
+      <rect x="508" y="152" width="142" height="84" rx="8" fill="color-mix(in srgb, var(--chart-3) 10%, var(--card))" stroke="var(--chart-3)" stroke-width="1.4" />
+      <text x="579" y="172" text-anchor="middle" fill="var(--chart-3)" font-size="9.3" font-weight="700">Read-Only Fanout</text>
+      <text x="579" y="190" text-anchor="middle" fill="var(--foreground)" font-size="8.2">Mega-Docs (&gt;500 users)</text>
+      <text x="579" y="205" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">Edge Fanout Relays</text>
+      <text x="579" y="220" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">Disable live cursors!</text>
+
+      <!-- Arrows -->
+      <line x1="120" y1="94" x2="147" y2="94" stroke="var(--primary)" stroke-width="1.6" marker-end="url(#arr361p)" />
+      <line x1="284" y1="74" x2="313" y2="74" stroke="var(--primary)" stroke-width="1.6" marker-end="url(#arr361p)" />
+      <line x1="284" y1="138" x2="313" y2="186" stroke="var(--muted-foreground)" stroke-width="1.4" marker-end="url(#arr361)" />
+      <line x1="480" y1="74" x2="507" y2="74" stroke="var(--muted-foreground)" stroke-width="1.5" marker-end="url(#arr361)" />
+      <line x1="480" y1="194" x2="507" y2="194" stroke="var(--muted-foreground)" stroke-width="1.4" marker-end="url(#arr361)" />
+    </svg>
+    <figcaption><strong>Figure 36.1.</strong> Decoupling dumb Edge Gateways from Consistent-Hashed Document Actors lets you deploy or autoscale WebSocket edge pods independently without wiping live in-memory document state.</figcaption>
+  </figure>
+
+  <!-- SECTION 2 -->
+  <section class="space-y-5">
+    <h3 class="section-heading font-bold">2. Conflict Convergence (OT vs. CRDT), Presence Fan-Out &amp; Stateful Ops</h3>
+    <div class="measure space-y-4 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">2.1 Operational Transformation (OT) vs. CRDTs: Why Modern Tools Shifted</h4>
+      <p>
+        Suppose Alice and Bob simultaneously open a document reading <code class="inline-code">"CAT"</code>. Offline or across a 120 ms ocean hop, Alice inserts <code class="inline-code">'S'</code> at index 0 (<code class="inline-code">"SCAT"</code>) while Bob deletes index 2 (<code class="inline-code">'T'</code> &rarr; <code class="inline-code">"CA"</code>). If Bob naively applies Alice's raw <code class="inline-code">ins(0, 'S')</code> and Alice naively applies Bob's raw <code class="inline-code">del(2)</code>, Bob ends up with <code class="inline-code">"SCA"</code> while Alice deletes index 2 of <code class="inline-code">"SCAT"</code> (<code class="inline-code">'A'</code>) and ends up with <code class="inline-code">"SCT"</code>—permanent divergence!
+      </p>
+      <p>
+        Two engineering paradigms solve concurrent convergence, each with sharp architectural trade-offs (Figure 36.2):
+      </p>
+      <ul class="list-disc pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]">Operational Transformation (OT — Google Docs Classic):</strong> Operations remain lightweight integer offsets (<code class="inline-code">del(2)</code>), but a central server establishes a single global revision number and transforms incoming operations against all intervening committed operations: <code class="inline-code">transform(del(2), ins(0, 'S')) &rarr; del(3)</code>! While memory-compact on the wire, writing bug-free transform matrices across rich-text formatting, tables, and nested comments requires notoriously brittle <code class="inline-code">O(op_types<sup>2</sup>)</code> proofs (Wave/Jupiter invariants), and long-running offline mobile edits pile up massive transform queues upon reconnect.</li>
+        <li><strong class="text-[var(--foreground)]">CRDTs &amp; Fractional Indexing (Yjs, Automerge, Figma, Linear — 2026 Default):</strong> Instead of mutable array positions (<code class="inline-code">index 2</code>), every character or canvas node receives a <strong class="text-[var(--foreground)]">globally unique, immutable causal ID</strong> (e.g., <code class="inline-code">(client_id, lamport_clock)</code> or a fractional key between neighbors). Deleting <code class="inline-code">'T'</code> targets <code class="inline-code">node_id(T)</code> directly via a tombstone—never an integer index! Because CRDT merge operations are strictly <strong class="text-[var(--foreground)]">Commutative, Associative, and Idempotent (ACI)</strong>, any two devices receiving the same set of deltas in <em>any</em> order—even after 8 hours on an airplane—converge bit-for-bit identically! Modern 2026 libraries like <strong>Yjs (YATA)</strong> and <strong>Automerge 2/3 (columnar compression)</strong> store contiguous text runs compactly, cutting historical tombstone bloat by 10–50&times;, while <strong>Figma</strong> uses an even simpler <strong>Property-Level LWW-Map CRDT + Fractional Indexing</strong> for canvas objects where a central Rust/C++ Multiplayer Server strictly resolves server-timestamp ties and validates permissions!</li>
+      </ul>
+    </div>
+
+    <!-- Figure 36.2: OT vs CRDT Side-by-Side Convergence -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 208" class="w-full h-auto" role="img" aria-labelledby="fig362-title fig362-desc">
+        <title id="fig362-title">Figure 36.2: Operational Transformation (Centralized Index Rewriting) vs. CRDT (Immutable Causal Node IDs)</title>
+        <desc id="fig362-desc">Left panel shows OT: Initial string "CAT"; Alice sends ins(0,'S'), Bob sends del(2). Central server serializes Alice first, then transforms Bob's del(2) into del(3) so both converge on "SCA"—requires central server and brittle pairwise transform rules. Right panel shows CRDT: Initial nodes [c1:'C', c2:'A', c3:'T']; Alice inserts a1:'S' before c1, Bob tombstones immutable ID c3 directly. Both apply ops in ANY order with zero server transformation and converge identically to "SCA" even offline.</desc>
+
+        <!-- Left: OT -->
+        <rect x="10" y="14" width="312" height="180" rx="8" fill="color-mix(in srgb, var(--warning) 8%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
+        <text x="166" y="34" text-anchor="middle" fill="var(--warning)" font-size="9.8" font-weight="700">1. OPERATIONAL TRANSFORMATION (OT)</text>
+        <text x="166" y="52" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.4">Mutable Integer Indices: [0:'C', 1:'A', 2:'T']</text>
+
+        <rect x="24" y="64" width="132" height="36" rx="5" fill="var(--content)" stroke="var(--border)" />
+        <text x="90" y="79" text-anchor="middle" fill="var(--primary)" font-size="8.4" font-weight="700">Alice: ins(0, 'S')</text>
+        <text x="90" y="93" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">"SCAT"</text>
+
+        <rect x="176" y="64" width="132" height="36" rx="5" fill="var(--content)" stroke="var(--border)" />
+        <text x="242" y="79" text-anchor="middle" fill="var(--chart-2)" font-size="8.4" font-weight="700">Bob: del(2)</text>
+        <text x="242" y="93" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">"CA"</text>
+
+        <rect x="24" y="112" width="284" height="36" rx="5" fill="color-mix(in srgb, var(--warning) 16%, var(--card))" stroke="var(--warning)" />
+        <text x="166" y="128" text-anchor="middle" fill="var(--foreground)" font-size="8.5" font-weight="700">Central Server Serializes &amp; Rewrites Index:</text>
+        <text x="166" y="142" text-anchor="middle" fill="var(--warning)" font-size="8.4" font-family="monospace">T(del(2), ins(0,'S')) &rArr; del(3) &rarr; "SCA"</text>
+
+        <text x="166" y="168" text-anchor="middle" fill="var(--error)" font-size="8.2">- Requires central server; O(ops&sup2;) transform bugs</text>
+        <text x="166" y="182" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.2">+ Tiny wire payload; no historical tombstones</text>
+
+        <!-- Right: CRDT -->
+        <rect x="338" y="14" width="312" height="180" rx="8" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" stroke-width="1.6" />
+        <text x="494" y="34" text-anchor="middle" fill="var(--success)" font-size="9.8" font-weight="700">2. CRDT (YJS / AUTOMERGE / FIGMA)*</text>
+        <text x="494" y="52" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.4">Immutable Causal IDs: [id1:'C', id2:'A', id3:'T']</text>
+
+        <rect x="352" y="64" width="134" height="36" rx="5" fill="var(--content)" stroke="var(--border)" />
+        <text x="419" y="79" text-anchor="middle" fill="var(--primary)" font-size="8.3" font-weight="700">Alice: ins(a1:'S' &lt; id1)</text>
+        <text x="419" y="93" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">[a1, id1, id2, id3]</text>
+
+        <rect x="502" y="64" width="134" height="36" rx="5" fill="var(--content)" stroke="var(--border)" />
+        <text x="569" y="79" text-anchor="middle" fill="var(--chart-2)" font-size="8.3" font-weight="700">Bob: tombstone(id3)</text>
+        <text x="569" y="93" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">id3.deleted = true</text>
+
+        <rect x="352" y="112" width="284" height="36" rx="5" fill="color-mix(in srgb, var(--success) 16%, var(--card))" stroke="var(--success)" />
+        <text x="494" y="128" text-anchor="middle" fill="var(--foreground)" font-size="8.5" font-weight="700">Zero Transformation · Commutative Merge:</text>
+        <text x="494" y="142" text-anchor="middle" fill="var(--success)" font-size="8.4" font-family="monospace">apply(A, B) == apply(B, A) &rArr; "SCA"</text>
+
+        <text x="494" y="168" text-anchor="middle" fill="var(--success)" font-size="8.2">+ Seamless offline PWA edits &amp; peer convergence</text>
+        <text x="494" y="182" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.2">- Needs periodic server snapshot compaction (GC)</text>
+      </svg>
+      <figcaption><strong>Figure 36.2.</strong> Notice the subtle hybrid insight that impresses Staff panels: Figma deliberately runs a <em>CRDT-inspired LWW model</em> WITH a single authoritative room server—combining dead-simple conflict math with centralized permissions and zero distributed tombstone GC headaches!</figcaption>
+    </figure>
+
+    <!-- Table 36.1 -->
+    <div tabindex="0" role="region" aria-labelledby="t361-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t361-cap">Table 36.1. Collaborative Sync &amp; Real-Time Transport Trade-Off Matrix.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Mechanism</th>
+            <th scope="col">Conflict &amp; Offline Profile</th>
+            <th scope="col">State &amp; Scaling Bottleneck</th>
+            <th scope="col">Canonical Production Users</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Centralized OT</th>
+            <td data-label="Conflict">Server-ordered; weak multi-hour offline merge</td>
+            <td data-label="Bottleneck">Complex pairwise transform bugs across rich node types</td>
+            <td data-label="Users">Google Docs, Office 365 Word</td>
+          </tr>
+          <tr>
+            <th scope="row">Sequence CRDT (Yjs / Automerge)</th>
+            <td data-label="Conflict">Guaranteed ACI convergence; first-class offline PWA</td>
+            <td data-label="Bottleneck">Deleted char tombstones grow RAM until compacted safely</td>
+            <td data-label="Users">Notion blocks, Linear, JupyterLab, Zed</td>
+          </tr>
+          <tr>
+            <th scope="row">LWW-Map + Fractional Index</th>
+            <td data-label="Conflict">Per-property Last-Write-Wins + lexicographic child keys</td>
+            <td data-label="Bottleneck">Two concurrent renames overwrite; fractional keys need periodic rebalance</td>
+            <td data-label="Users">Figma Canvas, Miro, Multiplayer Whiteboards</td>
+          </tr>
+          <tr>
+            <th scope="row">WebSockets vs. WebTransport</th>
+            <td data-label="Conflict">WS runs over TCP (HOL blocking on lossy mobile); WebTransport runs QUIC</td>
+            <td data-label="Bottleneck">WebSocket still 99% universal across corporate proxies/firewalls</td>
+            <td data-label="Users">WS primary + QUIC/WebTransport for low-latency gaming/cursors</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="measure space-y-4 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">2.2 Defeating Presence Heartbeat Storms, Mega-Rooms &amp; Thundering Herds</h4>
+      <p>
+        In Slack and Discord scale interviews, presence is routinely harder than message delivery. Consider a single Discord server or enterprise Slack workspace with <strong>50,000 members</strong>. Whenever any user's status flips from <code class="inline-code">online</code> &rarr; <code class="inline-code">away</code> &rarr; <code class="inline-code">offline</code> (or they type for 2 seconds), broadcasting that state delta to all 50,000 members generates 50,000 outbound frames—and if 200 people open their laptops at 9:00 AM simultaneously, a single workspace triggers <strong>10,000,000 presence fan-out frames in one second!</strong>
+      </p>
+      <p>
+        Production systems tame presence with four strict architectural guardrails (Figure 36.3):
+      </p>
+      <ol class="list-decimal pl-5 space-y-1.5">
+        <li><strong class="text-[var(--foreground)]">Lazy Viewport-Only Presence Subscriptions (Discord Member List Pattern):</strong> Never push presence for all 50,000 workspace members! Clients send their currently visible sidebar range (e.g., <code class="inline-code">rows 0..99</code>) and subscribe strictly to those ~100 visible users plus their active DM list—slashing presence fan-out by <strong>500&times;</strong>!</li>
+        <li><strong class="text-[var(--foreground)]">Ephemeral Coalescing &amp; Degradation Thresholds:</strong> Mouse cursors fire at 60 Hz locally; throttle client emission to 10–15 Hz and batch outgoing cursor frames inside the Document Actor every <strong>100–250 ms</strong> into a single binary packet. Once a document crosses <strong>100 simultaneous users</strong> (e.g., an all-hands announcement), automatically switch non-editing viewers into <strong>Read-Only Fan-Out Relays</strong> and suppress live cursor broadcasting completely!</li>
+        <li><strong class="text-[var(--foreground)]">Sharded TTL Presence + Hysteresis Grace Windows:</strong> Clients send tiny 2-byte WebSocket <code class="inline-code">PING</code> frames every 30 seconds; the Edge Gateway tracks connection liveness locally and updates a sharded Valkey key (<code class="inline-code">presence:{uid}</code> TTL 75s) only on state transitions or every 45s. When a socket drops (e.g., switching Wi-Fi to 5G), hold the user's status as <code class="inline-code">online</code> for a <strong>15–30 second grace period</strong> before broadcasting <code class="inline-code">offline</code>—eliminating 80% of transient mobile flapping!</li>
+        <li><strong class="text-[var(--foreground)]">Jittered Reconnects &amp; Slow-Consumer Circuit Breakers:</strong> During a rolling Gateway deploy or AZ brownout, never drop 200,000 sockets instantaneously—send a graceful <code class="inline-code">GOAWAY(jitter_ms=random(0, 60000))</code> frame spreading reconnects smoothly across 60 seconds so your JWT Auth and Document Actors don't melt under a thundering herd. Simultaneously, enforce a strict <strong>per-socket outbound write buffer cap</strong> (e.g., 256 KB): if a user on a 3G train stops draining TCP frames, disconnect that single slow socket immediately rather than letting one consumer exhaust Gateway heap RAM for the other 199,999 users!</li>
+      </ol>
+    </div>
+
+    <!-- Figure 36.3: Presence Storm Mitigation & Graceful Drain -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 202" class="w-full h-auto" role="img" aria-labelledby="fig363-title fig363-desc">
+        <title id="fig363-title">Figure 36.3: Defeating Presence Fan-Out Storms, Cursor Floods &amp; Gateway Reconnect Thundering Herds</title>
+        <desc id="fig363-desc">Four engineering defense cards across the figure. Card 1 (Viewport Scoping): Subscribe strictly to ~100 visible sidebar users instead of 50,000 guild members (500x reduction). Card 2 (250ms Coalescing): Collapse 60Hz cursor moves into 4 batched frames/sec; auto-disable cursors above 100 viewers. Card 3 (Grace Window): 20s disconnect hysteresis absorbs Wi-Fi/5G handoffs without flapping online/offline events. Card 4 (Staggered GOAWAY): Spread 200K socket drains over 60s random jitter + drop slow >256KB TCP consumers.</desc>
+
+        <rect x="10" y="16" width="154" height="170" rx="8" fill="color-mix(in srgb, var(--primary) 9%, var(--card))" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="87" y="38" text-anchor="middle" fill="var(--primary)" font-size="9.2" font-weight="700">1. VIEWPORT SCOPE</text>
+        <text x="87" y="60" text-anchor="middle" fill="var(--error)" font-size="8.5" font-weight="700">Naive: O(N&sup2;)</text>
+        <text x="87" y="75" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">50K guild &rarr; 10M/s</text>
+        <line x1="24" y1="88" x2="150" y2="88" stroke="var(--border)" />
+        <text x="87" y="108" text-anchor="middle" fill="var(--success)" font-size="8.6" font-weight="700">Lazy Subscriptions</text>
+        <text x="87" y="125" text-anchor="middle" fill="var(--foreground)" font-size="8.1">Push ONLY ~100</text>
+        <text x="87" y="140" text-anchor="middle" fill="var(--foreground)" font-size="8.1">visible rows + DMs</text>
+        <text x="87" y="166" text-anchor="middle" fill="var(--primary)" font-size="8.4" font-weight="700">500&times; less egress</text>
+
+        <rect x="172" y="16" width="154" height="170" rx="8" fill="color-mix(in srgb, var(--success) 9%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+        <text x="249" y="38" text-anchor="middle" fill="var(--success)" font-size="9.2" font-weight="700">2. CURSOR BATCHING</text>
+        <text x="249" y="60" text-anchor="middle" fill="var(--foreground)" font-size="8.3">60 Hz mouse moves</text>
+        <text x="249" y="75" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">&rarr; 10 Hz client cap</text>
+        <line x1="186" y1="88" x2="312" y2="88" stroke="var(--border)" />
+        <text x="249" y="108" text-anchor="middle" fill="var(--success)" font-size="8.6" font-weight="700">250ms Coalesce</text>
+        <text x="249" y="125" text-anchor="middle" fill="var(--foreground)" font-size="8.1">1 packed frame/tick</text>
+        <text x="249" y="140" text-anchor="middle" fill="var(--foreground)" font-size="8.1">&gt;100 users: mute</text>
+        <text x="249" y="166" text-anchor="middle" fill="var(--success)" font-size="8.4" font-weight="700">15&times; lower CPU</text>
+
+        <rect x="334" y="16" width="154" height="170" rx="8" fill="color-mix(in srgb, var(--chart-2) 9%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+        <text x="411" y="38" text-anchor="middle" fill="var(--chart-2)" font-size="9.2" font-weight="700">3. GRACE WINDOW</text>
+        <text x="411" y="60" text-anchor="middle" fill="var(--foreground)" font-size="8.3">30s WS PING/PONG</text>
+        <text x="411" y="75" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">in Gateway RAM</text>
+        <line x1="348" y1="88" x2="474" y2="88" stroke="var(--border)" />
+        <text x="411" y="108" text-anchor="middle" fill="var(--chart-2)" font-size="8.6" font-weight="700">20s Offline Delay</text>
+        <text x="411" y="125" text-anchor="middle" fill="var(--foreground)" font-size="8.1">Absorbs Wi-Fi/5G</text>
+        <text x="411" y="140" text-anchor="middle" fill="var(--foreground)" font-size="8.1">handoff seamlessly</text>
+        <text x="411" y="166" text-anchor="middle" fill="var(--chart-2)" font-size="8.4" font-weight="700">80% fewer flaps</text>
+
+        <rect x="496" y="16" width="154" height="170" rx="8" fill="color-mix(in srgb, var(--warning) 9%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
+        <text x="573" y="38" text-anchor="middle" fill="var(--warning)" font-size="9.2" font-weight="700">4. DRAIN &amp; CAPS</text>
+        <text x="573" y="60" text-anchor="middle" fill="var(--foreground)" font-size="8.3">Deploy pod drain:</text>
+        <text x="573" y="75" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">GOAWAY + 0..60s</text>
+        <line x1="510" y1="88" x2="636" y2="88" stroke="var(--border)" />
+        <text x="573" y="108" text-anchor="middle" fill="var(--warning)" font-size="8.6" font-weight="700">256 KB Buffer Cap</text>
+        <text x="573" y="125" text-anchor="middle" fill="var(--foreground)" font-size="8.1">Evict stuck slow</text>
+        <text x="573" y="140" text-anchor="middle" fill="var(--foreground)" font-size="8.1">3G sockets early!</text>
+        <text x="573" y="166" text-anchor="middle" fill="var(--warning)" font-size="8.4" font-weight="700">Zero OOM cascade</text>
+      </svg>
+      <figcaption><strong>Figure 36.3.</strong> Presence and connection lifecycle controls distinguish production multiplayer systems from whiteboard toys that collapse on their very first rolling deploy.</figcaption>
+    </figure>
+
+    <div class="measure space-y-4 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">2.3 Op-Log Compaction, Split-Brain Prevention &amp; Fast Document Hydration</h4>
+      <p>
+        How does a Document Actor survive pod crashes without losing edits—and how does opening a 6-month-old document with 2,000,000 historical edits load in &lt; 150 ms? Follow the <strong class="text-[var(--foreground)]">Write-Ahead Delta + Periodic Compaction Snapshot</strong> pattern (Figure 36.4):
+      </p>
+      <p>
+        Every active <code class="inline-code">doc_id</code> acquires a leased ownership lock with a monotonic <strong class="text-[var(--foreground)]">fencing token</strong> (Day 23) from etcd/Consul so two Actor pods can never accept conflicting writes during a network partition. Incoming edits mutate the in-memory CRDT state immediately and broadcast to peers in &lt; 5 ms, while an async flusher batches committed deltas into the durable <code class="inline-code">doc_ops</code> append-only log (PostgreSQL/DynamoDB) every 250–500 ms—writing strictly when the actor holds the latest fencing epoch! Every 1,000 deltas (or 60 seconds after the last editor leaves), a background compactor serializes the clean CRDT document state (purging safe tombstones) to a versioned immutable <strong class="text-[var(--foreground)]">S3 Snapshot</strong> (<code class="inline-code">snap_v42.bin</code>) and advances the document's <code class="inline-code">base_seq</code> pointer. When a fresh client opens the doc tomorrow, the Actor fetches 1 compressed S3 snapshot + replays only the &lt; 1,000 tail ops since <code class="inline-code">base_seq</code>, hydrating in ~80 ms!
+      </p>
+    </div>
+
+    <!-- Figure 36.4: Op-Log Compaction & Crash Recovery -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 184" class="w-full h-auto" role="img" aria-labelledby="fig364-title fig364-desc">
+        <title id="fig364-title">Figure 36.4: Fenced Document Actor Persistence, Batched Op-Log &amp; S3 Snapshot Compaction</title>
+        <desc id="fig364-desc">Top fast path: Live edits update Actor RAM and broadcast in under 5ms while batch-flushing deltas with monotonic fencing epoch every 500ms to durable Op-Log. Bottom compaction path: Every 1,000 ops (or room idle timeout), Snapshot Worker compacts CRDT state into S3 snap_v42.bin and truncates old deltas, so cold document opens load 1 S3 snapshot + fewer than 1,000 tail deltas in ~80ms.</desc>
+
+        <rect x="12" y="18" width="174" height="68" rx="7" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="99" y="39" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="700">Hot Actor RAM (Epoch #9)</text>
+        <text x="99" y="56" text-anchor="middle" fill="var(--foreground)" font-size="8.3">Apply CRDT &amp; Broadcast &lt;5ms</text>
+        <text x="99" y="72" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">Ack seq# back to clients</text>
+
+        <rect x="224" y="18" width="194" height="68" rx="7" fill="color-mix(in srgb, var(--primary) 10%, var(--card))" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="321" y="39" text-anchor="middle" fill="var(--primary)" font-size="9.5" font-weight="700">Durable Op-Log (PG / DDB)</text>
+        <text x="321" y="56" text-anchor="middle" fill="var(--foreground)" font-size="8.3">Batch write every 250–500ms</text>
+        <text x="321" y="72" text-anchor="middle" fill="var(--warning)" font-size="8" font-weight="700">Rejects stale epoch &lt; 9!</text>
+
+        <rect x="456" y="18" width="192" height="68" rx="7" fill="color-mix(in srgb, var(--chart-2) 10%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+        <text x="552" y="39" text-anchor="middle" fill="var(--chart-2)" font-size="9.5" font-weight="700">Compacted S3 Snapshots</text>
+        <text x="552" y="56" text-anchor="middle" fill="var(--foreground)" font-size="8.3">Every 1K ops or room idle</text>
+        <text x="552" y="72" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">Version history + fast rewind</text>
+
+        <!-- Cold Open Hydration Banner -->
+        <rect x="12" y="108" width="636" height="60" rx="7" fill="var(--content)" stroke="var(--border)" stroke-width="1.3" />
+        <text x="330" y="128" text-anchor="middle" fill="var(--foreground)" font-size="9.4" font-weight="700">CRASH RECOVERY / COLD OPEN HYDRATION (~80 ms)</text>
+        <text x="330" y="147" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.6">1. Acquire Epoch #10 Lease &rarr; 2. Fetch latest S3 <tspan fill="var(--chart-2)" font-family="monospace">snap_v42.bin</tspan> (seq 42,000) &rarr; 3. Replay only tail ops <tspan fill="var(--primary)" font-family="monospace">42,001..42,318</tspan> &rarr; 4. Resume!</text>
+
+        <line x1="186" y1="52" x2="223" y2="52" stroke="var(--primary)" stroke-width="1.6" />
+        <line x1="418" y1="52" x2="455" y2="52" stroke="var(--chart-2)" stroke-width="1.6" />
+      </svg>
+      <figcaption><strong>Figure 36.4.</strong> Fencing tokens on the Op-Log eliminate split-brain document corruption during network partitions, while S3 snapshots cap cold-load latency regardless of document age.</figcaption>
+    </figure>
+
+    <!-- Table 36.2 -->
+    <div tabindex="0" role="region" aria-labelledby="t362-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t362-cap">Table 36.2. Real-Time Collaboration 3 AM Failure Modes &amp; Automated Guardrails.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Failure Mode</th>
+            <th scope="col">Blast Radius Without Guardrail</th>
+            <th scope="col">Production Mitigation</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Gateway Rolling Deploy</th>
+            <td data-label="Blast Radius">500K simultaneous reconnects melt Auth &amp; Actor pods</td>
+            <td data-label="Mitigation">Stagger pod drains + <code class="inline-code">GOAWAY(jitter)</code> spreading reconnects over 60s</td>
+          </tr>
+          <tr>
+            <th scope="row">Slow Mobile Consumer</th>
+            <td data-label="Blast Radius">Unbounded outbound TCP buffers OOM entire Gateway pod</td>
+            <td data-label="Mitigation">Hard 256 KB per-socket write cap; disconnect slow socket &rarr; delta resync on reconnect</td>
+          </tr>
+          <tr>
+            <th scope="row">Malicious 50 MB Paste Bomb</th>
+            <td data-label="Blast Radius">Single actor thread stalls &amp; OOMs sibling rooms on host</td>
+            <td data-label="Mitigation">Reject single frames &gt; 512 KB; upload media blobs directly to S3; per-doc RAM quota</td>
+          </tr>
+          <tr>
+            <th scope="row">Actor Node Crash Mid-Edit</th>
+            <td data-label="Blast Radius">&lt; 500 ms unflushed RAM ops lost on server</td>
+            <td data-label="Mitigation">Clients hold un-acked ops locally and re-submit automatically upon actor failover (zero data loss!)</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- Listing 36.1 -->
+    <div>
+      <p class="code-caption">Listing 36.1 · src/collab/room-actor.ts — Stateful Document Actor With 250ms Cursor Coalescing, Fencing Check &amp; Slow-Socket Eviction (TypeScript)</p>
+<pre class="book-code"><code class="language-typescript">export interface ClientSession {
+  userId: string;
+  send(frame: Uint8Array): void;
+  bufferedBytes(): number;
+  close(code: number, reason: string): void;
+}
+
+export class DocumentRoomActor {
+  private readonly sessions = new Map&lt;string, ClientSession&gt;();
+  private readonly dirtyCursors = new Map&lt;string, { x: number; y: number }&gt;();
+  private readonly pendingOps: Uint8Array[] = [];
+  private seq = 0;
+
+  constructor(
+    private readonly docId: string,
+    private readonly epoch: number, // Monotonic fencing token from etcd/Consul!
+    private readonly opLog: OpLogStore
+  ) {
+    // Coalesce volatile cursor frames every 250ms &amp; flush durable ops every 500ms
+    setInterval(() =&gt; this.flushCursors(), 250);
+    setInterval(() =&gt; void this.flushOpLog(), 500);
+  }
+
+  onEdit(senderId: string, crdtDelta: Uint8Array) {
+    if (crdtDelta.byteLength &gt; 512 * 1024) {
+      throw new Error("Frame exceeds 512KB safety cap");
+    }
+    this.seq += 1;
+    this.pendingOps.push(crdtDelta);
+    const frame = encodeEditFrame(this.seq, senderId, crdtDelta);
+    this.broadcast(frame, senderId);
+  }
+
+  onCursorMove(userId: string, x: number, y: number) {
+    // Auto-degrade ephemeral cursor fan-out in mega-rooms (&gt;100 active users)
+    if (this.sessions.size &gt; 100) return;
+    this.dirtyCursors.set(userId, { x, y });
+  }
+
+  private flushCursors() {
+    if (this.dirtyCursors.size === 0) return;
+    const packed = encodeCursorBatch([...this.dirtyCursors.entries()]);
+    this.dirtyCursors.clear();
+    this.broadcast(packed);
+  }
+
+  private async flushOpLog() {
+    if (this.pendingOps.length === 0) return;
+    const batch = this.pendingOps.splice(0, this.pendingOps.length);
+    // Rejects write cleanly if a newer actor holds epoch &gt; this.epoch!
+    await this.opLog.appendFenced(this.docId, this.epoch, this.seq, batch);
+  }
+
+  private broadcast(frame: Uint8Array, excludeUserId?: string) {
+    const MAX_OUTBOUND_BYTES = 256 * 1024;
+    for (const [uid, sess] of this.sessions) {
+      if (uid === excludeUserId) continue;
+      if (sess.bufferedBytes() &gt; MAX_OUTBOUND_BYTES) {
+        sess.close(4008, "Slow consumer — reconnect to resync delta");
+        this.sessions.delete(uid);
+        continue;
+      }
+      sess.send(frame);
+    }
+  }
+}</code></pre>
+    </div>
+  </section>
+
+  <!-- SECTION 3: 20% CODING BLOCK -->
+  <section class="space-y-5 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-2">
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~12 Minutes</p>
+      <h3 class="section-heading font-bold">3. Trees Mastery #6: Exact Tree Reconstruction (<code class="inline-code">Construct Binary Tree from Preorder &amp; Inorder</code> LC #105)</h3>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">LC #105 (Construct Binary Tree from Preorder and Inorder Traversal)</strong> tests two core interview skills at once: spotting recursive decomposition invariants and eliminating hidden <code class="inline-code">O(n<sup>2</sup>)</code> time/space leaks.
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        Recall the complementary superpowers of both traversals (assuming unique node values): <strong class="text-[var(--foreground)]">Preorder</strong> (<code class="inline-code">Root, Left, Right</code>) always reveals the exact root of the current subtree first; <strong class="text-[var(--foreground)]">Inorder</strong> (<code class="inline-code">Left, Root, Right</code>) splits around that root's position <code class="inline-code">mid</code> into everything belonging to the left subtree (<code class="inline-code">in_lo .. mid - 1</code>) and everything belonging to the right subtree (<code class="inline-code">mid + 1 .. in_hi</code>). Two traps sink naive solutions: (1) calling <code class="inline-code">inorder.index(root_val)</code> inside every recursive call costs <code class="inline-code">O(n)</code> per node &rarr; <code class="inline-code">O(n<sup>2</sup>)</code> on skewed trees; (2) slicing Python lists like <code class="inline-code">preorder[1:1+left_size]</code> allocates <code class="inline-code">O(n<sup>2</sup>)</code> total copied elements! Pre-build one <code class="inline-code">inorder_idx</code> dictionary in <code class="inline-code">O(n)</code> and advance a single monotonic <code class="inline-code">pre_idx</code> cursor while passing strictly integer bounds <code class="inline-code">(in_lo, in_hi)</code> for crisp <code class="inline-code">O(n)</code> time and <code class="inline-code">O(n)</code> space!
+      </p>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 36.2 · Python — LC #105 Construct Binary Tree from Preorder &amp; Inorder Traversal (Strict O(n) Time, Zero Array Slicing)</p>
+<pre class="book-code"><code class="language-python">def build_tree(preorder: list[int], inorder: list[int]) -&gt; Optional[TreeNode]:
+    """
+    LC #105: Preorder supplies roots in exact left-before-right build order!
+    Hash map locates root's split index `mid` inside `inorder` in O(1).
+    Passing integer bounds [in_lo, in_hi] eliminates O(n^2) list slicing.
+    Time: O(n) | Space: O(n) (hash map + recursion stack)
+    """
+    idx_map = {val: i for i, val in enumerate(inorder)}
+    pre_idx = 0
+
+    def build(in_lo: int, in_hi: int) -&gt; Optional[TreeNode]:
+        nonlocal pre_idx
+        if in_lo &gt; in_hi:
+            return None
+
+        root_val = preorder[pre_idx]
+        pre_idx += 1
+        mid = idx_map[root_val]
+
+        node = TreeNode(root_val)
+        # MUST build left subtree BEFORE right subtree because `pre_idx` advances in preorder!
+        node.left = build(in_lo, mid - 1)
+        node.right = build(mid + 1, in_hi)
+        return node
+
+    return build(0, len(inorder) - 1)</code></pre>
+    </div>
+
+    <!-- Figure 36.5: LC #105 Preorder + Inorder Pointer Split Trace -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 198" class="w-full h-auto" role="img" aria-labelledby="fig365-title fig365-desc">
+        <title id="fig365-title">Figure 36.5: LC #105 Zero-Slice O(n) Reconstruction Using Preorder Cursor &amp; Inorder Hash Map</title>
+        <desc id="fig365-desc">Top displays preorder = [3, 9, 20, 15, 7] with cursor picking root 3 first, and inorder = [9, 3, 15, 20, 7] split at mid=1 into left range [0..0] (node 9) and right range [2..4] (subtree 20 with children 15 and 7). Right shows the reconstructed tree cleanly built left-before-right with zero list slicing.</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">LC #105 · PREORDER CURSOR + INORDER INDEX MAP (ZERO SLICING · STRICT O(n))</text>
+
+        <!-- Preorder Array -->
+        <text x="16" y="49" fill="var(--primary)" font-size="9" font-weight="700" font-family="monospace">preorder:</text>
+        <g font-family="monospace" font-size="10" text-anchor="middle" font-weight="700">
+          <rect x="92" y="34" width="38" height="24" rx="3" fill="color-mix(in srgb, var(--primary) 22%, var(--card))" stroke="var(--primary)" stroke-width="1.6" /><text x="111" y="50" fill="var(--primary)">3</text>
+          <rect x="134" y="34" width="38" height="24" rx="3" fill="color-mix(in srgb, var(--success) 16%, var(--card))" stroke="var(--success)" /><text x="153" y="50" fill="var(--success)">9</text>
+          <rect x="176" y="34" width="38" height="24" rx="3" fill="color-mix(in srgb, var(--chart-2) 18%, var(--card))" stroke="var(--chart-2)" /><text x="195" y="50" fill="var(--chart-2)">20</text>
+          <rect x="218" y="34" width="38" height="24" rx="3" fill="color-mix(in srgb, var(--chart-2) 12%, var(--card))" stroke="var(--chart-2)" /><text x="237" y="50" fill="var(--foreground)">15</text>
+          <rect x="260" y="34" width="38" height="24" rx="3" fill="color-mix(in srgb, var(--chart-2) 12%, var(--card))" stroke="var(--chart-2)" /><text x="279" y="50" fill="var(--foreground)">7</text>
+        </g>
+        <text x="111" y="72" text-anchor="middle" fill="var(--primary)" font-size="8">root</text>
+        <text x="153" y="72" text-anchor="middle" fill="var(--success)" font-size="8">L</text>
+        <text x="237" y="72" text-anchor="middle" fill="var(--chart-2)" font-size="8">Right Subtree</text>
+
+        <!-- Inorder Array -->
+        <text x="16" y="108" fill="var(--foreground)" font-size="9" font-weight="700" font-family="monospace">inorder: </text>
+        <g font-family="monospace" font-size="10" text-anchor="middle" font-weight="700">
+          <rect x="92" y="93" width="38" height="24" rx="3" fill="color-mix(in srgb, var(--success) 16%, var(--card))" stroke="var(--success)" /><text x="111" y="109" fill="var(--success)">9</text>
+          <rect x="134" y="93" width="38" height="24" rx="3" fill="color-mix(in srgb, var(--primary) 22%, var(--card))" stroke="var(--primary)" stroke-width="1.6" /><text x="153" y="109" fill="var(--primary)">3</text>
+          <rect x="176" y="93" width="38" height="24" rx="3" fill="color-mix(in srgb, var(--chart-2) 12%, var(--card))" stroke="var(--chart-2)" /><text x="195" y="109" fill="var(--foreground)">15</text>
+          <rect x="218" y="93" width="38" height="24" rx="3" fill="color-mix(in srgb, var(--chart-2) 18%, var(--card))" stroke="var(--chart-2)" /><text x="237" y="109" fill="var(--chart-2)">20</text>
+          <rect x="260" y="93" width="38" height="24" rx="3" fill="color-mix(in srgb, var(--chart-2) 12%, var(--card))" stroke="var(--chart-2)" /><text x="279" y="109" fill="var(--foreground)">7</text>
+        </g>
+        <text x="111" y="131" text-anchor="middle" fill="var(--success)" font-size="8">[0..0]</text>
+        <text x="153" y="131" text-anchor="middle" fill="var(--primary)" font-size="8">mid=1</text>
+        <text x="237" y="131" text-anchor="middle" fill="var(--chart-2)" font-size="8">[2..4]</text>
+
+        <rect x="16" y="146" width="320" height="38" rx="6" fill="var(--content)" stroke="var(--border)" />
+        <text x="176" y="162" text-anchor="middle" fill="var(--warning)" font-size="8.4" font-weight="700">ORDER INVARIANT: Recurse LEFT before RIGHT!</text>
+        <text x="176" y="176" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">For Postorder+Inorder (LC #106): pop from END &amp; build RIGHT first!</text>
+
+        <!-- Reconstructed Tree -->
+        <rect x="370" y="34" width="278" height="150" rx="8" fill="var(--content)" stroke="var(--border)" />
+        <text x="509" y="54" text-anchor="middle" fill="var(--primary)" font-size="9.2" font-weight="700">RECONSTRUCTED BINARY TREE</text>
+        <line x1="495" y1="80" x2="435" y2="118" stroke="var(--success)" stroke-width="2" />
+        <line x1="495" y1="80" x2="555" y2="118" stroke="var(--chart-2)" stroke-width="2" />
+        <line x1="555" y1="118" x2="515" y2="158" stroke="var(--chart-2)" stroke-width="1.8" />
+        <line x1="555" y1="118" x2="598" y2="158" stroke="var(--chart-2)" stroke-width="1.8" />
+
+        <g font-family="monospace" text-anchor="middle" font-size="10.5" font-weight="700">
+          <circle cx="495" cy="80" r="14" fill="color-mix(in srgb, var(--primary) 20%, var(--card))" stroke="var(--primary)" stroke-width="2" /><text x="495" y="84" fill="var(--primary)">3</text>
+          <circle cx="435" cy="118" r="13" fill="color-mix(in srgb, var(--success) 16%, var(--card))" stroke="var(--success)" /><text x="435" y="122" fill="var(--success)">9</text>
+          <circle cx="555" cy="118" r="14" fill="color-mix(in srgb, var(--chart-2) 18%, var(--card))" stroke="var(--chart-2)" /><text x="555" y="122" fill="var(--chart-2)">20</text>
+          <circle cx="515" cy="158" r="13" fill="var(--card)" stroke="var(--chart-2)" /><text x="515" y="162" fill="var(--foreground)">15</text>
+          <circle cx="598" cy="158" r="13" fill="var(--card)" stroke="var(--chart-2)" /><text x="598" y="162" fill="var(--foreground)">7</text>
+        </g>
+      </svg>
+      <figcaption><strong>Figure 36.5.</strong> Notice the exact symmetry with LC #106 (Inorder + Postorder): in Postorder (<code class="inline-code">Left, Right, Root</code>), walking backwards from the end yields <code class="inline-code">Root &rarr; Right &rarr; Left</code>, so you simply construct <code class="inline-code">node.right</code> before <code class="inline-code">node.left</code>!</figcaption>
+    </figure>
+  </section>
+
+  <!-- SECTION 4: RAPID RETENTION CHECK -->
+  <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
+    <h3 class="section-heading font-bold">4. 3-Minute Rapid Retention Check</h3>
+    <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Why decouple Edge WebSocket Gateways from Document Room Actors instead of holding sockets and CRDT state in the same process?</strong> Keeping Gateways stateless lets you scale TCP connection termination independently (200K conns/pod) and perform rolling Gateway deploys without resetting authoritative in-memory document state or lease fencing.</li>
+      <li><strong class="text-[var(--foreground)]">Why have modern collaborative apps shifted from Operational Transformation (OT) toward CRDTs or LWW-Maps?</strong> CRDTs replace mutable array offsets with globally unique causal IDs whose merge operations are commutative, associative, and idempotent—eliminating brittle O(ops<sup>2</sup>) transform matrices and unlocking true offline-first editing!</li>
+      <li><strong class="text-[var(--foreground)]">How does Discord/Slack prevent a 50,000-user workspace from melting under O(N<sup>2</sup>) presence traffic?</strong> Clients subscribe lazily strictly to the ~100 users currently visible in their sidebar viewport + active DMs, combined with a 15–30s offline grace window absorbing mobile network flaps.</li>
+      <li><strong class="text-[var(--foreground)]">In LC #105, why must you build <code class="inline-code">node.left</code> before <code class="inline-code">node.right</code> when using a shared <code class="inline-code">pre_idx</code> pointer?</strong> Because preorder visits <code class="inline-code">Root &rarr; entire Left subtree &rarr; entire Right subtree</code> consecutively; recursing right first would consume left-subtree values out of order and corrupt the tree.</li>
+    </ol>
+  </section>
+
+  <section class="refs-box measure space-y-2 text-sm text-[var(--muted-foreground)]">
+    <h3 class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">Optional Further Reading</h3>
+    <ul class="list-disc pl-5 space-y-1">
+      <li><a href="https://www.figma.com/blog/how-figmas-multiplayer-technology-works/" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Figma Engineering — How Figma's Multiplayer Technology Works</a> — Authoritative room servers, LWW CRDT properties, fractional indexing, and snapshot compaction.</li>
+      <li><a href="https://discord.com/blog/how-discord-stores-trillions-of-messages" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Discord Engineering — Scaling Elixir Gateways, Presence &amp; Trillions of Messages</a> — Real-world lessons on lazy guild presence subscriptions and hot-channel coalescing.</li>
+      <li><a href="https://crdt.tech/" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">CRDT.tech (Martin Kleppmann et al.) — Conflict-Free Replicated Data Types Research Hub</a> — Deep dives into Yjs (YATA), Automerge columnar compression, and Peritext rich-text CRDTs.</li>
+    </ul>
+  </section>
+
+  <label class="day-complete-box">
+    <input type="checkbox" class="day-done-check" data-day="36" />
+    <span class="day-done-body space-y-0.5">
+      <span class="day-done-title block font-semibold text-sm">Mark Day 36 Complete</span>
+      <span class="block text-xs text-[var(--muted-foreground)]">Completed Blueprint #6 (WebSocket Gateways, Document Actors, OT vs. CRDT, Presence Storms) &amp; LC #105.</span>
+    </span>
+  </label>
+</article>
