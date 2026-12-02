@@ -1,0 +1,407 @@
+<article id="day-30" tabindex="-1" data-part="3" data-nav="Day 30 · Part III Synthesis &amp; Consistency Trees" data-time="~60 min (80/20)" class="space-y-10">
+  <header class="space-y-3 measure">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 30 of 90 · Part III Milestone Synthesis · ~48 min reading + ~12 min coding</p>
+    <h2 class="day-heading font-bold">Part III Synthesis: Consistency &amp; Async Reliability Decision Trees + Stateful Design Capstone</h2>
+    <p class="text-[var(--muted-foreground)]">
+      Consolidate one-third of Playbook27: synthesize transactions, Raft fencing, Temporal Sagas, Outbox CDC, double-entry ledgers, Kafka 4.0, Redis Lua limiters, and clocks into rapid whiteboard decision trees, master the 10 hardest Part III probes, and cap off Stateful Designs with the Two-Heap Median Stream (LC #295).
+    </p>
+  </header>
+
+  <section class="nutshell-box measure space-y-2.5">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">You have completed 30 of 90 days (Parts I–III):</strong> You now command the full bedrock of AI-native engineering, Big Tech SRE/FinOps, storage engines, replication, sharding, transactions, consensus, and async reliability.</li>
+      <li><strong class="text-[var(--foreground)]">Never guess coordination primitives—walk the decision tree:</strong> Single DB invariant &rarr; SSI / <code class="inline-code">FOR UPDATE</code>; multi-service workflow &rarr; Temporal Durable Saga; domain event broadcast &rarr; Outbox + Debezium CDC + Inbox; distributed lock correctness &rarr; Raft + Storage Fencing Token.</li>
+      <li><strong class="text-[var(--foreground)]">Never trust wall clocks or magical "exactly-once":</strong> Measure durations with <code class="inline-code">CLOCK_MONOTONIC</code>, mint time-ordered <code class="inline-code">UUIDv7</code> keys, enforce Effectively-Once via At-Least-Once + Idempotency Keys, and hedge p95 reads against tail amplification.</li>
+      <li><strong class="text-[var(--foreground)]">Next up in Part IV (Day 31):</strong> Nine complete, end-to-end Classic Internet-Scale System Design Blueprints (Ticketmaster Flash Sale, Global Social Feed, Distributed Cron, Payment Ledger, Heavy Hitters &amp; more) + Complete Trees &amp; BST Mastery!</li>
+      <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Balanced Two-Heap Streaming Median (<em>Find Median from Data Stream</em>, LC #295) in <code class="inline-code">O(log n)</code> insert and <code class="inline-code">O(1)</code> median read.</li>
+    </ul>
+  </section>
+
+  <!-- SECTION 1 -->
+  <section class="measure space-y-4 text-[var(--muted-foreground)]">
+    <h3 class="section-heading font-bold text-[var(--foreground)]">1. The Unified Part III Stack: Correctness Under Concurrency, Crashes &amp; Retries</h3>
+    <p>
+      Part II taught you how to store and scale data horizontally across disks, shards, and continents. Part III tackled the far subtler discipline that separates senior application builders from true Principal Engineers and Technical EMs: <strong class="text-[var(--foreground)]">keeping state mathematically correct when thousands of requests race simultaneously, pods crash mid-flight, packets duplicate, clocks jump backward, and downstream APIs stall</strong>.
+    </p>
+    <p>
+      Notice how every single chapter in Days 21–29 clicks tightly together into one defensible engineering vocabulary (Figure 30.1): when you spot a multi-row race under Snapshot Isolation, you immediately diagnose <em>Write Skew</em> and choose between Postgres SSI (<code class="inline-code">40001</code> retry), deterministic sorted row locks (<code class="inline-code">ORDER BY id ASC</code>), or exclusion constraints. When a lease-holding worker pauses during GC, you immediately reject time-only locks in favor of Raft-issued <em>monotonic fencing tokens</em> checked at the storage layer. And when money or cross-service events must never drift, you combine <em>Transactional Outbox + Debezium CDC</em> (or <em>Temporal Durable Sagas</em>) with <em>Stripe 3-state Idempotency Keys</em> and <em>immutable zero-sum Double-Entry Ledgers</em>.
+    </p>
+  </section>
+
+  <!-- Figure 30.1: Unified Part III Stack -->
+  <figure class="book-figure">
+    <svg viewBox="0 0 660 248" class="w-full h-auto" role="img" aria-labelledby="fig301-title fig301-desc">
+      <title id="fig301-title">Figure 30.1: Unified Part III Correctness, Consensus &amp; Async Reliability Stack</title>
+      <desc id="fig301-desc">Three-row architecture map summarizing Days 21-29. Row 1 (Transactional Integrity): Day 21 Isolation/SSI/Write Skew, Day 22 Pessimistic/OCC/Deadlock Ordering, Day 26 Stripe Idempotency &amp; Double-Entry Ledgers. Row 2 (Distributed Coordination &amp; Events): Day 23 Raft Consensus &amp; Fencing Tokens, Day 24 2PC Failure vs. Temporal Durable Sagas, Day 25 Transactional Outbox + Debezium CDC + Inbox. Row 3 (Streaming, Traffic Shaping &amp; Time): Day 27 Kafka 4.0 KRaft/KIP-848 + Non-Blocking DLQs, Day 28 Atomic Redis Lua Limiters + AIMD Concurrency, Day 29 Snowflake/UUIDv7, Clocks &amp; Hedged Tail Budgets.</desc>
+
+      <!-- Row 1 -->
+      <text x="14" y="20" fill="var(--primary)" font-size="10.5" font-weight="700">1. TRANSACTIONAL INTEGRITY, CONCURRENCY &amp; FINANCIAL CORRECTNESS</text>
+      <rect x="14" y="28" width="204" height="48" rx="8" fill="color-mix(in srgb, var(--primary) 11%, var(--card))" stroke="var(--primary)" stroke-width="1.4" />
+      <text x="116" y="49" text-anchor="middle" fill="var(--foreground)" font-size="11" font-weight="700">Day 21 · Isolation &amp; SSI</text>
+      <text x="116" y="66" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">MVCC, Write Skew, 40001 retry</text>
+
+      <rect x="228" y="28" width="204" height="48" rx="8" fill="color-mix(in srgb, var(--primary) 11%, var(--card))" stroke="var(--primary)" stroke-width="1.4" />
+      <text x="330" y="49" text-anchor="middle" fill="var(--foreground)" font-size="11" font-weight="700">Day 22 · Locks &amp; CAS</text>
+      <text x="330" y="66" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">SKIP LOCKED, OCC, sorted order</text>
+
+      <rect x="442" y="28" width="204" height="48" rx="8" fill="color-mix(in srgb, var(--primary) 11%, var(--card))" stroke="var(--primary)" stroke-width="1.4" />
+      <text x="544" y="49" text-anchor="middle" fill="var(--foreground)" font-size="11" font-weight="700">Day 26 · Ledgers &amp; Keys</text>
+      <text x="544" y="66" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">3-state Stripe key, zero-sum</text>
+
+      <!-- Row 2 -->
+      <text x="14" y="102" fill="var(--chart-2)" font-size="10.5" font-weight="700">2. DISTRIBUTED CONSENSUS, DURABLE WORKFLOWS &amp; ZERO DUAL-WRITE</text>
+      <rect x="14" y="110" width="204" height="48" rx="8" fill="color-mix(in srgb, var(--chart-2) 11%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+      <text x="116" y="131" text-anchor="middle" fill="var(--foreground)" font-size="11" font-weight="700">Day 23 · Raft &amp; Fencing</text>
+      <text x="116" y="148" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Linearizability, ReadIndex, tokens</text>
+
+      <rect x="228" y="110" width="204" height="48" rx="8" fill="color-mix(in srgb, var(--chart-2) 11%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+      <text x="330" y="131" text-anchor="middle" fill="var(--foreground)" font-size="11" font-weight="700">Day 24 · Sagas &amp; Temporal</text>
+      <text x="330" y="148" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">2PC traps vs. LIFO compensation</text>
+
+      <rect x="442" y="110" width="204" height="48" rx="8" fill="color-mix(in srgb, var(--chart-2) 11%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+      <text x="544" y="131" text-anchor="middle" fill="var(--foreground)" font-size="11" font-weight="700">Day 25 · Outbox &amp; CDC</text>
+      <text x="544" y="148" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Debezium WAL + Consumer Inbox</text>
+
+      <!-- Row 3 -->
+      <text x="14" y="184" fill="var(--success)" font-size="10.5" font-weight="700">3. EVENT STREAMING, EDGE RATE CONTROL &amp; TAIL-LATENCY PHYSICS</text>
+      <rect x="14" y="192" width="204" height="48" rx="8" fill="color-mix(in srgb, var(--success) 11%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+      <text x="116" y="213" text-anchor="middle" fill="var(--foreground)" font-size="11" font-weight="700">Day 27 · Kafka 4.0 &amp; DLQs</text>
+      <text x="116" y="230" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">KRaft, KIP-848, backpressure</text>
+
+      <rect x="228" y="192" width="204" height="48" rx="8" fill="color-mix(in srgb, var(--success) 11%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+      <text x="330" y="213" text-anchor="middle" fill="var(--foreground)" font-size="11" font-weight="700">Day 28 · Redis Lua Limits</text>
+      <text x="330" y="230" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Token Bucket, AIMD, fail-open</text>
+
+      <rect x="442" y="192" width="204" height="48" rx="8" fill="color-mix(in srgb, var(--success) 11%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+      <text x="544" y="213" text-anchor="middle" fill="var(--foreground)" font-size="11" font-weight="700">Day 29 · IDs, Clocks &amp; Tail</text>
+      <text x="544" y="230" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">UUIDv7, TrueTime, p95 hedging</text>
+    </svg>
+    <figcaption><strong>Figure 30.1.</strong> Mastering Parts I–III equips you to walk into Parts IV and V (18 complete internet-scale and AI infrastructure design blueprints) composing proven primitives instead of improvising fragile glue.</figcaption>
+  </figure>
+
+  <!-- SECTION 2: MASTER DECISION TREES -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">2. Two Whiteboard Decision Trees: Picking the Exact Primitive in 30 Seconds</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        During a live 45-minute system design loop, hesitation wastes precious minutes. Memorize Figures 30.2 and 30.3 so that whenever a requirement surfaces—cross-service consistency, distributed lock safety, event broadcast, or rate shaping—you select the exact industry-standard architecture and explicitly state its trade-off in two crisp sentences.
+      </p>
+    </div>
+
+    <!-- Figure 30.2: Transaction & Coordination Decision Tree -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 218" class="w-full h-auto" role="img" aria-labelledby="fig302-title fig302-desc">
+        <title id="fig302-title">Figure 30.2: Transaction &amp; Distributed Coordination Decision Tree</title>
+        <desc id="fig302-desc">Decision flowchart starting at 'Data Mutation Scope?'. Branch 1 (Single DB / Single Shard): Low contention single row -> OCC version CAS; High hot-row contention -> SELECT FOR UPDATE (sorted order); Multi-row invariant / Write Skew -> Postgres SERIALIZABLE (SSI + 40001 retry) or Exclusion Constraint. Branch 2 (Multi-Service Workflow): Need strict sequencing + rollback -> Temporal Durable Saga + Idempotent Activities; Need reliable event fan-out -> Transactional Outbox + Debezium CDC + Consumer Inbox; Need exclusive external leader -> Raft/etcd + Storage Fencing Token.</desc>
+
+        <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">DECISION TREE A: CHOOSING THE RIGHT CONSISTENCY &amp; COORDINATION PRIMITIVE</text>
+
+        <!-- Root Node -->
+        <rect x="206" y="30" width="248" height="32" rx="6" fill="color-mix(in srgb, var(--primary) 15%, var(--card))" stroke="var(--primary)" stroke-width="1.6" />
+        <text x="330" y="50" text-anchor="middle" fill="var(--primary)" font-size="10.5" font-weight="700">Does the invariant fit inside 1 ACID DB?</text>
+
+        <line x1="260" y1="62" x2="165" y2="88" stroke="var(--success)" stroke-width="1.6" />
+        <text x="184" y="76" fill="var(--success)" font-size="9.5" font-weight="700">YES</text>
+        <line x1="400" y1="62" x2="495" y2="88" stroke="var(--chart-2)" stroke-width="1.6" />
+        <text x="470" y="76" fill="var(--chart-2)" font-size="9.5" font-weight="700">NO (Multi-Service)</text>
+
+        <!-- Left Branch: Single DB -->
+        <rect x="14" y="90" width="302" height="118" rx="8" fill="color-mix(in srgb, var(--success) 8%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+        <text x="165" y="110" text-anchor="middle" fill="var(--success)" font-size="10" font-weight="700">SINGLE-DB CONCURRENCY CONTROLS</text>
+        <text x="26" y="132" fill="var(--foreground)" font-size="9.5">&bull; Low contention row &rarr; <tspan font-weight="700">OCC version CAS</tspan></text>
+        <text x="26" y="152" fill="var(--foreground)" font-size="9.5">&bull; Hot row / transfer &rarr; <tspan font-weight="700">FOR UPDATE (ORDER BY id)</tspan></text>
+        <text x="26" y="172" fill="var(--foreground)" font-size="9.5">&bull; Cross-row Write Skew &rarr; <tspan font-weight="700">SSI (40001) / EXCLUDE</tspan></text>
+        <text x="26" y="192" fill="var(--foreground)" font-size="9.5">&bull; Money / balances &rarr; <tspan font-weight="700">Double-Entry + Idempotency</tspan></text>
+
+        <!-- Right Branch: Distributed -->
+        <rect x="344" y="90" width="302" height="118" rx="8" fill="color-mix(in srgb, var(--chart-2) 8%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+        <text x="495" y="110" text-anchor="middle" fill="var(--chart-2)" font-size="10" font-weight="700">CROSS-SERVICE COORDINATION</text>
+        <text x="356" y="132" fill="var(--foreground)" font-size="9.5">&bull; Multi-step rollback &rarr; <tspan font-weight="700">Temporal Durable Saga</tspan></text>
+        <text x="356" y="152" fill="var(--foreground)" font-size="9.5">&bull; Event broadcast &rarr; <tspan font-weight="700">Outbox + Debezium + Inbox</tspan></text>
+        <text x="356" y="172" fill="var(--foreground)" font-size="9.5">&bull; Exclusive lock &rarr; <tspan font-weight="700">Raft/etcd + Fencing Token</tspan></text>
+        <text x="356" y="192" fill="var(--error)" font-size="9.5" font-weight="600">&bull; Avoid cross-microservice XA 2PC locks!</text>
+      </svg>
+      <figcaption><strong>Figure 30.2.</strong> Whenever possible, co-locate tightly coupled entities (e.g., <code class="inline-code">orders</code> + <code class="inline-code">outbox</code> + <code class="inline-code">idempotency_keys</code>) in one ACID boundary to keep invariants simple, reserving Sagas strictly for genuine cross-boundary workflows.</figcaption>
+    </figure>
+
+    <!-- Figure 30.3: Async Broker & Rate Control Tree -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 174" class="w-full h-auto" role="img" aria-labelledby="fig303-title fig303-desc">
+        <title id="fig303-title">Figure 30.3: Async Messaging, Backpressure &amp; Traffic-Shaping Selection Tree</title>
+        <desc id="fig303-desc">Three parallel architectural tracks. Track 1 (Unordered Variable-Time Tasks): SQS / Sidekiq + Visibility Timeout + Idempotent Worker + DLQ. Track 2 (Ordered Multi-Consumer Event Streams): Kafka 4.0 KRaft + KIP-848 + Manual Offset Commit + Non-Blocking Retry-1m/15m/DLQ + pause/resume Backpressure. Track 3 (API &amp; AI Traffic Protection): Atomic Redis Lua Token Bucket (RPM+TPM) + AIMD Concurrent In-Flight Limiter + Fail-Open Local Pod Fallback.</desc>
+
+        <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">DECISION TREE B: ASYNC MESSAGING &amp; TRAFFIC-SHAPING ARCHITECTURE</text>
+
+        <rect x="14" y="34" width="204" height="126" rx="8" fill="color-mix(in srgb, var(--chart-2) 10%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+        <text x="116" y="54" text-anchor="middle" fill="var(--chart-2)" font-size="10" font-weight="700">1. TASK / WORK QUEUES</text>
+        <text x="116" y="75" text-anchor="middle" fill="var(--foreground)" font-size="9.5" font-weight="600">SQS / Sidekiq / BullMQ</text>
+        <text x="26" y="98" fill="var(--muted-foreground)" font-size="9">&bull; Unordered slow jobs (PDF/mail)</text>
+        <text x="26" y="116" fill="var(--muted-foreground)" font-size="9">&bull; Scale workers freely (no HoL)</text>
+        <text x="26" y="134" fill="var(--muted-foreground)" font-size="9">&bull; Visibility timeout + DLQ</text>
+
+        <rect x="228" y="34" width="204" height="126" rx="8" fill="color-mix(in srgb, var(--primary) 10%, var(--card))" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="330" y="54" text-anchor="middle" fill="var(--primary)" font-size="10" font-weight="700">2. EVENT STREAMING</text>
+        <text x="330" y="75" text-anchor="middle" fill="var(--foreground)" font-size="9.5" font-weight="600">Kafka 4.0 (KRaft + KIP-848)</text>
+        <text x="240" y="98" fill="var(--muted-foreground)" font-size="9">&bull; Multi-group fan-out + replay</text>
+        <text x="240" y="116" fill="var(--muted-foreground)" font-size="9">&bull; Strict per-key partition order</text>
+        <text x="240" y="134" fill="var(--muted-foreground)" font-size="9">&bull; Non-blocking Retry/DLQ + lag s</text>
+
+        <rect x="442" y="34" width="204" height="126" rx="8" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+        <text x="544" y="54" text-anchor="middle" fill="var(--success)" font-size="10" font-weight="700">3. RATE &amp; LOAD CONTROL</text>
+        <text x="544" y="75" text-anchor="middle" fill="var(--foreground)" font-size="9.5" font-weight="600">Valkey Lua + AIMD Limits</text>
+        <text x="454" y="98" fill="var(--muted-foreground)" font-size="9">&bull; Token Bucket (RPM + LLM TPM)</text>
+        <text x="454" y="116" fill="var(--muted-foreground)" font-size="9">&bull; Concurrent in-flight ZSET cap</text>
+        <text x="454" y="134" fill="var(--muted-foreground)" font-size="9">&bull; Fail-Open fallback + p95 hedge</text>
+      </svg>
+      <figcaption><strong>Figure 30.3.</strong> Notice that every track assumes At-Least-Once delivery and pairs it with idempotent consumers—reliability lives in the receiver invariant, not blind faith in the network.</figcaption>
+    </figure>
+
+    <div class="measure space-y-3 text-[var(--muted-foreground)] pt-2">
+      <h4 class="font-bold text-base text-[var(--foreground)]">How to Narrate Consistency &amp; Reliability Like a Principal Engineer</h4>
+      <p>
+        Most candidates treat consistency as an afterthought—mumbling <em>"we'll use eventual consistency"</em> or <em>"we'll add a Redis lock"</em> only when cornered at minute 38 of an interview. Instead, weave Part III proactively into minute 15 of every design loop using four deliberate moves:
+      </p>
+      <ol class="list-decimal pl-5 space-y-1.5">
+        <li><strong class="text-[var(--foreground)]">Draw the Exact ACID Boundary Explicitly:</strong> Point at your diagram and state which mutations share one local Postgres/Spanner transaction (e.g., <code class="inline-code">ledger_entries</code> + <code class="inline-code">idempotency_keys</code> + <code class="inline-code">outbox</code>) and where asynchronous boundaries begin.</li>
+        <li><strong class="text-[var(--foreground)]">Name the Exact Anomaly You Are Preventing:</strong> Don't just say "use locks"—say whether you are defeating a <em>Lost Update</em> (atomic SQL / CAS), <em>Write Skew</em> (SSI <code class="inline-code">40001</code> retry or exclusion constraint), <em>Deadlock</em> (<code class="inline-code">ORDER BY id ASC</code>), or <em>Zombie Leader Split-Brain</em> (Raft fencing token checked by storage).</li>
+        <li><strong class="text-[var(--foreground)]">State Your Failure &amp; Replay Plan Before Being Asked:</strong> Specify exact behavior when an upstream client times out after commit (Stripe 3-state idempotency replay), when a poison-pill event enters Kafka (non-blocking Retry-1m/15m + DLQ), and when Redis degrades (Fail-Open local fallback vs. Fail-Closed auth).</li>
+        <li><strong class="text-[var(--foreground)]">Quantify Tail Latency &amp; Clocks:</strong> Call out fan-out tail amplification (<code class="inline-code">1 - 0.99<sup>N</sup></code>), propose p95 Hedged Reads on idempotent paths, enforce <code class="inline-code">CLOCK_MONOTONIC</code> for timers, and standardize on <code class="inline-code">UUIDv7</code> keys for B-Tree locality.</li>
+      </ol>
+    </div>
+  </section>
+
+  <!-- SECTION 3: 10 HARDEST PROBES & STATEFUL DESIGN MAP -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">3. The 10 Hardest Part III Probes &amp; Complete 10-Pattern Stateful Design Map</h3>
+    <div tabindex="0" role="region" aria-labelledby="t301-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t301-cap">Table 30.1. High-Signal Staff / EM Answers to Part III's Toughest Consistency &amp; Reliability Probes.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Interviewer Probe</th>
+            <th scope="col">Π-Shaped Staff / EM Answer</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Postgres <code class="inline-code">REPEATABLE READ</code> prevents dirty &amp; non-repeatable reads—so we're safe from double-booking, right?</th>
+            <td data-label="Answer">No! Snapshot Isolation still permits <strong>Write Skew</strong> and <strong>Phantoms</strong> on disjoint rows. Upgrade to <code class="inline-code">SERIALIZABLE</code> (SSI + <code class="inline-code">40001</code> retry), <code class="inline-code">SELECT FOR UPDATE</code> on a materialized lock row, or a Postgres <code class="inline-code">EXCLUDE USING gist</code> constraint.</td>
+          </tr>
+          <tr>
+            <th scope="row">Two concurrent transfers deadlock on Accounts A &amp; B. How do you prevent it structurally?</th>
+            <td data-label="Answer">Break Coffman's circular-wait condition deterministically by acquiring row locks in strictly ascending primary-key order (<code class="inline-code">ORDER BY account_id ASC</code>) inside every transaction.</td>
+          </tr>
+          <tr>
+            <th scope="row">Why isn't a Redis TTL lock (or Redlock) safe for protecting exclusive writes to a financial store?</th>
+            <td data-label="Answer">A GC pause or VM stall outlives the TTL, letting Client B acquire the lock while paused Client A wakes up and overwrites data. Correctness locks require Raft/etcd issuing a <strong>monotonic fencing token</strong> validated by the storage engine itself.</td>
+          </tr>
+          <tr>
+            <th scope="row">Why avoid XA Two-Phase Commit across microservices when Spanner uses 2PC internally?</th>
+            <td data-label="Answer">Spanner replicates its 2PC coordinator inside Raft/Paxos groups on fast internal links; cross-service XA holds blocking DB locks indefinitely on coordinator crash and couples uptime across teams. Use <strong>Temporal Durable Sagas</strong> + compensating steps.</td>
+          </tr>
+          <tr>
+            <th scope="row">How do you update Postgres AND publish to Kafka without ever drifting on pod crash?</th>
+            <td data-label="Answer">Never dual-write! Insert domain row + event row into an <code class="inline-code">outbox</code> table in ONE local ACID transaction, tail WAL via Debezium CDC, and deduplicate at-least-once deliveries with a consumer <code class="inline-code">processed_inbox</code> table.</td>
+          </tr>
+          <tr>
+            <th scope="row">A client accidentally reuses an old Stripe <code class="inline-code">Idempotency-Key</code> for a different amount. What happens?</th>
+            <td data-label="Answer">Store <code class="inline-code">SHA-256(body)</code> alongside the key; on mismatch, reject immediately with HTTP <code class="inline-code">422</code> instead of silently replaying the earlier receipt.</td>
+          </tr>
+          <tr>
+            <th scope="row">How do you stop one corrupt Kafka message from halting an entire 100K msg/s partition?</th>
+            <td data-label="Answer">Classify non-retryable parse/schema errors and route straight to a forensic DLQ with exception headers; route transient errors through tiered non-blocking <code class="inline-code">retry-1m / retry-15m</code> topics and advance the main offset cleanly.</td>
+          </tr>
+          <tr>
+            <th scope="row">Why can a tenant staying strictly under 100 RPS still take down your Postgres pool?</th>
+            <td data-label="Answer">By Little's Law, 100 RPS of 5-second slow queries holds 500 concurrent connections! Pair RPS Token Buckets with a per-tenant <strong>Concurrent In-Flight Limiter</strong> (Redis ZSET) or AIMD adaptive concurrency.</td>
+          </tr>
+          <tr>
+            <th scope="row">Why is <code class="inline-code">UUIDv7</code> replacing both <code class="inline-code">UUIDv4</code> and <code class="inline-code">Snowflake</code> as the 2026 default ID?</th>
+            <td data-label="Answer">UUIDv7 embeds a 48-bit ms timestamp prefix (fixing UUIDv4's B-Tree page splits) plus 74 bits of monotonicity/randomness—needing zero worker-ID registry and working offline natively!</td>
+          </tr>
+          <tr>
+            <th scope="row">Every microservice has a 10ms p99, yet our composite homepage p99 is 220ms. Why?</th>
+            <td data-label="Answer"><strong>Tail-Latency Amplification:</strong> fanning out to 50–100 hops turns a 1% straggler rate into 40–63% slow page loads. Apply p95 Hedged Reads, cascading deadline propagation, and partial fallback cutoffs.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- Figure 30.4: Complete 10-Pattern Stateful Design Visual Map -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 198" class="w-full h-auto" role="img" aria-labelledby="fig304-title fig304-desc">
+        <title id="fig304-title">Figure 30.4: Part III Complete 10-Pattern Stateful Data Structure Design Map</title>
+        <desc id="fig304-desc">Four grouping cards summarizing every stateful design built in Part III: Card 1 Eviction Caches (LRU LC #146 Hash+DLL O(1); LFU LC #460 2 Maps+Freq DLLs O(1)). Card 2 Constant-Time Arrays &amp; Rings (RandomizedSet LC #380 Swap-With-Last; Hit Counter LC #362 300-slot ring; MinStack LC #155 &amp; Circular Queue LC #622). Card 3 Prefix &amp; Versioned Stores (Trie LC #208; Wildcard Trie LC #211; Snapshot Array LC #1146 sparse binary search). Card 4 Streaming Heaps (Design Twitter LC #355 K-Way Heap; Median Stream LC #295 Balanced Two-Heaps).</desc>
+
+        <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">YOUR 10-PATTERN STATEFUL DATA STRUCTURE TOOLKIT (DAYS 21–30)</text>
+
+        <rect x="14" y="32" width="310" height="72" rx="7" fill="color-mix(in srgb, var(--primary) 10%, var(--card))" stroke="var(--primary)" />
+        <text x="26" y="51" fill="var(--primary)" font-size="10" font-weight="700">EVICTION CACHES (HASH + DOUBLY LINKED LISTS)</text>
+        <text x="26" y="71" fill="var(--foreground)" font-size="9.5">&bull; LC #146 LRU Cache: HashMap + Sentinel DLL &rarr; O(1)</text>
+        <text x="26" y="89" fill="var(--foreground)" font-size="9.5">&bull; LC #460 LFU Cache: key_map + freq_map[DLL] &rarr; O(1)</text>
+
+        <rect x="336" y="32" width="310" height="72" rx="7" fill="color-mix(in srgb, var(--chart-2) 10%, var(--card))" stroke="var(--chart-2)" />
+        <text x="348" y="51" fill="var(--chart-2)" font-size="10" font-weight="700">BOUNDED RINGS &amp; O(1) AUGMENTED ARRAYS</text>
+        <text x="348" y="71" fill="var(--foreground)" font-size="9.5">&bull; LC #380 RandomizedSet: Swap-With-Last &rarr; O(1)</text>
+        <text x="348" y="89" fill="var(--foreground)" font-size="9.5">&bull; LC #362 / #155 / #622: 300-Ring, Min-Tuple, (head, cnt)</text>
+
+        <rect x="14" y="114" width="310" height="72" rx="7" fill="color-mix(in srgb, var(--warning) 10%, var(--card))" stroke="var(--warning)" />
+        <text x="26" y="133" fill="var(--warning)" font-size="10" font-weight="700">PREFIX TREES &amp; MVCC VERSIONED HISTORY</text>
+        <text x="26" y="153" fill="var(--foreground)" font-size="9.5">&bull; LC #208 / #211 Trie &amp; Wildcard DFS &rarr; O(L)</text>
+        <text x="26" y="171" fill="var(--foreground)" font-size="9.5">&bull; LC #1146 Snapshot Array: Sparse pairs + Binary Search</text>
+
+        <rect x="336" y="114" width="310" height="72" rx="7" fill="color-mix(in srgb, var(--success) 11%, var(--card))" stroke="var(--success)" />
+        <text x="348" y="133" fill="var(--success)" font-size="10" font-weight="700">STREAMING HEAPS (FEEDS &amp; PERCENTILES)</text>
+        <text x="348" y="153" fill="var(--foreground)" font-size="9.5">&bull; LC #355 Design Twitter: K-Way Max-Heap &rarr; O(F+10logF)</text>
+        <text x="348" y="171" fill="var(--foreground)" font-size="9.5">&bull; LC #295 Median Stream: Balanced Two-Heaps &rarr; O(log n)</text>
+      </svg>
+      <figcaption><strong>Figure 30.4.</strong> Almost every "Design a Data Structure" round at Meta, Google, Uber, and Stripe is a thin variation on one of these four structural families.</figcaption>
+    </figure>
+
+    <div tabindex="0" role="region" aria-labelledby="t302-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t302-cap">Table 30.2. Quick Complexity Verification Reference for Stateful Data Structure Interviews.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Data Structure</th>
+            <th scope="col">Write / Mutate</th>
+            <th scope="col">Read / Query</th>
+            <th scope="col">Core Backing Invariant</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">LRU / LFU Cache</th>
+            <td data-label="Write"><code class="inline-code">O(1)</code></td>
+            <td data-label="Read"><code class="inline-code">O(1)</code></td>
+            <td data-label="Invariant">Hash map pointers into sentinel-bounded Doubly Linked Lists</td>
+          </tr>
+          <tr>
+            <th scope="row">RandomizedSet (LC #380)</th>
+            <td data-label="Write"><code class="inline-code">O(1)</code></td>
+            <td data-label="Read"><code class="inline-code">O(1)</code></td>
+            <td data-label="Invariant">Dense list + index map; swap removed item with tail before pop</td>
+          </tr>
+          <tr>
+            <th scope="row">MedianFinder (LC #295)</th>
+            <td data-label="Write"><code class="inline-code">O(log n)</code></td>
+            <td data-label="Read"><code class="inline-code">O(1)</code></td>
+            <td data-label="Invariant">Max-Heap lower half &le; Min-Heap upper half; size diff &le; 1</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- SECTION 4: 20% CODING BLOCK -->
+  <section class="space-y-5 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-2">
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~12 Minutes</p>
+      <h3 class="section-heading font-bold">4. Stateful Design Capstone: Balanced Two-Heaps (<code class="inline-code">Find Median from Data Stream</code>, LC #295)</h3>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">Find Median from Data Stream (LC #295)</strong> is a beloved Google/Meta/Amazon hard design prompt—and the exact streaming intuition behind real-time p50 latency trackers! Maintaining a sorted array makes <code class="inline-code">addNum</code> <code class="inline-code">O(n)</code>. Instead, split all numbers seen so far across <strong class="text-[var(--foreground)]">two heaps facing each other at the median boundary</strong>:
+      </p>
+      <ul class="list-disc pl-5 space-y-1 text-sm text-[var(--muted-foreground)]">
+        <li><strong class="text-[var(--foreground)]"><code class="inline-code">small</code> (Max-Heap, stored negated in Python):</strong> Holds the smaller half of numbers so its top is the largest element of the lower half.</li>
+        <li><strong class="text-[var(--foreground)]"><code class="inline-code">large</code> (Min-Heap):</strong> Holds the larger half of numbers so its top is the smallest element of the upper half.</li>
+        <li><strong class="text-[var(--foreground)]">Two Clean Invariants:</strong> (1) Every value in <code class="inline-code">small</code> &le; every value in <code class="inline-code">large</code>, and (2) <code class="inline-code">len(small) == len(large)</code> OR <code class="inline-code">len(small) == len(large) + 1</code>. Clean 3-line <code class="inline-code">addNum</code> trick: push <code class="inline-code">num</code> to <code class="inline-code">small</code>, immediately move <code class="inline-code">max(small)</code> over to <code class="inline-code">large</code> (guarantees ordering!), then if <code class="inline-code">len(large) &gt; len(small)</code> move <code class="inline-code">min(large)</code> back to <code class="inline-code">small</code> (guarantees size balance!). Zero brittle <code class="inline-code">if/elif</code> branches!</li>
+      </ul>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 30.1 · Python — Balanced Two-Heap Streaming Median (NeetCode / LC #295 Find Median from Data Stream)</p>
+<pre class="book-code"><code class="language-python">import heapq
+
+class MedianFinder:
+    """
+    Invariants:
+      1. Ordering: max(small) &lt;= min(large)
+      2. Balance:  len(small) == len(large) OR len(small) == len(large) + 1
+    Python only provides a min-heap, so `small` stores negated values (`-x`).
+    Time: addNum() O(log n), findMedian() O(1) | Space: O(n)
+    """
+    def __init__(self) -&gt; None:
+        self.small: list[int] = []   # Max-heap (negated) for lower half
+        self.large: list[int] = []   # Min-heap for upper half
+
+    def addNum(self, num: int) -&gt; None:
+        # 1. Push to lower max-heap, then push its largest value into upper min-heap
+        heapq.heappush(self.small, -num)
+        heapq.heappush(self.large, -heapq.heappop(self.small))
+
+        # 2. Restore size invariant so `small` holds &gt;= elements than `large`
+        if len(self.large) &gt; len(self.small):
+            heapq.heappush(self.small, -heapq.heappop(self.large))
+
+    def findMedian(self) -&gt; float:
+        if len(self.small) &gt; len(self.large):
+            return float(-self.small[0])
+        return (-self.small[0] + self.large[0]) / 2.0</code></pre>
+    </div>
+
+    <!-- Figure 30.5: LC #295 Two-Heap Visual -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 190" class="w-full h-auto" role="img" aria-labelledby="fig305-title fig305-desc">
+        <title id="fig305-title">Figure 30.5: Find Median from Data Stream (LC #295) Balanced Two-Heap Boundary Visual</title>
+        <desc id="fig305-desc">After streaming [5, 2, 10, 4]: Left Max-Heap 'small' holds [4 (top), 2]; Right Min-Heap 'large' holds [5 (top), 10]. Both tops face each other across the median seam: max(small)=4 <= min(large)=5 with equal sizes (2 vs 2) -> O(1) median = (4 + 5) / 2 = 4.5. Adding 7 routes through small -> large -> small, keeping sizes 3 vs 2 with median = 5.0.</desc>
+
+        <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">LC #295 TWO-HEAP MEDIAN SEAM · AFTER STREAMING [5, 2, 10, 4] &rarr; MEDIAN = (4 + 5) / 2 = 4.5</text>
+
+        <!-- Left Max-Heap: small -->
+        <rect x="20" y="36" width="234" height="104" rx="8" fill="color-mix(in srgb, var(--chart-2) 11%, var(--card))" stroke="var(--chart-2)" stroke-width="1.5" />
+        <text x="137" y="56" text-anchor="middle" fill="var(--chart-2)" font-size="10.5" font-weight="700">small · MAX-HEAP (Lower Half)</text>
+        <text x="137" y="76" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5" font-family="monospace">stored negated: [-4, -2]</text>
+        <rect x="132" y="90" width="108" height="34" rx="5" fill="color-mix(in srgb, var(--success) 18%, var(--card))" stroke="var(--success)" stroke-width="1.6" />
+        <text x="186" y="111" text-anchor="middle" fill="var(--success)" font-size="11" font-weight="700" font-family="monospace">TOP = 4</text>
+        <rect x="34" y="90" width="84" height="34" rx="5" fill="var(--content)" stroke="var(--border)" />
+        <text x="76" y="111" text-anchor="middle" fill="var(--muted-foreground)" font-size="11" font-family="monospace">2</text>
+
+        <!-- Center Median Seam -->
+        <line x1="330" y1="32" x2="330" y2="144" stroke="var(--primary)" stroke-width="2" stroke-dasharray="4 3" />
+        <rect x="266" y="76" width="128" height="34" rx="6" fill="color-mix(in srgb, var(--primary) 16%, var(--card))" stroke="var(--primary)" stroke-width="1.5" />
+        <text x="330" y="97" text-anchor="middle" fill="var(--primary)" font-size="10.5" font-weight="700">MEDIAN = 4.5</text>
+
+        <!-- Right Min-Heap: large -->
+        <rect x="406" y="36" width="234" height="104" rx="8" fill="color-mix(in srgb, var(--warning) 11%, var(--card))" stroke="var(--warning)" stroke-width="1.5" />
+        <text x="523" y="56" text-anchor="middle" fill="var(--warning)" font-size="10.5" font-weight="700">large · MIN-HEAP (Upper Half)</text>
+        <text x="523" y="76" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5" font-family="monospace">stored directly: [5, 10]</text>
+        <rect x="420" y="90" width="108" height="34" rx="5" fill="color-mix(in srgb, var(--success) 18%, var(--card))" stroke="var(--success)" stroke-width="1.6" />
+        <text x="474" y="111" text-anchor="middle" fill="var(--success)" font-size="11" font-weight="700" font-family="monospace">TOP = 5</text>
+        <rect x="542" y="90" width="84" height="34" rx="5" fill="var(--content)" stroke="var(--border)" />
+        <text x="584" y="111" text-anchor="middle" fill="var(--muted-foreground)" font-size="11" font-family="monospace">10</text>
+
+        <text x="330" y="168" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Follow-up: If 99% of numbers lie in [0..100], use a 101-bucket counting array (O(1) insert &amp; O(1) median)!</text>
+        <text x="330" y="184" text-anchor="middle" fill="var(--primary)" font-size="9.5" font-weight="600">Next up in Part IV (Day 31): Blueprint #1 — High-Contention Flash-Sale &amp; Ticketmaster Booking Engine!</text>
+      </svg>
+      <figcaption><strong>Figure 30.5.</strong> Always bouncing each incoming number through <code class="inline-code">small &rarr; large</code> (and pulling back if <code class="inline-code">len(large) &gt; len(small)</code>) guarantees both the ordering invariant and size invariant in 3 bug-free lines!</figcaption>
+    </figure>
+  </section>
+
+  <!-- SECTION 5: RAPID RETENTION CHECK -->
+  <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
+    <h3 class="section-heading font-bold">5. 3-Minute Rapid Retention Check (Part III Milestone)</h3>
+    <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">When designing a cross-service checkout flow, why pick Temporal Durable Sagas over XA Two-Phase Commit?</strong> XA 2PC holds blocking row locks across unrelated services and freezes indefinitely if the coordinator crashes; Temporal persists workflow history so ordinary code survives crashes and runs LIFO compensating rollbacks cleanly.</li>
+      <li><strong class="text-[var(--foreground)]">What two mechanisms combine to eliminate dual-write corruption AND duplicate side effects in event-driven systems?</strong> The <strong>Transactional Outbox + Debezium CDC</strong> on the producer side (eliminating dual-writes) paired with the <strong>Consumer Inbox / Idempotency Key</strong> on the receiver side (eliminating at-least-once duplicates).</li>
+      <li><strong class="text-[var(--foreground)]">Why is a single Raft fencing token checked at storage safer than tuning lock TTLs longer?</strong> No TTL length can outwait an arbitrary GC pause or network partition; checking <code class="inline-code">token &gt; last_seen_token</code> at the storage engine makes stale writes from zombies mathematically impossible regardless of delay.</li>
+      <li><strong class="text-[var(--foreground)]">In LC #295, how do you adapt <code class="inline-code">MedianFinder</code> to compute a streaming 95th percentile (p95) instead of p50?</strong> Maintain the exact same two-heap split, changing only the balance invariant from <code class="inline-code">50/50</code> to <code class="inline-code">len(small) == ceil(0.95 * total)</code>!</li>
+    </ol>
+  </section>
+
+  <section class="refs-box measure space-y-2 text-sm text-[var(--muted-foreground)]">
+    <h3 class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">Optional Further Reading</h3>
+    <ul class="list-disc pl-5 space-y-1">
+      <li><a href="https://jepsen.io/consistency" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Jepsen Consistency Models Reference Map</a> — Visual hierarchy of Linearizability, Strict Serializability, Snapshot Isolation, and Read Committed.</li>
+      <li><a href="https://docs.temporal.io/evaluate/why-temporal" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Temporal Documentation — Durable Execution Architecture</a> — How durable event-history replay replaces fragile choreography state machines.</li>
+    </ul>
+  </section>
+
+  <label class="day-complete-box">
+    <input type="checkbox" class="day-done-check" data-day="30" />
+    <span class="day-done-body space-y-0.5">
+      <span class="day-done-title block font-semibold text-sm">Mark Day 30 Complete · Part III Complete (30/90)!</span>
+      <span class="block text-xs text-[var(--muted-foreground)]">Completed consistency &amp; async decision trees, 10 Part III probes, 10-pattern stateful map, and LC #295.</span>
+    </span>
+  </label>
+</article>
