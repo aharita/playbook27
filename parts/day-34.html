@@ -1,0 +1,635 @@
+<article id="day-34" tabindex="-1" data-part="4" data-nav="Day 34 · Blueprint #4: Global Payment Ledger" data-time="~60 min (80/20)" class="space-y-10">
+  <header class="space-y-3 measure">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 34 of 90 · Part IV: Classic Scale Architectures &amp; Trees · ~48 min reading + ~12 min coding</p>
+    <h2 class="day-heading font-bold">Blueprint #4: Multi-Region Payment Ledger &amp; Settlement Engine (Double-Entry ACID, Split-Plane Ledgers, Reconciliation &amp; PCI)</h2>
+    <p class="text-[var(--muted-foreground)]">
+      Master Stripe, Square, and Adyen's flagship staff-level architecture round: immutable double-entry accounting in integer minor units, defeating hot platform-account lock contention, 2026 split-plane ledger engines (TigerBeetle vs. managed payment ops control planes), PCI DSS v4.0 tokenization boundaries, automated 3-way T+0/T+1 reconciliation, and Lowest Common Ancestor tree traversals.
+    </p>
+  </header>
+
+  <section class="nutshell-box measure space-y-2.5">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Never store money as floating-point or mutable balance rows:</strong> Represent currency in integer minor units (or fixed-precision 128-bit integers for sub-cent FX/crypto) and enforce immutable double-entry journal entries where <code class="inline-code">SUM(debits) == SUM(credits)</code> per currency on every atomic commit—correct mistakes solely via compensating reversing entries.</li>
+      <li><strong class="text-[var(--foreground)]">Solve the Hot Account Bottleneck proactively:</strong> A single <code class="inline-code">platform_fee_revenue</code> account locked on every checkout caps Postgres throughput at ~800 TPS; shard hot omnibus accounts into N sub-accounts (e.g., <code class="inline-code">fee_shard_00..63</code>) or adopt a deterministic batching engine like TigerBeetle (1M+ TPS via strict Viewstamped Replication).</li>
+      <li><strong class="text-[var(--foreground)]">Split-plane architecture is the 2026 fintech standard:</strong> Keep high-velocity financial state transitions in a narrow, fixed-schema ledger core while offloading complex customer metadata, ACH/FedNow/RTP/stablecoin routing, compliance checks, and webhook retries to an asynchronous payment control plane.</li>
+      <li><strong class="text-[var(--foreground)]">Isolate PCI Cardholder Data Environment (CDE) at the edge:</strong> Tokenize PANs directly from browser/SDK into an isolated PCI Vault so your core ledger, Kafka topics, logs, and analytics warehouse never touch raw card numbers.</li>
+      <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Lowest Common Ancestor in a BST (LC #235, <code class="inline-code">O(h)</code> iterative split-point walk) and in a general Binary Tree (LC #236, <code class="inline-code">O(n)</code> single-pass post-order bubbling).</li>
+    </ul>
+  </section>
+
+  <!-- SECTION 1 -->
+  <section class="measure space-y-4 text-[var(--muted-foreground)]">
+    <h3 class="section-heading font-bold text-[var(--foreground)]">1. Requirements, Invariants &amp; 3-Minute Capacity Math (Stripe / Adyen / Square Bar)</h3>
+    <p>
+      "Design a Global Payment &amp; Settlement Engine" tests an entirely different engineering muscle than social feeds or flash-sale queues. In a social feed, dropping one timeline item for two seconds is invisible; in a payment ledger, <strong class="text-[var(--foreground)]">losing a single penny, double-charging a card on network timeout, or drifting out of balance with your settlement bank triggers regulatory audits, frozen merchant payouts, and immediate executive escalation</strong>. Every architectural choice must protect five non-negotiable financial invariants before optimizing for throughput:
+    </p>
+    <ul class="list-disc pl-5 space-y-1.5">
+      <li><strong class="text-[var(--foreground)]">Scale &amp; Latency Targets:</strong> Support <strong>100M daily payment intents</strong> (~1,200 avg TPS, <strong>15,000 peak TPS</strong> during Black Friday / holiday drops across 30+ currencies). Each checkout generates a multi-leg journal entry (average 4 legs: customer receivable, merchant payable, platform fee, sales tax), yielding <strong>60,000 ledger lines/sec</strong> at peak. Checkout authorization p99 must stay under <strong>450 ms</strong> (of which 250–350 ms belongs to external card networks/PSPs, leaving strictly <strong>&lt; 80 ms internal budget</strong> for tokenization, fraud check, idempotency, and ledger hold!).</li>
+      <li><strong class="text-[var(--foreground)]">Storage Math &amp; 7-Year Compliance Retention:</strong> At 60,000 peak lines/sec (~5,000 avg lines/sec = 432M rows/day) with ~200 bytes per immutable ledger entry + indexes, raw daily growth is <strong>~86 GB/day (~31 TB/year, ~220 TB over a mandatory 7-year SOX/tax retention window)</strong>. You cannot keep 220 TB inside hot SSD B-trees forever: partition ledger tables strictly by time (<code class="inline-code">posted_at</code> monthly/weekly partitions), compute verified period-end balance snapshots, and tier cold partitions beyond 180 days onto immutable WORM S3 Parquet/Iceberg storage.</li>
+      <li><strong class="text-[var(--foreground)]">Zero-Sum Accounting &amp; Consistency Invariant:</strong> Every monetary movement is strictly <strong>ACID Serializable (or Strict Serializable)</strong> within its shard, strictly <strong>immutable</strong> (no <code class="inline-code">UPDATE</code> or <code class="inline-code">DELETE</code> grants on the ledger role), and <strong>idempotent</strong> end-to-end across client retries, internal workers, and external payment rails (building directly on Day 26's atomic idempotency ledger).</li>
+      <li><strong class="text-[var(--foreground)]">Multi-Region Constraint (Why Active-Active Writes Break Money):</strong> Never propose blind multi-master active-active writes to the same merchant wallet across US-East and EU-Central—async conflict resolution (LWW) lets a fraudster spend the same $10,000 balance simultaneously in two regions before replication converges! Partition account ownership cleanly into <strong class="text-[var(--foreground)]">Home Regions / Financial Cells</strong> (e.g., US-domiciled merchants write to US consensus cells; EU merchants write to EU cells for GDPR + PSD2 compliance), using cross-region synchronous Quorum (Spanner / CockroachDB) or local Raft/VSR clusters with RPO=0 standby failover.</li>
+    </ul>
+  </section>
+
+  <!-- Figure 34.1: End-to-End Multi-Region Payment & Settlement Architecture -->
+  <figure class="book-figure">
+    <svg viewBox="0 0 660 250" class="w-full h-auto" role="img" aria-labelledby="fig341-title fig341-desc">
+      <title id="fig341-title">Figure 34.1: End-to-End Multi-Region Payment, PCI Tokenization, Double-Entry Ledger &amp; Settlement Architecture</title>
+      <desc id="fig341-desc">Left-to-right data flow across four security and reliability zones: Client SDK sends raw PAN straight to isolated PCI DSS Vault returning opaque token pm_tok. Payment Orchestrator validates Idempotency Key and runs fraud check, writes PENDING two-phase hold to Split-Plane Ledger Core, emits Transactional Outbox event to PSP/Rail Router (Card Networks, ACH, FedNow/RTP). Post-capture webhooks post settled multi-leg entries, while 3-Way Reconciliation Engine compares Ledger vs. PSP vs. Bank Nostro statements continuously.</desc>
+
+      <defs>
+        <marker id="arr341" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--muted-foreground)" />
+        </marker>
+        <marker id="arr341p" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--primary)" />
+        </marker>
+      </defs>
+
+      <!-- PCI Zone Dashed Box -->
+      <rect x="10" y="12" width="132" height="106" rx="8" fill="color-mix(in srgb, var(--error) 8%, var(--card))" stroke="var(--error)" stroke-width="1.3" stroke-dasharray="4 3" />
+      <text x="76" y="29" text-anchor="middle" fill="var(--error)" font-size="9.5" font-weight="700">PCI DSS v4.0 CDE</text>
+      <rect x="22" y="40" width="108" height="34" rx="5" fill="var(--content)" stroke="var(--error)" />
+      <text x="76" y="55" text-anchor="middle" fill="var(--foreground)" font-size="9.5" font-weight="700">Card Vault</text>
+      <text x="76" y="68" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">PAN &rarr; pm_tok_9x</text>
+      <text x="76" y="106" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">Zero PANs outside box!</text>
+
+      <!-- Client SDK -->
+      <rect x="14" y="146" width="124" height="54" rx="7" fill="var(--content)" stroke="var(--border)" stroke-width="1.4" />
+      <text x="76" y="166" text-anchor="middle" fill="var(--foreground)" font-size="10" font-weight="700">Checkout SDK</text>
+      <text x="76" y="180" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">Idempotency-Key:</text>
+      <text x="76" y="192" text-anchor="middle" fill="var(--primary)" font-size="8.5" font-family="monospace">pay_uuidv7_84f</text>
+
+      <!-- Payment Orchestrator -->
+      <rect x="168" y="24" width="144" height="106" rx="8" fill="color-mix(in srgb, var(--primary) 10%, var(--card))" stroke="var(--primary)" stroke-width="1.5" />
+      <text x="240" y="43" text-anchor="middle" fill="var(--primary)" font-size="10" font-weight="700">Payment Orchestrator</text>
+      <text x="240" y="61" text-anchor="middle" fill="var(--foreground)" font-size="8.5">1. Atomic Idempotency Gate</text>
+      <text x="240" y="76" text-anchor="middle" fill="var(--foreground)" font-size="8.5">2. Real-Time Risk / Fraud</text>
+      <text x="240" y="91" text-anchor="middle" fill="var(--foreground)" font-size="8.5">3. Two-Phase Hold &rarr; Post</text>
+      <text x="240" y="106" text-anchor="middle" fill="var(--foreground)" font-size="8.5">4. Smart PSP Failover</text>
+      <text x="240" y="121" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">Regional Home Cell</text>
+
+      <!-- Ledger Core -->
+      <rect x="342" y="24" width="148" height="106" rx="8" fill="color-mix(in srgb, var(--success) 11%, var(--card))" stroke="var(--success)" stroke-width="1.6" />
+      <text x="416" y="43" text-anchor="middle" fill="var(--success)" font-size="10" font-weight="700">Double-Entry Ledger</text>
+      <text x="416" y="61" text-anchor="middle" fill="var(--foreground)" font-size="8.5">TigerBeetle / Sharded PG</text>
+      <text x="416" y="76" text-anchor="middle" fill="var(--foreground)" font-size="8.5">Append-Only Transfers</text>
+      <text x="416" y="91" text-anchor="middle" fill="var(--foreground)" font-size="8.5">SUM(Dr) == SUM(Cr)</text>
+      <text x="416" y="106" text-anchor="middle" fill="var(--foreground)" font-size="8.5">Sub-Account Fee Shards</text>
+      <text x="416" y="121" text-anchor="middle" fill="var(--success)" font-size="8" font-weight="700">Strict Serializable ACID</text>
+
+      <!-- External Rails -->
+      <rect x="520" y="24" width="130" height="106" rx="8" fill="color-mix(in srgb, var(--chart-2) 10%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+      <text x="585" y="43" text-anchor="middle" fill="var(--chart-2)" font-size="10" font-weight="700">External Rails</text>
+      <text x="585" y="63" text-anchor="middle" fill="var(--foreground)" font-size="8.5">Card PSPs (Adyen/Stripe)</text>
+      <text x="585" y="79" text-anchor="middle" fill="var(--foreground)" font-size="8.5">ACH / SEPA Batch Files</text>
+      <text x="585" y="95" text-anchor="middle" fill="var(--foreground)" font-size="8.5">FedNow / RTP Instant</text>
+      <text x="585" y="111" text-anchor="middle" fill="var(--foreground)" font-size="8.5">Bank Nostro Settlement</text>
+
+      <!-- Outbox & Reconciliation Strip -->
+      <rect x="168" y="156" width="194" height="74" rx="8" fill="var(--content)" stroke="var(--border)" stroke-width="1.3" />
+      <text x="265" y="176" text-anchor="middle" fill="var(--warning)" font-size="9.5" font-weight="700">Transactional Outbox &rarr; Kafka</text>
+      <text x="265" y="193" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">Async Webhooks, Payout Dispatch,</text>
+      <text x="265" y="207" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">Receipt Emails &amp; Tax Reporting</text>
+      <text x="265" y="221" text-anchor="middle" fill="var(--foreground)" font-size="8">Zero dual-write drift (Day 25)</text>
+
+      <rect x="386" y="156" width="264" height="74" rx="8" fill="color-mix(in srgb, var(--chart-3) 10%, var(--card))" stroke="var(--chart-3)" stroke-width="1.5" />
+      <text x="518" y="176" text-anchor="middle" fill="var(--chart-3)" font-size="9.5" font-weight="700">3-Way Reconciliation Engine (T+0 &amp; T+1)</text>
+      <text x="518" y="193" text-anchor="middle" fill="var(--foreground)" font-size="8.5">Internal Ledger == PSP Settlement == Bank Statement</text>
+      <text x="518" y="208" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">Auto-flags penny breaks, missing captures, FX drift,</text>
+      <text x="518" y="222" text-anchor="middle" fill="var(--error)" font-size="8.5" font-weight="700">freezes suspicious payouts before money leaves bank!</text>
+
+      <!-- Arrows -->
+      <line x1="76" y1="146" x2="76" y2="119" stroke="var(--error)" stroke-width="1.5" marker-end="url(#arr341)" />
+      <line x1="138" y1="170" x2="167" y2="108" stroke="var(--primary)" stroke-width="1.6" marker-end="url(#arr341p)" />
+      <line x1="312" y1="77" x2="341" y2="77" stroke="var(--primary)" stroke-width="1.6" marker-end="url(#arr341p)" />
+      <line x1="490" y1="77" x2="519" y2="77" stroke="var(--muted-foreground)" stroke-width="1.5" marker-end="url(#arr341)" />
+      <line x1="378" y1="130" x2="310" y2="155" stroke="var(--muted-foreground)" stroke-width="1.4" marker-end="url(#arr341)" />
+      <line x1="448" y1="130" x2="472" y2="155" stroke="var(--muted-foreground)" stroke-width="1.4" marker-end="url(#arr341)" />
+      <line x1="585" y1="130" x2="565" y2="155" stroke="var(--muted-foreground)" stroke-width="1.4" marker-end="url(#arr341)" />
+    </svg>
+    <figcaption><strong>Figure 34.1.</strong> Clean separation of concerns: PCI card data never crosses into the Orchestrator or Ledger; every financial mutation passes through an atomic idempotency gate into an append-only double-entry store; external settlement statements continuously audit internal truth.</figcaption>
+  </figure>
+
+  <!-- SECTION 2 -->
+  <section class="space-y-5">
+    <h3 class="section-heading font-bold">2. Split-Plane Financial Architecture, Hot-Account Sharding &amp; Immutable Accounting</h3>
+    <div class="measure space-y-4 text-[var(--muted-foreground)]">
+      <p>
+        A classic mid-level mistake in payment design is treating the ledger like a normal SaaS CRUD table: running <code class="inline-code">UPDATE wallets SET balance = balance - 5000 WHERE user_id = 42</code> inside PostgreSQL. That naive pattern fails on three catastrophic fronts simultaneously:
+      </p>
+      <ol class="list-decimal pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]">Zero Audit Trail for Regulators &amp; Disputes:</strong> Overwriting a balance column destroys forensic history. When a chargeback arrives 45 days later or an auditor asks why a merchant's balance changed between Tuesday 14:00 and 14:05, you cannot reconstruct causality from a mutated scalar.</li>
+        <li><strong class="text-[var(--foreground)]">Silent Money Creation / Destruction:</strong> Updating two separate rows without enforcing a strict double-entry journal invariant allows bugs—such as debiting a buyer during a timeout without crediting the merchant clearing account—to silently evaporate money until month-end accounting discovers a $400,000 discrepancy.</li>
+        <li><strong class="text-[var(--foreground)]">Hot Omnibus Account Lock Contention:</strong> Every checkout credits your single <code class="inline-code">platform_fee_revenue</code> account and debits/credits your <code class="inline-code">psp_clearing</code> account. In PostgreSQL, every concurrent transaction locks that exact same row (<code class="inline-code">SELECT ... FOR UPDATE</code>), collapsing a 64-core cluster down to a single-threaded queue capped at ~500–1,000 TPS and triggering deadlock storms whenever transactions touch accounts in inconsistent orders!</li>
+      </ol>
+      <p>
+        In 2026 production fintech systems (from Stripe's internal Ledger to high-frequency marketplaces and exchanges), architects solve all three issues using two synergistic principles: <strong class="text-[var(--foreground)]">Split-Plane Ledger Architecture</strong> and <strong class="text-[var(--foreground)]">Deterministic Hot-Account Sub-Sharding</strong>.
+      </p>
+      <p>
+        In a <strong class="text-[var(--foreground)]">Split-Plane Architecture</strong>, you separate the <em>Data Plane (Financial Core)</em> from the <em>Control Plane (Payment Operations)</em>. The Data Plane is ruthlessly minimal: fixed-size 128-bit integer accounts and immutable transfer records, zero arbitrary JSON metadata, zero foreign-key joins, strict linearizable consensus. Purpose-built engines like <strong class="text-[var(--foreground)]">TigerBeetle</strong> execute strictly serializable double-entry debits, credits, and two-phase pending holds in deterministic single-threaded batches via <code class="inline-code">io_uring</code> and Viewstamped Replication (VSR), exceeding <strong>1,000,000 TPS</strong> on modest hardware without lock contention because transfers execute sequentially in RAM batches with zero cross-thread locks. Meanwhile, the <strong class="text-[var(--foreground)]">Control Plane</strong> (built in PostgreSQL/Temporal or via platforms like <strong class="text-[var(--foreground)]">Modern Treasury</strong>) holds rich business context—invoices, customer KYC profiles, multi-currency FX quotes, compliance rules, ACH/FedNow/RTP/stablecoin routing adapters, and merchant payout schedules—referencing ledger records solely by immutable 128-bit transfer IDs.
+      </p>
+      <p>
+        What if your organization operates on PostgreSQL or CockroachDB rather than deploying a dedicated ledger database? You can scale PostgreSQL past 25,000 TPS cleanly by combining three battle-tested techniques: <strong class="text-[var(--foreground)]">(1) Deterministic Lock Ordering</strong>—always sort all participating <code class="inline-code">account_id</code> values ascending before acquiring <code class="inline-code">SELECT ... FOR UPDATE</code>, mathematically eliminating AB-BA deadlocks (Day 22); <strong class="text-[var(--foreground)]">(2) Hot-Account Sub-Sharding</strong>—split global omnibus accounts (<code class="inline-code">platform_fee</code>, <code class="inline-code">psp_clearing</code>) into 64 or 128 sub-accounts (<code class="inline-code">platform_fee#00..63</code>), hashing each transfer's <code class="inline-code">idempotency_key</code> to pick one shard so contention drops by 64&times; while a periodic sweep rolls sub-accounts into the master revenue account; and <strong class="text-[var(--foreground)]">(3) Append-Only Materialized Checkpoints</strong>—for high-volume read-only balance checks or clearing accounts that do not require an overdraft guard, avoid row-level updates altogether by appending pure <code class="inline-code">INSERT</code> journal entries and aggregating balances incrementally from the last closed checkpoint!
+      </p>
+    </div>
+
+    <!-- Figure 34.2: Split-Plane Ledger Core vs Payment Ops Control Plane -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 208" class="w-full h-auto" role="img" aria-labelledby="fig342-title fig342-desc">
+        <title id="fig342-title">Figure 34.2: 2026 Split-Plane Payment Architecture (High-Speed Ledger Core vs. Rich Control Plane)</title>
+        <desc id="fig342-desc">Two side-by-side planes bridged by 128-bit immutable transfer IDs and CDC outbox events. Left plane (Control Plane: Postgres / Temporal / Modern Treasury) handles invoices, KYC, FX quotes, ACH/FedNow/RTP adapters, webhooks, and BI queries. Right plane (Data Plane: TigerBeetle or Sub-Sharded PG Ledger) handles fixed-schema 128-bit integer balances, two-phase pending holds, strict zero-sum double-entry accounting, and deterministic 1M TPS batch execution.</desc>
+
+        <!-- Control Plane -->
+        <rect x="12" y="16" width="298" height="176" rx="8" fill="color-mix(in srgb, var(--primary) 9%, var(--card))" stroke="var(--primary)" stroke-width="1.5" />
+        <text x="161" y="37" text-anchor="middle" fill="var(--primary)" font-size="10.5" font-weight="700">CONTROL PLANE · PAYMENT OPS (FLEXIBLE)</text>
+        <text x="161" y="54" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.8">PostgreSQL + Temporal / Modern Treasury</text>
+        <rect x="26" y="66" width="270" height="24" rx="4" fill="var(--content)" stroke="var(--border)" />
+        <text x="161" y="82" text-anchor="middle" fill="var(--foreground)" font-size="9">Rich Metadata: Orders, KYC, Invoices, Tax, Disputes</text>
+        <rect x="26" y="96" width="270" height="24" rx="4" fill="var(--content)" stroke="var(--border)" />
+        <text x="161" y="112" text-anchor="middle" fill="var(--foreground)" font-size="9">Rail Adapters: Card PSPs, ACH, FedNow, RTP, Stablecoin</text>
+        <rect x="26" y="126" width="270" height="24" rx="4" fill="var(--content)" stroke="var(--border)" />
+        <text x="161" y="142" text-anchor="middle" fill="var(--foreground)" font-size="9">Workflow Retries, Payout Schedules &amp; BI Dashboards</text>
+        <text x="161" y="175" text-anchor="middle" fill="var(--primary)" font-size="8.8" font-weight="700">Evolves daily without risking ledger locks or latency!</text>
+
+        <!-- Bridge -->
+        <text x="330" y="88" text-anchor="middle" fill="var(--warning)" font-size="9" font-weight="700">128-bit</text>
+        <text x="330" y="101" text-anchor="middle" fill="var(--warning)" font-size="9" font-weight="700">IDs &harr;</text>
+        <text x="330" y="116" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">CDC</text>
+
+        <!-- Data Plane -->
+        <rect x="350" y="16" width="298" height="176" rx="8" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" stroke-width="1.6" />
+        <text x="499" y="37" text-anchor="middle" fill="var(--success)" font-size="10.5" font-weight="700">DATA PLANE · LEDGER CORE (IMMUTABLE)</text>
+        <text x="499" y="54" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.8">TigerBeetle (VSR) or Hot-Sharded Serializable PG</text>
+        <rect x="364" y="66" width="270" height="24" rx="4" fill="var(--content)" stroke="var(--border)" />
+        <text x="499" y="82" text-anchor="middle" fill="var(--foreground)" font-size="9">Fixed-Schema 128-Bit Integer Balances &amp; Transfers</text>
+        <rect x="364" y="96" width="270" height="24" rx="4" fill="var(--content)" stroke="var(--border)" />
+        <text x="499" y="112" text-anchor="middle" fill="var(--foreground)" font-size="9">Native Two-Phase Holds: PENDING &rarr; POST / VOID</text>
+        <rect x="364" y="126" width="270" height="24" rx="4" fill="var(--content)" stroke="var(--border)" />
+        <text x="499" y="142" text-anchor="middle" fill="var(--foreground)" font-size="9">Zero JSON Blobs, Zero Ad-Hoc Joins, Strict Overdraft Check</text>
+        <text x="499" y="175" text-anchor="middle" fill="var(--success)" font-size="8.8" font-weight="700">Deterministic sub-ms commits · Zero-sum guaranteed!</text>
+      </svg>
+      <figcaption><strong>Figure 34.2.</strong> Keeping bloated checkout JSON, ad-hoc finance analyst SQL queries, and flaky third-party bank webhooks physically out of the Ledger Core guarantees predictable sub-millisecond financial commits even under extreme flash-sale peaks.</figcaption>
+    </figure>
+
+    <!-- Table 34.1 -->
+    <div tabindex="0" role="region" aria-labelledby="t341-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t341-cap">Table 34.1. Financial Ledger Storage Engine Trade-Off Matrix (2026 Production Choices).</caption>
+        <thead>
+          <tr>
+            <th scope="col">Architecture</th>
+            <th scope="col">Peak Throughput &amp; Hot-Account Behavior</th>
+            <th scope="col">Operational &amp; FinOps Trade-Off</th>
+            <th scope="col">Best Fit</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">PostgreSQL (<code class="inline-code">SERIALIZABLE</code> + Sub-Shards)</th>
+            <td data-label="Throughput">5K–25K TPS with 64-way fee sub-sharding &amp; sorted lock order</td>
+            <td data-label="Trade-Off">Familiar SQL &amp; team skills; needs careful VACUUM &amp; partition hygiene</td>
+            <td data-label="Best Fit">90% of SaaS/fintechs up to ~$10B/yr GMV</td>
+          </tr>
+          <tr>
+            <th scope="row">TigerBeetle Split-Plane Core</th>
+            <td data-label="Throughput">100K–1M+ TPS; zero hot-account lock stalls via deterministic batching</td>
+            <td data-label="Trade-Off">Fixed schema (no ad-hoc SQL joins); pairs with Postgres/ClickHouse read replica</td>
+            <td data-label="Best Fit">High-velocity marketplaces, neo-banks, crypto/FX, ad networks</td>
+          </tr>
+          <tr>
+            <th scope="row">CockroachDB / Cloud Spanner</th>
+            <td data-label="Throughput">50K+ distributed TPS with TrueTime/HLC global serializability</td>
+            <td data-label="Trade-Off">Higher cross-AZ commit latency (10–30 ms) &amp; higher cloud FinOps cost</td>
+            <td data-label="Best Fit">Global multi-region banks needing active-active regional failover</td>
+          </tr>
+          <tr>
+            <th scope="row">Managed Payment Ops (Modern Treasury / Stripe Treasury)</th>
+            <td data-label="Throughput">Managed API limits; abstracts bank rails, NACHA/FedNow &amp; reconciliation</td>
+            <td data-label="Trade-Off">Per-transaction / platform fees; eliminates 18 months of bank-integration toil</td>
+            <td data-label="Best Fit">Fast-moving B2B platforms prioritizing time-to-market &amp; compliance</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="measure space-y-4 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">2.1 Two-Phase Pending Transfers, Multi-Leg Splits &amp; Multi-Currency FX</h4>
+      <p>
+        Real payments are rarely instantaneous atomic hops. When a customer taps their credit card for a <strong>$100.00 marketplace order</strong> (stored strictly as <code class="inline-code">10000</code> integer cents in currency <code class="inline-code">USD</code>), card authorization reserves funds immediately, actual settlement clears 1–2 days later, and the platform takes a 3% fee ($3.00) plus collects $8.00 sales tax while crediting the merchant $89.00. Even trickier: what if the buyer cancels 10 minutes later, or disputes $25.00 as a partial refund?
+      </p>
+      <p>
+        To model this cleanly without ever mutating historical rows, implement <strong class="text-[var(--foreground)]">Two-Phase Ledger Transfers</strong> (Figure 34.3). Every account tracks two balances per currency: <code class="inline-code">posted_balance</code> (settled cash) and <code class="inline-code">pending_debits / pending_credits</code> (in-flight holds). Available spendable funds equal <code class="inline-code">posted_credits - posted_debits - pending_debits</code>. Step 1 writes a <code class="inline-code">PENDING</code> hold that immediately reserves funds against concurrent double-spends. Step 2 either <strong class="text-[var(--foreground)]">POSTS</strong> the hold upon capture (atomically splitting into Merchant Payable + Platform Fee + Tax Payable legs whose sum equals 10,000 cents) or <strong class="text-[var(--foreground)]">VOIDS</strong> the hold if the PSP declines or expires. Step 3 handles refunds and chargebacks strictly as <em>new</em> journal entries reversing the original directions—so every ledger row remains eternally immutable.
+      </p>
+      <p>
+        <strong class="text-[var(--foreground)]">Cross-Currency FX Trap (Never Sum USD + EUR!):</strong> A classic interview probe asks: <em>"How do you record a buyer paying €92.00 EUR for a $100.00 USD item?"</em> Never mix currencies inside one unbalanced entry! Introduce an explicit <strong class="text-[var(--foreground)]">FX Trading / Conversion Clearing Account Pair</strong> (Selinger's Currency Trading Accounts method): Leg A debits Buyer EUR 9,200 and credits <code class="inline-code">fx_trading_EUR</code> 9,200 (EUR sums to zero); Leg B debits <code class="inline-code">fx_trading_USD</code> 10,000 and credits Merchant USD 10,000 (USD sums to zero), both linked by a single atomic <code class="inline-code">journal_group_id</code> and locked <code class="inline-code">fx_quote_id</code>. Every individual currency balances strictly to zero at every microsecond, and the net position of your FX trading accounts exposes your real-time foreign-exchange profit or loss directly to treasury!
+      </p>
+    </div>
+
+    <!-- Figure 34.3: Double-Entry State Machine & Multi-Leg Split Lifecycle -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 206" class="w-full h-auto" role="img" aria-labelledby="fig343-title fig343-desc">
+        <title id="fig343-title">Figure 34.3: Immutable Double-Entry Two-Phase Lifecycle (PENDING Hold, Multi-Leg POSTED Capture &amp; Reversing Refund)</title>
+        <desc id="fig343-desc">Three sequential immutable journal entries for a $100.00 marketplace order. Entry #1 (PENDING Hold): Debit Customer Clearing 10000, Credit Merchant Escrow 10000. Entry #2 (POSTED Multi-Leg Capture): Debit PSP Clearing 10000; Credit Merchant Payable 8900 + Credit Platform Fee Shard #17 300 + Credit Tax Payable 800 (Sum Dr 10000 == Sum Cr 10000). Entry #3 (Partial Refund Reversal): New immutable journal reversing 2500 cents with zero UPDATE/DELETE on Entries #1 or #2.</desc>
+
+        <!-- Entry 1 -->
+        <rect x="12" y="16" width="194" height="174" rx="8" fill="color-mix(in srgb, var(--warning) 10%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
+        <text x="109" y="36" text-anchor="middle" fill="var(--warning)" font-size="10" font-weight="700">1. AUTH HOLD (PENDING)</text>
+        <text x="109" y="52" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5" font-family="monospace">journal_id: jrn_01 · USD</text>
+        <line x1="24" y1="62" x2="194" y2="62" stroke="var(--border)" />
+        <text x="24" y="82" fill="var(--foreground)" font-size="9" font-family="monospace">DR Buyer_Auth    10,000</text>
+        <text x="24" y="100" fill="var(--foreground)" font-size="9" font-family="monospace">CR Escrow_Hold   10,000</text>
+        <rect x="24" y="118" width="170" height="24" rx="4" fill="var(--content)" stroke="var(--border)" />
+        <text x="109" y="134" text-anchor="middle" fill="var(--warning)" font-size="8.5" font-weight="700">Prevents double-spend!</text>
+        <text x="109" y="162" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">Expires via TTL or VOID if</text>
+        <text x="109" y="176" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">PSP declines / cancels</text>
+
+        <!-- Arrow 1->2 -->
+        <text x="219" y="106" text-anchor="middle" fill="var(--muted-foreground)" font-size="13" font-weight="700">&rarr;</text>
+
+        <!-- Entry 2 -->
+        <rect x="232" y="16" width="212" height="174" rx="8" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" stroke-width="1.6" />
+        <text x="338" y="36" text-anchor="middle" fill="var(--success)" font-size="10" font-weight="700">2. CAPTURE (POSTED SPLIT)</text>
+        <text x="338" y="52" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5" font-family="monospace">journal_id: jrn_02 · USD</text>
+        <line x1="244" y1="62" x2="432" y2="62" stroke="var(--border)" />
+        <text x="244" y="80" fill="var(--foreground)" font-size="8.8" font-family="monospace">DR PSP_Clearing    10,000</text>
+        <text x="244" y="98" fill="var(--success)" font-size="8.8" font-family="monospace">CR Merchant_Pay     8,900</text>
+        <text x="244" y="116" fill="var(--primary)" font-size="8.8" font-family="monospace">CR Fee_Shard#17       300</text>
+        <text x="244" y="134" fill="var(--chart-2)" font-size="8.8" font-family="monospace">CR Tax_Payable        800</text>
+        <line x1="244" y1="146" x2="432" y2="146" stroke="var(--border)" />
+        <text x="338" y="164" text-anchor="middle" fill="var(--success)" font-size="9" font-weight="700">SUM(Dr) 10,000 == SUM(Cr) 10,000</text>
+        <text x="338" y="179" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">Releases jrn_01 pending hold atomically</text>
+
+        <!-- Arrow 2->3 -->
+        <text x="457" y="106" text-anchor="middle" fill="var(--muted-foreground)" font-size="13" font-weight="700">&rarr;</text>
+
+        <!-- Entry 3 -->
+        <rect x="470" y="16" width="178" height="174" rx="8" fill="color-mix(in srgb, var(--chart-3) 10%, var(--card))" stroke="var(--chart-3)" stroke-width="1.4" />
+        <text x="559" y="36" text-anchor="middle" fill="var(--chart-3)" font-size="10" font-weight="700">3. REFUND (APPEND ONLY)</text>
+        <text x="559" y="52" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5" font-family="monospace">journal_id: jrn_03 · USD</text>
+        <line x1="482" y1="62" x2="636" y2="62" stroke="var(--border)" />
+        <text x="482" y="82" fill="var(--foreground)" font-size="8.8" font-family="monospace">DR Merchant_Pay  2,500</text>
+        <text x="482" y="100" fill="var(--foreground)" font-size="8.8" font-family="monospace">CR Buyer_Refund  2,500</text>
+        <rect x="482" y="118" width="154" height="32" rx="4" fill="var(--content)" stroke="var(--border)" />
+        <text x="559" y="132" text-anchor="middle" fill="var(--error)" font-size="8.5" font-weight="700">ZERO UPDATE / DELETE!</text>
+        <text x="559" y="144" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">Points to parent jrn_02</text>
+        <text x="559" y="172" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.3">Full SOX forensic trail preserved</text>
+      </svg>
+      <figcaption><strong>Figure 34.3.</strong> Immutability is non-negotiable in accounting systems: every refund, fee adjustment, or chargeback writes a new balanced compensating entry referencing the original <code class="inline-code">journal_id</code>.</figcaption>
+    </figure>
+
+    <div class="measure space-y-4 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">2.2 External Rail Retries, Ambiguous Timeouts &amp; 3-Way Automated Reconciliation</h4>
+      <p>
+        Your internal database can be 100% strictly serializable and your system will <em>still</em> lose money if you mishandle the boundary with external banks and PSPs. Consider the classic <strong>3 AM Ambiguous Timeout</strong>: your Payment Orchestrator sends a <code class="inline-code">POST /charges</code> request to Adyen or Stripe with <code class="inline-code">Idempotency-Key: pay_019a...</code>, and the TCP socket resets after 30 seconds. Did the customer's card get charged? <em>You do not know.</em> Never immediately flip the order to <code class="inline-code">FAILED</code> and ask the user to retry with a brand-new key—that creates a double charge! Instead, transition the internal payment intent to <code class="inline-code">UNCERTAIN_PENDING</code>, enqueue an async status-polling worker (Temporal activity with exponential backoff) calling the PSP's idempotent lookup endpoint using the exact same key, and only mark <code class="inline-code">FAILED</code> once the PSP explicitly confirms non-execution or the authorization window definitively lapses.
+      </p>
+      <p>
+        Because external banking rails (ACH NACHA files, Visa/Mastercard clearing batches, SWIFT wires, and even instant rails like FedNow/RTP) operate asynchronously across multi-day settlement windows with unexpected interchange fees, bank rejects (ACH return codes like <code class="inline-code">R01 Insufficient Funds</code> arriving T+2!), and FX spreads, every production payment engine requires an automated <strong class="text-[var(--foreground)]">3-Way Reconciliation Engine</strong> (Figure 34.4):
+      </p>
+      <ul class="list-disc pl-5 space-y-1.5">
+        <li><strong class="text-[var(--foreground)]">Leg 1 (Internal Ledger Truth):</strong> What our double-entry ledger believes we authorized, captured, refunded, and owe to merchants.</li>
+        <li><strong class="text-[var(--foreground)]">Leg 2 (PSP Settlement Report):</strong> Daily T+1 settlement CSV/Parquet files (or T+0 webhooks) from Stripe/Adyen/card acquirers detailing gross captures, interchange fees, chargebacks, and net batch deposits.</li>
+        <li><strong class="text-[var(--foreground)]">Leg 3 (Bank Nostro / FBO Statement):</strong> ISO 20022 (<code class="inline-code">camt.053</code> / <code class="inline-code">camt.054</code>) or BAI2 statements directly from your settlement bank proving real cash actually landed in your For-Benefit-Of (FBO) custodial account.</li>
+      </ul>
+      <p>
+        <strong class="text-[var(--foreground)]">Golden Payout Safety Rule (3 AM Runbook):</strong> Never auto-disburse merchant payouts purely from unverified webhooks! Gate automated payout sweeps behind a real-time reconciliation invariant: if your unexplained break count or suspense-account delta exceeds a strict threshold (for example, &gt; 0.05% of batch volume or &gt; $5,000 unexplained), <strong class="text-[var(--foreground)]">automatically circuit-break outbound bank payouts</strong> and page Finance Engineering + SRE before unrecoverable money leaves your bank account.
+      </p>
+    </div>
+
+    <!-- Figure 34.4: 3-Way Automated Reconciliation & Break Resolution Loop -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 202" class="w-full h-auto" role="img" aria-labelledby="fig344-title fig344-desc">
+        <title id="fig344-title">Figure 34.4: 3-Way Automated Payment Reconciliation &amp; Payout Circuit-Breaker Loop</title>
+        <desc id="fig344-desc">Three source streams on left (Internal Ledger CDC, PSP T+1 Settlement Files, Bank ISO 20022 camt.053 Statements) feed into a Deterministic Matching Engine joining by external_ref and amount/currency. Matched items mark RECONCILED and unlock Merchant Payouts; unmatched items route to Break Classification (Timing Lag T+1 wait vs. Fee/FX Drift auto-journal vs. Missing Cash / Duplicate Charge P1 Break) which trips an automatic outbound payout circuit-breaker if threshold exceeded.</desc>
+
+        <!-- Left 3 Sources -->
+        <rect x="12" y="18" width="164" height="44" rx="6" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" />
+        <text x="94" y="37" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="700">1. Internal Ledger CDC</text>
+        <text x="94" y="51" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.2">Expected captures &amp; fees</text>
+
+        <rect x="12" y="78" width="164" height="44" rx="6" fill="color-mix(in srgb, var(--primary) 10%, var(--card))" stroke="var(--primary)" />
+        <text x="94" y="97" text-anchor="middle" fill="var(--primary)" font-size="9.5" font-weight="700">2. PSP Settlement Files</text>
+        <text x="94" y="111" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.2">Visa/MC clearing &amp; disputes</text>
+
+        <rect x="12" y="138" width="164" height="44" rx="6" fill="color-mix(in srgb, var(--chart-2) 10%, var(--card))" stroke="var(--chart-2)" />
+        <text x="94" y="157" text-anchor="middle" fill="var(--chart-2)" font-size="9.5" font-weight="700">3. Bank ISO 20022 Feed</text>
+        <text x="94" y="171" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.2">Real FBO cash (camt.053)</text>
+
+        <!-- Matcher Engine -->
+        <rect x="212" y="42" width="176" height="116" rx="8" fill="var(--content)" stroke="var(--primary)" stroke-width="1.5" />
+        <text x="300" y="64" text-anchor="middle" fill="var(--primary)" font-size="10" font-weight="700">3-Way Matcher Engine</text>
+        <text x="300" y="83" text-anchor="middle" fill="var(--foreground)" font-size="8.5">Exact Key + Fuzzy Batch Sum</text>
+        <text x="300" y="99" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.2">• T+0 Streaming (Webhooks)</text>
+        <text x="300" y="114" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.2">• T+1 Batch (Bank Files)</text>
+        <text x="300" y="132" text-anchor="middle" fill="var(--success)" font-size="8.5" font-weight="700">Target: &gt;99.98% Auto-Match</text>
+
+        <!-- Right Outcomes -->
+        <rect x="424" y="18" width="224" height="64" rx="7" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+        <text x="536" y="38" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="700">MATCHED &rarr; UNLOCK PAYOUTS</text>
+        <text x="536" y="54" text-anchor="middle" fill="var(--foreground)" font-size="8.5">Mark settled; post minor interchange</text>
+        <text x="536" y="68" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.2">variance to fee-adjustment account</text>
+
+        <rect x="424" y="102" width="224" height="82" rx="7" fill="color-mix(in srgb, var(--error) 10%, var(--card))" stroke="var(--error)" stroke-width="1.5" />
+        <text x="536" y="122" text-anchor="middle" fill="var(--error)" font-size="9.5" font-weight="700">BREAK DETECTED &rarr; CIRCUIT-BREAK</text>
+        <text x="536" y="139" text-anchor="middle" fill="var(--foreground)" font-size="8.5">• Timing lag (&lt;48h): Hold in Suspense</text>
+        <text x="536" y="154" text-anchor="middle" fill="var(--foreground)" font-size="8.5">• Missing cash / dup: Halt ACH Sweep</text>
+        <text x="536" y="170" text-anchor="middle" fill="var(--error)" font-size="8.5" font-weight="700">Page On-Call + Finance Ops (P1)</text>
+
+        <!-- Connecting Lines -->
+        <line x1="176" y1="40" x2="211" y2="75" stroke="var(--muted-foreground)" stroke-width="1.4" />
+        <line x1="176" y1="100" x2="211" y2="100" stroke="var(--muted-foreground)" stroke-width="1.4" />
+        <line x1="176" y1="160" x2="211" y2="125" stroke="var(--muted-foreground)" stroke-width="1.4" />
+        <line x1="388" y1="78" x2="423" y2="50" stroke="var(--success)" stroke-width="1.6" />
+        <line x1="388" y1="122" x2="423" y2="142" stroke="var(--error)" stroke-width="1.6" />
+      </svg>
+      <figcaption><strong>Figure 34.4.</strong> Automated reconciliation turns finance from manual spreadsheet firefighting into an engineering control loop with hard circuit breakers protecting real bank liquidity.</figcaption>
+    </figure>
+
+    <!-- Table 34.2 -->
+    <div tabindex="0" role="region" aria-labelledby="t342-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t342-cap">Table 34.2. Global Payment Rails, Finality Semantics &amp; 3 AM Failure Playbook.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Payment Rail</th>
+            <th scope="col">Settlement Speed &amp; Reversibility</th>
+            <th scope="col">Classic 3 AM Failure Mode</th>
+            <th scope="col">Staff-Level Mitigation</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Card Networks (Visa / MC)</th>
+            <td data-label="Finality">Auth ~300ms; Settlement T+1/T+2; Chargebacks up to 120d</td>
+            <td data-label="Failure">Primary PSP outage or regional issuer 5xx spike</td>
+            <td data-label="Mitigation">Network-tokenized multi-PSP router (failover Stripe &rarr; Adyen automatically)</td>
+          </tr>
+          <tr>
+            <th scope="row">ACH / SEPA Direct Debit</th>
+            <td data-label="Finality">Batch T+1 to T+3; Late returns (<code class="inline-code">R01/R10</code>) up to 60d</td>
+            <td data-label="Failure">Duplicate NACHA file upload sends payroll twice!</td>
+            <td data-label="Mitigation">SHA-256 batch-hash dedup lock + mandatory 2-person approval above threshold</td>
+          </tr>
+          <tr>
+            <th scope="row">FedNow / RTP (Instant)</th>
+            <td data-label="Finality">Sub-10s 24/7/365; <strong>Irrevocable credit push</strong></td>
+            <td data-label="Failure">Compromised API key drains FBO account in seconds</td>
+            <td data-label="Mitigation">Velocity caps, pre-fund reserve buffers &amp; real-time anomaly circuit breakers</td>
+          </tr>
+          <tr>
+            <th scope="row">Stablecoin / Cross-Border</th>
+            <td data-label="Finality">Seconds to minutes on-chain; irreversible finality</td>
+            <td data-label="Failure">Chain reorg or nonce collision stalls withdrawal queue</td>
+            <td data-label="Mitigation">Wait K confirmations before posting; dedicated MPC signer + nonce manager</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- Listing 34.1 -->
+    <div>
+      <p class="code-caption">Listing 34.1 · src/ledger/post-transfer.ts — Atomic Double-Entry Transfer With Sorted Lock Ordering, Idempotency &amp; Fee Sub-Sharding (TypeScript + SQL)</p>
+<pre class="book-code"><code class="language-typescript">import { createHash } from "node:crypto";
+
+export interface LedgerLeg {
+  accountId: string;
+  direction: "DEBIT" | "CREDIT";
+  amountMinor: bigint; // Strict integer cents/minor units — NEVER float!
+}
+
+/** Hash hot omnibus accounts (e.g. platform_fee) across 64 shards to eliminate lock stalls. */
+export function resolveFeeShard(idempotencyKey: string, shards = 64): string {
+  const hash = createHash("sha256").update(idempotencyKey).digest();
+  const bucket = hash.readUInt16BE(0) % shards;
+  return `acct_platform_fee_shard_${bucket.toString().padStart(2, "0")}`;
+}
+
+export async function postDoubleEntryJournal(
+  db: PgPool,
+  params: { idempotencyKey: string; currency: string; legs: LedgerLeg[] }
+) {
+  // 1. Pre-commit zero-sum invariant check per currency (fail fast before touching DB!)
+  let debits = 0n;
+  let credits = 0n;
+  for (const leg of params.legs) {
+    if (leg.amountMinor &lt;= 0n) throw new Error("Amount must be strictly positive minor units");
+    if (leg.direction === "DEBIT") debits += leg.amountMinor;
+    else credits += leg.amountMinor;
+  }
+  if (debits !== credits) {
+    throw new Error(`Unbalanced journal: debits=${debits} !== credits=${credits}`);
+  }
+
+  const client = await db.connect();
+  try {
+    await client.query("BEGIN ISOLATION LEVEL SERIALIZABLE");
+
+    // 2. Atomic Idempotency Gate: return existing journal on network retry
+    const inserted = await client.query(
+      `INSERT INTO ledger_journals (idempotency_key, currency, status)
+       VALUES ($1, $2, 'POSTED')
+       ON CONFLICT (idempotency_key) DO NOTHING
+       RETURNING journal_id`,
+      [params.idempotencyKey, params.currency]
+    );
+    if (inserted.rowCount === 0) {
+      await client.query("ROLLBACK");
+      return await fetchExistingJournal(db, params.idempotencyKey);
+    }
+    const journalId = inserted.rows[0].journal_id;
+
+    // 3. Deterministic Ascending Lock Order — mathematically prevents AB-BA deadlocks!
+    const uniqueAccounts = [...new Set(params.legs.map((l) =&gt; l.accountId))].sort();
+    const locked = await client.query(
+      `SELECT account_id, posted_balance, allow_negative
+       FROM ledger_accounts
+       WHERE account_id = ANY($1::text[]) AND currency = $2
+       ORDER BY account_id ASC
+       FOR UPDATE`,
+      [uniqueAccounts, params.currency]
+    );
+    const balances = new Map(locked.rows.map((r) =&gt; [r.account_id, r]));
+
+    // 4. Verify overdraft constraints &amp; append immutable lines + update cached balances
+    for (const leg of params.legs) {
+      const acct = balances.get(leg.accountId);
+      if (!acct) throw new Error(`Missing account/currency: ${leg.accountId}`);
+      const delta = leg.direction === "CREDIT" ? leg.amountMinor : -leg.amountMinor;
+      const nextBal = BigInt(acct.posted_balance) + delta;
+      if (!acct.allow_negative &amp;&amp; nextBal &lt; 0n) {
+        throw new Error(`Insufficient funds on ${leg.accountId}`);
+      }
+      acct.posted_balance = nextBal;
+
+      await client.query(
+        `INSERT INTO ledger_entries (journal_id, account_id, direction, amount_minor, currency)
+         VALUES ($1, $2, $3, $4, $5)`,
+        [journalId, leg.accountId, leg.direction, leg.amountMinor.toString(), params.currency]
+      );
+      await client.query(
+        `UPDATE ledger_accounts SET posted_balance = $1 WHERE account_id = $2`,
+        [nextBal.toString(), leg.accountId]
+      );
+    }
+
+    // 5. Same-transaction Outbox event for downstream webhooks &amp; reconciliation CDC
+    await client.query(
+      `INSERT INTO outbox_events (aggregate_id, event_type, payload)
+       VALUES ($1, 'JOURNAL_POSTED', $2)`,
+      [journalId, JSON.stringify({ journalId, currency: params.currency, total: debits.toString() })]
+    );
+    await client.query("COMMIT");
+    return { journalId, status: "POSTED" };
+  } catch (err) {
+    await client.query("ROLLBACK");
+    throw err;
+  } finally {
+    client.release();
+  }
+}</code></pre>
+    </div>
+
+    <div class="measure space-y-4 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">2.3 PCI DSS v4.0 Scope Minimization &amp; Principal Interview Follow-Ups</h4>
+      <p>
+        In Big Tech and fintech design reviews, security architecture separates Senior candidates from Staff/EM hires. If your API Gateway receives raw Primary Account Numbers (PANs) and CVVs directly from a merchant's backend, <strong class="text-[var(--foreground)]">every load balancer, Kubernetes node, tracing collector, and log aggregator in your VPC enters PCI DSS v4.0 Audit Scope</strong>—costing hundreds of thousands of dollars annually in QSA audits, HSM hardware, and engineering velocity drag. Instead, embed a hosted client iframe/SDK that transmits card credentials directly to a tiny, zero-dependency <strong class="text-[var(--foreground)]">Card Vault CDE</strong> (using envelope encryption + KMS HSMs as covered in Day 19) and returns an opaque single-use or network-tokenized handle (<code class="inline-code">pm_tok_...</code>). Even better: adopt <strong class="text-[var(--foreground)]">Network Tokens</strong> (Visa/Mastercard token requestors) rather than locking tokens strictly inside one PSP, so your Orchestrator can fail over seamlessly from Stripe to Adyen during a regional PSP outage without forcing users to re-enter cards!
+      </p>
+      <p>
+        Expect two classic closing probes from interviewers: <strong class="text-[var(--foreground)]">(1) How do you prevent rounding leakage on percentage splits (e.g., 2.9% fee on $10.01 = 29.029 cents)?</strong> Standardize one deterministic rounding policy (Banker's Round-Half-to-Even or Round-Half-Up) documented in the ledger contract, compute the fee leg first as an integer, and assign the exact remainder (<code class="inline-code">gross - fee - tax</code>) to the merchant leg—never compute all legs independently and hope they sum to gross! <strong class="text-[var(--foreground)]">(2) How do you handle PostgreSQL <code class="inline-code">40001</code> serialization failures under peak checkout load?</strong> Because our <code class="inline-code">postDoubleEntryJournal</code> function is protected by an atomic idempotency key and sorted lock ordering, retry <code class="inline-code">40001</code> transparently with short jittered backoff (5–25 ms, max 3 retries) at the application boundary while exporting retry-rate metrics to trigger automated fee-shard expansion before p99 degrades.
+      </p>
+    </div>
+  </section>
+
+  <!-- SECTION 3: 20% CODING BLOCK -->
+  <section class="space-y-5 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-2">
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~12 Minutes</p>
+      <h3 class="section-heading font-bold">3. Trees Mastery #4: Lowest Common Ancestor (<code class="inline-code">LCA of BST</code> LC #235 &amp; <code class="inline-code">LCA of Binary Tree</code> LC #236)</h3>
+      <p class="text-[var(--muted-foreground)]">
+        Meta and Amazon love pairing <strong class="text-[var(--foreground)]">LC #235 (LCA of a Binary Search Tree)</strong> with <strong class="text-[var(--foreground)]">LC #236 (LCA of a General Binary Tree)</strong> back-to-back in a single 45-minute screen to test whether you exploit structural ordering invariants before falling back to full-tree search.
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        In a <strong class="text-[var(--foreground)]">BST (LC #235)</strong>, values are strictly ordered: if both <code class="inline-code">p.val</code> and <code class="inline-code">q.val</code> are smaller than <code class="inline-code">curr.val</code>, the LCA <em>must</em> lie strictly in the left subtree; if both are larger, walk right; the very first node where they split—or where <code class="inline-code">curr</code> equals <code class="inline-code">p</code> or <code class="inline-code">q</code>—is guaranteed to be the LCA in <code class="inline-code">O(h)</code> time and <code class="inline-code">O(1)</code> iterative space! In an <strong class="text-[var(--foreground)]">arbitrary Binary Tree (LC #236)</strong>, there is no value ordering, so run single-pass post-order DFS: return <code class="inline-code">node</code> immediately when <code class="inline-code">node in (None, p, q)</code>, recurse <code class="inline-code">left</code> and <code class="inline-code">right</code>, and if <em>both</em> subtrees return non-null nodes, <code class="inline-code">node</code> is the split point (LCA); otherwise bubble whichever non-null result exists straight upward! Notice how cleanly this handles the subtle case where <code class="inline-code">p</code> is a direct ancestor of <code class="inline-code">q</code>: when DFS hits <code class="inline-code">p</code>, it returns <code class="inline-code">p</code> immediately, the opposite branch returns <code class="inline-code">None</code>, and <code class="inline-code">p</code> bubbles all the way to the root as the answer.
+      </p>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 34.2 · Python — LC #235 LCA of BST (O(h) Time, O(1) Space) &amp; LC #236 LCA of Binary Tree (O(n) Single-Pass Post-Order)</p>
+<pre class="book-code"><code class="language-python">def lowest_common_ancestor_bst(
+    root: Optional[TreeNode], p: TreeNode, q: TreeNode
+) -&gt; Optional[TreeNode]:
+    """
+    LC #235: Exploit BST ordering invariant iteratively.
+    The first node whose value lies in [min(p, q), max(p, q)] is the exact split point!
+    Time: O(h) [O(log n) balanced, O(n) skewed] | Space: O(1)
+    """
+    curr = root
+    lo, hi = min(p.val, q.val), max(p.val, q.val)
+    while curr:
+        if hi &lt; curr.val:
+            curr = curr.left      # Both targets strictly in left subtree
+        elif lo &gt; curr.val:
+            curr = curr.right     # Both targets strictly in right subtree
+        else:
+            return curr           # Split point (or curr equals p or q)
+    return None
+
+
+def lowest_common_ancestor_bt(
+    root: Optional[TreeNode], p: TreeNode, q: TreeNode
+) -&gt; Optional[TreeNode]:
+    """
+    LC #236: General Binary Tree (assumes both p and q exist in tree).
+    Follow-up tip: if p or q might NOT exist, do NOT early-return at p/q—traverse full
+    tree tracking `found_p` &amp; `found_q` flags, returning LCA only when both are True!
+    Time: O(n) | Space: O(h) recursion stack
+    """
+    if root is None or root is p or root is q:
+        return root
+
+    left = lowest_common_ancestor_bt(root.left, p, q)
+    right = lowest_common_ancestor_bt(root.right, p, q)
+
+    if left and right:
+        return root               # p and q found in opposite subtrees -&gt; split point!
+    return left if left else right</code></pre>
+    </div>
+
+    <!-- Figure 34.5: LC #235 vs LC #236 Visual Trace -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 198" class="w-full h-auto" role="img" aria-labelledby="fig345-title fig345-desc">
+        <title id="fig345-title">Figure 34.5: LC #235 BST Top-Down Split Walk vs. LC #236 Binary Tree Bottom-Up Post-Order Bubbling</title>
+        <desc id="fig345-desc">Side-by-side comparison. Left panel (LC #235 BST): Root 6 walks left to Node 2 where p=0 is left and q=4 is right -> O(h) split point Node 2 returned in O(1) space. Right panel (LC #236 Binary Tree): Unordered tree rooted at 3; Node 5 finds p=6 on left and q=4 on right -> both non-null, so Node 5 is returned as LCA and bubbles up over Root 3's null right return.</desc>
+
+        <!-- Left Panel: LC #235 BST -->
+        <rect x="10" y="12" width="310" height="176" rx="8" fill="var(--content)" stroke="var(--border)" />
+        <text x="165" y="31" text-anchor="middle" fill="var(--primary)" font-size="10" font-weight="700">LC #235 · BST TOP-DOWN WALK · O(h) / O(1)</text>
+
+        <line x1="165" y1="54" x2="108" y2="92" stroke="var(--primary)" stroke-width="2.2" />
+        <line x1="165" y1="54" x2="228" y2="92" stroke="var(--border)" stroke-width="1.4" />
+        <line x1="108" y1="92" x2="66" y2="132" stroke="var(--success)" stroke-width="2.2" />
+        <line x1="108" y1="92" x2="152" y2="132" stroke="var(--success)" stroke-width="2.2" />
+
+        <g font-family="monospace" text-anchor="middle" font-size="10.5" font-weight="700">
+          <circle cx="165" cy="54" r="13" fill="var(--card)" stroke="var(--primary)" /><text x="165" y="58" fill="var(--foreground)">6</text>
+          <circle cx="228" cy="92" r="13" fill="var(--card)" stroke="var(--border)" /><text x="228" y="96" fill="var(--muted-foreground)">8</text>
+          <circle cx="108" cy="92" r="14" fill="color-mix(in srgb, var(--success) 20%, var(--card))" stroke="var(--success)" stroke-width="2" /><text x="108" y="96" fill="var(--success)">2*</text>
+          <circle cx="66" cy="132" r="13" fill="color-mix(in srgb, var(--primary) 16%, var(--card))" stroke="var(--primary)" /><text x="66" y="136" fill="var(--primary)">0</text>
+          <circle cx="152" cy="132" r="13" fill="color-mix(in srgb, var(--primary) 16%, var(--card))" stroke="var(--primary)" /><text x="152" y="136" fill="var(--primary)">4</text>
+        </g>
+        <text x="165" y="162" text-anchor="middle" fill="var(--foreground)" font-size="8.8" font-family="monospace">p=0, q=4 &lt; 6 &rarr; go left to 2</text>
+        <text x="165" y="177" text-anchor="middle" fill="var(--success)" font-size="8.8" font-weight="700">0 &le; 2 &le; 4 &rarr; Split! Return Node 2</text>
+
+        <!-- Right Panel: LC #236 General BT -->
+        <rect x="340" y="12" width="310" height="176" rx="8" fill="var(--content)" stroke="var(--border)" />
+        <text x="495" y="31" text-anchor="middle" fill="var(--chart-2)" font-size="10" font-weight="700">LC #236 · GENERAL BT POST-ORDER · O(n)</text>
+
+        <line x1="495" y1="54" x2="438" y2="92" stroke="var(--success)" stroke-width="2.2" />
+        <line x1="495" y1="54" x2="558" y2="92" stroke="var(--border)" stroke-width="1.4" />
+        <line x1="438" y1="92" x2="396" y2="132" stroke="var(--chart-2)" stroke-width="2.2" />
+        <line x1="438" y1="92" x2="482" y2="132" stroke="var(--chart-2)" stroke-width="2.2" />
+
+        <g font-family="monospace" text-anchor="middle" font-size="10.5" font-weight="700">
+          <circle cx="495" cy="54" r="13" fill="var(--card)" stroke="var(--border)" /><text x="495" y="58" fill="var(--foreground)">3</text>
+          <circle cx="558" cy="92" r="13" fill="var(--card)" stroke="var(--border)" /><text x="558" y="96" fill="var(--muted-foreground)">1</text>
+          <circle cx="438" cy="92" r="14" fill="color-mix(in srgb, var(--success) 20%, var(--card))" stroke="var(--success)" stroke-width="2" /><text x="438" y="96" fill="var(--success)">5*</text>
+          <circle cx="396" cy="132" r="13" fill="color-mix(in srgb, var(--chart-2) 18%, var(--card))" stroke="var(--chart-2)" /><text x="396" y="136" fill="var(--chart-2)">6</text>
+          <circle cx="482" cy="132" r="13" fill="color-mix(in srgb, var(--chart-2) 18%, var(--card))" stroke="var(--chart-2)" /><text x="482" y="136" fill="var(--chart-2)">4</text>
+        </g>
+        <text x="594" y="96" fill="var(--muted-foreground)" font-size="8.5" font-family="monospace">&rarr;None</text>
+        <text x="495" y="162" text-anchor="middle" fill="var(--foreground)" font-size="8.8" font-family="monospace">At 5: L=6, R=4 (both!) &rarr; ret 5</text>
+        <text x="495" y="177" text-anchor="middle" fill="var(--success)" font-size="8.8" font-weight="700">At 3: L=5, R=None &rarr; bubble 5!</text>
+      </svg>
+      <figcaption><strong>Figure 34.5.</strong> Always proactively mention the classic Meta follow-up on LC #236: <em>"What if <code class="inline-code">p</code> or <code class="inline-code">q</code> might not exist in the tree (LC #1644)?"</em> Remove the early return on matching <code class="inline-code">p/q</code> so you visit the entire tree and verify both flags before returning the LCA.</figcaption>
+    </figure>
+  </section>
+
+  <!-- SECTION 4: RAPID RETENTION CHECK -->
+  <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
+    <h3 class="section-heading font-bold">4. 3-Minute Rapid Retention Check</h3>
+    <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Why does a single <code class="inline-code">platform_fee</code> ledger account become a throughput cliff in PostgreSQL, and how do you fix it?</strong> Every checkout locks that single row serially (~500–1,000 TPS max); fix it by sub-sharding hot omnibus accounts across 64–128 shards hashed by idempotency key (with periodic rollup sweeps) or adopting a deterministic batching core like TigerBeetle.</li>
+      <li><strong class="text-[var(--foreground)]">What defines a Split-Plane payment architecture in 2026?</strong> Physically isolating the narrow, fixed-schema, strictly serializable Double-Entry Ledger Core (Data Plane) from rich metadata, compliance workflows, webhooks, and multi-rail adapters (Control Plane), linked strictly by immutable 128-bit transfer IDs.</li>
+      <li><strong class="text-[var(--foreground)]">How should your system respond when a PSP charge request times out after 30 seconds?</strong> Never mark the payment failed and retry with a fresh key (causes double charges); mark it <code class="inline-code">UNCERTAIN_PENDING</code>, poll the PSP with the exact same idempotency key until definitive status resolves, and rely on 3-way reconciliation to catch drift.</li>
+      <li><strong class="text-[var(--foreground)]">Why is LC #235 <code class="inline-code">O(h)</code> / <code class="inline-code">O(1)</code> space while LC #236 requires <code class="inline-code">O(n)</code> / <code class="inline-code">O(h)</code> space?</strong> BST ordering lets you discard an entire half-tree iteratively at every step until the values split; an unordered Binary Tree forces a post-order traversal across both branches to detect where non-null matches converge.</li>
+    </ol>
+  </section>
+
+  <section class="refs-box measure space-y-2 text-sm text-[var(--muted-foreground)]">
+    <h3 class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">Optional Further Reading</h3>
+    <ul class="list-disc pl-5 space-y-1">
+      <li><a href="https://docs.tigerbeetle.com/concepts/architecture/" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">TigerBeetle Architecture — Strictly Serializable Financial OLTP &amp; Two-Phase Transfers</a> — Why fixed-schema batching + VSR eliminates hot-account lock contention.</li>
+      <li><a href="https://stripe.com/blog/idempotency" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Stripe Engineering — Designing Robust and Predictable APIs with Idempotency</a> — Atomic request recovery keys and safe retry semantics under ambiguous network timeouts.</li>
+      <li><a href="https://www.moderntreasury.com/journal/accounting-for-developers-part-i" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Modern Treasury — Accounting for Developers &amp; Split-Plane Ledgers</a> — Immutable double-entry modeling, pending vs. posted balances, and automated bank reconciliation.</li>
+    </ul>
+  </section>
+
+  <label class="day-complete-box">
+    <input type="checkbox" class="day-done-check" data-day="34" />
+    <span class="day-done-body space-y-0.5">
+      <span class="day-done-title block font-semibold text-sm">Mark Day 34 Complete</span>
+      <span class="block text-xs text-[var(--muted-foreground)]">Completed Blueprint #4 (Double-Entry Ledger, Split-Plane Architecture, PCI Vault, 3-Way Reconciliation) &amp; LC #235/#236.</span>
+    </span>
+  </label>
+</article>
