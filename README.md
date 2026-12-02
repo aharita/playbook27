@@ -2,7 +2,8 @@
 
 A sequential, one-day-per-page self-contained study eBook for Engineering Managers who remain strong Software Engineers—built around **80% deep reading + 20% inline coding (~1 hour/day)** with custom inline SVG visuals, build-time syntax highlighting, and local progress tracking.
 
-**Live site:** https://aharita.github.io/playbook27/
+**Live site:** https://aharita.github.io/playbook27/  
+**Full 90-Day Syllabus:** [ROADMAP.md](./ROADMAP.md)
 
 ## Local Development (Live Hot Reload)
 
