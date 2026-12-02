@@ -1,0 +1,494 @@
+<article id="day-20" tabindex="-1" data-part="2" data-nav="Day 20 · Part II Synthesis &amp; 100K QPS Blueprint" data-time="~60 min (80/20)" class="space-y-10">
+  <header class="space-y-3 measure">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 20 of 90 · Part II Milestone Synthesis · ~48 min reading + ~12 min coding</p>
+    <h2 class="day-heading font-bold">Part II Synthesis: Scaling From Single-DB Monolith to a 100K+ QPS Global Data Platform</h2>
+    <p class="text-[var(--muted-foreground)]">
+      Connect every storage, low-level systems, replication, sync, sharding, search, multi-region, and privacy primitive from Days 11–19 into one 5-stage evolution playbook—master 5-minute whiteboard capacity math, answer the 10 hardest Part II Big Tech probes cold, and conquer the monotonic-stack capstone (LC #84).
+    </p>
+  </header>
+
+  <section class="nutshell-box measure space-y-2.5">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Never over-engineer Day 1—evolve strictly when real ceilings hit:</strong> Scale systematically across 5 stages (Vertical Postgres + Pooler &rarr; Semi-Sync + LSN Replicas + XFetch Cache &rarr; Compound Sharding + Salting &rarr; Hybrid Search + Disaggregated S3 &rarr; GDPR Regional Cells + ARC Active-Active).</li>
+      <li><strong class="text-[var(--foreground)]">Anchor every system design in 3 minutes of capacity math:</strong> Use <code class="inline-code">10<sup>5</sup></code> sec/day, 3–5&times; peak burst, and 1 GB/s NIC / 50K DB write ceilings to prove <em>why</em> you need caching, sharding, or LSM storage.</li>
+      <li><strong class="text-[var(--foreground)]">Bridge familiar full-stack intuition directly to hyperscale:</strong> Every single-DB or offline-PWA mechanism has a direct 100K+ QPS counterpart—understanding the exact transition boundary wins Staff and Senior EM design rounds.</li>
+      <li><strong class="text-[var(--foreground)]">Next up in Part III (Day 21):</strong> Transactions, Isolation Levels (MVCC &amp; Write Skew), Raft/Paxos Consensus, Fencing Tokens, Transactional Outbox &amp; Stateful Data Structure Designs.</li>
+      <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Monotonic increasing stack boundary capstone (<em>Largest Rectangle in Histogram</em>, LC #84) in <code class="inline-code">O(n)</code> time.</li>
+    </ul>
+  </section>
+
+  <!-- SECTION 1 -->
+  <section class="measure space-y-4 text-[var(--muted-foreground)]">
+    <h3 class="section-heading font-bold text-[var(--foreground)]">1. The 5-Stage Evolution Ladder: 1K QPS to 1M+ QPS Without Premature Complexity</h3>
+    <p>
+      Junior and mid-level candidates often walk into a Google, Meta, or Amazon system design interview and immediately sketch Kafka, Cassandra, Kubernetes, and 40 microservices for a service receiving 400 requests per second. Senior panels instantly flag that as <strong class="text-[var(--foreground)]">resume-driven over-engineering</strong>. Conversely, candidates who have spent years exclusively on single-database monoliths stall when the interviewer says, <em>"Great—now multiply traffic 100&times;, add offline mobile clients across Europe and the US, and survive an entire AWS region outage."</em>
+    </p>
+    <p>
+      Great Staff Engineers and Technical EMs narrate <strong class="text-[var(--foreground)]">intentional evolution</strong>: start with the simplest architecture that satisfies current SLOs, name the <em>exact physical bottleneck</em> that breaks first at the next order of magnitude, and unlock strictly the right Part II primitive at each stage (Figure 20.1):
+    </p>
+    <ol class="list-decimal pl-5 space-y-2">
+      <li><strong class="text-[var(--foreground)]">Stage 1 · 1K–5K QPS (Hardened Single Primary):</strong> Managed PostgreSQL on NVMe, time-ordered <code class="inline-code">UUIDv7</code> keys (stopping B-Tree page splits), PgBouncer connection pooling, tuned per-table <code class="inline-code">autovacuum</code> (stopping MVCC bloat), and Redis/Valkey cache-aside with jittered TTLs. Simple, cheap, zero distributed-transaction headaches.</li>
+      <li><strong class="text-[var(--foreground)]">Stage 2 · 5K–30K QPS (Read Scaling &amp; Stampede Immunity):</strong> Add a Semi-Synchronous cross-AZ standby (RPO=0) + async read replicas fronted by an <strong class="text-[var(--foreground)]">LSN-Watermark Read-Your-Writes router</strong> (Day 13), plus <strong class="text-[var(--foreground)]">Singleflight + XFetch</strong> cache protection (Day 16) and <code class="inline-code">pgvector</code> HNSW / BM25 hybrid RRF search (Day 17).</li>
+      <li><strong class="text-[var(--foreground)]">Stage 3 · 30K–150K QPS (Horizontal Write Scaling):</strong> Single-primary write IOPS finally saturates. Partition horizontally using a <strong class="text-[var(--foreground)]">Compound Shard Key <code class="inline-code">(org_id, created_at)</code></strong> (or LSM-Tree RocksDB/ScyllaDB for pure high-ingest telemetry), add <strong class="text-[var(--foreground)]">Consistent Hashing with Bounded Loads</strong> (Day 15), and dynamically <strong class="text-[var(--foreground)]">salt hot write keys</strong> / apply Vitess <code class="inline-code">hot_row_protection</code> (Day 16).</li>
+      <li><strong class="text-[var(--foreground)]">Stage 4 · Disaggregated AI, Search &amp; Offline Sync:</strong> Offload petabyte cold archives to S3/Iceberg Parquet, scale high-volume embeddings to <code class="inline-code">pgvectorscale</code> StreamingDiskANN or dedicated partitioned vector stores, and sync offline mobile/PWA edges cleanly via <strong class="text-[var(--foreground)]">PowerSync / Electric + Field-Level HLC CRDT patches</strong> (Day 14).</li>
+      <li><strong class="text-[var(--foreground)]">Stage 5 · 250K–1M+ QPS (Global Tier-0 Resilience &amp; Sovereignty):</strong> Split the global fleet into <strong class="text-[var(--foreground)]">Jurisdiction-Pinned AWS Cells</strong> (EU-only Dublin/Frankfurt active-active, US-only Virginia/Oregon active-active) behind a thin stateless router + Route 53 ARC static-stability failover (Day 18), Shuffle Sharding for shared worker fleets, and per-tenant <strong class="inline-code">AES-256-GCM Envelope Encryption + Crypto-Shredding</strong> (Day 19).</li>
+    </ol>
+  </section>
+
+  <!-- Figure 20.1: 5-Stage Evolution Ladder -->
+  <figure class="book-figure">
+    <svg viewBox="0 0 660 222" class="w-full h-auto" role="img" aria-labelledby="fig201-title fig201-desc">
+      <title id="fig201-title">Figure 20.1: Five-Stage Data Architecture Evolution From 1K QPS to 1M+ QPS Global Cells</title>
+      <desc id="fig201-desc">Five ascending architectural steps. Stage 1 (1K-5K QPS): Tuned Postgres + UUIDv7 + PgBouncer + Autovacuum. Stage 2 (5K-30K QPS): Semi-Sync HA + LSN Read-Your-Writes Replicas + Singleflight/XFetch. Stage 3 (30K-150K QPS): Compound Sharding + Bounded-Load Ring + Hot-Key Salting. Stage 4 (AI/Offline/Cold): Hybrid BM25+DiskANN RRF + S3 Iceberg + HLC Offline Sync. Stage 5 (250K-1M+ QPS): GDPR Regional Cells + ARC Static-Stability Active-Active + Crypto-Shredding.</desc>
+
+      <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">EVOLVING ARCHITECTURE BY REAL BOTTLENECKS (NEVER OVER-SHARD ON DAY 1)</text>
+
+      <!-- Stage 1 -->
+      <rect x="12" y="126" width="120" height="84" rx="7" fill="var(--content)" stroke="var(--border)" stroke-width="1.3" />
+      <text x="72" y="144" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5" font-weight="700">1. 1K–5K QPS</text>
+      <text x="72" y="162" text-anchor="middle" fill="var(--foreground)" font-size="9.5" font-weight="600">Tuned Postgres</text>
+      <text x="72" y="178" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">UUIDv7, PgBouncer</text>
+      <text x="72" y="193" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">MVCC Autovacuum</text>
+
+      <!-- Stage 2 -->
+      <rect x="141" y="102" width="120" height="108" rx="7" fill="color-mix(in srgb, var(--chart-2) 10%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+      <text x="201" y="120" text-anchor="middle" fill="var(--chart-2)" font-size="9.5" font-weight="700">2. 5K–30K QPS</text>
+      <text x="201" y="140" text-anchor="middle" fill="var(--foreground)" font-size="9.5" font-weight="600">Read Scale</text>
+      <text x="201" y="158" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">Semi-Sync RPO=0</text>
+      <text x="201" y="174" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">LSN RYW Replicas</text>
+      <text x="201" y="190" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">Singleflight/XFetch</text>
+
+      <!-- Stage 3 -->
+      <rect x="270" y="78" width="120" height="132" rx="7" fill="color-mix(in srgb, var(--primary) 11%, var(--card))" stroke="var(--primary)" stroke-width="1.4" />
+      <text x="330" y="96" text-anchor="middle" fill="var(--primary)" font-size="9.5" font-weight="700">3. 30K–150K</text>
+      <text x="330" y="116" text-anchor="middle" fill="var(--foreground)" font-size="9.5" font-weight="600">Write Sharding</text>
+      <text x="330" y="136" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">Compound (org, ts)</text>
+      <text x="330" y="154" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">Bounded-Load Ring</text>
+      <text x="330" y="172" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">Hot-Key Salting</text>
+      <text x="330" y="190" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">LSM for telemetry</text>
+
+      <!-- Stage 4 -->
+      <rect x="399" y="54" width="120" height="156" rx="7" fill="color-mix(in srgb, var(--warning) 11%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
+      <text x="459" y="72" text-anchor="middle" fill="var(--warning)" font-size="9.5" font-weight="700">4. AI + EDGE</text>
+      <text x="459" y="92" text-anchor="middle" fill="var(--foreground)" font-size="9.5" font-weight="600">Hybrid &amp; Sync</text>
+      <text x="459" y="114" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">BM25 + DiskANN</text>
+      <text x="459" y="132" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">RRF + ACL Pre-Filter</text>
+      <text x="459" y="150" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">Disaggregated S3</text>
+      <text x="459" y="168" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">Offline HLC CRDT</text>
+      <text x="459" y="186" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">io_uring / L1 Cache</text>
+
+      <!-- Stage 5 -->
+      <rect x="528" y="30" width="120" height="180" rx="7" fill="color-mix(in srgb, var(--success) 13%, var(--card))" stroke="var(--success)" stroke-width="1.6" />
+      <text x="588" y="48" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="700">5. 250K–1M+</text>
+      <text x="588" y="68" text-anchor="middle" fill="var(--foreground)" font-size="9.5" font-weight="600">Global Cells</text>
+      <text x="588" y="92" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">EU / US GDPR Silos</text>
+      <text x="588" y="112" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">Active-Active ARC</text>
+      <text x="588" y="132" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">Static Stability</text>
+      <text x="588" y="152" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">Shuffle Sharding</text>
+      <text x="588" y="172" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">Envelope Crypto</text>
+      <text x="588" y="192" text-anchor="middle" fill="var(--success)" font-size="8.5" font-weight="700">Crypto-Shredding</text>
+    </svg>
+    <figcaption><strong>Figure 20.1.</strong> Naming the exact stage your current traffic requires—and the exact metric threshold that triggers moving to Stage N+1—demonstrates calm Staff/Principal judgment.</figcaption>
+  </figure>
+
+  <!-- Figure 20.2: Unified Part II Reference Stack -->
+  <figure class="book-figure">
+    <svg viewBox="0 0 660 248" class="w-full h-auto" role="img" aria-labelledby="fig202-title fig202-desc">
+      <title id="fig202-title">Figure 20.2: Complete Part II Distributed Data &amp; Systems Reference Architecture</title>
+      <desc id="fig202-desc">Three-row blueprint uniting Days 11-19. Top row (Edge, Sovereignty &amp; Isolation): Day 18 Thin Cell Router + Route 53 ARC &amp; Shuffle Sharding, Day 19 GDPR Silos + Envelope Crypto &amp; Privacy by Design, Day 14 Offline-First PWA/SQLite Outbox + HLC CRDTs. Middle row (Caching, Routing &amp; Search): Day 16 Singleflight + XFetch + L1 Micro-Cache + Write Salting, Day 15 Bounded-Load Consistent Hash Ring + Compound Sharding, Day 17 Hybrid BM25 + Vector RRF + Pre-Filtered ACLs. Bottom row (Storage Engines, Replication &amp; Hardware): Day 11 B-Tree/LSM + Disaggregated S3 + MVCC + DiskANN, Day 13 Semi-Sync + LSN RYW + Logical CDC + Epoch Fencing, Day 12 Cache Lines, False Sharing, Lock-Free Rings &amp; io_uring.</desc>
+
+      <!-- Row 1 -->
+      <text x="14" y="20" fill="var(--success)" font-size="10.5" font-weight="700">1. GLOBAL EDGE, SOVEREIGNTY &amp; OFFLINE CLIENT SYNC</text>
+      <rect x="14" y="28" width="204" height="48" rx="8" fill="color-mix(in srgb, var(--success) 11%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+      <text x="116" y="49" text-anchor="middle" fill="var(--foreground)" font-size="11" font-weight="700">Day 18 · Cells &amp; ARC Failover</text>
+      <text x="116" y="66" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">1/N blast cap + Shuffle Sharding</text>
+
+      <rect x="228" y="28" width="204" height="48" rx="8" fill="color-mix(in srgb, var(--success) 11%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+      <text x="330" y="49" text-anchor="middle" fill="var(--foreground)" font-size="11" font-weight="700">Day 19 · GDPR &amp; Crypto-Shred</text>
+      <text x="330" y="66" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">EU/US KMS + AES-GCM + LDP</text>
+
+      <rect x="442" y="28" width="204" height="48" rx="8" fill="color-mix(in srgb, var(--success) 11%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+      <text x="544" y="49" text-anchor="middle" fill="var(--foreground)" font-size="11" font-weight="700">Day 14 · Offline Sync &amp; Quorums</text>
+      <text x="544" y="66" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">PowerSync/HLC CRDT + W+R&gt;N</text>
+
+      <!-- Row 2 -->
+      <text x="14" y="102" fill="var(--primary)" font-size="10.5" font-weight="700">2. SHARDING, STAMPEDE DEFENSE &amp; HYBRID RETRIEVAL</text>
+      <rect x="14" y="110" width="204" height="48" rx="8" fill="color-mix(in srgb, var(--primary) 11%, var(--card))" stroke="var(--primary)" stroke-width="1.4" />
+      <text x="116" y="131" text-anchor="middle" fill="var(--foreground)" font-size="11" font-weight="700">Day 15 · Elastic Sharding</text>
+      <text x="116" y="148" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Bounded-Load Ring + Online Split</text>
+
+      <rect x="228" y="110" width="204" height="48" rx="8" fill="color-mix(in srgb, var(--primary) 11%, var(--card))" stroke="var(--primary)" stroke-width="1.4" />
+      <text x="330" y="131" text-anchor="middle" fill="var(--foreground)" font-size="11" font-weight="700">Day 16 · Hot Keys &amp; XFetch</text>
+      <text x="330" y="148" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Singleflight + Write Salting</text>
+
+      <rect x="442" y="110" width="204" height="48" rx="8" fill="color-mix(in srgb, var(--primary) 11%, var(--card))" stroke="var(--primary)" stroke-width="1.4" />
+      <text x="544" y="131" text-anchor="middle" fill="var(--foreground)" font-size="11" font-weight="700">Day 17 · Hybrid BM25 + RRF</text>
+      <text x="544" y="148" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">ACL Pre-Filter + Cross-Encoder</text>
+
+      <!-- Row 3 -->
+      <text x="14" y="184" fill="var(--chart-2)" font-size="10.5" font-weight="700">3. STORAGE ENGINES, REPLICATION &amp; MECHANICAL SYMPATHY</text>
+      <rect x="14" y="192" width="204" height="48" rx="8" fill="color-mix(in srgb, var(--chart-2) 12%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+      <text x="116" y="213" text-anchor="middle" fill="var(--foreground)" font-size="11" font-weight="700">Day 11 · B-Tree, LSM &amp; ANN</text>
+      <text x="116" y="230" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">S3 Disagg + MVCC + DiskANN</text>
+
+      <rect x="228" y="192" width="204" height="48" rx="8" fill="color-mix(in srgb, var(--chart-2) 12%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+      <text x="330" y="213" text-anchor="middle" fill="var(--foreground)" font-size="11" font-weight="700">Day 13 · Replication &amp; Fencing</text>
+      <text x="330" y="230" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Semi-Sync + LSN RYW + CDC</text>
+
+      <rect x="442" y="192" width="204" height="48" rx="8" fill="color-mix(in srgb, var(--chart-2) 12%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+      <text x="544" y="213" text-anchor="middle" fill="var(--foreground)" font-size="11" font-weight="700">Day 12 · Hardware Systems</text>
+      <text x="544" y="230" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Cache Lines, Atomics, io_uring</text>
+    </svg>
+    <figcaption><strong>Figure 20.2.</strong> Part II master reference blueprint—every single box maps cleanly to a concrete distributed-systems bottleneck probed in 2026–2027 Staff/EM loops.</figcaption>
+  </figure>
+
+  <!-- SECTION 2: BACK-OF-THE-ENVELOPE CAPACITY MATH -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">2. 3-Minute Whiteboard Capacity Math (Never Guess Architecture Without Numbers)</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Before drawing boxes in a Google, Meta, or Amazon system design round, spend strictly <strong>2–3 minutes</strong> deriving four numbers aloud: <strong class="text-[var(--foreground)]">Peak Write QPS, Peak Read QPS, 5-Year Storage, and Network Bandwidth</strong>. Keep the arithmetic round (<code class="inline-code">86,400 sec/day &approx; 10<sup>5</sup> sec/day</code>; <code class="inline-code">365 days/yr &approx; 400</code> for rough safety margin) so you never get bogged down in long division—and explicitly connect every number back to an architectural decision ("15,000 peak writes/sec fits 1 tuned Postgres primary; 150,000 peak writes/sec forces sharding or LSM storage!").
+      </p>
+    </div>
+
+    <!-- Figure 20.3: Capacity Math Visual Cheat Card -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 198" class="w-full h-auto" role="img" aria-labelledby="fig203-title fig203-desc">
+        <title id="fig203-title">Figure 20.3: Back-of-the-Envelope Capacity Math Reference Card (10M DAU Example)</title>
+        <desc id="fig203-desc">Four calculation tiles showing instant mental math for a 10M DAU app doing 10 reads and 2 writes per user per day (1KB payload). Tile 1 QPS: 100M reads / 10^5 sec = 1,000 avg QPS -> 5x peak = 5,000 read QPS; 20M writes -> 200 avg / 1,000 peak write QPS. Tile 2 Storage: 20M x 1KB = 20 GB/day -> 7.3 TB/yr -> ~36 TB over 5 years (+ 3x replication = ~110 TB raw). Tile 3 Bandwidth: 5,000 QPS x 2 KB = 10 MB/s (trivial for 1 Gbps NIC!). Tile 4 Architecture Verdict: Fits 1 Semi-Sync Postgres Primary + 2 Read Replicas + Valkey Cache — ZERO sharding needed yet!</desc>
+
+        <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">MENTAL MATH CHEAT CARD · WORKED EXAMPLE: 10M DAU (10 READS + 2 WRITES/DAY, 1 KB ROW)</text>
+
+        <!-- Tile 1: QPS -->
+        <rect x="14" y="32" width="152" height="114" rx="8" fill="color-mix(in srgb, var(--chart-2) 11%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+        <text x="90" y="52" text-anchor="middle" fill="var(--chart-2)" font-size="10" font-weight="700">1. QPS (10^5 s/day)</text>
+        <text x="90" y="74" text-anchor="middle" fill="var(--foreground)" font-size="9.5" font-family="monospace">Reads: 100M / 10^5</text>
+        <text x="90" y="90" text-anchor="middle" fill="var(--foreground)" font-size="9.5" font-family="monospace">= 1K avg | 5K peak</text>
+        <text x="90" y="112" text-anchor="middle" fill="var(--primary)" font-size="9.5" font-family="monospace">Writes: 20M / 10^5</text>
+        <text x="90" y="128" text-anchor="middle" fill="var(--primary)" font-size="9.5" font-weight="700" font-family="monospace">= 200 avg | 1K peak</text>
+
+        <!-- Tile 2: Storage -->
+        <rect x="176" y="32" width="152" height="114" rx="8" fill="color-mix(in srgb, var(--primary) 11%, var(--card))" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="252" y="52" text-anchor="middle" fill="var(--primary)" font-size="10" font-weight="700">2. 5-YR STORAGE</text>
+        <text x="252" y="74" text-anchor="middle" fill="var(--foreground)" font-size="9.5" font-family="monospace">20M &times; 1 KB = 20GB/d</text>
+        <text x="252" y="90" text-anchor="middle" fill="var(--foreground)" font-size="9.5" font-family="monospace">&times; 365 = 7.3 TB/yr</text>
+        <text x="252" y="112" text-anchor="middle" fill="var(--warning)" font-size="9.5" font-family="monospace">5 yr = 36.5 TB</text>
+        <text x="252" y="128" text-anchor="middle" fill="var(--warning)" font-size="9.5" font-weight="700" font-family="monospace">&times;3 rep = ~110 TB</text>
+
+        <!-- Tile 3: Cache & NIC -->
+        <rect x="338" y="32" width="152" height="114" rx="8" fill="color-mix(in srgb, var(--warning) 11%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
+        <text x="414" y="52" text-anchor="middle" fill="var(--warning)" font-size="10" font-weight="700">3. CACHE &amp; NIC</text>
+        <text x="414" y="74" text-anchor="middle" fill="var(--foreground)" font-size="9.5" font-family="monospace">Hot 20% daily reads:</text>
+        <text x="414" y="90" text-anchor="middle" fill="var(--foreground)" font-size="9.5" font-family="monospace">~20 GB fits 1 Valkey!</text>
+        <text x="414" y="112" text-anchor="middle" fill="var(--foreground)" font-size="9.5" font-family="monospace">Egress: 5K &times; 2 KB</text>
+        <text x="414" y="128" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="700" font-family="monospace">= 10 MB/s (easy!)</text>
+
+        <!-- Tile 4: Verdict -->
+        <rect x="500" y="32" width="146" height="114" rx="8" fill="color-mix(in srgb, var(--success) 13%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="573" y="52" text-anchor="middle" fill="var(--success)" font-size="10" font-weight="700">4. DESIGN VERDICT</text>
+        <text x="573" y="76" text-anchor="middle" fill="var(--foreground)" font-size="9.5">1K W/s fits 1 Primary</text>
+        <text x="573" y="94" text-anchor="middle" fill="var(--foreground)" font-size="9.5">5K R/s &rarr; Valkey + RO</text>
+        <text x="573" y="112" text-anchor="middle" fill="var(--warning)" font-size="9.5">36TB &rarr; S3 cold tier</text>
+        <text x="573" y="130" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="700">Archive &gt;90d to S3!</text>
+
+        <rect x="14" y="158" width="632" height="30" rx="6" fill="var(--content)" stroke="var(--border)" />
+        <text x="330" y="177" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Single-Node Ceilings to Memorize: Postgres ~20K simple W/s | Valkey ~100K ops/s | 10 Gbps NIC ~1 GB/s | NVMe ~100K IOPS</text>
+      </svg>
+      <figcaption><strong>Figure 20.3.</strong> Notice what that 90-second calculation prevented: blindly adding 32 database shards for a workload whose real bottleneck is 5-year cold storage (36 TB) rather than write QPS (1,000/s)!</figcaption>
+    </figure>
+
+    <div tabindex="0" role="region" aria-labelledby="t201-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t201-cap">Table 20.1. Powers-of-10 Whiteboard Anchors (Zero Calculator Required).</caption>
+        <thead>
+          <tr>
+            <th scope="col">Anchor</th>
+            <th scope="col">Exact Value</th>
+            <th scope="col">Mental Shortcut</th>
+            <th scope="col">Typical Usage</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Seconds per Day</th>
+            <td data-label="Exact">86,400</td>
+            <td data-label="Shortcut"><code class="inline-code">10<sup>5</sup></code> (100K)</td>
+            <td data-label="Usage">Daily events &divide; <code class="inline-code">10<sup>5</sup></code> = average QPS</td>
+          </tr>
+          <tr>
+            <th scope="row">Seconds per Month / Year</th>
+            <td data-label="Exact">2.6M / 31.5M</td>
+            <td data-label="Shortcut"><code class="inline-code">2.5 &times; 10<sup>6</sup></code> / <code class="inline-code">3 &times; 10<sup>7</sup></code></td>
+            <td data-label="Usage">Monthly API spend &amp; yearly storage projections</td>
+          </tr>
+          <tr>
+            <th scope="row">Peak Burst Multiplier</th>
+            <td data-label="Exact">Workload-dependent</td>
+            <td data-label="Shortcut">3&times; normal / 5–10&times; flash</td>
+            <td data-label="Usage">Always size compute/pools for Peak, never Average!</td>
+          </tr>
+          <tr>
+            <th scope="row">Data Size Multipliers</th>
+            <td data-label="Exact">1024-based</td>
+            <td data-label="Shortcut">1M &times; 1 KB = 1 GB; 1B &times; 1 KB = 1 TB</td>
+            <td data-label="Usage">Instant storage sizing (+ 1.5&times; indexes, 3&times; replication)</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- SECTION 3: MONOLITH-TO-HYPERSCALE BRIDGE + 10 PROBES -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">3. Translating Full-Stack Experience Into Hyperscale Big Tech Language</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        If your deepest lived production scars come from full-stack web apps, Rails/Node/C# services, PostgreSQL, Redis, Sidekiq/background queues, and offline-capable PWAs, you already hold 80% of the intuition needed for Big Tech hyperscale design—you simply need to map each single-node primitive cleanly onto its 100K+ QPS distributed counterpart (Figure 20.4) and sharpen your answers to the 10 hardest Part II probes (Table 20.2).
+      </p>
+    </div>
+
+    <!-- Figure 20.4: Single-DB Monolith to Hyperscale Mental Bridge -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 212" class="w-full h-auto" role="img" aria-labelledby="fig204-title fig204-desc">
+        <title id="fig204-title">Figure 20.4: Bridging Full-Stack Monolith Primitives Directly to 100K+ QPS Hyperscale Counterparts</title>
+        <desc id="fig204-desc">Five horizontal left-to-right translation rows. Row 1: Single Postgres + ActiveRecord/ORM -> Disaggregated S3/Aurora, Compound Shards, UUIDv7, Tuned MVCC Autovacuum. Row 2: Read Replica Cookie Window -> Exact WAL LSN Watermark Router + Monotonic Session Pinning. Row 3: Redis Cache-Aside + Sidekiq Retries -> Singleflight + XFetch + Jittered TTL + Shuffle-Sharded Queues. Row 4: Offline PWA IndexedDB + LWW -> SQLite Outbox (PowerSync/Electric) + Field-Level HLC CRDT Patches. Row 5: RDS Disk Encryption + Multi-AZ -> GDPR Regional Cells + ARC Static Stability + AES-GCM Crypto-Shredding.</desc>
+
+        <text x="14" y="18" fill="var(--chart-2)" font-size="10.5" font-weight="700">SINGLE-DB / FULL-STACK MENTAL MODEL</text>
+        <text x="358" y="18" fill="var(--success)" font-size="10.5" font-weight="700">100K+ QPS BIG TECH EQUIVALENT</text>
+
+        <!-- Row 1 -->
+        <rect x="14" y="28" width="276" height="28" rx="5" fill="var(--content)" stroke="var(--border)" />
+        <text x="26" y="46" fill="var(--foreground)" font-size="9.5">Single Postgres + ORM + Auto-ID</text>
+        <text x="322" y="46" text-anchor="middle" fill="var(--primary)" font-size="12" font-weight="700">&rarr;</text>
+        <rect x="352" y="28" width="294" height="28" rx="5" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" />
+        <text x="364" y="46" fill="var(--foreground)" font-size="9.5" font-weight="600">UUIDv7, Tuned MVCC, Compound Shards / S3 Disagg</text>
+
+        <!-- Row 2 -->
+        <rect x="14" y="64" width="276" height="28" rx="5" fill="var(--content)" stroke="var(--border)" />
+        <text x="26" y="82" fill="var(--foreground)" font-size="9.5">Read Replica + 5s Primary Cookie</text>
+        <text x="322" y="82" text-anchor="middle" fill="var(--primary)" font-size="12" font-weight="700">&rarr;</text>
+        <rect x="352" y="64" width="294" height="28" rx="5" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" />
+        <text x="364" y="82" fill="var(--foreground)" font-size="9.5" font-weight="600">Semi-Sync RPO=0 + Exact WAL LSN RYW Router</text>
+
+        <!-- Row 3 -->
+        <rect x="14" y="100" width="276" height="28" rx="5" fill="var(--content)" stroke="var(--border)" />
+        <text x="26" y="118" fill="var(--foreground)" font-size="9.5">Redis Cache-Aside + Worker Retries</text>
+        <text x="322" y="118" text-anchor="middle" fill="var(--primary)" font-size="12" font-weight="700">&rarr;</text>
+        <rect x="352" y="100" width="294" height="28" rx="5" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" />
+        <text x="364" y="118" fill="var(--foreground)" font-size="9.5" font-weight="600">Singleflight + XFetch + Salting + Shuffle Shards</text>
+
+        <!-- Row 4 -->
+        <rect x="14" y="136" width="276" height="28" rx="5" fill="var(--content)" stroke="var(--border)" />
+        <text x="26" y="154" fill="var(--foreground)" font-size="9.5">Offline PWA IndexedDB + Row LWW</text>
+        <text x="322" y="154" text-anchor="middle" fill="var(--primary)" font-size="12" font-weight="700">&rarr;</text>
+        <rect x="352" y="136" width="294" height="28" rx="5" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" />
+        <text x="364" y="154" fill="var(--foreground)" font-size="9.5" font-weight="600">PowerSync/Electric Outbox + Field-Level HLC CRDT</text>
+
+        <!-- Row 5 -->
+        <rect x="14" y="172" width="276" height="28" rx="5" fill="var(--content)" stroke="var(--border)" />
+        <text x="26" y="190" fill="var(--foreground)" font-size="9.5">RDS Disk Encryption + Single Region</text>
+        <text x="322" y="190" text-anchor="middle" fill="var(--primary)" font-size="12" font-weight="700">&rarr;</text>
+        <rect x="352" y="172" width="294" height="28" rx="5" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" />
+        <text x="364" y="190" fill="var(--foreground)" font-size="9.5" font-weight="600">GDPR Regional Cells + ARC + Crypto-Shredding</text>
+      </svg>
+      <figcaption><strong>Figure 20.4.</strong> Every hyperscale pattern is simply a disciplined engineering response to one physical law breaking at higher QPS, wider geography, or stricter legal boundaries.</figcaption>
+    </figure>
+
+    <div tabindex="0" role="region" aria-labelledby="t202-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t202-cap">Table 20.2. The 10 Hardest Part II Distributed-Data &amp; Systems Probes (Model Staff/EM Answers).</caption>
+        <thead>
+          <tr>
+            <th scope="col">Interviewer Probe</th>
+            <th scope="col">Π-Shaped Staff / EM Answer</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">When do you pick an LSM-Tree over a B-Tree?</th>
+            <td data-label="Answer">When sustained random write throughput or storage compression dominates (e.g., 200K/s IoT telemetry, time-series)—while budgeting for Bloom filters and NVMe compaction I/O isolation.</td>
+          </tr>
+          <tr>
+            <th scope="row">Why did a multi-threaded C++/Rust counter slow down 6&times; on 8 cores?</th>
+            <td data-label="Answer">False sharing on adjacent 64B (or 128B Apple Silicon) cache lines triggering MESI HitM ping-pong; verify with <code class="inline-code">perf c2c</code> and isolate via <code class="inline-code">alignas(128)</code> or <code class="inline-code">thread_local</code> accumulation.</td>
+          </tr>
+          <tr>
+            <th scope="row">How do you scale vector search past 50M embeddings without blowing up RAM?</th>
+            <td data-label="Answer">Move off RAM-bound HNSW onto SSD-resident StreamingDiskANN (<code class="inline-code">pgvectorscale</code> Vamana + SBQ quantization) or object-storage-native partitioned vector stores—and tune Postgres autovacuum aggressively.</td>
+          </tr>
+          <tr>
+            <th scope="row">Users complain their saved edits disappear on page reload after adding read replicas.</th>
+            <td data-label="Answer">Async replication lag broke Read-Your-Writes; capture Postgres <code class="inline-code">pg_current_wal_lsn()</code> into a session/Redis watermark and route reads to Primary whenever preferred replica LSN lags behind it.</td>
+          </tr>
+          <tr>
+            <th scope="row">Does <code class="inline-code">N=3, W=2, R=2</code> in Cassandra guarantee linearizable reads?</th>
+            <td data-label="Answer">No—sloppy quorums during partitions, concurrent writes under clock skew, unrolled partial failures, and snapshot-restored nodes all break naive overlap; use Raft/Paxos consensus when strict linearizability is mandatory.</td>
+          </tr>
+          <tr>
+            <th scope="row">How do you fix a viral celebrity key melting 1 shard of a 64-shard ring?</th>
+            <td data-label="Answer">For hot reads: 2s in-process L1 LRU + Singleflight + XFetch + Bounded-Load ring spill (<code class="inline-code">1.25&times;</code> cap). For hot writes: dynamic write salting (<code class="inline-code">#0..#9</code>) + async stream rollup or Vitess <code class="inline-code">hot_row_protection</code>.</td>
+          </tr>
+          <tr>
+            <th scope="row">Why does pure dense-vector RAG fail on enterprise support/compliance queries?</th>
+            <td data-label="Answer">Embeddings blur exact SKU/invoice/error codes; combine BM25 + dense vector via Reciprocal Rank Fusion (<code class="inline-code">k = 60</code>), enforce pre-filtered SQL ACLs, and cross-encoder rerank the Top-30 into Top-5.</td>
+          </tr>
+          <tr>
+            <th scope="row">How do you survive a complete <code class="inline-code">us-east-1</code> outage in under 60 seconds?</th>
+            <td data-label="Answer">Static-stability Active-Active cells paired with <code class="inline-code">us-west-2</code> pre-provisioned at &le; 45% baseline utilization, steered by Route 53 ARC data-plane switches with zero reliance on failing-region control planes.</td>
+          </tr>
+          <tr>
+            <th scope="row">How do you honor GDPR deletion across 90 days of immutable S3 backups?</th>
+            <td data-label="Answer">Encrypt PII via per-subject/tenant AES-256-GCM DEKs wrapped by regional KMS CMKs; deleting the DEK (Crypto-Shredding) instantly makes all historical backups unreadable and prevents zombie resurrection.</td>
+          </tr>
+          <tr>
+            <th scope="row">How do you prevent one abusive B2B tenant from crashing a shared worker fleet?</th>
+            <td data-label="Answer">Apply AWS Shuffle Sharding (assigning each tenant a unique random pair of workers out of 8–16) plus per-tenant rate limits and dedicated-cell migration for whale accounts.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- SECTION 4: 20% CODING BLOCK -->
+  <section class="space-y-5 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-2">
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~12 Minutes</p>
+      <h3 class="section-heading font-bold">4. Monotonic Stack Capstone: Left &amp; Right Smaller Boundaries (<code class="inline-code">Largest Rectangle in Histogram</code>, LC #84)</h3>
+      <p class="text-[var(--muted-foreground)]">
+        Yesterday you used a monotonic stack to find the <em>Next Greater</em> element on one side (LC #739). Today's iconic hard capstone—<strong class="text-[var(--foreground)]">Largest Rectangle in Histogram (LC #84)</strong>—uses a <strong class="text-[var(--foreground)]">Monotonic Increasing Stack</strong> to find BOTH the <em>Previous Smaller</em> AND <em>Next Smaller</em> boundaries for every bar in a single <code class="inline-code">O(n)</code> pass!
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        Here is the crystal-clear invariant: keep indices of bars in strictly non-decreasing height order on <code class="inline-code">stack</code>. The moment an incoming bar at index <code class="inline-code">i</code> is <strong class="text-[var(--foreground)]">shorter</strong> than the bar on top of the stack (<code class="inline-code">heights[top]</code>), we pop <code class="inline-code">top</code>—and we suddenly know EVERYTHING needed to compute the widest rectangle using <code class="inline-code">heights[top]</code> as its limiting ceiling:
+      </p>
+      <ul class="list-disc pl-5 space-y-1 text-sm text-[var(--muted-foreground)]">
+        <li>Its exact <strong class="text-[var(--foreground)]">right boundary</strong> (first strictly shorter bar to the right) is <code class="inline-code">i</code>!</li>
+        <li>Its exact <strong class="inline-code">left boundary</strong> (first shorter-or-equal bar to the left) is the new <code class="inline-code">stack[-1]</code> (or <code class="inline-code">-1</code> if the stack is now empty)!</li>
+        <li>Therefore <code class="inline-code">width = i - left_bound - 1</code>, and <code class="inline-code">area = heights[top] * width</code>! Appending one virtual <code class="inline-code">0</code> height sentinel at the end flushes every remaining bar off the stack automatically with zero duplicated post-loop code.</li>
+      </ul>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 20.1 · Python — O(n) Monotonic Increasing Stack + Sentinel (NeetCode / LC #84 Largest Rectangle in Histogram)</p>
+<pre class="book-code"><code class="language-python">def largest_rectangle_area(heights: list[int]) -&gt; int:
+    """
+    Invariant: `stack` holds bar indices with monotonically non-decreasing heights.
+    When bar `i` is shorter than `heights[stack[-1]]`, popping `mid` reveals:
+      - Right exclusive boundary = `i`
+      - Left exclusive boundary  = `stack[-1]` if stack else -1
+      - Max width with ceiling `heights[mid]` = `i - left - 1`
+    Appending sentinel `0` at index `n` cleanly flushes all surviving bars.
+    Time: O(n) | Space: O(n)
+    """
+    stack: list[int] = []
+    best = 0
+    n = len(heights)
+
+    for i in range(n + 1):
+        curr_h = heights[i] if i &lt; n else 0   # Virtual 0-height sentinel at i == n
+        while stack and heights[stack[-1]] &gt; curr_h:
+            h = heights[stack.pop()]
+            left_bound = stack[-1] if stack else -1
+            width = i - left_bound - 1
+            best = max(best, h * width)
+        stack.append(i)
+
+    return best</code></pre>
+    </div>
+
+    <!-- Figure 20.5: LC #84 Histogram Visual & Pop Boundary Proof -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 212" class="w-full h-auto" role="img" aria-labelledby="fig205-title fig205-desc">
+        <title id="fig205-title">Figure 20.5: Largest Rectangle in Histogram (LC #84) Monotonic Increasing Stack Boundary Visual</title>
+        <desc id="fig205-desc">Bar chart for heights = [2, 1, 5, 6, 2, 3] plus trailing 0 sentinel at index 6. Shaded optimal rectangle spans indices 2 and 3 at height 5 (width 2 x height 5 = area 10). Right panel traces the exact pop at i=4 (curr_h=2): popping bar 3 (h=6) gives width 4-2-1=1 (area 6); popping bar 2 (h=5) sees left_bound=1 and right=4 -> width 4-1-1=2 -> optimal area 5x2 = 10!</desc>
+
+        <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">LC #84 VISUAL · heights = [2, 1, 5, 6, 2, 3] (+ sentinel 0) &rarr; MAX AREA = 10</text>
+
+        <!-- Baseline y=172, scale 22px per unit -->
+        <line x1="28" y1="172" x2="366" y2="172" stroke="var(--border)" stroke-width="1.5" />
+
+        <!-- Optimal shaded rectangle over idx 2..3 height 5 -> y=62..172, x=132..224 -->
+        <rect x="132" y="62" width="94" height="110" fill="color-mix(in srgb, var(--success) 22%, transparent)" stroke="var(--success)" stroke-width="2" stroke-dasharray="4 2" />
+
+        <!-- Bars (42px wide, 6px gap, start x=36) -->
+        <!-- idx 0: h=2 (44px) -->
+        <rect x="36" y="128" width="42" height="44" rx="2" fill="var(--border)" />
+        <text x="57" y="122" text-anchor="middle" fill="var(--muted-foreground)" font-size="10" font-family="monospace">2</text>
+        <text x="57" y="188" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5" font-family="monospace">0</text>
+
+        <!-- idx 1: h=1 (22px) -> LEFT BOUND -->
+        <rect x="84" y="150" width="42" height="22" rx="2" fill="var(--warning)" />
+        <text x="105" y="143" text-anchor="middle" fill="var(--warning)" font-size="10" font-weight="700" font-family="monospace">1(L)</text>
+        <text x="105" y="188" text-anchor="middle" fill="var(--warning)" font-size="9.5" font-weight="700" font-family="monospace">1</text>
+
+        <!-- idx 2: h=5 (110px) -->
+        <rect x="132" y="62" width="42" height="110" rx="2" fill="color-mix(in srgb, var(--success) 32%, var(--card))" stroke="var(--success)" stroke-width="1.6" />
+        <text x="153" y="55" text-anchor="middle" fill="var(--success)" font-size="10.5" font-weight="700" font-family="monospace">5</text>
+        <text x="153" y="188" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="700" font-family="monospace">2</text>
+
+        <!-- idx 3: h=6 (132px) -->
+        <rect x="180" y="40" width="42" height="132" rx="2" fill="color-mix(in srgb, var(--primary) 26%, var(--card))" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="201" y="34" text-anchor="middle" fill="var(--primary)" font-size="10.5" font-weight="700" font-family="monospace">6</text>
+        <text x="201" y="188" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="700" font-family="monospace">3</text>
+
+        <!-- idx 4: h=2 (44px) -> RIGHT TRIGGER -->
+        <rect x="228" y="128" width="42" height="44" rx="2" fill="var(--warning)" />
+        <text x="249" y="121" text-anchor="middle" fill="var(--warning)" font-size="10" font-weight="700" font-family="monospace">2(R)</text>
+        <text x="249" y="188" text-anchor="middle" fill="var(--warning)" font-size="9.5" font-weight="700" font-family="monospace">4</text>
+
+        <!-- idx 5: h=3 (66px) -->
+        <rect x="276" y="106" width="42" height="66" rx="2" fill="var(--border)" />
+        <text x="297" y="100" text-anchor="middle" fill="var(--muted-foreground)" font-size="10" font-family="monospace">3</text>
+        <text x="297" y="188" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5" font-family="monospace">5</text>
+
+        <!-- idx 6: sentinel 0 -->
+        <rect x="324" y="166" width="32" height="6" rx="1" fill="var(--error)" />
+        <text x="340" y="158" text-anchor="middle" fill="var(--error)" font-size="9" font-weight="700">0*</text>
+        <text x="340" y="188" text-anchor="middle" fill="var(--error)" font-size="9" font-family="monospace">6</text>
+
+        <!-- Area label inside bar 2-3 -->
+        <text x="179" y="122" text-anchor="middle" fill="var(--success)" font-size="11.5" font-weight="700">5&times;2 = 10</text>
+
+        <!-- Right Pop Trace Box -->
+        <rect x="380" y="34" width="268" height="154" rx="8" fill="var(--content)" stroke="var(--border)" />
+        <text x="394" y="55" fill="var(--primary)" font-size="10.5" font-weight="700">EXACT POP TRACE AT i = 4 (h = 2)</text>
+        <text x="394" y="76" fill="var(--muted-foreground)" font-size="9.5" font-family="monospace">Before i=4: stack = [1(1), 2(5), 3(6)]</text>
+        <text x="394" y="98" fill="var(--primary)" font-size="9.5" font-family="monospace">1. Pop idx 3 (h=6): L=2, R=4</text>
+        <text x="406" y="113" fill="var(--foreground)" font-size="9.5" font-family="monospace">w = 4-2-1 = 1 &rarr; area = 6</text>
+        <text x="394" y="136" fill="var(--success)" font-size="9.5" font-weight="700" font-family="monospace">2. Pop idx 2 (h=5): L=1, R=4</text>
+        <text x="406" y="151" fill="var(--success)" font-size="9.5" font-weight="700" font-family="monospace">w = 4-1-1 = 2 &rarr; area = 10!</text>
+        <text x="394" y="174" fill="var(--muted-foreground)" font-size="9">Sentinel 0 at i=6 flushes [1, 4, 5].</text>
+
+        <text x="330" y="206" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Next up in Part III (Day 21): ACID Isolation Levels, MVCC Snapshot Isolation, Write Skew &amp; Distributed Consensus (Raft/Paxos)!</text>
+      </svg>
+      <figcaption><strong>Figure 20.5.</strong> Notice why the stack must remain strictly <em>non-decreasing</em>: when <code class="inline-code">idx 2 (h=5)</code> pops, the element directly beneath it (<code class="inline-code">idx 1, h=1</code>) is guaranteed to be the closest strictly shorter bar on its left.</figcaption>
+    </figure>
+  </section>
+
+  <!-- SECTION 5: RAPID RETENTION CHECK -->
+  <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
+    <h3 class="section-heading font-bold">5. 3-Minute Rapid Retention Check (Part II Milestone)</h3>
+    <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">A 10M DAU service handles 20M 1-KB writes/day. Does it need database sharding immediately?</strong> No! <code class="inline-code">20M / 10<sup>5</sup> = 200 avg W/s</code> (~1K peak W/s) fits easily on a single semi-sync Postgres primary—the real engineering focus is archiving the 7.3 TB/yr growth cleanly to S3 cold storage.</li>
+      <li><strong class="text-[var(--foreground)]">What single metric signals it is time to upgrade from Stage 2 (Read Replicas + Cache) to Stage 3 (Write Sharding)?</strong> Sustained primary write CPU/IOPS saturation (&gt; 70% peak) or WAL replay lag that persists even after query tuning, UUIDv7 keys, and offloading cold/analytical tables.</li>
+      <li><strong class="text-[var(--foreground)]">Why does combining AWS Cells + Envelope Encryption solve BOTH global blast radius AND GDPR sovereignty cleanly?</strong> Cells cap regional failure blast radius to <code class="inline-code">1/N</code> inside legal jurisdictions (EU-only pairs), while per-tenant KMS DEKs guarantee cryptographic isolation and instant backup-wide erasure.</li>
+      <li><strong class="text-[var(--foreground)]">In LC #84, what happens if you forget to flush the monotonic stack with a trailing <code class="inline-code">0</code> sentinel?</strong> Any bar that never encounters a shorter bar to its right (like an ascending histogram <code class="inline-code">[1, 2, 3, 4]</code>) never pops and its rectangle area is never evaluated!</li>
+    </ol>
+  </section>
+
+  <section class="refs-box measure space-y-2 text-sm text-[var(--muted-foreground)]">
+    <h3 class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">Optional Further Reading</h3>
+    <ul class="list-disc pl-5 space-y-1">
+      <li><a href="https://dataintensive.net/" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Designing Data-Intensive Applications, 2nd Ed. (Kleppmann &amp; Riccomini, 2026)</a> — Authoritative deep dive on storage engines, replication, sharding, and cloud-native object storage.</li>
+      <li><a href="https://aws.amazon.com/builders-library/" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Amazon Builders' Library</a> — Production papers on static stability, shuffle sharding, cell architecture, and failover automation.</li>
+    </ul>
+  </section>
+
+  <label class="day-complete-box">
+    <input type="checkbox" class="day-done-check" data-day="20" />
+    <span class="day-done-body space-y-0.5">
+      <span class="day-done-title block font-semibold text-sm">Mark Day 20 Complete · Part II Complete!</span>
+      <span class="block text-xs text-[var(--muted-foreground)]">Completed 5-stage evolution ladder, 100K+ QPS blueprint, 3-min capacity math, 10 Part II probes, and LC #84.</span>
+    </span>
+  </label>
+</article>

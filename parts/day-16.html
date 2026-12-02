@@ -1,0 +1,511 @@
+<article id="day-16" tabindex="-1" data-part="2" data-nav="Day 16 · Hot Keys, Singleflight &amp; Stampedes" data-time="~60 min (80/20)" class="space-y-10">
+  <header class="space-y-3 measure">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 16 of 90 · Part II: Storage, Replication, Sharding &amp; Systems · ~48 min reading + ~12 min coding</p>
+    <h2 class="day-heading font-bold">Defeating Hot Keys &amp; Cache Stampedes: Write Salting, Singleflight, XFetch &amp; Valkey/Vitess Patterns</h2>
+    <p class="text-[var(--muted-foreground)]">
+      Solve the #1 real-world killer of sharded databases and Redis/Valkey clusters: access skew and thundering-herd cache expirations. Master Singleflight coalescing, Probabilistic Early Expiration (XFetch), write salting, Vitess hot-row protection, and timestamp upper-bound binary search.
+    </p>
+  </header>
+
+  <section class="nutshell-box measure space-y-2.5">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Adding more shards never fixes a single hot key:</strong> A viral celebrity post, global feature flag, or flash-sale SKU hashes to ONE shard or Redis slot—saturating that node while 99% of your fleet sits idle.</li>
+      <li><strong class="text-[var(--foreground)]">Separate Hot Reads from Hot Writes:</strong> Absorb hot reads with short-TTL local L1 memory caches + replicated read-through Valkey/Redis; split hot writes across <em>N</em> salted keys (<code class="inline-code">sku#0..sku#9</code>) and aggregate asynchronously.</li>
+      <li><strong class="text-[var(--foreground)]">Kill cache stampedes at three layers:</strong> Collapse concurrent misses per pod with <strong>Singleflight</strong>, prevent synchronized expirations with <strong>jittered TTLs</strong>, and refresh hot keys proactively before expiry using <strong>XFetch</strong>.</li>
+      <li><strong class="text-[var(--foreground)]">Guard against Cache Penetration &amp; Avalanche:</strong> Cache negative misses (short TTL) or front lookups with a Bloom filter so non-existent key scans cannot bypass Redis and DDoS your primary database.</li>
+      <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Append-only timestamp upper-bound binary search (<em>Time Based Key-Value Store</em>, LC #981) in <code class="inline-code">O(log n)</code> time.</li>
+    </ul>
+  </section>
+
+  <!-- SECTION 1 -->
+  <section class="measure space-y-4 text-[var(--muted-foreground)]">
+    <h3 class="section-heading font-bold text-[var(--foreground)]">1. Why Access Skew Melts Perfectly Sharded Clusters</h3>
+    <p>
+      Yesterday you spread data cleanly across 64 shards using consistent hashing and virtual nodes. Now imagine it is 9:00 AM on Monday: either a celebrity posts a viral link, a flash sale opens on a single concert ticket SKU, or one massive enterprise tenant kicks off 50,000 barcode scans all updating the exact same lot record. Every single one of those requests carries the <strong class="text-[var(--foreground)]">exact same partition key</strong>, so your hash function faithfully routes 100% of the storm onto <strong class="text-[var(--foreground)]">one single physical database partition or Redis/Valkey shard</strong>.
+    </p>
+    <p>
+      In Amazon DynamoDB, a single partition enforces a hard ceiling of <strong>3,000 Read Capacity Units (RCUs)</strong> or <strong>1,000 Write Capacity Units (WCUs)</strong> per second; even with DynamoDB Adaptive Capacity, a single hot item cannot exceed one partition's physical limit. In Redis/Valkey Cluster, one single-threaded primary core saturates around ~80,000–120,000 ops/sec—once one slot hits 100% CPU, every <em>other</em> unrelated key living on that same shard starts timing out too, triggering retries that widen the blast radius across the whole cluster.
+    </p>
+    <p>
+      In Big Tech system-design interviews, always split your hot-key defense into two distinct tracks immediately: <strong class="text-[var(--foreground)]">Hot Reads</strong> (solved via multi-tier caching, key replication, and coalescing) vs. <strong class="text-[var(--foreground)]">Hot Writes</strong> (solved via write salting, write coalescing/batching, and Vitess hot-row queuing).
+    </p>
+  </section>
+
+  <!-- Figure 16.1: Hot-Key Skew Topology -->
+  <figure class="book-figure">
+    <svg viewBox="0 0 660 206" class="w-full h-auto" role="img" aria-labelledby="fig161-title fig161-desc">
+      <title id="fig161-title">Figure 16.1: Access Skew vs. Data Skew — One Viral Key Melts Shard 2 While Shards 1, 3, 4 Sit Idle</title>
+      <desc id="fig161-desc">Left side shows 100,000 QPS incoming traffic where 88% targets a single hot key 'sku:concert-vip'. Router hashes that key exclusively to Shard 2 (100% CPU, 1000 WCU throttled, 503 timeouts) while Shard 1 (4% CPU), Shard 3 (5% CPU), and Shard 4 (4% CPU) sit idle. Right callout contrasts Read fixes (L1 in-process cache + read replicas + Singleflight) vs Write fixes (salting sku#0..sku#9 + async rollup).</desc>
+
+      <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">WHY HORIZONTAL SHARDING ALONE CANNOT SURVIVE A SINGLE HOT KEY</text>
+
+      <!-- Traffic Box -->
+      <rect x="14" y="42" width="146" height="106" rx="8" fill="color-mix(in srgb, var(--error) 10%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
+      <text x="87" y="64" text-anchor="middle" fill="var(--error)" font-size="10.5" font-weight="700">100K QPS Burst</text>
+      <text x="87" y="86" text-anchor="middle" fill="var(--foreground)" font-size="10" font-weight="600">88% = ONE key</text>
+      <text x="87" y="104" text-anchor="middle" fill="var(--error)" font-size="9.5" font-family="monospace">sku:concert-vip</text>
+      <text x="87" y="128" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">12% normal keys</text>
+
+      <!-- Arrows to 4 shards -->
+      <line x1="160" y1="70" x2="226" y2="48" stroke="var(--border)" stroke-width="1.2" />
+      <line x1="160" y1="92" x2="224" y2="92" stroke="var(--error)" stroke-width="3.2" />
+      <polygon points="224,87 232,92 224,97" fill="var(--error)" />
+      <line x1="160" y1="112" x2="226" y2="132" stroke="var(--border)" stroke-width="1.2" />
+      <line x1="160" y1="126" x2="226" y2="172" stroke="var(--border)" stroke-width="1.2" />
+
+      <!-- 4 Shards -->
+      <rect x="234" y="32" width="164" height="32" rx="6" fill="var(--content)" stroke="var(--border)" />
+      <text x="316" y="52" text-anchor="middle" fill="var(--muted-foreground)" font-size="10">Shard 1 · 4% CPU (Idle)</text>
+
+      <rect x="234" y="72" width="164" height="40" rx="6" fill="color-mix(in srgb, var(--error) 18%, var(--card))" stroke="var(--error)" stroke-width="1.8" />
+      <text x="316" y="90" text-anchor="middle" fill="var(--error)" font-size="10.5" font-weight="700">Shard 2 · 100% MELTDOWN</text>
+      <text x="316" y="105" text-anchor="middle" fill="var(--foreground)" font-size="9">Throttled &rarr; Collateral 503s!</text>
+
+      <rect x="234" y="120" width="164" height="32" rx="6" fill="var(--content)" stroke="var(--border)" />
+      <text x="316" y="140" text-anchor="middle" fill="var(--muted-foreground)" font-size="10">Shard 3 · 5% CPU (Idle)</text>
+
+      <rect x="234" y="160" width="164" height="32" rx="6" fill="var(--content)" stroke="var(--border)" />
+      <text x="316" y="180" text-anchor="middle" fill="var(--muted-foreground)" font-size="10">Shard 4 · 4% CPU (Idle)</text>
+
+      <!-- Right Strategy Split -->
+      <rect x="418" y="32" width="228" height="74" rx="8" fill="color-mix(in srgb, var(--chart-2) 11%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+      <text x="432" y="52" fill="var(--chart-2)" font-size="10" font-weight="700">IF HOT READ KEY:</text>
+      <text x="432" y="70" fill="var(--foreground)" font-size="9.5">&bull; 2–5s In-Process L1 LRU Cache</text>
+      <text x="432" y="86" fill="var(--foreground)" font-size="9.5">&bull; Key-replicated Valkey + Singleflight</text>
+
+      <rect x="418" y="116" width="228" height="76" rx="8" fill="color-mix(in srgb, var(--success) 11%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+      <text x="432" y="136" fill="var(--success)" font-size="10" font-weight="700">IF HOT WRITE KEY:</text>
+      <text x="432" y="154" fill="var(--foreground)" font-size="9.5">&bull; Write Salting (<code class="inline-code">key#0 .. key#9</code>)</text>
+      <text x="432" y="170" fill="var(--foreground)" font-size="9.5">&bull; Write coalescing / Vitess row queue</text>
+    </svg>
+    <figcaption><strong>Figure 16.1.</strong> Note the collateral-damage effect: every innocent tenant whose keys happen to hash onto Shard 2 suffers outage-level latency because one hot key saturated Shard 2's IOPS and CPU.</figcaption>
+  </figure>
+
+  <!-- SECTION 2 -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">2. Defeating Cache Stampedes: Singleflight, Jittered TTLs &amp; XFetch</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Even when a hot read key sits happily in Redis/Valkey serving 50,000 requests/sec at 0.4ms, a ticking time bomb waits at the end of its TTL. The exact millisecond that popular key expires (a <strong class="text-[var(--foreground)]">Cache Stampede</strong> or <strong class="text-[var(--foreground)]">Thundering Herd</strong>), 2,000 concurrent API requests see a cache miss simultaneously and stampede straight into PostgreSQL executing the exact same expensive join query 2,000 times in parallel—exhausting the DB connection pool and triggering a cascading outage!
+      </p>
+      <p>
+        Staff Engineers defeat cache stampedes, avalanches, and penetration attacks by combining four lightweight primitives:
+      </p>
+      <ol class="list-decimal pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]">Singleflight (In-Process Request Coalescing):</strong> Popularized by Go's <code class="inline-code">golang.org/x/sync/singleflight</code>, maintain an in-memory map of currently in-flight promises keyed by cache key. If 100 concurrent requests hit the same pod for <code class="inline-code">product:99</code> on a cache miss, <em>only Request #1 queries Postgres</em>; Requests #2–#100 simply <code class="inline-code">await</code> Request #1's identical promise and receive the shared payload! <strong class="text-[var(--foreground)]">Crucial Distributed Caveat:</strong> Singleflight is process-local—across 80 Kubernetes pods, a cache miss still fires 80 DB queries (1 per pod) instead of 8,000. For massive fleets, pair Singleflight with a short Redis lease lock (<code class="inline-code">SET lock:k 1 NX PX 2000</code>) or XFetch.</li>
+        <li><strong class="text-[var(--foreground)]">Probabilistic Early Expiration (XFetch Algorithm):</strong> Instead of letting a hot key hit hard TTL=0 while traffic is roaring, store both the value and its computation time <code class="inline-code">delta</code>. As remaining TTL shrinks toward zero, each reader evaluates <code class="inline-code">now - delta * beta * ln(random()) &ge; expiry</code>. One lucky reader probabilistically refreshes the cache in the background <em>before</em> expiry while every other reader continues receiving sub-millisecond cache hits—eliminating the miss cliff completely!</li>
+        <li><strong class="text-[var(--foreground)]">Jittered TTLs (Defeats Cache Avalanche):</strong> Never boot a service and populate 100,000 keys with an identical <code class="inline-code">TTL = 3600s</code>—one hour later, all 100,000 keys expire simultaneously! Always add &plusmn;10–20% random jitter (<code class="inline-code">3600 + random(-360, +360)</code>) so expirations smear evenly across time.</li>
+        <li><strong class="text-[var(--foreground)]">Negative Caching + Bloom Filters (Defeats Cache Penetration):</strong> If a bot or buggy client queries 50,000 random non-existent IDs (<code class="inline-code">id = -1</code> or random UUIDs), every lookup misses Redis and slams Postgres! Cache explicit <code class="inline-code">__NULL__</code> sentinel markers with a short 30–60s TTL (or front high-scale endpoints with an in-memory/Redis Bloom filter rejecting absent IDs in O(1)).</li>
+      </ol>
+    </div>
+
+    <!-- Figure 16.2: Stampede vs Singleflight -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 198" class="w-full h-auto" role="img" aria-labelledby="fig162-title fig162-desc">
+        <title id="fig162-title">Figure 16.2: Naive Cache Stampede (500 DB Queries) vs. Singleflight Coalescing (1 DB Query/Pod)</title>
+        <desc id="fig162-desc">Left panel (Naive Cache-Aside): 500 concurrent requests miss expired Redis key and all 500 execute identical heavy SQL joins against Postgres, saturating the connection pool. Right panel (Singleflight Coalescing): All 500 concurrent requests inside the pod share ONE in-flight Promise; only 1 SQL query hits Postgres, writes back to Redis, and fans out the result to all 500 callers cleanly.</desc>
+
+        <line x1="330" y1="12" x2="330" y2="188" stroke="var(--border)" stroke-width="1.2" stroke-dasharray="4 4" />
+
+        <!-- LEFT: NAIVE STAMPEDE -->
+        <text x="165" y="20" text-anchor="middle" fill="var(--error)" font-size="10.5" font-weight="700">NAIVE MISS &rarr; THUNDERING HERD</text>
+
+        <rect x="20" y="36" width="110" height="44" rx="6" fill="color-mix(in srgb, var(--error) 12%, var(--card))" stroke="var(--error)" />
+        <text x="75" y="55" text-anchor="middle" fill="var(--error)" font-size="10" font-weight="700">500 Callers</text>
+        <text x="75" y="70" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">Key expired!</text>
+
+        <line x1="130" y1="48" x2="186" y2="48" stroke="var(--error)" stroke-width="1.4" />
+        <line x1="130" y1="58" x2="186" y2="58" stroke="var(--error)" stroke-width="1.4" />
+        <line x1="130" y1="68" x2="186" y2="68" stroke="var(--error)" stroke-width="1.4" />
+        <polygon points="186,54 193,58 186,62" fill="var(--error)" />
+
+        <rect x="194" y="36" width="118" height="44" rx="6" fill="color-mix(in srgb, var(--error) 18%, var(--card))" stroke="var(--error)" stroke-width="1.6" />
+        <text x="253" y="55" text-anchor="middle" fill="var(--error)" font-size="10" font-weight="700">Postgres DB</text>
+        <text x="253" y="70" text-anchor="middle" fill="var(--foreground)" font-size="9">500&times; identical SQL!</text>
+
+        <rect x="20" y="102" width="292" height="74" rx="7" fill="var(--content)" stroke="var(--border)" />
+        <text x="32" y="124" fill="var(--error)" font-size="10" font-weight="700">Cascade Failure:</text>
+        <text x="32" y="143" fill="var(--muted-foreground)" font-size="9.5">Connection pool (100 conns) saturates in 20ms;</text>
+        <text x="32" y="159" fill="var(--muted-foreground)" font-size="9.5">unrelated checkout writes stall behind read storm.</text>
+
+        <!-- RIGHT: SINGLEFLIGHT -->
+        <text x="495" y="20" text-anchor="middle" fill="var(--success)" font-size="10.5" font-weight="700">SINGLEFLIGHT COALESCING</text>
+
+        <rect x="348" y="36" width="84" height="44" rx="6" fill="color-mix(in srgb, var(--chart-2) 12%, var(--card))" stroke="var(--chart-2)" />
+        <text x="390" y="55" text-anchor="middle" fill="var(--chart-2)" font-size="10" font-weight="700">500 Callers</text>
+        <text x="390" y="70" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">Same key</text>
+
+        <line x1="432" y1="58" x2="452" y2="58" stroke="var(--primary)" stroke-width="1.6" />
+        <polygon points="452,54 458,58 452,62" fill="var(--primary)" />
+
+        <rect x="458" y="36" width="90" height="44" rx="6" fill="color-mix(in srgb, var(--primary) 15%, var(--card))" stroke="var(--primary)" stroke-width="1.5" />
+        <text x="503" y="54" text-anchor="middle" fill="var(--primary)" font-size="9.5" font-weight="700">Singleflight</text>
+        <text x="503" y="70" text-anchor="middle" fill="var(--foreground)" font-size="8.5">1 shared Promise</text>
+
+        <line x1="548" y1="58" x2="570" y2="58" stroke="var(--success)" stroke-width="1.8" />
+        <polygon points="570,54 577,58 570,62" fill="var(--success)" />
+
+        <rect x="578" y="36" width="68" height="44" rx="6" fill="color-mix(in srgb, var(--success) 15%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="612" y="55" text-anchor="middle" fill="var(--success)" font-size="10" font-weight="700">1 Query!</text>
+        <text x="612" y="70" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">DB calm</text>
+
+        <rect x="348" y="102" width="298" height="74" rx="7" fill="color-mix(in srgb, var(--success) 8%, var(--card))" stroke="var(--success)" />
+        <text x="360" y="124" fill="var(--success)" font-size="10" font-weight="700">500&times; Load Reduction Per Pod:</text>
+        <text x="360" y="143" fill="var(--muted-foreground)" font-size="9.5">Only 1 SQL query runs; all 500 callers share result.</text>
+        <text x="360" y="159" fill="var(--warning)" font-size="9.5" font-weight="600">At 50 pods: combine w/ XFetch or Redis lease lock!</text>
+      </svg>
+      <figcaption><strong>Figure 16.2.</strong> Watch out for one subtle Singleflight bug: always return a cloned or immutable object (never let Caller A mutate an array in place while Caller B serializes it!) and attach an independent timeout so one slow caller does not hang 499 peers.</figcaption>
+    </figure>
+
+    <!-- Figure 16.3: XFetch Probabilistic Early Expiration Curve -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 184" class="w-full h-auto" role="img" aria-labelledby="fig163-title fig163-desc">
+        <title id="fig163-title">Figure 16.3: XFetch Probabilistic Early Refresh Eliminates the Hard TTL Expiration Cliff</title>
+        <desc id="fig163-desc">Timeline from t=0s to t=300s (TTL expiry). Red dashed vertical spike at t=300s shows Hard TTL causing a massive simultaneous miss cliff. Green smooth curve rising gently between t=260s and t=295s shows XFetch refresh probability climbing as remaining TTL nears zero: one single request wins early refresh at t=284s, resetting TTL seamlessly to 584s while cache hit rate stays ~100%.</desc>
+
+        <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">PROBABILISTIC EARLY EXPIRATION (XFETCH) · REFRESH HOT KEYS BEFORE TTL HITS ZERO</text>
+
+        <!-- Axes -->
+        <line x1="56" y1="142" x2="626" y2="142" stroke="var(--border)" stroke-width="1.3" />
+        <line x1="56" y1="36" x2="56" y2="142" stroke="var(--border)" stroke-width="1.3" />
+        <text x="48" y="44" text-anchor="end" fill="var(--muted-foreground)" font-size="9">High</text>
+        <text x="48" y="144" text-anchor="end" fill="var(--muted-foreground)" font-size="9">0%</text>
+
+        <!-- X Labels -->
+        <text x="70" y="158" fill="var(--muted-foreground)" font-size="9.5" font-family="monospace">t=0s (Fresh)</text>
+        <text x="340" y="158" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5" font-family="monospace">t=240s</text>
+        <text x="486" y="158" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="700" font-family="monospace">t=284s (Early Refresh!)</text>
+        <text x="580" y="158" text-anchor="middle" fill="var(--error)" font-size="9.5" font-weight="700" font-family="monospace">t=300s (TTL)</text>
+
+        <!-- Hard TTL Spike -->
+        <line x1="580" y1="40" x2="580" y2="142" stroke="var(--error)" stroke-width="2.2" stroke-dasharray="4 3" />
+        <text x="572" y="54" text-anchor="end" fill="var(--error)" font-size="9.5" font-weight="700">Hard TTL Cliff (Stampede!)</text>
+
+        <!-- Smooth XFetch probability curve -->
+        <path d="M 60 140 L 340 138 Q 440 134 486 98 Q 530 62 574 44" fill="none" stroke="var(--success)" stroke-width="2.6" />
+        <circle cx="486" cy="98" r="5" fill="var(--success)" />
+        <rect x="276" y="56" width="194" height="44" rx="6" fill="color-mix(in srgb, var(--success) 12%, var(--card))" stroke="var(--success)" />
+        <text x="373" y="74" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="700">1 caller triggers refresh early</text>
+        <text x="373" y="90" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">Others still get 0.4ms cache hits!</text>
+
+        <text x="330" y="176" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5" font-family="monospace">Refresh if: now - (computeDeltaMs * beta * Math.log(Math.random())) &gt;= expiresAtMs</text>
+      </svg>
+      <figcaption><strong>Figure 16.3.</strong> Because <code class="inline-code">Math.log(Math.random())</code> is always negative, subtracting it pushes the check forward in time—higher compute cost (<code class="inline-code">delta</code>) automatically triggers earlier background refresh!</figcaption>
+    </figure>
+
+    <div>
+      <p class="code-caption">Listing 16.1 · src/cache/stampede-guard.ts — Singleflight + XFetch Early Refresh + Jittered TTL (TypeScript)</p>
+<pre class="book-code"><code class="language-typescript">interface CacheEnvelope&lt;T&gt; {
+  value: T;
+  deltaMs: number;      // How long the DB/API took to compute this entry
+  expiresAtMs: number;  // Logical expiry timestamp
+}
+
+export class StampedeSafeCache {
+  private readonly inFlight = new Map&lt;string, Promise&lt;unknown&gt;&gt;();
+
+  constructor(private readonly redis: RedisClient, private readonly beta = 1.0) {}
+
+  async getOrLoad&lt;T&gt;(
+    key: string,
+    ttlSec: number,
+    loader: () =&gt; Promise&lt;T&gt;
+  ): Promise&lt;T&gt; {
+    const raw = await this.redis.get(key);
+    const now = Date.now();
+
+    if (raw) {
+      const env = JSON.parse(raw) as CacheEnvelope&lt;T&gt;;
+      // XFetch: probabilistically trigger 1 early refresh before hard TTL cliff
+      const xfetchTrigger = now - env.deltaMs * this.beta * Math.log(Math.random() || 1e-9);
+      if (xfetchTrigger &lt; env.expiresAtMs) {
+        return env.value;
+      }
+      // Refresh asynchronously while returning fresh-enough cached data immediately!
+      void this.coalescedRefresh(key, ttlSec, loader).catch(() =&gt; {});
+      return env.value;
+    }
+
+    return this.coalescedRefresh(key, ttlSec, loader);
+  }
+
+  private coalescedRefresh&lt;T&gt;(key: string, ttlSec: number, loader: () =&gt; Promise&lt;T&gt;): Promise&lt;T&gt; {
+    const existing = this.inFlight.get(key) as Promise&lt;T&gt; | undefined;
+    if (existing) return existing; // Singleflight: collapse concurrent misses per pod
+
+    const work = (async () =&gt; {
+      const start = Date.now();
+      const value = await loader();
+      const deltaMs = Math.max(1, Date.now() - start);
+      // Add +/-15% jitter so bulk keys never expire in lockstep (prevents Cache Avalanche)
+      const jitterFactor = 0.85 + Math.random() * 0.30;
+      const effectiveTtlSec = Math.max(5, Math.round(ttlSec * jitterFactor));
+      const env: CacheEnvelope&lt;T&gt; = {
+        value,
+        deltaMs,
+        expiresAtMs: Date.now() + effectiveTtlSec * 1000,
+      };
+      // Keep physical Redis key slightly longer (+30s) so stale-while-revalidate works
+      await this.redis.set(key, JSON.stringify(env), { EX: effectiveTtlSec + 30 });
+      return value;
+    })().finally(() =&gt; this.inFlight.delete(key));
+
+    this.inFlight.set(key, work);
+    return work;
+  }
+}</code></pre>
+    </div>
+
+    <div tabindex="0" role="region" aria-labelledby="t161-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t161-cap">Table 16.1. Production Caching Patterns &amp; Consistency Trade-Offs.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Pattern</th>
+            <th scope="col">Write &amp; Read Flow</th>
+            <th scope="col">Strength</th>
+            <th scope="col">Hazard / Mitigation</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Cache-Aside (Lazy Load)</th>
+            <td data-label="Flow">App checks Redis &rarr; on miss loads DB &rarr; writes Redis; on write updates DB &amp; deletes key</td>
+            <td data-label="Strength">Only caches actually requested keys; resilient if Redis restarts</td>
+            <td data-label="Hazard">Update-then-delete race; fix with short TTL + CDC invalidation</td>
+          </tr>
+          <tr>
+            <th scope="row">Write-Through</th>
+            <td data-label="Flow">Writes synchronously update both Cache and DB before returning</td>
+            <td data-label="Strength">Zero stale cache reads; great paired with ElastiCache/Valkey</td>
+            <td data-label="Hazard">Caches cold write-once items; adds write latency</td>
+          </tr>
+          <tr>
+            <th scope="row">Write-Behind (Write-Back)</th>
+            <td data-label="Flow">Writes hit fast in-memory cache/buffer; flushed async in batches to DB</td>
+            <td data-label="Strength">Massive write coalescing (10,000 view increments &rarr; 1 SQL update)</td>
+            <td data-label="Hazard">Data loss if cache node crashes before flush; NEVER use for money!</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- SECTION 3 -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">3. Defeating Hot Writes: Write Salting, Vitess <code class="inline-code">hot_row_protection</code> &amp; L1 Caches</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Caching solves hot <em>reads</em>, but what if 15,000 concurrent users try to <em>increment</em> the same viral post like-counter, decrement the same flash-sale SKU inventory, or append metrics to the same tenant partition every second? Every write demands an exclusive row lock or hits DynamoDB's 1,000 WCU single-partition wall!
+      </p>
+      <p>
+        Big Tech deploys three complementary write-skew defenses:
+      </p>
+      <ul class="list-disc pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]">Write Salting (Split Keys Across <em>K</em> Sub-Partitions):</strong> Append a random integer suffix <code class="inline-code">#0 .. #9</code> (only for detected hot keys—keep a small hot-key registry so normal keys stay unsalted!) to turn 1 hot key receiving 10,000 writes/sec into 10 shards receiving 1,000 writes/sec each. Readers either scatter-sum all 10 salted shards in parallel (fine for <em>K</em>=10) or read a pre-aggregated materialized total updated every 500ms by a stream consumer (DynamoDB Streams / Kafka).</li>
+        <li><strong class="text-[var(--foreground)]">Vitess <code class="inline-code">hot_row_protection</code> (Transaction Queuing):</strong> In relational MySQL/Postgres, 500 concurrent <code class="inline-code">UPDATE inventory SET qty = qty - 1 WHERE sku = 'VIP'</code> queries exhaust all database worker connections waiting on the same row lock, starving every unrelated query on the box. Vitess's <code class="inline-code">vttablet</code> proxy intercepts concurrent updates targeting the exact same primary key and serializes them cleanly inside an application-level FIFO queue—keeping DB thread pools calm while processing row updates back-to-back!</li>
+        <li><strong class="text-[var(--foreground)]">In-Process L1 Micro-Cache (1–5s TTL) for Ultra-Hot Reads:</strong> When a single key receives 200,000 reads/sec, even one Redis shard saturates network NIC bandwidth. Adding a tiny 2-second bounded LRU cache directly inside each API pod's RAM absorbs 99.9% of read traffic at 100 nanoseconds with zero network hops—trading at most 2 seconds of staleness for virtually infinite read scalability.</li>
+      </ul>
+    </div>
+
+    <!-- Figure 16.4: Write Salting & Async Rollup -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 198" class="w-full h-auto" role="img" aria-labelledby="fig164-title fig164-desc">
+        <title id="fig164-title">Figure 16.4: Write Salting Splits 10,000 WCU/s Hot Key Across 10 Independent Partitions</title>
+        <desc id="fig164-desc">10,000 writes/sec for hot key 'likes:post99' pass through a Salter appending random suffix #0..#9, spreading load to 1,000 WCU/sec across 10 independent shard partitions. A stream aggregator continuously folds partial counts into a single cached display counter read in 1 hop.</desc>
+
+        <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">WRITE SALTING: TURNING A 10,000 WCU/s BOTTLENECK INTO 10&times; 1,000 WCU/s SHARDS</text>
+
+        <!-- Hot Writer -->
+        <rect x="14" y="56" width="128" height="72" rx="8" fill="color-mix(in srgb, var(--error) 12%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
+        <text x="78" y="79" text-anchor="middle" fill="var(--error)" font-size="10" font-weight="700">10,000 writes/s</text>
+        <text x="78" y="97" text-anchor="middle" fill="var(--foreground)" font-size="9.5" font-family="monospace">INCR likes:99</text>
+        <text x="78" y="114" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">(Exceeds 1K WCU!)</text>
+
+        <line x1="142" y1="92" x2="168" y2="92" stroke="var(--primary)" stroke-width="1.6" />
+        <polygon points="168,88 175,92 168,96" fill="var(--primary)" />
+
+        <!-- Salter -->
+        <rect x="176" y="56" width="116" height="72" rx="8" fill="color-mix(in srgb, var(--primary) 13%, var(--card))" stroke="var(--primary)" stroke-width="1.5" />
+        <text x="234" y="79" text-anchor="middle" fill="var(--primary)" font-size="10" font-weight="700">Salt Router</text>
+        <text x="234" y="97" text-anchor="middle" fill="var(--foreground)" font-size="9.5" font-family="monospace">+ rand(0..9)</text>
+        <text x="234" y="114" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">Hot keys ONLY</text>
+
+        <!-- Fan-out to Salted Shards -->
+        <line x1="292" y1="74" x2="330" y2="48" stroke="var(--success)" stroke-width="1.4" />
+        <line x1="292" y1="92" x2="330" y2="92" stroke="var(--success)" stroke-width="1.4" />
+        <line x1="292" y1="110" x2="330" y2="136" stroke="var(--success)" stroke-width="1.4" />
+
+        <rect x="332" y="34" width="142" height="30" rx="5" fill="color-mix(in srgb, var(--success) 13%, var(--card))" stroke="var(--success)" />
+        <text x="403" y="53" text-anchor="middle" fill="var(--foreground)" font-size="9.5" font-family="monospace">likes:99#0 (1K/s)</text>
+
+        <rect x="332" y="76" width="142" height="30" rx="5" fill="color-mix(in srgb, var(--success) 13%, var(--card))" stroke="var(--success)" />
+        <text x="403" y="95" text-anchor="middle" fill="var(--foreground)" font-size="9.5" font-family="monospace">likes:99#1 (1K/s)</text>
+
+        <rect x="332" y="118" width="142" height="30" rx="5" fill="color-mix(in srgb, var(--success) 13%, var(--card))" stroke="var(--success)" />
+        <text x="403" y="137" text-anchor="middle" fill="var(--foreground)" font-size="9.5" font-family="monospace">... #9 (1K/s)</text>
+
+        <!-- Async Rollup -->
+        <line x1="474" y1="49" x2="508" y2="86" stroke="var(--chart-2)" stroke-width="1.3" stroke-dasharray="3 2" />
+        <line x1="474" y1="91" x2="508" y2="91" stroke="var(--chart-2)" stroke-width="1.3" stroke-dasharray="3 2" />
+        <line x1="474" y1="133" x2="508" y2="98" stroke="var(--chart-2)" stroke-width="1.3" stroke-dasharray="3 2" />
+
+        <rect x="510" y="56" width="136" height="72" rx="8" fill="color-mix(in srgb, var(--chart-2) 13%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+        <text x="578" y="79" text-anchor="middle" fill="var(--chart-2)" font-size="10" font-weight="700">Stream Rollup</text>
+        <text x="578" y="97" text-anchor="middle" fill="var(--foreground)" font-size="9.5">Sum #0..#9 every</text>
+        <text x="578" y="113" text-anchor="middle" fill="var(--foreground)" font-size="9.5">500ms &rarr; Valkey</text>
+
+        <text x="330" y="182" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Never salt normal keys blindly—salting adds read fan-out complexity, so activate dynamically only when QPS crosses threshold.</text>
+      </svg>
+      <figcaption><strong>Figure 16.4.</strong> Detect hot keys dynamically in real time using a lightweight Heavy Hitters / Count-Min Sketch tracker (Day 35), enabling salting or L1 micro-caching strictly for the top 0.01% viral keys.</figcaption>
+    </figure>
+
+    <div tabindex="0" role="region" aria-labelledby="t162-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t162-cap">Table 16.2. Hot-Key &amp; Cache Failure Mitigation Playbook (Staff/EM Quick Reference).</caption>
+        <thead>
+          <tr>
+            <th scope="col">Failure Pattern</th>
+            <th scope="col">Root Cause</th>
+            <th scope="col">Production Mitigation</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Cache Stampede (Thundering Herd)</th>
+            <td data-label="Root Cause">1 popular key expires &rarr; thousands of concurrent DB misses</td>
+            <td data-label="Fix">Singleflight coalescing + XFetch probabilistic early refresh + Redis lease lock</td>
+          </tr>
+          <tr>
+            <th scope="row">Cache Avalanche</th>
+            <td data-label="Root Cause">100K keys share identical TTL (or Redis cluster reboots empty)</td>
+            <td data-label="Fix">&plusmn;15% jittered TTLs + Multi-AZ Valkey replicas + graceful DB load shedding</td>
+          </tr>
+          <tr>
+            <th scope="row">Cache Penetration</th>
+            <td data-label="Root Cause">Queries for non-existent IDs bypass cache straight to DB</td>
+            <td data-label="Fix">Negative caching (<code class="inline-code">__NULL__</code> for 30–60s) + Bloom filter guard at edge</td>
+          </tr>
+          <tr>
+            <th scope="row">Hot Write Row / Partition</th>
+            <td data-label="Root Cause">10K concurrent writes hammer 1 DB row lock or 1 DynamoDB partition</td>
+            <td data-label="Fix">Dynamic write salting (<code class="inline-code">#0..#9</code>) + Vitess <code class="inline-code">hot_row_protection</code> / async batching</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- SECTION 4: 20% CODING BLOCK -->
+  <section class="space-y-5 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-2">
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~12 Minutes</p>
+      <h3 class="section-heading font-bold">4. Binary Search Mastery #5: Timestamp Upper-Bound (<code class="inline-code">Time Based Key-Value Store</code>, LC #981)</h3>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">Time Based Key-Value Store (LC #981)</strong> is both a classic Meta/Stripe practical design prompt and an exact mirror of how MVCC versioned databases (Day 11) and LSM-Tree time-travel reads work! Because <code class="inline-code">set(key, value, timestamp)</code> guarantees timestamps arrive strictly increasing per key, appending <code class="inline-code">(timestamp, value)</code> to a list per key gives <code class="inline-code">O(1)</code> writes and maintains a naturally sorted array for free.
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        On <code class="inline-code">get(key, timestamp)</code>, we want the <strong class="text-[var(--foreground)]">rightmost entry with <code class="inline-code">ts &le; timestamp</code></strong> (or <code class="inline-code">""</code> if all entries are newer). Maintain <code class="inline-code">ans = ""</code> and run clean closed-interval binary search: whenever <code class="inline-code">arr[mid][0] &le; timestamp</code>, record <code class="inline-code">ans = arr[mid][1]</code> and push <code class="inline-code">lo = mid + 1</code> to see if an even fresher valid version exists; otherwise shrink <code class="inline-code">hi = mid - 1</code>.
+      </p>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 16.2 · Python — Versioned MVCC-Style Key-Value Store (NeetCode / LC #981 TimeMap)</p>
+<pre class="book-code"><code class="language-python">from collections import defaultdict
+
+class TimeMap:
+    """
+    Invariant: `store[key]` is sorted strictly ascending by timestamp because
+    all `set()` calls arrive in strictly increasing timestamp order.
+    `set`: O(1) amortized | `get`: O(log k) where k = versions for `key`
+    """
+    def __init__(self) -&gt; None:
+        self.store: dict[str, list[tuple[int, str]]] = defaultdict(list)
+
+    def set(self, key: str, value: str, timestamp: int) -&gt; None:
+        self.store[key].append((timestamp, value))
+
+    def get(self, key: str, timestamp: int) -&gt; str:
+        entries = self.store.get(key)
+        if not entries or timestamp &lt; entries[0][0]:
+            return ""
+
+        lo, hi = 0, len(entries) - 1
+        best = ""
+        while lo &lt;= hi:
+            mid = lo + (hi - lo) // 2
+            ts, val = entries[mid]
+            if ts &lt;= timestamp:
+                best = val          # Candidate valid; push right for fresher version
+                lo = mid + 1
+            else:
+                hi = mid - 1        # Too far in the future; move left
+        return best</code></pre>
+    </div>
+
+    <!-- Figure 16.5: LC #981 Visual Timeline Trace -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 176" class="w-full h-auto" role="img" aria-labelledby="fig165-title fig165-desc">
+        <title id="fig165-title">Figure 16.5: Time Based Key-Value Store (LC #981) Rightmost &le; Timestamp Binary Search</title>
+        <desc id="fig165-desc">Sorted append-only version array for key 'cfg': [(1,'v1'), (4,'v2'), (9,'v3'), (15,'v4'), (22,'v5')]. Querying get('cfg', 10): Probe 1 mid=2 (ts=9 <= 10) saves best='v3' and pushes lo=3; Probe 2 mid=3 (ts=15 > 10) sets hi=2 -> loop ends returning exact MVCC snapshot 'v3'.</desc>
+
+        <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">LC #981 TIMELINE · store["cfg"] = [(1,"v1"), (4,"v2"), (9,"v3"), (15,"v4"), (22,"v5")] &rarr; get("cfg", 10)</text>
+
+        <g font-family="monospace" text-anchor="middle">
+          <rect x="20" y="38" width="110" height="44" rx="6" fill="var(--content)" stroke="var(--border)" />
+          <text x="75" y="57" fill="var(--foreground)" font-size="11" font-weight="700">ts=1: "v1"</text>
+          <text x="75" y="73" fill="var(--muted-foreground)" font-size="9">idx 0</text>
+
+          <rect x="142" y="38" width="110" height="44" rx="6" fill="var(--content)" stroke="var(--border)" />
+          <text x="197" y="57" fill="var(--foreground)" font-size="11" font-weight="700">ts=4: "v2"</text>
+          <text x="197" y="73" fill="var(--muted-foreground)" font-size="9">idx 1</text>
+
+          <rect x="264" y="38" width="116" height="44" rx="6" fill="color-mix(in srgb, var(--success) 18%, var(--card))" stroke="var(--success)" stroke-width="1.8" />
+          <text x="322" y="57" fill="var(--success)" font-size="11" font-weight="700">ts=9: "v3"*</text>
+          <text x="322" y="73" fill="var(--success)" font-size="9" font-weight="700">idx 2 (MATCH!)</text>
+
+          <rect x="392" y="38" width="116" height="44" rx="6" fill="color-mix(in srgb, var(--error) 11%, var(--card))" stroke="var(--error)" stroke-dasharray="3 2" />
+          <text x="450" y="57" fill="var(--error)" font-size="11">ts=15: "v4"</text>
+          <text x="450" y="73" fill="var(--muted-foreground)" font-size="9">idx 3 (&gt; 10)</text>
+
+          <rect x="520" y="38" width="122" height="44" rx="6" fill="var(--content)" stroke="var(--border)" opacity="0.45" />
+          <text x="581" y="57" fill="var(--muted-foreground)" font-size="11">ts=22: "v5"</text>
+          <text x="581" y="73" fill="var(--muted-foreground)" font-size="9">idx 4</text>
+        </g>
+
+        <rect x="20" y="102" width="622" height="58" rx="7" fill="var(--content)" stroke="var(--border)" />
+        <text x="331" y="122" text-anchor="middle" fill="var(--foreground)" font-size="10.5" font-weight="600">Probe 1: mid=2 (ts=9 &le; 10) &rarr; best="v3", lo=3 &nbsp;|&nbsp; Probe 2: mid=3 (ts=15 &gt; 10) &rarr; hi=2 &rarr; Return "v3"</text>
+        <text x="331" y="143" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Staff follow-up: If timestamps arrive out-of-order, replace append list with a balanced TreeMap / B-Tree (O(log k) writes).</text>
+      </svg>
+      <figcaption><strong>Figure 16.5.</strong> In Python interviews, you can also mention <code class="inline-code">bisect_right(timestamps, target) - 1</code> if storing parallel arrays—while coding the explicit binary search demonstrates clean invariant fluency.</figcaption>
+    </figure>
+  </section>
+
+  <!-- SECTION 5: RAPID RETENTION CHECK -->
+  <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
+    <h3 class="section-heading font-bold">5. 3-Minute Rapid Retention Check</h3>
+    <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Why isn't process-local Singleflight enough by itself on an 80-pod Kubernetes deployment?</strong> Singleflight only collapses concurrent misses inside each individual pod, so an expired hot key still fires up to 80 simultaneous DB queries; pair it with XFetch probabilistic early refresh or a short Redis refresh lease lock.</li>
+      <li><strong class="text-[var(--foreground)]">How does XFetch differ from a simple fixed-window background cron job for keeping hot keys warm?</strong> Cron jobs refresh cold keys wastefully and require maintaining a static list of keys; XFetch automatically refreshes <em>only</em> actively requested keys right before expiry, scaling lead time proportionally to their measured DB compute cost (<code class="inline-code">deltaMs</code>).</li>
+      <li><strong class="text-[var(--foreground)]">What is the difference between a Cache Stampede, a Cache Avalanche, and Cache Penetration?</strong> Stampede = 1 hot key expires under high concurrency; Avalanche = thousands of keys expire together (or Redis fails); Penetration = queries for non-existent keys bypass the cache straight into the DB.</li>
+      <li><strong class="text-[var(--foreground)]">In LC #981, what breaks if <code class="inline-code">set()</code> timestamps are NOT guaranteed to arrive strictly increasing?</strong> Simple <code class="inline-code">O(1)</code> list append breaks sorted order, invalidating binary search; you must switch to a balanced BST / skip list (or sorted insertion) at <code class="inline-code">O(log k)</code> write cost.</li>
+    </ol>
+  </section>
+
+  <section class="refs-box measure space-y-2 text-sm text-[var(--muted-foreground)]">
+    <h3 class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">Optional Further Reading</h3>
+    <ul class="list-disc pl-5 space-y-1">
+      <li><a href="https://cseweb.ucsd.edu/~avattani/papers/cache_stampede.pdf" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Optimal Probabilistic Cache Stampede Prevention (VLDB — XFetch Paper)</a> — The exact mathematical derivation behind <code class="inline-code">delta * beta * ln(rand())</code>.</li>
+      <li><a href="https://vitess.io/docs/user-guides/configuration-advanced/hot-row-protection/" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Vitess Documentation — Hot Row Protection</a> — Serializing contended row transactions before they saturate MySQL connection pools.</li>
+    </ul>
+  </section>
+
+  <label class="day-complete-box">
+    <input type="checkbox" class="day-done-check" data-day="16" />
+    <span class="day-done-body space-y-0.5">
+      <span class="day-done-title block font-semibold text-sm">Mark Day 16 Complete</span>
+      <span class="block text-xs text-[var(--muted-foreground)]">Completed hot-key read/write defenses, Singleflight + XFetch + jittered TTLs, write salting, and LC #981.</span>
+    </span>
+  </label>
+</article>

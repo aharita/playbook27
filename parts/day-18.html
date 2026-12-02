@@ -1,0 +1,473 @@
+<article id="day-18" tabindex="-1" data-part="2" data-nav="Day 18 · Multi-Region &amp; Cell Architecture" data-time="~60 min (80/20)" class="space-y-10">
+  <header class="space-y-3 measure">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 18 of 90 · Part II: Storage, Replication, Sharding &amp; Systems · ~48 min reading + ~12 min coding</p>
+    <h2 class="day-heading font-bold">Multi-Region Active-Active Failover, AWS Cell-Based Architecture &amp; Blast-Radius Isolation</h2>
+    <p class="text-[var(--muted-foreground)]">
+      Design global Tier-0 platforms that survive an entire AWS/GCP region outage without risking 100% global collateral damage: master RTO/RPO economics, AWS Cell-Based Architecture, Shuffle Sharding, static-stability failover (Route 53 ARC), and monotonic decreasing deques.
+    </p>
+  </header>
+
+  <section class="nutshell-box measure space-y-2.5">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">RTO and RPO dictate your architecture—and your cloud bill:</strong> Backup/Restore costs 1.05&times; (hours RTO); Active-Active multi-region delivers &lt; 60s RTO at 2–2.5&times; infra cost plus distributed-state complexity.</li>
+      <li><strong class="text-[var(--foreground)]">Cells cap blast radius mathematically:</strong> Splitting a monolithic global fleet into 20 independent self-contained cells ensures a bad config, poison-pill request, or DB meltdown hits at most 5% of customers—never 100%.</li>
+      <li><strong class="text-[var(--foreground)]">Practice Static Stability during failover:</strong> Never depend on a cloud Control Plane API inside a failing region to spin up replacement servers; pre-provision capacity and steer traffic via Data-Plane routing controls (Route 53 ARC).</li>
+      <li><strong class="text-[var(--foreground)]">Shuffle Sharding isolates noisy neighbors cheaply:</strong> Assigning each tenant a unique random subset of 2 out of 8 workers creates <code class="inline-code">C(8,2) = 28</code> virtual isolation silos without paying for 28 dedicated clusters.</li>
+      <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Monotonic decreasing deque (<em>Sliding Window Maximum</em>, LC #239) in strict <code class="inline-code">O(n)</code> time.</li>
+    </ul>
+  </section>
+
+  <!-- SECTION 1 -->
+  <section class="measure space-y-4 text-[var(--muted-foreground)]">
+    <h3 class="section-heading font-bold text-[var(--foreground)]">1. RTO, RPO &amp; The Four Disaster Recovery Tiers</h3>
+    <p>
+      Almost every senior System Design loop at Amazon, Google, Microsoft, and Stripe eventually drops the 3 AM disaster probe: <em>"A fiber cut or power event just took out all of <code class="inline-code">us-east-1</code>. How long is your platform down, how much customer data did you lose, and how much extra does your design cost every month?"</em>
+    </p>
+    <p>
+      Anchor every failover conversation on two crisp business numbers before touching boxes on a whiteboard:
+    </p>
+    <ul class="list-disc pl-5 space-y-1.5">
+      <li><strong class="text-[var(--foreground)]">RTO (Recovery Time Objective):</strong> Maximum allowable downtime before service resumes (e.g., 4 hours vs. 15 minutes vs. &lt; 60 seconds).</li>
+      <li><strong class="text-[var(--foreground)]">RPO (Recovery Point Objective):</strong> Maximum allowable window of lost committed writes measured backward from failure time (e.g., 1 hour vs. 5 seconds vs. strictly 0).</li>
+    </ul>
+    <p>
+      Do not reflexively pitch Active-Active Multi-Region for every system! Multi-AZ HA inside a single region already achieves 99.9%–99.95% availability at ~1.2&times; cost. Stepping up to true multi-region Active-Active doubles compute and cross-region replication bills <em>and</em> introduces multi-leader conflict resolution (Day 14). Only justify Active-Active when contractual four-nines SLAs (99.99%), global latency requirements (&lt; 50ms edge RTT), or catastrophic revenue-per-minute downtime justify the 2–2.5&times; operating cost.
+    </p>
+  </section>
+
+  <!-- Figure 18.1: DR Spectrum (Cost vs RTO/RPO) -->
+  <figure class="book-figure">
+    <svg viewBox="0 0 660 212" class="w-full h-auto" role="img" aria-labelledby="fig181-title fig181-desc">
+      <title id="fig181-title">Figure 18.1: Disaster Recovery Tiers — Cloud Cost Multiplier vs. RTO and RPO</title>
+      <desc id="fig181-desc">Four ascending steps left-to-right trading higher steady-state cost for dramatically lower RTO/RPO. Step 1 Backup &amp; Restore (~1.05x cost, RTO hours, RPO 15m-24h). Step 2 Pilot Light (~1.25x cost, async DB replica running, compute scaled 0 -> boots in 15-30m, RPO seconds). Step 3 Warm Standby (~1.6x cost, scaled-down live stack in Region B -> scales up in 2-5m, RPO seconds). Step 4 Multi-Region Active-Active (~2.2x+ cost, both regions serve live traffic -> RTO < 60s via ARC flip, RPO ~0-1s).</desc>
+
+      <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">DISASTER RECOVERY SPECTRUM: MATCH INFRASTRUCTURE COST TO TRUE BUSINESS RTO / RPO</text>
+
+      <!-- Step 1 -->
+      <rect x="14" y="114" width="148" height="86" rx="8" fill="var(--content)" stroke="var(--border)" stroke-width="1.3" />
+      <text x="88" y="134" text-anchor="middle" fill="var(--muted-foreground)" font-size="10" font-weight="700">1. BACKUP / RESTORE</text>
+      <text x="88" y="153" text-anchor="middle" fill="var(--foreground)" font-size="10.5" font-weight="700">Cost: ~1.05&times;</text>
+      <text x="88" y="172" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">RTO: 2–12 hours</text>
+      <text x="88" y="188" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">RPO: 15m – 24h</text>
+
+      <!-- Step 2 -->
+      <rect x="174" y="88" width="148" height="112" rx="8" fill="color-mix(in srgb, var(--chart-2) 10%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+      <text x="248" y="108" text-anchor="middle" fill="var(--chart-2)" font-size="10" font-weight="700">2. PILOT LIGHT</text>
+      <text x="248" y="128" text-anchor="middle" fill="var(--foreground)" font-size="10.5" font-weight="700">Cost: ~1.25&times;</text>
+      <text x="248" y="148" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">DB replica live; app off</text>
+      <text x="248" y="168" text-anchor="middle" fill="var(--chart-2)" font-size="9.5" font-weight="600">RTO: 15–30 min</text>
+      <text x="248" y="186" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">RPO: Seconds</text>
+
+      <!-- Step 3 -->
+      <rect x="334" y="60" width="148" height="140" rx="8" fill="color-mix(in srgb, var(--primary) 11%, var(--card))" stroke="var(--primary)" stroke-width="1.4" />
+      <text x="408" y="80" text-anchor="middle" fill="var(--primary)" font-size="10" font-weight="700">3. WARM STANDBY</text>
+      <text x="408" y="100" text-anchor="middle" fill="var(--foreground)" font-size="10.5" font-weight="700">Cost: ~1.5–1.7&times;</text>
+      <text x="408" y="122" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Min live stack in Reg B</text>
+      <text x="408" y="138" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">(scale up on failover)</text>
+      <text x="408" y="166" text-anchor="middle" fill="var(--primary)" font-size="9.5" font-weight="700">RTO: 2–10 min</text>
+      <text x="408" y="186" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">RPO: Seconds</text>
+
+      <!-- Step 4 -->
+      <rect x="494" y="32" width="152" height="168" rx="8" fill="color-mix(in srgb, var(--success) 13%, var(--card))" stroke="var(--success)" stroke-width="1.6" />
+      <text x="570" y="52" text-anchor="middle" fill="var(--success)" font-size="10" font-weight="700">4. ACTIVE-ACTIVE</text>
+      <text x="570" y="72" text-anchor="middle" fill="var(--foreground)" font-size="10.5" font-weight="700">Cost: ~2.1–2.5&times;</text>
+      <text x="570" y="96" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Both regions live 100%</text>
+      <text x="570" y="114" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Pre-scaled headroom</text>
+      <text x="570" y="132" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">ARC instant shift</text>
+      <text x="570" y="166" text-anchor="middle" fill="var(--success)" font-size="10" font-weight="700">RTO: &lt; 60 sec</text>
+      <text x="570" y="186" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="600">RPO: 0 to &lt; 1 sec</text>
+    </svg>
+    <figcaption><strong>Figure 18.1.</strong> An untested Warm Standby or Pilot Light almost always fails during a real outage because of drifted IAM policies, missing secrets, or stale container images—run live failover Game Days quarterly.</figcaption>
+  </figure>
+
+  <section class="space-y-4">
+    <div tabindex="0" role="region" aria-labelledby="t181-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t181-cap">Table 18.1. Disaster Recovery Strategy Trade-Offs and Hidden Operational Traps.</caption>
+        <thead>
+          <tr>
+            <th scope="col">DR Tier</th>
+            <th scope="col">Target SLA</th>
+            <th scope="col">Best Workload Fit</th>
+            <th scope="col">Classic Failure Trap</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Backup &amp; Restore</th>
+            <td data-label="SLA">99.0%–99.5%</td>
+            <td data-label="Fit">Internal analytics, non-urgent reporting, dev tooling</td>
+            <td data-label="Trap">Corrupted backups never test-restored; missing KMS decryption key in Region B</td>
+          </tr>
+          <tr>
+            <th scope="row">Pilot Light</th>
+            <td data-label="SLA">99.9%</td>
+            <td data-label="Fit">Cost-sensitive B2B SaaS tolerating 20m regional failover</td>
+            <td data-label="Trap">Capacity exhaustion ("InsufficientInstanceCapacity") when booting 100 EC2 nodes during a regional disaster!</td>
+          </tr>
+          <tr>
+            <th scope="row">Warm Standby</th>
+            <td data-label="SLA">99.95%</td>
+            <td data-label="Fit">Enterprise operational SaaS with moderate failover budget</td>
+            <td data-label="Trap">Cold caches + slow autoscaling cause cascading 503s when traffic surges 5&times; onto Region B</td>
+          </tr>
+          <tr>
+            <th scope="row">Multi-Region Active-Active</th>
+            <td data-label="SLA">99.99%+</td>
+            <td data-label="Fit">Global payments, auth/identity, tier-0 commerce &amp; messaging</td>
+            <td data-label="Trap">Cross-region write conflicts, legal residency violations (Day 19), or split-brain failovers</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- SECTION 2 -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">2. AWS Cell-Based Architecture &amp; Static Stability Failover</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Even inside a multi-AZ or multi-region deployment, a traditional shared-everything architecture carries a terrifying flaw: <strong class="text-[var(--foreground)]">a single bad configuration push, memory leak, poison-pill request, or retry storm hits 100% of global customers simultaneously</strong>. That is why AWS, Slack, Shopify, DoorDash, and Stripe organize hyperscale platforms into a <strong class="text-[var(--foreground)]">Cell-Based Architecture</strong> (the bulkhead pattern applied to an entire stack).
+      </p>
+      <p>
+        A <strong class="text-[var(--foreground)]">Cell</strong> is a completely self-contained miniature copy of your application—its own API fleet, worker queues, Redis cache, and database shard—serving strictly a fixed slice of tenants or users (for example, 20 cells each holding 5% of customers). Notice the four ironclad rules of Cell-Based Architecture:
+      </p>
+      <ol class="list-decimal pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]">Maximum Blast Radius = <code class="inline-code">1 / N</code>:</strong> Because cells share <em>zero</em> mutable state and never call across cell boundaries, a catastrophic bug or poison pill inside Cell 4 cannot touch the other 95% of customers!</li>
+        <li><strong class="text-[var(--foreground)]">Ultra-Thin Stateless Cell Router:</strong> The single shared layer sitting in front of cells must be brutally simple, rock-solid, and rarely changed—merely hashing <code class="inline-code">org_id</code> (or reading a lightweight replicated routing table) to forward traffic to the customer's assigned cell. Never put complex business logic inside the router!</li>
+        <li><strong class="text-[var(--foreground)]">Wave Deployments Across Cells:</strong> Never deploy a new release to all 20 cells at once! Deploy to Cell 0 (Internal Canary) &rarr; Cell 1 (1% pilot) &rarr; Wave 2 (20%) &rarr; Wave 3 (Remaining cells) with automated SLO burn gates (Day 7) halting rollout immediately if Cell 1 degrades.</li>
+        <li><strong class="text-[var(--foreground)]">Static Stability &amp; Data-Plane Failover (AWS Route 53 ARC):</strong> During a major regional outage, <strong class="text-[var(--foreground)]">assume the cloud Control Plane (EC2 AutoScaling, IAM edits, Terraform, Route 53 API updates) is broken or heavily throttled!</strong> Design for <em>Static Stability</em>: each active region runs with enough pre-provisioned headroom (~60% normal peak utilization) to absorb its paired region's traffic without launching a single new VM, and failover uses ultra-reliable Data-Plane health checks / <strong>Route 53 Application Recovery Controller (ARC)</strong> routing switches across 5 redundant clusters instead of waiting on DNS TTL caches or manual control-plane mutations.</li>
+      </ol>
+    </div>
+
+    <!-- Figure 18.2: Monolithic Fleet vs Cell-Based Blast Radius -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 218" class="w-full h-auto" role="img" aria-labelledby="fig182-title fig182-desc">
+        <title id="fig182-title">Figure 18.2: Shared Global Stack (100% Outage) vs. AWS Cell-Based Architecture (5% Blast-Radius Cap)</title>
+        <desc id="fig182-desc">Left panel (Shared Stack): One bad deploy or poison-pill query takes down the shared API/Redis/DB cluster impacting 100% of customers. Right panel (Cell-Based Bulkheads): Thin stateless Cell Router directs Org slices into 4 independent self-contained cells (Cell 1..4, each with own API+Cache+DB). Cell 2 suffers a poison-pill outage (red) while Cells 1, 3, and 4 remain 100% green and isolated.</desc>
+
+        <line x1="252" y1="12" x2="252" y2="206" stroke="var(--border)" stroke-width="1.2" stroke-dasharray="4 4" />
+
+        <!-- Left: Shared Monolith -->
+        <text x="126" y="20" text-anchor="middle" fill="var(--error)" font-size="10.5" font-weight="700">SHARED FLEET (100% BLAST)</text>
+        <rect x="20" y="36" width="212" height="114" rx="8" fill="color-mix(in srgb, var(--error) 12%, var(--card))" stroke="var(--error)" stroke-width="1.6" />
+        <text x="126" y="64" text-anchor="middle" fill="var(--error)" font-size="11" font-weight="700">1 Giant Shared Cluster</text>
+        <text x="126" y="88" text-anchor="middle" fill="var(--foreground)" font-size="9.5">Shared API + Redis + DB</text>
+        <text x="126" y="112" text-anchor="middle" fill="var(--error)" font-size="10" font-weight="700">1 poison pill / bad config</text>
+        <text x="126" y="132" text-anchor="middle" fill="var(--error)" font-size="10.5" font-weight="700">&rarr; 100% CUSTOMERS DOWN</text>
+
+        <rect x="20" y="164" width="212" height="36" rx="6" fill="var(--content)" stroke="var(--border)" />
+        <text x="126" y="186" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Max blast radius: Unbounded</text>
+
+        <!-- Right: Cell-Based -->
+        <text x="456" y="20" text-anchor="middle" fill="var(--success)" font-size="10.5" font-weight="700">CELL-BASED BULKHEADS (BLAST CAPPED AT 1/N)</text>
+
+        <!-- Thin Router -->
+        <rect x="274" y="34" width="372" height="32" rx="6" fill="color-mix(in srgb, var(--primary) 13%, var(--card))" stroke="var(--primary)" stroke-width="1.5" />
+        <text x="460" y="54" text-anchor="middle" fill="var(--primary)" font-size="10.5" font-weight="700">Ultra-Thin Stateless Cell Router (org_id &rarr; cell_id)</text>
+
+        <!-- Connectors -->
+        <line x1="316" y1="66" x2="316" y2="86" stroke="var(--success)" stroke-width="1.5" />
+        <line x1="412" y1="66" x2="412" y2="86" stroke="var(--error)" stroke-width="1.5" />
+        <line x1="508" y1="66" x2="508" y2="86" stroke="var(--success)" stroke-width="1.5" />
+        <line x1="604" y1="66" x2="604" y2="86" stroke="var(--success)" stroke-width="1.5" />
+
+        <!-- Cell 1 -->
+        <rect x="274" y="88" width="84" height="72" rx="7" fill="color-mix(in srgb, var(--success) 12%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+        <text x="316" y="108" text-anchor="middle" fill="var(--success)" font-size="10" font-weight="700">CELL 1</text>
+        <text x="316" y="126" text-anchor="middle" fill="var(--foreground)" font-size="9">API+Cache+DB</text>
+        <text x="316" y="146" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="700">100% UP</text>
+
+        <!-- Cell 2 (FAULTY) -->
+        <rect x="370" y="88" width="84" height="72" rx="7" fill="color-mix(in srgb, var(--error) 16%, var(--card))" stroke="var(--error)" stroke-width="1.7" />
+        <text x="412" y="108" text-anchor="middle" fill="var(--error)" font-size="10" font-weight="700">CELL 2</text>
+        <text x="412" y="126" text-anchor="middle" fill="var(--foreground)" font-size="9">Poison pill!</text>
+        <text x="412" y="146" text-anchor="middle" fill="var(--error)" font-size="9.5" font-weight="700">CONTAINED</text>
+
+        <!-- Cell 3 -->
+        <rect x="466" y="88" width="84" height="72" rx="7" fill="color-mix(in srgb, var(--success) 12%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+        <text x="508" y="108" text-anchor="middle" fill="var(--success)" font-size="10" font-weight="700">CELL 3</text>
+        <text x="508" y="126" text-anchor="middle" fill="var(--foreground)" font-size="9">API+Cache+DB</text>
+        <text x="508" y="146" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="700">100% UP</text>
+
+        <!-- Cell 4 -->
+        <rect x="562" y="88" width="84" height="72" rx="7" fill="color-mix(in srgb, var(--success) 12%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+        <text x="604" y="108" text-anchor="middle" fill="var(--success)" font-size="10" font-weight="700">CELL 4</text>
+        <text x="604" y="126" text-anchor="middle" fill="var(--foreground)" font-size="9">API+Cache+DB</text>
+        <text x="604" y="146" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="700">100% UP</text>
+
+        <rect x="274" y="170" width="372" height="30" rx="6" fill="color-mix(in srgb, var(--success) 9%, var(--card))" stroke="var(--success)" />
+        <text x="460" y="189" text-anchor="middle" fill="var(--foreground)" font-size="9.5" font-weight="600">At N = 20 cells: 1 cell outage impacts strictly &le; 5% of tenants; Wave deploys stop at Cell 1.</text>
+      </svg>
+      <figcaption><strong>Figure 18.2.</strong> Cell architecture turns existential "company-wide Sev-0 outages" into bounded, localized incidents—and naturally maps onto whale-tenant isolation and regional data residency (Day 19).</figcaption>
+    </figure>
+
+    <!-- Figure 18.3: Active-Active Regional Failover via ARC -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 202" class="w-full h-auto" role="img" aria-labelledby="fig183-title fig183-desc">
+        <title id="fig183-title">Figure 18.3: Active-Active Multi-Region Failover Using Route 53 ARC Data-Plane Controls</title>
+        <desc id="fig183-desc">Global Edge / Route 53 ARC Data Plane routes traffic across Region A (us-east-1, impaired/red, drained to 0%) and Region B (us-west-2, healthy/green, pre-provisioned with 2x headroom absorbing 100% traffic with zero autoscaling lag). Bidirectional async replication syncs DynamoDB Global Tables or Aurora Global DB between regions.</desc>
+
+        <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">STATIC-STABILITY ACTIVE-ACTIVE FAILOVER (ZERO DEPENDENCY ON BROKEN REGION CONTROL PLANE)</text>
+
+        <!-- Edge ARC Router -->
+        <rect x="176" y="30" width="308" height="38" rx="7" fill="color-mix(in srgb, var(--primary) 14%, var(--card))" stroke="var(--primary)" stroke-width="1.5" />
+        <text x="330" y="47" text-anchor="middle" fill="var(--primary)" font-size="10.5" font-weight="700">Global Edge + Route 53 ARC (Data Plane)</text>
+        <text x="330" y="61" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">5 redundant clusters &bull; flips in &lt; 60s without control plane</text>
+
+        <!-- Left arrow (OFF) -->
+        <line x1="246" y1="68" x2="156" y2="104" stroke="var(--error)" stroke-width="1.6" stroke-dasharray="4 3" />
+        <text x="160" y="88" fill="var(--error)" font-size="9.5" font-weight="700">0% (Drained!)</text>
+
+        <!-- Right arrow (100% ON) -->
+        <line x1="414" y1="68" x2="504" y2="104" stroke="var(--success)" stroke-width="2.4" />
+        <polygon points="501,98 510,106 498,107" fill="var(--success)" />
+        <text x="514" y="88" fill="var(--success)" font-size="9.5" font-weight="700">100% Absorbed!</text>
+
+        <!-- Region A (Impaired) -->
+        <rect x="20" y="106" width="268" height="82" rx="8" fill="color-mix(in srgb, var(--error) 10%, var(--card))" stroke="var(--error)" stroke-width="1.5" stroke-dasharray="4 2" />
+        <text x="154" y="128" text-anchor="middle" fill="var(--error)" font-size="10.5" font-weight="700">Region A · us-east-1 (IMPAIRED)</text>
+        <text x="154" y="148" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Cells A1..A10 isolated via ARC switch</text>
+        <text x="154" y="168" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">Control plane unreachable (ignored!)</text>
+
+        <!-- Region B (Healthy) -->
+        <rect x="372" y="106" width="268" height="82" rx="8" fill="color-mix(in srgb, var(--success) 12%, var(--card))" stroke="var(--success)" stroke-width="1.6" />
+        <text x="506" y="128" text-anchor="middle" fill="var(--success)" font-size="10.5" font-weight="700">Region B · us-west-2 (HEALTHY)</text>
+        <text x="506" y="148" text-anchor="middle" fill="var(--foreground)" font-size="9.5">Pre-scaled @ 45% baseline &rarr; 90% load</text>
+        <text x="506" y="168" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="600">Zero cold-boot VM dependency!</text>
+
+        <!-- Replication line -->
+        <line x1="288" y1="147" x2="365" y2="147" stroke="var(--chart-2)" stroke-width="1.5" stroke-dasharray="3 2" />
+        <text x="330" y="140" text-anchor="middle" fill="var(--chart-2)" font-size="8.5" font-weight="700">Async Sync</text>
+      </svg>
+      <figcaption><strong>Figure 18.3.</strong> Static Stability means Region B survives Region A's death using <em>already-running</em> capacity—because the exact moment a major cloud region fails, thousands of companies simultaneously race to launch EC2/GCE VMs in the surviving region.</figcaption>
+    </figure>
+
+    <!-- SECTION 3: SHUFFLE SHARDING -->
+    <div class="measure space-y-3 text-[var(--muted-foreground)] pt-2">
+      <h3 class="section-heading font-bold text-[var(--foreground)]">3. Shuffle Sharding: Near-Dedicated Isolation at Shared-Pool Cost</h3>
+      <p>
+        What if you host 5,000 B2B customers on a shared fleet of 8 worker clusters (or 8 queue shards), so giving every tenant a dedicated cell is financially impossible—yet one misbehaving tenant sending a poison-pill payload or 50&times; traffic burst still knocks out 12.5% of your customers on a standard 8-shard hash?
+      </p>
+      <p>
+        AWS Route 53 and Amazon SQS use an ingenious combinatorial trick called <strong class="text-[var(--foreground)]">Shuffle Sharding</strong>: instead of assigning each tenant to 1 shard, assign every tenant a unique deterministic <em>combination of 2 (or 3) workers</em> out of the 8-worker fleet! With just 8 workers taken 2 at a time, there are <code class="inline-code">C(8, 2) = 28</code> distinct virtual shards (and with 16 workers taken 4 at a time, <strong class="text-[var(--foreground)]">1,820 virtual shards!</strong>). Even if a toxic tenant completely crashes BOTH of its assigned workers (#2 and #5), another tenant assigned to (#2 and #7) simply retries onto its healthy backup worker #7—meaning <strong class="text-[var(--foreground)]">96%+ of all other tenants experience ZERO outage!</strong>
+      </p>
+    </div>
+
+    <!-- Figure 18.4: Shuffle Sharding Visual -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 176" class="w-full h-auto" role="img" aria-labelledby="fig184-title fig184-desc">
+        <title id="fig184-title">Figure 18.4: Shuffle Sharding Isolates Poison-Pill Tenants Across C(8,2) = 28 Virtual Silos</title>
+        <desc id="fig184-desc">Top row shows 3 tenants: Toxic Tenant X mapped to Workers (W2, W5), Innocent Tenant Y mapped to (W2, W7), Innocent Tenant Z mapped to (W1, W4). Toxic Tenant X kills W2 and W5 (both red). Tenant Y automatically fails over to healthy W7 and stays 100% green, while Tenant Z never touches W2/W5 at all!</desc>
+
+        <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">SHUFFLE SHARDING (8 WORKERS, 2 PER TENANT &rarr; C(8,2) = 28 VIRTUAL SILOS)</text>
+
+        <!-- Tenants -->
+        <rect x="24" y="34" width="174" height="34" rx="6" fill="color-mix(in srgb, var(--error) 14%, var(--card))" stroke="var(--error)" stroke-width="1.5" />
+        <text x="111" y="55" text-anchor="middle" fill="var(--error)" font-size="10" font-weight="700">Toxic Tenant X &rarr; {W2, W5}</text>
+
+        <rect x="242" y="34" width="184" height="34" rx="6" fill="color-mix(in srgb, var(--success) 13%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="334" y="55" text-anchor="middle" fill="var(--success)" font-size="10" font-weight="700">Tenant Y &rarr; {W2, W7} (SAFE!)</text>
+
+        <rect x="468" y="34" width="168" height="34" rx="6" fill="color-mix(in srgb, var(--chart-2) 13%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+        <text x="552" y="55" text-anchor="middle" fill="var(--chart-2)" font-size="10" font-weight="700">Tenant Z &rarr; {W1, W4}</text>
+
+        <!-- Worker nodes W1..W8 (width 64, gap 12, start x=24) -->
+        <g font-family="monospace" text-anchor="middle" font-size="10.5">
+          <rect x="24"  y="112" width="64" height="36" rx="6" fill="color-mix(in srgb, var(--success) 12%, var(--card))" stroke="var(--success)" /><text x="56"  y="134" fill="var(--success)" font-weight="700">W1 OK</text>
+          <rect x="100" y="112" width="64" height="36" rx="6" fill="color-mix(in srgb, var(--error) 18%, var(--card))" stroke="var(--error)" stroke-width="1.6" /><text x="132" y="134" fill="var(--error)" font-weight="700">W2 DOWN</text>
+          <rect x="176" y="112" width="64" height="36" rx="6" fill="var(--content)" stroke="var(--border)" /><text x="208" y="134" fill="var(--muted-foreground)">W3 OK</text>
+          <rect x="252" y="112" width="64" height="36" rx="6" fill="color-mix(in srgb, var(--success) 12%, var(--card))" stroke="var(--success)" /><text x="284" y="134" fill="var(--success)" font-weight="700">W4 OK</text>
+          <rect x="328" y="112" width="64" height="36" rx="6" fill="color-mix(in srgb, var(--error) 18%, var(--card))" stroke="var(--error)" stroke-width="1.6" /><text x="360" y="134" fill="var(--error)" font-weight="700">W5 DOWN</text>
+          <rect x="404" y="112" width="64" height="36" rx="6" fill="var(--content)" stroke="var(--border)" /><text x="436" y="134" fill="var(--muted-foreground)">W6 OK</text>
+          <rect x="480" y="112" width="64" height="36" rx="6" fill="color-mix(in srgb, var(--success) 18%, var(--card))" stroke="var(--success)" stroke-width="1.6" /><text x="512" y="134" fill="var(--success)" font-weight="700">W7 OK*</text>
+          <rect x="556" y="112" width="64" height="36" rx="6" fill="var(--content)" stroke="var(--border)" /><text x="588" y="134" fill="var(--muted-foreground)">W8 OK</text>
+        </g>
+
+        <!-- Wiring lines -->
+        <line x1="111" y1="68" x2="132" y2="112" stroke="var(--error)" stroke-width="1.8" />
+        <line x1="111" y1="68" x2="360" y2="112" stroke="var(--error)" stroke-width="1.8" />
+        <line x1="334" y1="68" x2="132" y2="112" stroke="var(--warning)" stroke-width="1.2" stroke-dasharray="3 3" />
+        <line x1="334" y1="68" x2="512" y2="112" stroke="var(--success)" stroke-width="1.9" />
+
+        <text x="330" y="168" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Tenant Y retries past crashed W2 onto healthy W7 &rarr; Only tenants sharing the EXACT pair {W2, W5} (~3.5%) see downtime!</text>
+      </svg>
+      <figcaption><strong>Figure 18.4.</strong> Shuffle Sharding gives nearly dedicated-cluster fault isolation at a fraction of the cloud bill—an immediate Staff-level standout answer in multi-tenant SaaS design interviews.</figcaption>
+    </figure>
+
+    <div tabindex="0" role="region" aria-labelledby="t182-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t182-cap">Table 18.2. Cell-Based &amp; Multi-Region Operational Readiness Rules.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Rule</th>
+            <th scope="col">Why It Matters</th>
+            <th scope="col">Verification Check</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Zero Cross-Cell Shared Mutable State</th>
+            <td data-label="Why">One shared Redis or auth DB turns 20 cells back into a 100% single point of failure</td>
+            <td data-label="Check">Chaos test kills Cell 1's entire VPC; assert zero elevated errors in Cells 2–20</td>
+          </tr>
+          <tr>
+            <th scope="row">Pre-Scaled Headroom (Static Stability)</th>
+            <td data-label="Why">Autoscaling APIs stall when an entire AWS region fails and customers rush to buy VMs</td>
+            <td data-label="Check">Maintain &le; 45% peak CPU per active region in 2-region active-active pairs</td>
+          </tr>
+          <tr>
+            <th scope="row">Quarterly Live Failover Game Days</th>
+            <td data-label="Why">Unexercised failover paths silently rot within 60 days from IAM/schema/DNS drift</td>
+            <td data-label="Check">Drain Region A live during business hours for 30 minutes once per quarter</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 18.1 · src/routing/cell-router.ts — Stateless Cell Router With Static Failover Table (TypeScript)</p>
+<pre class="book-code"><code class="language-typescript">export interface CellEndpoint {
+  cellId: string;
+  primaryRegion: string;
+  primaryUrl: string;
+  failoverRegion: string;
+  failoverUrl: string;
+}
+
+export class StatelessCellRouter {
+  // Loaded into local RAM from immutable S3/edge snapshot — zero live control-plane calls!
+  constructor(
+    private readonly directory: ReadonlyMap&lt;string, CellEndpoint&gt;,
+    private readonly drainedRegions: ReadonlySet&lt;string&gt; // Controlled via ARC data-plane switch
+  ) {}
+
+  resolveTargetUrl(orgId: string): { url: string; region: string; cellId: string } {
+    const cell = this.directory.get(orgId);
+    if (!cell) throw new Error(`Unknown tenant routing mapping for org ${orgId}`);
+
+    if (!this.drainedRegions.has(cell.primaryRegion)) {
+      return { url: cell.primaryUrl, region: cell.primaryRegion, cellId: cell.cellId };
+    }
+    if (!this.drainedRegions.has(cell.failoverRegion)) {
+      return { url: cell.failoverUrl, region: cell.failoverRegion, cellId: cell.cellId };
+    }
+    throw new Error(`Both primary and failover regions drained for cell ${cell.cellId}`);
+  }
+}</code></pre>
+    </div>
+  </section>
+
+  <!-- SECTION 4: 20% CODING BLOCK -->
+  <section class="space-y-5 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-2">
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~12 Minutes</p>
+      <h3 class="section-heading font-bold">4. Monotonic Queue Mastery #1: Decreasing Deque (<code class="inline-code">Sliding Window Maximum</code>, LC #239)</h3>
+      <p class="text-[var(--muted-foreground)]">
+        Having completed our 6-day Binary Search arc, we enter our final Part II algorithmic superpower: <strong class="text-[var(--foreground)]">Monotonic Deques &amp; Monotonic Stacks</strong>—used internally by real-time metrics engines (rolling p99/max latency windows!) and tested heavily at Meta, Google, and ByteDance.
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        In <strong class="text-[var(--foreground)]">Sliding Window Maximum (LC #239)</strong>, scanning each window of size <code class="inline-code">k</code> takes <code class="inline-code">O(n &times; k)</code>, and a max-heap takes <code class="inline-code">O(n log k)</code>. A <strong class="text-[var(--foreground)]">Monotonic Decreasing Deque</strong> storing <em>indices</em> drops this to strict <strong class="text-[var(--foreground)]"><code class="inline-code">O(n)</code> time</strong>! Why? Whenever a larger incoming element <code class="inline-code">nums[i]</code> enters from the right, every smaller element currently sitting at the back of the deque can <em>never</em> be the maximum of this window or any future window (it is both smaller AND older)—so pop them immediately from the back! Pop expired indices (<code class="inline-code">dq[0] &le; i - k</code>) from the front, and <code class="inline-code">nums[dq[0]]</code> is always the exact window maximum in <code class="inline-code">O(1)</code>!
+      </p>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 18.2 · Python — O(n) Monotonic Decreasing Deque (NeetCode / LC #239 Sliding Window Maximum)</p>
+<pre class="book-code"><code class="language-python">from collections import deque
+
+def max_sliding_window(nums: list[int], k: int) -&gt; list[int]:
+    """
+    Invariant: `dq` stores array indices whose values are strictly decreasing
+    front-to-back, and all indices inside `dq` belong to the current window
+    [i - k + 1 .. i]. Each index is pushed once and popped at most once.
+    Time: O(n) | Space: O(k)
+    """
+    dq: deque[int] = deque()
+    res: list[int] = []
+
+    for i, val in enumerate(nums):
+        # 1. Evict indices that slid out of the left edge of the window
+        if dq and dq[0] &lt;= i - k:
+            dq.popleft()
+
+        # 2. Maintain monotonic decreasing order: discard smaller older elements
+        while dq and nums[dq[-1]] &lt;= val:
+            dq.pop()
+
+        dq.append(i)
+
+        # 3. Record window max once first full window of size k is formed
+        if i &gt;= k - 1:
+            res.append(nums[dq[0]])
+
+    return res</code></pre>
+    </div>
+
+    <!-- Figure 18.5: LC #239 Monotonic Deque Visual Trace -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 198" class="w-full h-auto" role="img" aria-labelledby="fig185-title fig185-desc">
+        <title id="fig185-title">Figure 18.5: Sliding Window Maximum (LC #239) Monotonic Decreasing Deque Trace</title>
+        <desc id="fig185-desc">Four key steps tracing nums = [1, 3, -1, -3, 5, 3, 6, 7], k = 3. At i=2 (window [1,3,-1]): dq holds [idx1(3), idx2(-1)] -> emit 3. At i=3 (window [3,-1,-3]): dq holds [idx1(3), idx2(-1), idx3(-3)] -> emit 3. At i=4 (val=5, window [-1,-3,5]): idx1(3) expires from front AND -3, -1 pop from back -> dq=[idx4(5)] -> emit 5. At i=6 (val=6): 3 and 5 pop from back -> dq=[idx6(6)] -> emit 6.</desc>
+
+        <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">LC #239 DEQUE TRACE · nums = [1, 3, -1, -3, 5, 3, 6, 7], k = 3 &rarr; [3, 3, 5, 5, 6, 7]</text>
+
+        <g font-family="monospace" font-size="10.5">
+          <!-- Step 1 -->
+          <text x="14" y="54" fill="var(--chart-2)" font-weight="700">i=2 [1, 3, -1]</text>
+          <rect x="150" y="36" width="234" height="28" rx="5" fill="color-mix(in srgb, var(--chart-2) 13%, var(--card))" stroke="var(--chart-2)" />
+          <text x="164" y="54" fill="var(--foreground)">dq = [ 1(val=3), 2(val=-1) ]</text>
+          <text x="404" y="54" fill="var(--success)" font-weight="700">front=3 &rarr; out: 3</text>
+
+          <!-- Step 2 -->
+          <text x="14" y="92" fill="var(--primary)" font-weight="700">i=3 [3, -1, -3]</text>
+          <rect x="150" y="74" width="234" height="28" rx="5" fill="color-mix(in srgb, var(--primary) 13%, var(--card))" stroke="var(--primary)" />
+          <text x="164" y="92" fill="var(--foreground)">dq = [ 1(3), 2(-1), 3(-3) ]</text>
+          <text x="404" y="92" fill="var(--success)" font-weight="700">front=3 &rarr; out: 3</text>
+
+          <!-- Step 3 -->
+          <text x="14" y="130" fill="var(--warning)" font-weight="700">i=4 [-1, -3, 5]</text>
+          <rect x="150" y="112" width="234" height="28" rx="5" fill="color-mix(in srgb, var(--warning) 14%, var(--card))" stroke="var(--warning)" />
+          <text x="164" y="130" fill="var(--foreground)">evict 1; pop -3,-1 &rarr; [ 4(5) ]</text>
+          <text x="404" y="130" fill="var(--success)" font-weight="700">front=5 &rarr; out: 5</text>
+
+          <!-- Step 4 -->
+          <text x="14" y="168" fill="var(--success)" font-weight="700">i=6 [5, 3, 6]</text>
+          <rect x="150" y="150" width="234" height="28" rx="5" fill="color-mix(in srgb, var(--success) 16%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+          <text x="164" y="168" fill="var(--foreground)">pop 3, pop 5 &rarr; [ 6(6) ]</text>
+          <text x="404" y="168" fill="var(--success)" font-weight="700">front=6 &rarr; out: 6</text>
+        </g>
+
+        <text x="330" y="192" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Amortized O(n): Every index enters the deque exactly once and leaves at most once (total ops &le; 2n).</text>
+      </svg>
+      <figcaption><strong>Figure 18.5.</strong> Always store <em>indices</em> (not raw values) inside the deque so you can test window expiration (<code class="inline-code">dq[0] &le; i - k</code>) in <code class="inline-code">O(1)</code> even when duplicate numbers appear.</figcaption>
+    </figure>
+  </section>
+
+  <!-- SECTION 5: RAPID RETENTION CHECK -->
+  <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
+    <h3 class="section-heading font-bold">5. 3-Minute Rapid Retention Check</h3>
+    <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Why does Static Stability forbid relying on EC2 AutoScaling to handle a full AWS region failover?</strong> During a regional outage, cloud control planes are often degraded and neighboring regions face instant capacity exhaustion; pre-scaling each active region at &le; 45% baseline absorbs failover immediately without creating a single VM.</li>
+      <li><strong class="text-[var(--foreground)]">What happens if you put complex customer-auth database queries inside a Cell-Based Architecture's top-level Cell Router?</strong> You re-introduce a single global failure domain—if that shared DB slows down, all 20 cells go dark together; keep the Cell Router stateless and ultra-thin.</li>
+      <li><strong class="text-[var(--foreground)]">How does Shuffle Sharding cut noisy-neighbor blast radius across 8 workers without buying 28 servers?</strong> Assigning each tenant a unique random pair of 2 workers creates <code class="inline-code">C(8,2) = 28</code> virtual silos; tenants sharing only 1 worker fail over cleanly to their healthy second worker.</li>
+      <li><strong class="text-[var(--foreground)]">In LC #239, why is the inner <code class="inline-code">while</code> loop still <code class="inline-code">O(n)</code> overall instead of <code class="inline-code">O(n &times; k)</code>?</strong> Every array index is appended to the deque once and popped at most once across the entire run, bounding total loop iterations strictly to <code class="inline-code">&le; 2n</code>.</li>
+    </ol>
+  </section>
+
+  <section class="refs-box measure space-y-2 text-sm text-[var(--muted-foreground)]">
+    <h3 class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">Optional Further Reading</h3>
+    <ul class="list-disc pl-5 space-y-1">
+      <li><a href="https://aws.amazon.com/builders-library/workload-isolation-using-shuffle-sharding/" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">AWS Builders' Library — Workload Isolation Using Shuffle Sharding</a> — Interactive math behind Route 53's combinatorial blast-radius reduction.</li>
+      <li><a href="https://docs.aws.amazon.com/wellarchitected/latest/reducing-scope-of-impact-with-cell-based-architecture/reducing-scope-of-impact-with-cell-based-architecture.html" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">AWS Well-Architected — Reducing Scope of Impact With Cell-Based Architecture</a> — Reference guide to cell routing, sizing, and wave deployments.</li>
+    </ul>
+  </section>
+
+  <label class="day-complete-box">
+    <input type="checkbox" class="day-done-check" data-day="18" />
+    <span class="day-done-body space-y-0.5">
+      <span class="day-done-title block font-semibold text-sm">Mark Day 18 Complete</span>
+      <span class="block text-xs text-[var(--muted-foreground)]">Completed DR tiers/RTO-RPO, Cell-Based Architecture, Static Stability ARC failover, Shuffle Sharding, and LC #239.</span>
+    </span>
+  </label>
+</article>

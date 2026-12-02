@@ -1,0 +1,438 @@
+<article id="day-19" tabindex="-1" data-part="2" data-nav="Day 19 · Privacy, Residency &amp; Crypto-Shredding" data-time="~60 min (80/20)" class="space-y-10">
+  <header class="space-y-3 measure">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 19 of 90 · Part II: Storage, Replication, Sharding &amp; Systems · ~48 min reading + ~12 min coding</p>
+    <h2 class="day-heading font-bold">Privacy by Design (Apple/EU Bar): GDPR Data Residency, Envelope Encryption &amp; Crypto-Shredding</h2>
+    <p class="text-[var(--muted-foreground)]">
+      Engineer privacy and compliance straight into your storage architecture—the exact standard probed in Apple ICT5+/EM, enterprise B2B, and global SaaS loops: regional GDPR cell pinning, per-tenant envelope encryption, instant crypto-shredding across immutable backups, Postgres RLS isolation, and monotonic stacks.
+    </p>
+  </header>
+
+  <section class="nutshell-box measure space-y-2.5">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Never replicate EU PII across US borders during failover:</strong> Pair regional cells strictly inside the same legal perimeter (e.g., <code class="inline-code">eu-west-1</code> + <code class="inline-code">eu-central-1</code>) with regional KMS Customer-Managed Keys and regional logs.</li>
+      <li><strong class="text-[var(--foreground)]">Envelope Encryption scales security without KMS bottlenecks:</strong> KMS encrypts only tiny per-tenant Data Encryption Keys (DEKs); your app encrypts payloads locally in sub-milliseconds with AES-256-GCM.</li>
+      <li><strong class="text-[var(--foreground)]">Crypto-Shredding solves "Right to Be Forgotten" on immutable backups:</strong> Destroying a user's/tenant's unique DEK renders terabytes of cold WAL archives, S3 snapshots, and Iceberg logs mathematically unreadable in seconds.</li>
+      <li><strong class="text-[var(--foreground)]">Apple's 4 Privacy-by-Design pillars are architectural, not legal checkboxes:</strong> Data minimization, on-device computation, unlinkable ephemeral IDs, and local differential privacy before telemetry ever leaves the client.</li>
+      <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Monotonic decreasing stack (<em>Daily Temperatures</em>, LC #739) in <code class="inline-code">O(n)</code> time.</li>
+    </ul>
+  </section>
+
+  <!-- SECTION 1 -->
+  <section class="measure space-y-4 text-[var(--muted-foreground)]">
+    <h3 class="section-heading font-bold text-[var(--foreground)]">1. GDPR Data Residency &amp; Legally Pinning Multi-Region Cells</h3>
+    <p>
+      Yesterday you designed an Active-Active multi-region Cell Architecture for four-nines availability. Now add the real-world regulatory constraint that trips up 70% of candidates in global enterprise and Big Tech interviews: <strong class="text-[var(--foreground)]">Data Residency &amp; Sovereignty</strong> (EU GDPR, UK GDPR, Australian/Canadian healthcare &amp; public-sector mandates, and customer BYOK contracts).
+    </p>
+    <p>
+      If your system globally replicates all customer rows across <code class="inline-code">us-east-1</code> and <code class="inline-code">eu-central-1</code>—or fails over European tenants into Virginia when Frankfurt degrades—you have committed an immediate cross-border data transfer breach! Worse, accidental leaks rarely happen in the primary database alone; they happen silently through <strong class="text-[var(--foreground)]">secondary pipelines</strong>: US-hosted Datadog/Sentry log aggregators capturing European emails in stack traces, global AI inference endpoints shipping EU prompts to US GPUs, or centralized US Snowflake warehouses ingesting raw PII tables.
+    </p>
+    <p>
+      The clean Big Tech pattern merges yesterday's Cell Architecture with <strong class="text-[var(--foreground)]">Jurisdiction-Pinned Regional Silos</strong> (Figure 19.1):
+    </p>
+    <ul class="list-disc pl-5 space-y-1.5">
+      <li><strong class="text-[var(--foreground)]">Intra-Perimeter Active-Active Pairs:</strong> Pin EU tenants exclusively to EU cells paired across <strong>Dublin (<code class="inline-code">eu-west-1</code>) &harr; Frankfurt (<code class="inline-code">eu-central-1</code>)</strong>; pin US tenants to Virginia &harr; Oregon. Regional failover stays 100% inside the legal boundary!</li>
+      <li><strong class="text-[var(--foreground)]">PII-Free Global Routing Directory:</strong> Store strictly opaque routing tokens (<code class="inline-code">sha256(org_slug) &rarr; { region: "EU", cell: "eu-cell-04" }</code>) in your global lookup directory—zero names, emails, or addresses ever cross borders.</li>
+      <li><strong class="text-[var(--foreground)]">Regionalized Telemetry, KMS &amp; AI Inference:</strong> Route OTel traces, S3 backups, AWS KMS keys, and LLM API endpoints (e.g., AWS Bedrock / Vertex AI regional EU endpoints) exclusively within the cell's home jurisdiction.</li>
+    </ul>
+  </section>
+
+  <!-- Figure 19.1: GDPR Regional Cell Silos -->
+  <figure class="book-figure">
+    <svg viewBox="0 0 660 218" class="w-full h-auto" role="img" aria-labelledby="fig191-title fig191-desc">
+      <title id="fig191-title">Figure 19.1: GDPR-Compliant Regional Cell Pinning (Zero Cross-Border PII Replication)</title>
+      <desc id="fig191-desc">Top global PII-free routing table maps hashed tenant IDs to home jurisdiction. Left perimeter (US Legal Boundary): us-east-1 and us-west-2 form an active-active pair with US KMS keys and US OTel/AI endpoints. Right perimeter (EU Legal Boundary): eu-west-1 (Ireland) and eu-central-1 (Frankfurt) form an isolated EU active-active pair with EU-only KMS CMKs, EU S3 backups, and EU AI endpoints. Thick dashed border in center enforces ZERO cross-border PII transfer even during regional failover.</desc>
+
+      <!-- Global PII-Free Directory -->
+      <rect x="134" y="14" width="392" height="36" rx="7" fill="color-mix(in srgb, var(--primary) 13%, var(--card))" stroke="var(--primary)" stroke-width="1.5" />
+      <text x="330" y="31" text-anchor="middle" fill="var(--primary)" font-size="10.5" font-weight="700">Global Edge Directory (STRICTLY PII-FREE)</text>
+      <text x="330" y="44" text-anchor="middle" fill="var(--muted-foreground)" font-size="9" font-family="monospace">hash(tenant_slug) &rarr; { home_jurisdiction, cell_id }</text>
+
+      <!-- Routing arrows -->
+      <line x1="230" y1="50" x2="165" y2="76" stroke="var(--chart-2)" stroke-width="1.6" />
+      <polygon points="163,72 158,79 167,79" fill="var(--chart-2)" />
+      <line x1="430" y1="50" x2="495" y2="76" stroke="var(--success)" stroke-width="1.6" />
+      <polygon points="493,79 502,79 497,72" fill="var(--success)" />
+
+      <!-- Legal Border Wall -->
+      <line x1="330" y1="68" x2="330" y2="208" stroke="var(--error)" stroke-width="2" stroke-dasharray="5 4" />
+      <rect x="272" y="132" width="116" height="22" rx="4" fill="color-mix(in srgb, var(--error) 16%, var(--card))" stroke="var(--error)" />
+      <text x="330" y="147" text-anchor="middle" fill="var(--error)" font-size="8.5" font-weight="700">NO PII CROSSING</text>
+
+      <!-- US Perimeter -->
+      <rect x="14" y="78" width="248" height="128" rx="9" fill="color-mix(in srgb, var(--chart-2) 8%, var(--card))" stroke="var(--chart-2)" stroke-width="1.5" />
+      <text x="138" y="98" text-anchor="middle" fill="var(--chart-2)" font-size="10.5" font-weight="700">US DATA RESIDENCY SILO</text>
+      <rect x="26" y="108" width="106" height="44" rx="5" fill="var(--card)" stroke="var(--chart-2)" />
+      <text x="79" y="126" text-anchor="middle" fill="var(--foreground)" font-size="9.5" font-weight="700">us-east-1</text>
+      <text x="79" y="142" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">Cells US-1..8</text>
+      <rect x="144" y="108" width="106" height="44" rx="5" fill="var(--card)" stroke="var(--chart-2)" />
+      <text x="197" y="126" text-anchor="middle" fill="var(--foreground)" font-size="9.5" font-weight="700">us-west-2</text>
+      <text x="197" y="142" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">Active Pair</text>
+      <text x="138" y="174" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">US KMS CMKs &bull; US Logs &bull; US LLMs</text>
+      <text x="138" y="192" text-anchor="middle" fill="var(--chart-2)" font-size="9" font-weight="600">Failover stays 100% inside US</text>
+
+      <!-- EU Perimeter -->
+      <rect x="398" y="78" width="248" height="128" rx="9" fill="color-mix(in srgb, var(--success) 9%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+      <text x="522" y="98" text-anchor="middle" fill="var(--success)" font-size="10.5" font-weight="700">EU / EEA GDPR SILO</text>
+      <rect x="410" y="108" width="106" height="44" rx="5" fill="var(--card)" stroke="var(--success)" />
+      <text x="463" y="126" text-anchor="middle" fill="var(--foreground)" font-size="9.5" font-weight="700">eu-west-1</text>
+      <text x="463" y="142" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">Ireland Cells</text>
+      <rect x="528" y="108" width="106" height="44" rx="5" fill="var(--card)" stroke="var(--success)" />
+      <text x="581" y="126" text-anchor="middle" fill="var(--foreground)" font-size="9.5" font-weight="700">eu-central-1</text>
+      <text x="581" y="142" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">Frankfurt Pair</text>
+      <text x="522" y="174" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">EU KMS CMKs &bull; EU Logs &bull; EU LLMs</text>
+      <text x="522" y="192" text-anchor="middle" fill="var(--success)" font-size="9" font-weight="600">Failover stays 100% inside EU!</text>
+    </svg>
+    <figcaption><strong>Figure 19.1.</strong> Always audit observability, backups, and AI LLM vendor regions alongside your primary database—a single US-hosted error tracker capturing EU stack traces breaks GDPR residency.</figcaption>
+  </figure>
+
+  <!-- SECTION 2 -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">2. Envelope Encryption, Crypto-Shredding &amp; Multi-Tenant Isolation</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Standard cloud disk encryption (EBS/RDS encryption at rest) protects only against someone physically stealing a hard drive from an AWS datacenter—it does <em>nothing</em> against SQL injection, misconfigured S3 snapshots, cross-tenant query bugs, or GDPR deletion deadlines! Enterprise-grade data protection uses <strong class="text-[var(--foreground)]">Application-Level Envelope Encryption</strong> paired with <strong class="text-[var(--foreground)]">Crypto-Shredding</strong>:
+      </p>
+      <ol class="list-decimal pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]">Two-Tier Envelope Encryption (KEK &rarr; DEK):</strong> AWS KMS / GCP KMS enforces strict API rate limits (~1,200–10,000 req/s) and adds ~5–15ms network latency, so you <em>never</em> call KMS on every database row. Instead, KMS holds the regional <strong class="text-[var(--foreground)]">Key Encryption Key (KEK)</strong> (which never leaves the HSM hardware). Each tenant (or individual user for consumer GDPR) gets a unique 256-bit <strong class="text-[var(--foreground)]">Data Encryption Key (DEK)</strong> stored encrypted alongside metadata. Your app unwraps a tenant's DEK via KMS once, caches the plaintext DEK in RAM for 5 minutes (with strict memory zeroing on eviction), and encrypts/decrypts rows locally using authenticated <strong class="text-[var(--foreground)]">AES-256-GCM</strong> with unique random 96-bit nonces in microseconds!</li>
+        <li><strong class="text-[var(--foreground)]">Instant GDPR Deletion via Crypto-Shredding:</strong> Imagine a European customer exercises GDPR Article 17 ("Right to Erasure"), and you must purge their PII from 90 days of immutable Postgres WAL backups, encrypted S3 point-in-time recovery snapshots, and petabyte Iceberg cold archives! Rewriting 90 days of immutable backups is operationally impossible. With per-subject Envelope Encryption, you delete their rows in the live database AND <strong class="text-[var(--foreground)]">permanently destroy their DEK</strong> in your Key Table / KMS! Every byte of their PII across every historical backup and cold snapshot becomes cryptographically indistinguishable from random noise instantly.</li>
+        <li><strong class="text-[var(--foreground)]">Defense-in-Depth Postgres Row-Level Security (RLS):</strong> On shared multi-tenant Postgres tables, never rely solely on developers remembering <code class="inline-code">WHERE org_id = $1</code> in every query (remember Day 8's IDOR bug!). Enable Postgres <code class="inline-code">ROW LEVEL SECURITY</code> with <code class="inline-code">FORCE ROW LEVEL SECURITY</code> reading <code class="inline-code">current_setting('app.org_id')</code> inside each transaction so the database engine itself refuses cross-tenant leakage even if an application query omits the filter!</li>
+      </ol>
+    </div>
+
+    <!-- Figure 19.2: Envelope Encryption Hierarchy -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 190" class="w-full h-auto" role="img" aria-labelledby="fig192-title fig192-desc">
+        <title id="fig192-title">Figure 19.2: Two-Tier Envelope Encryption (HSM KEK &rarr; Per-Tenant DEK &rarr; Local AES-256-GCM)</title>
+        <desc id="fig192-desc">Three tiers top-to-bottom. Top: Regional AWS/GCP KMS HSM Root Key (KEK, never leaves hardware, optionally Customer BYOK). Middle: Encrypted Per-Tenant/User DEKs stored in Key Vault DB; app calls KMS Decrypt once per 5m TTL to hold plaintext DEK in RAM. Bottom: App encrypts thousands of PII fields locally at 10 microseconds using AES-256-GCM with unique 96-bit IV + AAD (tenant_id) preventing ciphertext swapping across rows.</desc>
+
+        <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">ENVELOPE ENCRYPTION: HSM-GRADE ISOLATION AT 10 MICROSECONDS PER ROW</text>
+
+        <!-- Tier 1: KMS KEK -->
+        <rect x="180" y="30" width="300" height="40" rx="7" fill="color-mix(in srgb, var(--primary) 15%, var(--card))" stroke="var(--primary)" stroke-width="1.6" />
+        <text x="330" y="48" text-anchor="middle" fill="var(--primary)" font-size="10.5" font-weight="700">Regional KMS HSM Root Key (KEK / BYOK)</text>
+        <text x="330" y="63" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">Never leaves HSM &bull; unwraps DEK once / 5 min</text>
+
+        <line x1="250" y1="70" x2="176" y2="96" stroke="var(--primary)" stroke-width="1.5" />
+        <line x1="410" y1="70" x2="484" y2="96" stroke="var(--primary)" stroke-width="1.5" />
+
+        <!-- Tier 2: Tenant DEKs -->
+        <rect x="44" y="96" width="254" height="36" rx="6" fill="color-mix(in srgb, var(--chart-2) 13%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+        <text x="171" y="118" text-anchor="middle" fill="var(--chart-2)" font-size="10" font-weight="700">Tenant A DEK (256-bit, RAM TTL 5m)</text>
+
+        <rect x="362" y="96" width="254" height="36" rx="6" fill="color-mix(in srgb, var(--success) 13%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+        <text x="489" y="118" text-anchor="middle" fill="var(--success)" font-size="10" font-weight="700">Tenant B DEK (256-bit, RAM TTL 5m)</text>
+
+        <line x1="171" y1="132" x2="171" y2="148" stroke="var(--chart-2)" stroke-width="1.4" />
+        <line x1="489" y1="132" x2="489" y2="148" stroke="var(--success)" stroke-width="1.4" />
+
+        <!-- Tier 3: Ciphertext rows -->
+        <rect x="24" y="150" width="294" height="30" rx="5" fill="var(--content)" stroke="var(--border)" />
+        <text x="171" y="169" text-anchor="middle" fill="var(--foreground)" font-size="9.5" font-family="monospace">AES-256-GCM(row, DEK_A, iv96, AAD="orgA:id")</text>
+
+        <rect x="342" y="150" width="294" height="30" rx="5" fill="var(--content)" stroke="var(--border)" />
+        <text x="489" y="169" text-anchor="middle" fill="var(--foreground)" font-size="9.5" font-family="monospace">AES-256-GCM(row, DEK_B, iv96, AAD="orgB:id")</text>
+      </svg>
+      <figcaption><strong>Figure 19.2.</strong> Always pass <code class="inline-code">AAD = "${orgId}:${recordId}"</code> (Additional Authenticated Data) into AES-256-GCM so an attacker with raw DB access cannot copy ciphertext from Row A onto Row B undetected!</figcaption>
+    </figure>
+
+    <!-- Figure 19.3: Crypto-Shredding Immutable Backups -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 166" class="w-full h-auto" role="img" aria-labelledby="fig193-title fig193-desc">
+        <title id="fig193-title">Figure 19.3: GDPR Right to Erasure via Crypto-Shredding Across Immutable Backups</title>
+        <desc id="fig193-desc">Left box shows GDPR Erasure Request for Subject #88 triggering DEK_88 permanent destruction in the Key Table. Right side shows 3 immutable historical stores (Live Postgres, 90-Day WAL/PITR Snapshots, Cold S3/Iceberg Archives): every ciphertext encrypted under DEK_88 instantly becomes irreversible random noise with zero backup rewrites.</desc>
+
+        <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">CRYPTO-SHREDDING: ERASING PII ACROSS 90 DAYS OF IMMUTABLE BACKUPS IN &lt; 1 SECOND</text>
+
+        <rect x="14" y="36" width="212" height="114" rx="8" fill="color-mix(in srgb, var(--error) 12%, var(--card))" stroke="var(--error)" stroke-width="1.6" />
+        <text x="120" y="60" text-anchor="middle" fill="var(--error)" font-size="10.5" font-weight="700">DELETE SUBJECT #88</text>
+        <text x="120" y="84" text-anchor="middle" fill="var(--foreground)" font-size="10" font-weight="600">1. Purge live DB rows</text>
+        <text x="120" y="106" text-anchor="middle" fill="var(--error)" font-size="10.5" font-weight="700">2. DESTROY DEK_88</text>
+        <text x="120" y="128" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">(+ evict RAM DEK cache)</text>
+
+        <line x1="226" y1="93" x2="264" y2="54" stroke="var(--error)" stroke-width="1.5" stroke-dasharray="3 2" />
+        <line x1="226" y1="93" x2="264" y2="93" stroke="var(--error)" stroke-width="1.5" stroke-dasharray="3 2" />
+        <line x1="226" y1="93" x2="264" y2="132" stroke="var(--error)" stroke-width="1.5" stroke-dasharray="3 2" />
+
+        <rect x="266" y="34" width="380" height="32" rx="6" fill="var(--content)" stroke="var(--border)" />
+        <text x="456" y="54" text-anchor="middle" fill="var(--foreground)" font-size="10">30-Day Postgres WAL / PITR Backups &rarr; <tspan fill="var(--success)" font-weight="700">Unreadable noise!</tspan></text>
+
+        <rect x="266" y="76" width="380" height="32" rx="6" fill="var(--content)" stroke="var(--border)" />
+        <text x="456" y="96" text-anchor="middle" fill="var(--foreground)" font-size="10">Cold S3 / Parquet / Iceberg Archives &rarr; <tspan fill="var(--success)" font-weight="700">Unreadable noise!</tspan></text>
+
+        <rect x="266" y="118" width="380" height="32" rx="6" fill="var(--content)" stroke="var(--border)" />
+        <text x="456" y="138" text-anchor="middle" fill="var(--foreground)" font-size="10">Restored Disaster Recovery Snapshots &rarr; <tspan fill="var(--success)" font-weight="700">Never resurrects PII!</tspan></text>
+      </svg>
+      <figcaption><strong>Figure 19.3.</strong> Crypto-shredding also eliminates the classic "Zombie PII Resurrection" bug where restoring a 10-day-old backup after an outage accidentally restores users who already asked to be deleted.</figcaption>
+    </figure>
+
+    <div tabindex="0" role="region" aria-labelledby="t191-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t191-cap">Table 19.1. Multi-Tenant Data Isolation Tiers (Security vs. Operations &amp; Cloud Cost).</caption>
+        <thead>
+          <tr>
+            <th scope="col">Isolation Tier</th>
+            <th scope="col">Blast Radius &amp; Security</th>
+            <th scope="col">Schema Migration Effort</th>
+            <th scope="col">Best Fit</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Shared Pool + Postgres RLS</th>
+            <td data-label="Security">Strong SQL engine guardrail; shared IOPS/noisy neighbor</td>
+            <td data-label="Migrations">Easiest (1 migration runs once)</td>
+            <td data-label="Fit">High-volume SMB / mid-market SaaS (1,000+ orgs)</td>
+          </tr>
+          <tr>
+            <th scope="row">Schema-Per-Tenant</th>
+            <td data-label="Security">Namespace separation; catalog bloat past ~500 schemas</td>
+            <td data-label="Migrations">Painful (must migrate N schemas; connection pool blowup)</td>
+            <td data-label="Fit">Rarely ideal at scale—usually avoid past ~200 tenants</td>
+          </tr>
+          <tr>
+            <th scope="row">Cell / Siloed DB-Per-Whale</th>
+            <td data-label="Security">Physical isolation + dedicated BYOK KMS + zero noisy neighbor</td>
+            <td data-label="Migrations">Automated via IaC + wave rollouts</td>
+            <td data-label="Fit">Regulated enterprise whales, GDPR silos, healthcare/finance</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 19.1 · src/crypto/envelope-crypto.ts — AES-256-GCM Envelope Encryption With AAD Binding (TypeScript)</p>
+<pre class="book-code"><code class="language-typescript">import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
+
+export interface EncryptedBlob {
+  keyVersion: number;
+  ivB64: string;        // Unique 96-bit random IV per encryption (NEVER reuse an IV!)
+  tagB64: string;       // 128-bit GCM authentication tag
+  ciphertextB64: string;
+}
+
+export function encryptField(
+  plaintext: string,
+  dek32Bytes: Buffer,
+  keyVersion: number,
+  aadContext: string    // Bind ciphertext strictly to "${orgId}:${recordId}:${column}"
+): EncryptedBlob {
+  const iv = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", dek32Bytes, iv);
+  cipher.setAAD(Buffer.from(aadContext, "utf8"));
+
+  const encrypted = Buffer.concat([cipher.update(plaintext, "utf8"), cipher.final()]);
+  return {
+    keyVersion,
+    ivB64: iv.toString("base64"),
+    tagB64: cipher.getAuthTag().toString("base64"),
+    ciphertextB64: encrypted.toString("base64"),
+  };
+}
+
+export function decryptField(
+  blob: EncryptedBlob,
+  dek32Bytes: Buffer,
+  aadContext: string
+): string {
+  const decipher = createDecipheriv("aes-256-gcm", dek32Bytes, Buffer.from(blob.ivB64, "base64"));
+  decipher.setAAD(Buffer.from(aadContext, "utf8"));
+  decipher.setAuthTag(Buffer.from(blob.tagB64, "base64"));
+
+  const decrypted = Buffer.concat([
+    decipher.update(Buffer.from(blob.ciphertextB64, "base64")),
+    decipher.final(),   // Throws immediately if ciphertext OR aadContext was tampered!
+  ]);
+  return decrypted.toString("utf8");
+}</code></pre>
+    </div>
+  </section>
+
+  <!-- SECTION 3: APPLE PRIVACY BY DESIGN -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">3. Apple's "Privacy by Design" Engineering Bar (What ICT5+ &amp; EM Loops Probe)</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        At Apple (and increasingly across AI labs and regulated enterprise platforms), privacy is evaluated in system-design rounds with the same mathematical seriousness as throughput and latency. If you design a mobile analytics feature, voice assistant, or offline field-inspection platform by saying <em>"Upload raw user events to Kafka and figure out permissions later,"</em> you fail the bar immediately.
+      </p>
+      <p>
+        Demonstrate fluency in all four <strong class="text-[var(--foreground)]">Privacy-by-Design architectural primitives</strong>:
+      </p>
+      <ol class="list-decimal pl-5 space-y-1.5">
+        <li><strong class="text-[var(--foreground)]">Data Minimization &amp; Purpose Limitation:</strong> Collect the strict minimum schema needed—truncate GPS precision if city-level suffices, drop IP addresses at the edge proxy before ingestion, and attach automatic TTL expiration to every temporary dataset.</li>
+        <li><strong class="text-[var(--foreground)]">On-Device Processing First:</strong> Run OCR, barcode decoding, PII redaction, and local ML inference (Core ML / WebGPU / ONNX) directly on the user's phone or offline PWA so raw images/text never need to touch cloud servers unless explicitly required.</li>
+        <li><strong class="text-[var(--foreground)]">Unlinkable Ephemeral Identifiers:</strong> Rotate telemetry session tokens daily (never tie anonymous product telemetry to a permanent <code class="inline-code">user_id</code> or hardware MAC/IDFA) so even a compromised analytics warehouse cannot reconstruct an individual user's timeline.</li>
+        <li><strong class="text-[var(--foreground)]">Local Differential Privacy (LDP):</strong> Before aggregate telemetry (like popular search phrases or crash histograms) leaves a device, inject calibrated mathematical noise parameterized by privacy budget <code class="inline-code">&epsilon;</code> (epsilon)—ensuring any <em>single</em> user's record is plausibly deniable while fleet-wide aggregates across 100,000+ devices remain statistically accurate!</li>
+      </ol>
+    </div>
+
+    <!-- Figure 19.4: Apple Privacy by Design Pipeline -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 156" class="w-full h-auto" role="img" aria-labelledby="fig194-title fig194-desc">
+        <title id="fig194-title">Figure 19.4: Privacy-by-Design Telemetry &amp; On-Device Processing Pipeline</title>
+        <desc id="fig194-desc">Four sequential privacy-preserving stages left-to-right. Stage 1 On-Device Compute: Raw photos/text stay local (OCR, local ML, PII scrub). Stage 2 Local Differential Privacy: Add calibrated epsilon noise + strip user_id / IP on device before transmission. Stage 3 Edge Proxy Scrub: Drop source IP and enforce regional jurisdiction routing. Stage 4 Aggregate Analytics: Fleet-wide histograms recover accurate trends while individual records remain mathematically unidentifiable.</desc>
+
+        <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">PRIVACY BY DESIGN PIPELINE: MINIMIZE &amp; NOISE DATA BEFORE IT EVER LEAVES THE DEVICE</text>
+
+        <rect x="14" y="34" width="146" height="98" rx="8" fill="color-mix(in srgb, var(--success) 12%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+        <text x="87" y="54" text-anchor="middle" fill="var(--success)" font-size="10" font-weight="700">1. ON-DEVICE</text>
+        <text x="87" y="75" text-anchor="middle" fill="var(--foreground)" font-size="9.5">Local ML / OCR</text>
+        <text x="87" y="92" text-anchor="middle" fill="var(--foreground)" font-size="9.5">Keep raw PII local</text>
+        <text x="87" y="114" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">Zero cloud upload</text>
+
+        <line x1="160" y1="83" x2="176" y2="83" stroke="var(--primary)" stroke-width="1.5" />
+        <polygon points="176,79 182,83 176,87" fill="var(--primary)" />
+
+        <rect x="182" y="34" width="150" height="98" rx="8" fill="color-mix(in srgb, var(--primary) 12%, var(--card))" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="257" y="54" text-anchor="middle" fill="var(--primary)" font-size="10" font-weight="700">2. LOCAL DIFF PRIVACY</text>
+        <text x="257" y="75" text-anchor="middle" fill="var(--foreground)" font-size="9.5">Inject &epsilon;-calibrated noise</text>
+        <text x="257" y="92" text-anchor="middle" fill="var(--foreground)" font-size="9.5">Drop stable user ID</text>
+        <text x="257" y="114" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">Plausible deniability</text>
+
+        <line x1="332" y1="83" x2="348" y2="83" stroke="var(--primary)" stroke-width="1.5" />
+        <polygon points="348,79 354,83 348,87" fill="var(--primary)" />
+
+        <rect x="354" y="34" width="142" height="98" rx="8" fill="color-mix(in srgb, var(--chart-2) 12%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+        <text x="425" y="54" text-anchor="middle" fill="var(--chart-2)" font-size="10" font-weight="700">3. EDGE SCRUBBER</text>
+        <text x="425" y="75" text-anchor="middle" fill="var(--foreground)" font-size="9.5">Strip client IP / UA</text>
+        <text x="425" y="92" text-anchor="middle" fill="var(--foreground)" font-size="9.5">Pin EU/US silo</text>
+        <text x="425" y="114" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">No linkage metadata</text>
+
+        <line x1="496" y1="83" x2="512" y2="83" stroke="var(--success)" stroke-width="1.5" />
+        <polygon points="512,79 518,83 512,87" fill="var(--success)" />
+
+        <rect x="518" y="34" width="128" height="98" rx="8" fill="var(--content)" stroke="var(--border)" stroke-width="1.4" />
+        <text x="582" y="54" text-anchor="middle" fill="var(--foreground)" font-size="10" font-weight="700">4. AGGREGATES</text>
+        <text x="582" y="75" text-anchor="middle" fill="var(--foreground)" font-size="9.5">Accurate fleet trends</text>
+        <text x="582" y="92" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="600">0 single-user PII</text>
+        <text x="582" y="114" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">Auto-TTL purge</text>
+      </svg>
+      <figcaption><strong>Figure 19.4.</strong> The safest PII is PII your cloud servers never received in the first place—architectural data minimization shrinks both legal liability and breach blast radius.</figcaption>
+    </figure>
+
+    <div tabindex="0" role="region" aria-labelledby="t192-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t192-cap">Table 19.2. Privacy &amp; Compliance Probes in Apple, Google &amp; Regulated Enterprise Interviews.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Interviewer Probe</th>
+            <th scope="col">Strong Staff / EM Architectural Answer</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">How do you prevent an engineer's SQL bug from exposing another tenant's rows?</th>
+            <td data-label="Answer">Layer 3 defenses: mandatory <code class="inline-code">org_id</code> query middleware, Postgres <code class="inline-code">FORCE ROW LEVEL SECURITY</code>, and per-tenant Envelope Encryption bound with <code class="inline-code">AAD = orgId</code>.</td>
+          </tr>
+          <tr>
+            <th scope="row">How do you delete a user from 90-day immutable backups within 30 days (GDPR)?</th>
+            <td data-label="Answer">Encrypt PII columns using a per-subject/per-tenant DEK and permanently destroy the DEK (Crypto-Shredding) while deleting live DB rows.</td>
+          </tr>
+          <tr>
+            <th scope="row">How do you collect usage metrics without violating Apple-grade privacy?</th>
+            <td data-label="Answer">Minimize fields on-device, rotate unlinkable ephemeral tokens, apply Local Differential Privacy noise (<code class="inline-code">&epsilon;</code> budget), and strip IPs at the edge proxy.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- SECTION 4: 20% CODING BLOCK -->
+  <section class="space-y-5 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-2">
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~12 Minutes</p>
+      <h3 class="section-heading font-bold">4. Monotonic Stack Mastery #2: Next Greater Element (<code class="inline-code">Daily Temperatures</code>, LC #739)</h3>
+      <p class="text-[var(--muted-foreground)]">
+        Yesterday you used a monotonic <em>deque</em> for rolling window maxima. Today's staple interview pattern—<strong class="text-[var(--foreground)]">Daily Temperatures (LC #739)</strong>—is the canonical <strong class="text-[var(--foreground)]">Monotonic Decreasing Stack</strong> template answering <em>"for every element <code class="inline-code">i</code>, how far away is the Next Greater Element to the right?"</em>
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        Keep a stack of <em>unresolved</em> day indices whose temperatures are monotonically non-increasing from bottom to top. When day <code class="inline-code">i</code> arrives with temperature <code class="inline-code">t</code>, <strong class="text-[var(--foreground)]">pop every cooler waiting day <code class="inline-code">prev</code> off the top of the stack</strong> and immediately record <code class="inline-code">ans[prev] = i - prev</code>—because day <code class="inline-code">i</code> is guaranteed to be the <em>first</em> warmer day <code class="inline-code">prev</code> ever saw! Then push <code class="inline-code">i</code>. Each index pushes once and pops at most once &rarr; strict <strong class="text-[var(--foreground)]"><code class="inline-code">O(n)</code> time and <code class="inline-code">O(n)</code> space</strong>.
+      </p>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 19.2 · Python — O(n) Monotonic Decreasing Stack (NeetCode / LC #739 Daily Temperatures)</p>
+<pre class="book-code"><code class="language-python">def daily_temperatures(temperatures: list[int]) -&gt; list[int]:
+    """
+    Invariant: `stack` holds indices of days still waiting for a warmer day,
+    ordered so `temperatures[stack[k]]` is monotonically non-increasing.
+    Whenever `temp &gt; temperatures[stack[-1]]`, `i` is the exact first warmer day
+    for `prev = stack.pop()`.
+    Time: O(n) | Space: O(n)
+    """
+    ans = [0] * len(temperatures)
+    stack: list[int] = []  # Stores unresolved indices
+
+    for i, temp in enumerate(temperatures):
+        while stack and temp &gt; temperatures[stack[-1]]:
+            prev = stack.pop()
+            ans[prev] = i - prev
+        stack.append(i)
+
+    return ans</code></pre>
+    </div>
+
+    <!-- Figure 19.5: LC #739 Monotonic Stack Visual Trace -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 198" class="w-full h-auto" role="img" aria-labelledby="fig195-title fig195-desc">
+        <title id="fig195-title">Figure 19.5: Daily Temperatures (LC #739) Monotonic Decreasing Stack Trace</title>
+        <desc id="fig195-desc">Tracing temperatures = [73, 74, 75, 71, 69, 72, 76, 73]. At i=1 (74): pops 0(73) -> ans[0]=1. At i=2 (75): pops 1(74) -> ans[1]=1. Days 2(75), 3(71), 4(69) stack monotonically decreasing. At i=5 (72): pops 4(69)->ans[4]=1 and 3(71)->ans[3]=2, stops at 2(75). At i=6 (76): pops 5(72)->ans[5]=1 and 2(75)->ans[2]=4! Final output: [1,1,4,2,1,1,0,0].</desc>
+
+        <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">LC #739 STACK TRACE · temps = [73, 74, 75, 71, 69, 72, 76, 73] &rarr; [1, 1, 4, 2, 1, 1, 0, 0]</text>
+
+        <g font-family="monospace" font-size="10.5">
+          <text x="14" y="54" fill="var(--chart-2)" font-weight="700">i=4 (69&deg;)</text>
+          <rect x="112" y="36" width="246" height="28" rx="5" fill="color-mix(in srgb, var(--chart-2) 13%, var(--card))" stroke="var(--chart-2)" />
+          <text x="126" y="54" fill="var(--foreground)">stack = [ 2(75), 3(71), 4(69) ]</text>
+          <text x="376" y="54" fill="var(--muted-foreground)">Decreasing &rarr; waiting for warmer</text>
+
+          <text x="14" y="92" fill="var(--warning)" font-weight="700">i=5 (72&deg;)</text>
+          <rect x="112" y="74" width="246" height="28" rx="5" fill="color-mix(in srgb, var(--warning) 14%, var(--card))" stroke="var(--warning)" />
+          <text x="126" y="92" fill="var(--foreground)">pop 4(69), 3(71) &rarr; [ 2(75), 5(72) ]</text>
+          <text x="376" y="92" fill="var(--warning)" font-weight="700">ans[4]=5-4=1, ans[3]=5-3=2</text>
+
+          <text x="14" y="130" fill="var(--success)" font-weight="700">i=6 (76&deg;)</text>
+          <rect x="112" y="112" width="246" height="28" rx="5" fill="color-mix(in srgb, var(--success) 15%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+          <text x="126" y="130" fill="var(--foreground)">pop 5(72), 2(75) &rarr; [ 6(76) ]</text>
+          <text x="376" y="130" fill="var(--success)" font-weight="700">ans[5]=6-5=1, ans[2]=6-2=4!</text>
+
+          <text x="14" y="168" fill="var(--muted-foreground)" font-weight="700">i=7 (73&deg;)</text>
+          <rect x="112" y="150" width="246" height="28" rx="5" fill="var(--content)" stroke="var(--border)" />
+          <text x="126" y="168" fill="var(--muted-foreground)">stack = [ 6(76), 7(73) ] (leftover)</text>
+          <text x="376" y="168" fill="var(--muted-foreground)">Remaining indices stay 0!</text>
+        </g>
+
+        <text x="330" y="192" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Pattern family: Next Greater Element I/II (LC #496, #503), Online Stock Span (LC #901), Car Fleet (LC #853).</text>
+      </svg>
+      <figcaption><strong>Figure 19.5.</strong> Notice how initializing <code class="inline-code">ans = [0] * n</code> handles every unresolved tail index automatically with zero post-loop cleanup.</figcaption>
+    </figure>
+  </section>
+
+  <!-- SECTION 5: RAPID RETENTION CHECK -->
+  <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
+    <h3 class="section-heading font-bold">5. 3-Minute Rapid Retention Check</h3>
+    <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Why does multi-region failover across US-East and EU-Central violate GDPR even if both regions are encrypted?</strong> Under GDPR, personal data of EEA residents cannot cross into non-adequate legal jurisdictions; pair EU cells strictly with another EU region (e.g., Dublin &harr; Frankfurt) plus EU-resident KMS keys and logs.</li>
+      <li><strong class="text-[var(--foreground)]">Why must you bind <code class="inline-code">AAD = "${orgId}:${recordId}"</code> inside AES-256-GCM envelope encryption?</strong> Without AAD binding, an attacker with write access to the database could transplant valid ciphertext from another row or column and have the app decrypt it as if it belonged there; GCM authentication rejects any AAD mismatch.</li>
+      <li><strong class="text-[var(--foreground)]">How does Crypto-Shredding satisfy GDPR "Right to Be Forgotten" without rewriting 90 days of S3/WAL backups?</strong> Destroying the subject's unique DEK renders every historical backup copy of their ciphertext permanently unrecoverable in under a second and prevents backup restores from resurrecting erased PII.</li>
+      <li><strong class="text-[var(--foreground)]">In LC #739, what changes if the prompt asks for "days until a strictly COOLER temperature" instead?</strong> Simply flip the pop condition from <code class="inline-code">temp &gt; temperatures[stack[-1]]</code> to <code class="inline-code">temp &lt; temperatures[stack[-1]]</code> (switching from a monotonic decreasing stack to a monotonic increasing stack).</li>
+    </ol>
+  </section>
+
+  <section class="refs-box measure space-y-2 text-sm text-[var(--muted-foreground)]">
+    <h3 class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">Optional Further Reading</h3>
+    <ul class="list-disc pl-5 space-y-1">
+      <li><a href="https://docs.aws.amazon.com/kms/latest/developerguide/concepts.html#enveloping" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">AWS KMS Docs — Envelope Encryption</a> — KEK/DEK wrapping, data key caching, and BYOK regional isolation.</li>
+      <li><a href="https://www.apple.com/privacy/docs/Differential_Privacy_Overview.pdf" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Apple Differential Privacy Technical Overview</a> — How Apple applies local &epsilon;-differential privacy across billions of devices.</li>
+      <li><a href="https://www.postgresql.org/docs/current/ddl-rowsecurity.html" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">PostgreSQL Docs — Row Security Policies (RLS)</a> — Enforcing tenant isolation inside the database engine itself.</li>
+    </ul>
+  </section>
+
+  <label class="day-complete-box">
+    <input type="checkbox" class="day-done-check" data-day="19" />
+    <span class="day-done-body space-y-0.5">
+      <span class="day-done-title block font-semibold text-sm">Mark Day 19 Complete</span>
+      <span class="block text-xs text-[var(--muted-foreground)]">Completed GDPR cell pinning, AES-256-GCM envelope encryption, crypto-shredding, Apple Privacy by Design, and LC #739.</span>
+    </span>
+  </label>
+</article>

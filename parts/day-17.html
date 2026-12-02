@@ -1,0 +1,466 @@
+<article id="day-17" tabindex="-1" data-part="2" data-nav="Day 17 · Hybrid Search, BM25, RRF &amp; ACLs" data-time="~60 min (80/20)" class="space-y-10">
+  <header class="space-y-3 measure">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 17 of 90 · Part II: Storage, Replication, Sharding &amp; Systems · ~48 min reading + ~12 min coding</p>
+    <h2 class="day-heading font-bold">Hybrid Search at Scale: BM25 + Dense Vectors, Reciprocal Rank Fusion (RRF) &amp; Permissioned ACLs</h2>
+    <p class="text-[var(--muted-foreground)]">
+      Build production enterprise search and RAG retrieval that never embarrasses you on exact SKUs or leaks cross-tenant documents: pair BM25 lexical matching with dense embeddings via Reciprocal Rank Fusion (RRF), add cross-encoder reranking, enforce pre-filtered tenant ACLs in Postgres, and conquer the hardest Binary Search problem (LC #4).
+    </p>
+  </header>
+
+  <section class="nutshell-box measure space-y-2.5">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Pure vector search fails catastrophically on exact enterprise identifiers:</strong> Embeddings blur SKU numbers, error codes (<code class="inline-code">ERR_4092</code>), lot IDs, and acronyms; production search ALWAYS runs <strong>Hybrid Retrieval (BM25 + Dense Vector)</strong>.</li>
+      <li><strong class="text-[var(--foreground)]">Reciprocal Rank Fusion (RRF, <code class="inline-code">k = 60</code>) merges rankings without brittle normalization:</strong> Because BM25 scores (<code class="inline-code">0..45</code>) and cosine similarities (<code class="inline-code">-1..1</code>) live on incomparable scales, fusing by ordinal rank (<code class="inline-code">1 / (60 + rank)</code>) is fast, parameter-free, and rock-solid.</li>
+      <li><strong class="text-[var(--foreground)]">Rerank Top-50 into Top-5 with a Cross-Encoder:</strong> Bi-encoders compress query and document separately (fast recall); cross-encoders attend jointly across query + chunk tokens for massive precision gains within a ~50ms budget.</li>
+      <li><strong class="text-[var(--foreground)]">Post-filtering tenant ACLs breaks recall AND leaks data:</strong> Enforce <code class="inline-code">org_id</code> and role permissions inside the retrieval index (pre-filtering + <code class="inline-code">pgvector</code> iterative scans or per-tenant partitions) before ranking ever runs.</li>
+      <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Binary partition cut on the smaller array (<em>Median of Two Sorted Arrays</em>, LC #4) in <code class="inline-code">O(log min(m, n))</code> time.</li>
+    </ul>
+  </section>
+
+  <!-- SECTION 1 -->
+  <section class="measure space-y-4 text-[var(--muted-foreground)]">
+    <h3 class="section-heading font-bold text-[var(--foreground)]">1. Why Pure Vector Search Fails Production Queries (And Why Hybrid Wins)</h3>
+    <p>
+      In 2023–2024, thousands of engineering teams bolted a naive vector database onto their product and immediately ran into a humiliating user bug: a customer searched for an exact invoice ID (<code class="inline-code">INV-2026-8841</code>), an error code (<code class="inline-code">PG_LOCK_TIMEOUT</code>), or a specific product SKU—and the dense embedding model returned five loosely related generic help articles while completely missing the exact matching document!
+    </p>
+    <p>
+      Why does that happen? <strong class="text-[var(--foreground)]">Dense bi-encoder embeddings</strong> compress entire paragraphs into a single fixed-length vector representing <em>broad semantic intent</em>. They excel at synonym and conceptual queries (matching <em>"how to prevent double billing on retries"</em> to a doc titled <em>"Stripe Idempotency Keys"</em> even with zero overlapping words), but they smear out rare proper nouns, serial numbers, legal clause numbers, and internal jargon that barely appeared during pretraining.
+    </p>
+    <p>
+      Conversely, classic <strong class="text-[var(--foreground)]">BM25 lexical search</strong> (inverted index scoring Term Frequency with saturation + Inverse Document Frequency + document length normalization, built into Elasticsearch, OpenSearch, and PostgreSQL extensions like ParadeDB <code class="inline-code">pg_search</code> / native <code class="inline-code">tsvector</code>) nails exact token matches with razor precision, yet misses semantic paraphrases completely. Running <strong class="text-[var(--foreground)]">both retrievers in parallel</strong> and fusing their top candidates beats either method alone on virtually every enterprise benchmark (often lifting Top-5 Recall from ~68% to &gt; 88%).
+    </p>
+  </section>
+
+  <!-- Figure 17.1: Pure Vector Failure vs Hybrid Retrieval -->
+  <figure class="book-figure">
+    <svg viewBox="0 0 660 202" class="w-full h-auto" role="img" aria-labelledby="fig171-title fig171-desc">
+      <title id="fig171-title">Figure 17.1: Complementary Failure Modes of Pure Lexical BM25 vs. Pure Dense Vector Search</title>
+      <desc id="fig171-desc">Two side-by-side query cards. Left card (Exact Code Query 'LOT-2026-B9 temperature alert'): BM25 ranks exact record #1 (green), whereas Pure Dense Vector returns generic cold-chain SOPs (red miss!). Right card (Conceptual Query 'stop retrying failed charges twice'): Pure BM25 misses because the word 'idempotency' isn't in query (red miss!), whereas Dense Vector finds the exact Idempotency Guide at #1 (green). Bottom banner shows Hybrid BM25 + Vector wins BOTH.</desc>
+
+      <!-- Left Query Card -->
+      <rect x="14" y="16" width="308" height="132" rx="8" fill="var(--content)" stroke="var(--border)" stroke-width="1.3" />
+      <text x="168" y="36" text-anchor="middle" fill="var(--primary)" font-size="10.5" font-weight="700">QUERY A · EXACT ID / JARGON</text>
+      <text x="168" y="54" text-anchor="middle" fill="var(--foreground)" font-size="10" font-family="monospace">"LOT-2026-B9 rejection"</text>
+
+      <rect x="28" y="68" width="280" height="30" rx="5" fill="color-mix(in srgb, var(--success) 14%, var(--card))" stroke="var(--success)" />
+      <text x="40" y="87" fill="var(--success)" font-size="9.5" font-weight="700">BM25: #1 Exact match for LOT-2026-B9</text>
+
+      <rect x="28" y="106" width="280" height="30" rx="5" fill="color-mix(in srgb, var(--error) 11%, var(--card))" stroke="var(--error)" />
+      <text x="40" y="125" fill="var(--error)" font-size="9.5" font-weight="600">Vector Only: Generic "lot rejection policy"</text>
+
+      <!-- Right Query Card -->
+      <rect x="338" y="16" width="308" height="132" rx="8" fill="var(--content)" stroke="var(--border)" stroke-width="1.3" />
+      <text x="492" y="36" text-anchor="middle" fill="var(--chart-2)" font-size="10.5" font-weight="700">QUERY B · CONCEPTUAL / SYNONYMS</text>
+      <text x="492" y="54" text-anchor="middle" fill="var(--foreground)" font-size="10" font-family="monospace">"avoid double charge on timeout"</text>
+
+      <rect x="352" y="68" width="280" height="30" rx="5" fill="color-mix(in srgb, var(--error) 11%, var(--card))" stroke="var(--error)" />
+      <text x="364" y="87" fill="var(--error)" font-size="9.5" font-weight="600">BM25 Only: Misses "Idempotency Keys" doc</text>
+
+      <rect x="352" y="106" width="280" height="30" rx="5" fill="color-mix(in srgb, var(--success) 14%, var(--card))" stroke="var(--success)" />
+      <text x="364" y="125" fill="var(--success)" font-size="9.5" font-weight="700">Vector: #1 "Stripe Idempotency Design"</text>
+
+      <!-- Bottom Hybrid Winner -->
+      <rect x="14" y="160" width="632" height="32" rx="7" fill="color-mix(in srgb, var(--success) 13%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+      <text x="330" y="180" text-anchor="middle" fill="var(--success)" font-size="10.5" font-weight="700">HYBRID (BM25 + DENSE VECTOR + RRF) WINS BOTH QUERY CLASSES AUTOMATICALLY</text>
+    </svg>
+    <figcaption><strong>Figure 17.1.</strong> Never deploy dense-only search on technical documentation, B2B catalogs, compliance records, or support tickets—lexical exact-match precision is non-negotiable.</figcaption>
+  </figure>
+
+  <!-- SECTION 2 -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">2. Reciprocal Rank Fusion (RRF) &amp; Two-Stage Cross-Encoder Reranking</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Once your lexical engine returns Top-50 candidates and your vector index returns Top-50 candidates, how do you combine them into one unified ranked list? A naive weighted average (<code class="inline-code">0.5 * bm25_score + 0.5 * cosine_sim</code>) fails badly because <strong class="text-[var(--foreground)]">BM25 scores are unbounded</strong> (ranging from <code class="inline-code">0.2</code> to <code class="inline-code">48.0</code> depending on query length) while cosine similarity sits tightly compressed between <code class="inline-code">0.72</code> and <code class="inline-code">0.91</code>!
+      </p>
+      <p>
+        The industry-standard solution—used across Postgres hybrid pipelines, OpenSearch, Azure AI Search, and frontier RAG systems—is <strong class="text-[var(--foreground)]">Reciprocal Rank Fusion (RRF)</strong>. RRF throws away raw scores entirely and fuses strictly by each document's <em>ordinal rank position</em>:
+      </p>
+      <blockquote class="callout-rule font-mono text-sm text-[var(--foreground)]">
+        RRF(doc) = 1 / (k + rank_bm25(doc))  +  1 / (k + rank_vector(doc)) &nbsp;&nbsp;[default smoothing k = 60]
+      </blockquote>
+      <p>
+        Why is <code class="inline-code">k = 60</code> so effective? First, it prevents a single #1 outlier from dominating a document ranked #2 in <em>both</em> lists (<code class="inline-code">1/61 = 0.0164</code> vs. <code class="inline-code">1/62 + 1/62 = 0.0323</code> — consensus wins cleanly!). Second, it requires zero per-dataset score calibration.
+      </p>
+      <p>
+        <strong class="text-[var(--foreground)]">Stage 2 — Cross-Encoder Reranking (Precision Boost):</strong> After RRF collapses millions of chunks down to the Top-30 or Top-50 candidates in ~15–25ms, pass strictly those 30–50 text pairs <code class="inline-code">(query, chunk_text)</code> into a lightweight <strong class="text-[var(--foreground)]">Cross-Encoder Reranker</strong> (e.g., Cohere Rerank, BGE-Reranker-v2, or a dedicated small GPU service). Unlike bi-encoders, a cross-encoder runs full self-attention across <em>every query token and document token simultaneously</em>—catching subtle negations ("NOT covered under Tier 1") and boosting final Top-5 NDCG by 10–20% for ~40–60ms latency!
+      </p>
+    </div>
+
+    <!-- Figure 17.2: RRF Fusion Visual -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 198" class="w-full h-auto" role="img" aria-labelledby="fig172-title fig172-desc">
+        <title id="fig172-title">Figure 17.2: Reciprocal Rank Fusion (RRF, k=60) Merging Lexical and Vector Candidate Lists</title>
+        <desc id="fig172-desc">Left column shows BM25 Rank List (#1 Doc C, #2 Doc A, #3 Doc D). Middle column shows Vector Rank List (#1 Doc B, #2 Doc A, #3 Doc E). Right column shows RRF Merged Ranking: Doc A appears at #2 in BOTH lists (1/62 + 1/62 = 0.0323) jumping cleanly to #1 overall! Doc C and Doc B tie at #2 (0.0164) ahead of lower single-list hits.</desc>
+
+        <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">RECIPROCAL RANK FUSION (k = 60): CONSENSUS ACROSS BOTH RETRIEVERS WINS #1</text>
+
+        <!-- List 1: BM25 -->
+        <rect x="14" y="32" width="182" height="150" rx="8" fill="color-mix(in srgb, var(--chart-2) 9%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+        <text x="105" y="52" text-anchor="middle" fill="var(--chart-2)" font-size="10.5" font-weight="700">BM25 LEXICAL TOP-K</text>
+        <text x="28" y="78" fill="var(--foreground)" font-size="10" font-family="monospace">#1 Doc C  (1/61=0.0164)</text>
+        <rect x="22" y="92" width="166" height="26" rx="4" fill="color-mix(in srgb, var(--success) 18%, var(--card))" stroke="var(--success)" />
+        <text x="28" y="109" fill="var(--success)" font-size="10" font-weight="700" font-family="monospace">#2 Doc A  (1/62=0.0161)</text>
+        <text x="28" y="140" fill="var(--muted-foreground)" font-size="10" font-family="monospace">#3 Doc D  (1/63=0.0159)</text>
+
+        <!-- Plus sign -->
+        <text x="214" y="114" text-anchor="middle" fill="var(--primary)" font-size="18" font-weight="700">+</text>
+
+        <!-- List 2: Vector -->
+        <rect x="232" y="32" width="182" height="150" rx="8" fill="color-mix(in srgb, var(--primary) 9%, var(--card))" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="323" y="52" text-anchor="middle" fill="var(--primary)" font-size="10.5" font-weight="700">DENSE VECTOR TOP-K</text>
+        <text x="246" y="78" fill="var(--foreground)" font-size="10" font-family="monospace">#1 Doc B  (1/61=0.0164)</text>
+        <rect x="240" y="92" width="166" height="26" rx="4" fill="color-mix(in srgb, var(--success) 18%, var(--card))" stroke="var(--success)" />
+        <text x="246" y="109" fill="var(--success)" font-size="10" font-weight="700" font-family="monospace">#2 Doc A  (1/62=0.0161)</text>
+        <text x="246" y="140" fill="var(--muted-foreground)" font-size="10" font-family="monospace">#3 Doc E  (1/63=0.0159)</text>
+
+        <!-- Arrow -->
+        <line x1="414" y1="107" x2="444" y2="107" stroke="var(--success)" stroke-width="2" />
+        <polygon points="444,103 451,107 444,111" fill="var(--success)" />
+
+        <!-- Merged Result -->
+        <rect x="452" y="32" width="194" height="150" rx="8" fill="color-mix(in srgb, var(--success) 11%, var(--card))" stroke="var(--success)" stroke-width="1.6" />
+        <text x="549" y="52" text-anchor="middle" fill="var(--success)" font-size="10.5" font-weight="700">RRF FUSED RANKING</text>
+        <rect x="462" y="64" width="174" height="30" rx="5" fill="color-mix(in srgb, var(--success) 20%, var(--card))" stroke="var(--success)" />
+        <text x="470" y="83" fill="var(--success)" font-size="10.5" font-weight="700" font-family="monospace">#1 Doc A (0.0323!!)</text>
+        <text x="470" y="114" fill="var(--foreground)" font-size="10" font-family="monospace">#2 Doc C (0.0164)</text>
+        <text x="470" y="136" fill="var(--foreground)" font-size="10" font-family="monospace">#3 Doc B (0.0164)</text>
+        <text x="470" y="158" fill="var(--muted-foreground)" font-size="10" font-family="monospace">#4 Doc D (0.0159)</text>
+      </svg>
+      <figcaption><strong>Figure 17.2.</strong> RRF requires zero ML training and never blows up when raw BM25 or cosine distributions shift after a corpus update or embedding-model upgrade.</figcaption>
+    </figure>
+
+    <!-- Figure 17.3: Multi-Stage Search Funnel -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 154" class="w-full h-auto" role="img" aria-labelledby="fig173-title fig173-desc">
+        <title id="fig173-title">Figure 17.3: Production 3-Stage Hybrid Search &amp; Reranking Latency Budget</title>
+        <desc id="fig173-desc">Four stages left-to-right narrowing 10M docs to 5 LLM context chunks in ~105ms total p95. Stage 1 (10M -> 100): Parallel ACL-filtered BM25 (50) + Vector HNSW/DiskANN (50) in ~18ms. Stage 2 (100 -> 30): RRF Rank Fusion in 1ms. Stage 3 (30 -> 5): Cross-Encoder Reranker on GPU in ~55ms. Stage 4: Context Grounding &amp; Citation Generation.</desc>
+
+        <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">ENTERPRISE RETRIEVAL FUNNEL · 10M DOCS &rarr; 5 GROUNDED CITATIONS IN ~75–105ms p95</text>
+
+        <rect x="14" y="34" width="156" height="96" rx="8" fill="color-mix(in srgb, var(--chart-2) 12%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+        <text x="92" y="54" text-anchor="middle" fill="var(--chart-2)" font-size="10" font-weight="700">1. PARALLEL RECALL</text>
+        <text x="92" y="74" text-anchor="middle" fill="var(--foreground)" font-size="10.5" font-weight="600">10M &rarr; Top 100</text>
+        <text x="92" y="94" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">ACL BM25 + Vector</text>
+        <text x="92" y="114" text-anchor="middle" fill="var(--chart-2)" font-size="10" font-weight="700" font-family="monospace">~18 ms</text>
+
+        <line x1="170" y1="82" x2="188" y2="82" stroke="var(--primary)" stroke-width="1.6" />
+        <polygon points="188,78 195,82 188,86" fill="var(--primary)" />
+
+        <rect x="196" y="42" width="136" height="80" rx="8" fill="color-mix(in srgb, var(--primary) 12%, var(--card))" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="264" y="62" text-anchor="middle" fill="var(--primary)" font-size="10" font-weight="700">2. RRF FUSION</text>
+        <text x="264" y="82" text-anchor="middle" fill="var(--foreground)" font-size="10.5" font-weight="600">100 &rarr; Top 30</text>
+        <text x="264" y="106" text-anchor="middle" fill="var(--primary)" font-size="10" font-weight="700" font-family="monospace">~1 ms (SQL)</text>
+
+        <line x1="332" y1="82" x2="350" y2="82" stroke="var(--warning)" stroke-width="1.6" />
+        <polygon points="350,78 357,82 350,86" fill="var(--warning)" />
+
+        <rect x="358" y="48" width="144" height="68" rx="8" fill="color-mix(in srgb, var(--warning) 13%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
+        <text x="430" y="68" text-anchor="middle" fill="var(--warning)" font-size="10" font-weight="700">3. CROSS-ENCODER</text>
+        <text x="430" y="86" text-anchor="middle" fill="var(--foreground)" font-size="10.5" font-weight="600">30 &rarr; Top 5</text>
+        <text x="430" y="104" text-anchor="middle" fill="var(--warning)" font-size="10" font-weight="700" font-family="monospace">~55 ms (GPU)</text>
+
+        <line x1="502" y1="82" x2="520" y2="82" stroke="var(--success)" stroke-width="1.6" />
+        <polygon points="520,78 527,82 520,86" fill="var(--success)" />
+
+        <rect x="528" y="54" width="118" height="56" rx="8" fill="color-mix(in srgb, var(--success) 15%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="587" y="76" text-anchor="middle" fill="var(--success)" font-size="10" font-weight="700">4. LLM PROMPT</text>
+        <text x="587" y="96" text-anchor="middle" fill="var(--foreground)" font-size="9.5">5 grounded chunks</text>
+      </svg>
+      <figcaption><strong>Figure 17.3.</strong> Running a cross-encoder over 10M documents would take hours; running it strictly over the Top-30 RRF survivors gives near-oracle precision inside a single 100ms web latency budget.</figcaption>
+    </figure>
+
+    <div tabindex="0" role="region" aria-labelledby="t171-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t171-cap">Table 17.1. Retrieval &amp; Reranking Component Matrix (Recall, Latency &amp; Exact-Match Trade-Offs).</caption>
+        <thead>
+          <tr>
+            <th scope="col">Stage / Model</th>
+            <th scope="col">Exact SKU / Code Recall</th>
+            <th scope="col">Semantic Paraphrase</th>
+            <th scope="col">Typical p95 Latency</th>
+            <th scope="col">Best Role</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">BM25 (<code class="inline-code">pg_search</code> / ES)</th>
+            <td data-label="Exact">Excellent</td>
+            <td data-label="Semantic">Poor (vocabulary mismatch)</td>
+            <td data-label="Latency">5–15 ms</td>
+            <td data-label="Role">Stage 1 lexical recall</td>
+          </tr>
+          <tr>
+            <th scope="row">Dense Bi-Encoder (HNSW / DiskANN)</th>
+            <td data-label="Exact">Weak (blurs IDs)</td>
+            <td data-label="Semantic">Excellent</td>
+            <td data-label="Latency">8–25 ms</td>
+            <td data-label="Role">Stage 1 semantic recall</td>
+          </tr>
+          <tr>
+            <th scope="row">Cross-Encoder Reranker</th>
+            <td data-label="Exact">Very High</td>
+            <td data-label="Semantic">Best (joint token attention)</td>
+            <td data-label="Latency">40–65 ms (on Top-30)</td>
+            <td data-label="Role">Stage 3 final precision gate</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- SECTION 3 -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">3. Enterprise Permissioned Search: Pre-Filtering ACLs &amp; Single-Query Postgres SQL</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        In multi-tenant B2B platforms (or internal enterprise search across HR, legal, and customer records), <strong class="text-[var(--foreground)]">one single ACL leakage bug is a company-ending Sev-0 security breach</strong>. Yet naive RAG pipelines routinely get permission filtering catastrophically wrong in one of two ways:
+      </p>
+      <ul class="list-disc pl-5 space-y-1.5">
+        <li><strong class="text-[var(--foreground)]">Trap 1 — Post-Filtering ANN Top-K:</strong> Suppose you run HNSW Top-20 globally across all tenants, then drop rows where <code class="inline-code">org_id != req.user.orgId</code> in application code. If a giant whale customer owns 98% of matching embeddings, all 20 returned vectors belong to the whale—and after filtering, your smaller customer gets <strong>0 search results</strong> despite owning 15 relevant documents!</li>
+        <li><strong class="text-[var(--foreground)]">Trap 2 — Stale External Vector-DB ACLs:</strong> If you mirror Postgres documents into an external vector database and an employee loses access to a confidential folder at 2:00 PM, an async CDC delay lets them query that secret document via RAG at 2:04 PM!</li>
+      </ul>
+      <p>
+        Running hybrid search directly inside PostgreSQL (Listing 17.1)—using disaggregated compute like Neon or Aurora to scale search spikes independently—solves <em>both</em> traps simultaneously: permissions live in the exact same ACID transaction as the documents, and enabling <code class="inline-code">SET LOCAL hnsw.iterative_scan = relaxed_order</code> tells <code class="inline-code">pgvector</code> to automatically keep traversing the HNSW graph until 50 <em>authorized</em> rows matching <code class="inline-code">org_id</code> and <code class="inline-code">acl_groups</code> are found!
+      </p>
+    </div>
+
+    <!-- Figure 17.4: Post-Filtering Failure vs Pre-Filtered Iterative Scan -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 184" class="w-full h-auto" role="img" aria-labelledby="fig174-title fig174-desc">
+        <title id="fig174-title">Figure 17.4: Why Post-Filtering Fails Multi-Tenant RAG vs. ACL Pre-Filtered Iterative Index Scans</title>
+        <desc id="fig174-desc">Left panel (Broken Post-Filtering): Query runs Global HNSW Top-20 -> returns 20 hits all belonging to Whale Tenant A -> app drops non-Tenant-B rows -> Tenant B sees 0 empty results! Right panel (Pre-Filtered / Iterative ACL Scan): Query enforces WHERE org_id = Tenant B AND acl_group && user_groups inside Postgres HNSW iterative scan (or tenant-partitioned table) -> traverses strictly until 20 authorized Tenant B hits are returned with 0 cross-tenant leakage.</desc>
+
+        <line x1="330" y1="12" x2="330" y2="174" stroke="var(--border)" stroke-width="1.2" stroke-dasharray="4 4" />
+
+        <!-- Left: Post-filter broken -->
+        <text x="165" y="20" text-anchor="middle" fill="var(--error)" font-size="10.5" font-weight="700">BROKEN: POST-FILTERING GLOBAL TOP-20</text>
+        <rect x="20" y="34" width="290" height="36" rx="6" fill="var(--content)" stroke="var(--border)" />
+        <text x="165" y="56" text-anchor="middle" fill="var(--foreground)" font-size="10">1. Global HNSW Top-20 &rarr; 20 hits from Whale Org A</text>
+
+        <line x1="165" y1="70" x2="165" y2="90" stroke="var(--error)" stroke-width="1.5" />
+        <polygon points="161,90 165,97 169,90" fill="var(--error)" />
+
+        <rect x="20" y="98" width="290" height="62" rx="7" fill="color-mix(in srgb, var(--error) 12%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
+        <text x="165" y="120" text-anchor="middle" fill="var(--error)" font-size="10.5" font-weight="700">2. Filter org_id = Org B &rarr; 0 RESULTS!</text>
+        <text x="165" y="142" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Recall collapses to 0% for smaller tenants</text>
+
+        <!-- Right: Pre-filter / Iterative Scan -->
+        <text x="495" y="20" text-anchor="middle" fill="var(--success)" font-size="10.5" font-weight="700">FIXED: PRE-FILTER + ITERATIVE ACL SCAN</text>
+        <rect x="350" y="34" width="292" height="36" rx="6" fill="color-mix(in srgb, var(--primary) 12%, var(--card))" stroke="var(--primary)" />
+        <text x="496" y="56" text-anchor="middle" fill="var(--foreground)" font-size="10">1. Partition / Index filter: <code class="inline-code">org_id = Org B</code> + ACLs</text>
+
+        <line x1="496" y1="70" x2="496" y2="90" stroke="var(--success)" stroke-width="1.6" />
+        <polygon points="492,90 496,97 500,90" fill="var(--success)" />
+
+        <rect x="350" y="98" width="292" height="62" rx="7" fill="color-mix(in srgb, var(--success) 12%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="496" y="120" text-anchor="middle" fill="var(--success)" font-size="10.5" font-weight="700">2. Iterative Scan returns 20 Org B hits</text>
+        <text x="496" y="142" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">100% ACID permission freshness &amp; zero leakage</text>
+      </svg>
+      <figcaption><strong>Figure 17.4.</strong> For large multi-tenant corpora (&gt; 500 large tenants), partition the chunks table by <code class="inline-code">org_id</code> (or list-partition whale tenants onto dedicated partitions) so each tenant's HNSW/DiskANN index stays physically isolated and fast.</figcaption>
+    </figure>
+
+    <div tabindex="0" role="region" aria-labelledby="t172-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t172-cap">Table 17.2. Choosing the Right Enterprise Search ACL Enforcement Architecture.</caption>
+        <thead>
+          <tr>
+            <th scope="col">ACL Strategy</th>
+            <th scope="col">Security Freshness</th>
+            <th scope="col">Recall Under Selective Filters</th>
+            <th scope="col">Best Fit</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Postgres Iterative Scan + GIN ACL Array</th>
+            <td data-label="Freshness">Immediate (ACID single DB)</td>
+            <td data-label="Recall">High (auto-expands graph until K authorized hits found)</td>
+            <td data-label="Fit">Up to ~20M chunks with dynamic fine-grained RBAC</td>
+          </tr>
+          <tr>
+            <th scope="row">Per-Tenant Index Partitions</th>
+            <td data-label="Freshness">Immediate (physical isolation)</td>
+            <td data-label="Recall">100% (zero cross-tenant graph noise)</td>
+            <td data-label="Fit">Multi-tenant B2B SaaS with strict tenant residency/isolation</td>
+          </tr>
+          <tr>
+            <th scope="row">External Vector DB + Synced ACL Bitmaps</th>
+            <td data-label="Freshness">Eventual (seconds CDC lag)</td>
+            <td data-label="Recall">High (native pre-filter bitset in Qdrant/ES)</td>
+            <td data-label="Fit">100M–1B+ web/enterprise scale where Postgres IOPS maxes out</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 17.1 · sql/hybrid_search_rrf.sql — Tenant-Safe Postgres Hybrid BM25 + Vector RRF (Single ACID Query)</p>
+<pre class="book-code"><code class="language-sql">-- Parameters: $1 = query_embedding::halfvec(1536), $2 = query_text,
+--             $3 = org_id::uuid, $4 = user_acl_groups::text[]
+SET LOCAL hnsw.iterative_scan = relaxed_order;
+
+WITH vector_hits AS (
+  SELECT id,
+         ROW_NUMBER() OVER (ORDER BY embedding &lt;=&gt; $1 ASC) AS v_rank
+  FROM document_chunks
+  WHERE org_id = $3
+    AND acl_groups &amp;&amp; $4                           -- Mandatory pre-filter ACL check!
+  ORDER BY embedding &lt;=&gt; $1 ASC
+  LIMIT 50
+),
+lexical_hits AS (
+  SELECT id,
+         ROW_NUMBER() OVER (
+           ORDER BY ts_rank_cd(search_tsv, websearch_to_tsquery('english', $2)) DESC
+         ) AS l_rank
+  FROM document_chunks
+  WHERE org_id = $3
+    AND acl_groups &amp;&amp; $4
+    AND search_tsv @@ websearch_to_tsquery('english', $2)
+  LIMIT 50
+),
+rrf_fused AS (
+  SELECT COALESCE(v.id, l.id) AS id,
+         COALESCE(1.0 / (60.0 + v.v_rank), 0.0) +
+         COALESCE(1.0 / (60.0 + l.l_rank), 0.0) AS rrf_score
+  FROM vector_hits v
+  FULL OUTER JOIN lexical_hits l ON v.id = l.id
+)
+SELECT c.id, c.doc_id, c.content, f.rrf_score
+FROM rrf_fused f
+JOIN document_chunks c ON c.id = f.id
+WHERE c.org_id = $3                                -- Defense-in-depth tenant predicate
+ORDER BY f.rrf_score DESC
+LIMIT 30;                                          -- Pass Top-30 to Cross-Encoder Reranker</code></pre>
+    </div>
+  </section>
+
+  <!-- SECTION 4: 20% CODING BLOCK -->
+  <section class="space-y-5 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-2">
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~12 Minutes</p>
+      <h3 class="section-heading font-bold">4. Binary Search Mastery #6 (Grand Finale): Binary Partition Cut (<code class="inline-code">Median of Two Sorted Arrays</code>, LC #4)</h3>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">Median of Two Sorted Arrays (LC #4)</strong> is widely considered the hardest classic binary-search prompt—yet once you see the <strong class="text-[var(--foreground)]">partition cut invariant</strong>, it shrinks into 20 crystal-clear lines running in <code class="inline-code">O(log min(m, n))</code> time and <code class="inline-code">O(1)</code> space!
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        Think about what a median actually is: a <strong class="text-[var(--foreground)]">cut</strong> dividing all <code class="inline-code">m + n</code> elements into a <em>Left Half</em> of exact size <code class="inline-code">half = (m + n + 1) // 2</code> and a <em>Right Half</em> such that <strong class="text-[var(--foreground)]">every element on the left &le; every element on the right</strong>. Always binary-search the cut index <code class="inline-code">i &isin; [0 .. m]</code> on the <em>shorter</em> array <code class="inline-code">A</code>; that immediately pins <code class="inline-code">B</code>'s cut at <code class="inline-code">j = half - i</code>! Because <code class="inline-code">A</code> and <code class="inline-code">B</code> are already individually sorted, you only need to verify two cross-boundary checks using <code class="inline-code">&minus;&infin; / +&infin;</code> sentinels for empty halves: <code class="inline-code">A_left &le; B_right</code> AND <code class="inline-code">B_left &le; A_right</code>.
+      </p>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 17.2 · Python — O(log min(m, n)) Binary Partition Cut (NeetCode / LC #4 Median of Two Sorted Arrays)</p>
+<pre class="book-code"><code class="language-python">def find_median_sorted_arrays(nums1: list[int], nums2: list[int]) -&gt; float:
+    """
+    Invariant: Always binary-search partition index `i` on the SHORTER array `A`
+    so `j = half - i` is guaranteed within [0 .. len(B)].
+    Valid cut iff A_left &lt;= B_right AND B_left &lt;= A_right.
+    Time: O(log min(m, n)) | Space: O(1)
+    """
+    A, B = (nums1, nums2) if len(nums1) &lt;= len(nums2) else (nums2, nums1)
+    m, n = len(A), len(B)
+    half = (m + n + 1) // 2
+    lo, hi = 0, m
+
+    while lo &lt;= hi:
+        i = lo + (hi - lo) // 2       # Elements taken from A into Left Half
+        j = half - i                  # Elements taken from B into Left Half
+
+        A_left  = A[i - 1] if i &gt; 0 else float("-inf")
+        A_right = A[i]     if i &lt; m else float("inf")
+        B_left  = B[j - 1] if j &gt; 0 else float("-inf")
+        B_right = B[j]     if j &lt; n else float("inf")
+
+        if A_left &lt;= B_right and B_left &lt;= A_right:
+            if (m + n) % 2 == 1:
+                return float(max(A_left, B_left))
+            return (max(A_left, B_left) + min(A_right, B_right)) / 2.0
+        elif A_left &gt; B_right:
+            hi = i - 1                # Took too many from A; shift cut left
+        else:
+            lo = i + 1                # Took too few from A; shift cut right
+
+    raise ValueError("Input arrays must be sorted")</code></pre>
+    </div>
+
+    <!-- Figure 17.5: LC #4 Binary Partition Cut Visual -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 198" class="w-full h-auto" role="img" aria-labelledby="fig175-title fig175-desc">
+        <title id="fig175-title">Figure 17.5: Median of Two Sorted Arrays (LC #4) Partition Cut Visual</title>
+        <desc id="fig175-desc">Array A = [1, 3, 8, 9 | 15] (cut i=4) and Array B = [7, 11 | 18, 19, 21, 25] (cut j=2), total length 11 so Left Half holds 6 elements. Cross-check confirms A_left(9) <= B_right(18) AND B_left(11) <= A_right(15). Because total count is odd, exact median equals max(A_left, B_left) = max(9, 11) = 11.</desc>
+
+        <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">LC #4 PARTITION CUT · m=5, n=6, half=(11+1)//2=6 &rarr; VALID CUT AT i=4, j=2</text>
+
+        <g font-family="monospace" text-anchor="middle" font-size="12">
+          <!-- Array A -->
+          <text x="14" y="64" text-anchor="start" fill="var(--primary)" font-size="11" font-weight="700">A (m=5)</text>
+          <rect x="92" y="44" width="44" height="30" rx="5" fill="color-mix(in srgb, var(--chart-2) 16%, var(--card))" stroke="var(--chart-2)" /><text x="114" y="64" fill="var(--foreground)">1</text>
+          <rect x="142" y="44" width="44" height="30" rx="5" fill="color-mix(in srgb, var(--chart-2) 16%, var(--card))" stroke="var(--chart-2)" /><text x="164" y="64" fill="var(--foreground)">3</text>
+          <rect x="192" y="44" width="44" height="30" rx="5" fill="color-mix(in srgb, var(--chart-2) 16%, var(--card))" stroke="var(--chart-2)" /><text x="214" y="64" fill="var(--foreground)">8</text>
+          <rect x="242" y="44" width="48" height="30" rx="5" fill="color-mix(in srgb, var(--success) 20%, var(--card))" stroke="var(--success)" stroke-width="1.6" /><text x="266" y="64" fill="var(--success)" font-weight="700">9</text>
+          <text x="266" y="38" fill="var(--success)" font-size="9" font-weight="700">A_left</text>
+
+          <!-- Cut line A -->
+          <line x1="298" y1="34" x2="298" y2="82" stroke="var(--primary)" stroke-width="2.5" stroke-dasharray="4 2" />
+
+          <rect x="306" y="44" width="48" height="30" rx="5" fill="color-mix(in srgb, var(--warning) 16%, var(--card))" stroke="var(--warning)" stroke-width="1.5" /><text x="330" y="64" fill="var(--warning)" font-weight="700">15</text>
+          <text x="330" y="38" fill="var(--warning)" font-size="9" font-weight="700">A_right</text>
+
+          <!-- Array B -->
+          <text x="14" y="124" text-anchor="start" fill="var(--chart-2)" font-size="11" font-weight="700">B (n=6)</text>
+          <rect x="192" y="104" width="44" height="30" rx="5" fill="color-mix(in srgb, var(--chart-2) 16%, var(--card))" stroke="var(--chart-2)" /><text x="214" y="124" fill="var(--foreground)">7</text>
+          <rect x="242" y="104" width="48" height="30" rx="5" fill="color-mix(in srgb, var(--success) 20%, var(--card))" stroke="var(--success)" stroke-width="1.6" /><text x="266" y="124" fill="var(--success)" font-weight="700">11</text>
+          <text x="266" y="148" fill="var(--success)" font-size="9" font-weight="700">B_left</text>
+
+          <!-- Cut line B -->
+          <line x1="298" y1="96" x2="298" y2="144" stroke="var(--primary)" stroke-width="2.5" stroke-dasharray="4 2" />
+
+          <rect x="306" y="104" width="48" height="30" rx="5" fill="color-mix(in srgb, var(--warning) 16%, var(--card))" stroke="var(--warning)" stroke-width="1.5" /><text x="330" y="124" fill="var(--warning)" font-weight="700">18</text>
+          <text x="330" y="148" fill="var(--warning)" font-size="9" font-weight="700">B_right</text>
+          <rect x="360" y="104" width="42" height="30" rx="5" fill="var(--content)" stroke="var(--border)" /><text x="381" y="124" fill="var(--muted-foreground)">19</text>
+          <rect x="408" y="104" width="42" height="30" rx="5" fill="var(--content)" stroke="var(--border)" /><text x="429" y="124" fill="var(--muted-foreground)">21</text>
+          <rect x="456" y="104" width="42" height="30" rx="5" fill="var(--content)" stroke="var(--border)" /><text x="477" y="124" fill="var(--muted-foreground)">25</text>
+        </g>
+
+        <!-- Cross-check box -->
+        <rect x="510" y="42" width="138" height="100" rx="8" fill="color-mix(in srgb, var(--success) 11%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+        <text x="579" y="62" text-anchor="middle" fill="var(--success)" font-size="10" font-weight="700">CROSS-CHECKS</text>
+        <text x="520" y="83" fill="var(--foreground)" font-size="9.5" font-family="monospace">9  &le; 18 (OK!)</text>
+        <text x="520" y="102" fill="var(--foreground)" font-size="9.5" font-family="monospace">11 &le; 15 (OK!)</text>
+        <text x="579" y="128" text-anchor="middle" fill="var(--success)" font-size="10.5" font-weight="700">Median = 11.0</text>
+
+        <text x="330" y="182" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Why search the SHORTER array A? Guarantees 0 &le; j = half - i &le; n so B never indexes out of bounds!</text>
+      </svg>
+      <figcaption><strong>Figure 17.5.</strong> Always swap so <code class="inline-code">len(A) &le; len(B)</code> at line 1—it both minimizes complexity to <code class="inline-code">O(log min(m, n))</code> and mathematically guarantees <code class="inline-code">j</code> stays safely within <code class="inline-code">[0 .. n]</code>.</figcaption>
+    </figure>
+  </section>
+
+  <!-- SECTION 5: RAPID RETENTION CHECK -->
+  <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
+    <h3 class="section-heading font-bold">5. 3-Minute Rapid Retention Check</h3>
+    <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Why does Reciprocal Rank Fusion (<code class="inline-code">k = 60</code>) outperform raw score averaging when merging BM25 and dense vectors?</strong> BM25 scores are unbounded while cosine similarities cluster tightly near 0.8; fusing by ordinal rank needs zero score normalization and rewards documents agreed upon by both retrievers.</li>
+      <li><strong class="text-[var(--foreground)]">Why is a Cross-Encoder applied only to the Top-30 survivors instead of all 10 million documents?</strong> Cross-encoders must run joint transformer attention on every <code class="inline-code">(query, doc)</code> pair at query time (cannot pre-index embeddings), making 30 pairs fast (~55ms) but 10M pairs impossible.</li>
+      <li><strong class="text-[var(--foreground)]">What breaks when you post-filter multi-tenant ACLs after running a global Top-20 vector query?</strong> A large tenant can occupy all 20 returned vectors, leaving smaller tenants with 0 results even when they own exact matching documents; use pre-filtering with <code class="inline-code">pgvector</code> iterative scans or per-tenant partitions.</li>
+      <li><strong class="text-[var(--foreground)]">In LC #4, why must we binary-search the partition cut on the <em>shorter</em> array <code class="inline-code">A</code>?</strong> Searching the longer array can produce negative <code class="inline-code">j = half - i &lt; 0</code> or <code class="inline-code">j &gt; len(B)</code> out-of-bounds indices, whereas <code class="inline-code">len(A) &le; len(B)</code> mathematically pins <code class="inline-code">0 &le; j &le; len(B)</code>.</li>
+    </ol>
+  </section>
+
+  <section class="refs-box measure space-y-2 text-sm text-[var(--muted-foreground)]">
+    <h3 class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">Optional Further Reading</h3>
+    <ul class="list-disc pl-5 space-y-1">
+      <li><a href="https://plg.uwaterloo.ca/~gvcormac/cormacksigir09-rrf.pdf" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Cormack et al. (SIGIR 2009) — Reciprocal Rank Fusion Outperforms Condorcet and Individual Rank Learning</a> — The concise paper introducing RRF (<code class="inline-code">k = 60</code>).</li>
+      <li><a href="https://github.com/paradedb/paradedb" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">ParadeDB (<code class="inline-code">pg_search</code>) — True BM25 Full-Text Search Inside PostgreSQL</a> — Tantivy-powered BM25 paired directly with <code class="inline-code">pgvector</code>.</li>
+    </ul>
+  </section>
+
+  <label class="day-complete-box">
+    <input type="checkbox" class="day-done-check" data-day="17" />
+    <span class="day-done-body space-y-0.5">
+      <span class="day-done-title block font-semibold text-sm">Mark Day 17 Complete</span>
+      <span class="block text-xs text-[var(--muted-foreground)]">Completed hybrid BM25 + vector search, RRF, cross-encoder reranking, pre-filtered ACLs, and LC #4.</span>
+    </span>
+  </label>
+</article>
