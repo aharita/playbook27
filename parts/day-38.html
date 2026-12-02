@@ -1,0 +1,541 @@
+<article id="day-38" tabindex="-1" data-part="4" data-nav="Day 38 · Blueprint #8: Geospatial Dispatch & H3" data-time="~60 min (80/20)" class="space-y-10">
+  <header class="space-y-3 measure">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 38 of 90 · Part IV: Classic Scale Architectures &amp; Trees · ~48 min reading + ~12 min coding</p>
+    <h2 class="day-heading font-bold">Blueprint #8: Geospatial Dispatch &amp; Proximity Matching (Uber H3 Hexagons, Geohash, PostGIS &amp; Moving-Object Updates)</h2>
+    <p class="text-[var(--muted-foreground)]">
+      Master Uber, Lyft, DoorDash, and Instacart's flagship architecture round: ingesting 1.25M moving GPS pings/sec without melting PostGIS MVCC, why Uber H3 hexagons beat Geohash squares for spatial indexing and surge heatmaps, road-network ETA reranking, batched bipartite dispatch with atomic driver locks, and lossless Binary Tree Serialization (LC #297).
+    </p>
+  </header>
+
+  <section class="nutshell-box measure space-y-2.5">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Never write 1M+ moving GPS pings/sec into PostGIS:</strong> Updating a PostgreSQL GiST/R-Tree spatial index at 1.25M writes/sec triggers catastrophic MVCC dead-tuple bloat and WAL write amplification; keep live moving vehicles in an <strong class="text-[var(--foreground)]">in-memory H3-sharded spatial store</strong> (Valkey/Go/Ringpop) and reserve PostGIS strictly for slow-changing complex geofence polygons (airports, toll zones, delivery zones)!</li>
+      <li><strong class="text-[var(--foreground)]">Why Uber H3 Hexagons beat Geohash &amp; Quadtrees:</strong> Geohash squares suffer from severe latitude distortion and 2 unequal neighbor distances (4 edges at 1.0<em>d</em>, 4 diagonal corners at 1.414<em>d</em>); H3's 16-resolution hexagonal grid gives <strong>6 strictly equidistant neighbors</strong>, fast integer 64-bit <code class="inline-code">gridDisk(k)</code> lookups, and seamless integration into ClickHouse (<code class="inline-code">geoToH3</code>) for real-time surge pricing!</li>
+      <li><strong class="text-[var(--foreground)]">Straight-line proximity is only Stage 1:</strong> Haversine distance ignores rivers, one-way streets, and highway dividers; fetch the top 25–40 nearby candidates via sub-2ms H3 <code class="inline-code">gridDisk</code> expansion, then rerank by true driving ETA via a Contraction Hierarchies road-graph router (OSRM / Valhalla).</li>
+      <li><strong class="text-[var(--foreground)]">Batch matching + Atomic Offer Locks beat greedy FCFS:</strong> Pooling dispatch requests in 2–5 second micro-batches enables global min-ETA bipartite matching (cutting fleet deadhead miles 10–18%), while atomic fenced locks prevent offering two riders to the exact same driver concurrently!</li>
+      <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Serialize and Deserialize Binary Tree (LC #297) in crisp <code class="inline-code">O(n)</code> time using preorder DFS + explicit <code class="inline-code">#</code> null sentinels and a zero-index-shifting Python <code class="inline-code">iter()</code> stream decoder.</li>
+    </ul>
+  </section>
+
+  <!-- SECTION 1 -->
+  <section class="measure space-y-4 text-[var(--muted-foreground)]">
+    <h3 class="section-heading font-bold text-[var(--foreground)]">1. Requirements &amp; 3-Minute Capacity Math (Uber / DoorDash / Lyft Bar)</h3>
+    <p>
+      "Design Uber Dispatch / Nearby Drivers / DoorDash Couriers" stands apart from static POI search ("Design Yelp") because <strong class="text-[var(--foreground)]">every single indexed entity moves every 4 seconds</strong>! A static Quadtree or Postgres GiST index that easily serves 100K read QPS for restaurants collapses instantly under 1.25M moving-object write updates/sec. Anchor your design with crisp capacity math in the first three minutes:
+    </p>
+    <ul class="list-disc pl-5 space-y-1.5">
+      <li><strong class="text-[var(--foreground)]">Write Ingestion Math (Hot Moving Objects):</strong> <strong>5,000,000 concurrently online drivers/couriers</strong> globally, each emitting a compact GPS telemetry packet (<code class="inline-code">driver_id, lat, lng, heading, speed, status, ts</code> = ~64 bytes) every <strong>4 seconds</strong> while moving (and every 30 seconds while stationary to save battery and bandwidth!). That produces <strong>~1,250,000 location writes/sec</strong> (~80 MB/sec raw payload).</li>
+      <li><strong class="text-[var(--foreground)]">Memory Footprint (Fits Entirely in RAM!):</strong> Storing live state for 5,000,000 active drivers at ~128 bytes/driver (including H3 cell membership index overhead) requires strictly <code class="inline-code">5M &times; 128 B = ~640 MB</code> of RAM globally—less than a single medium cloud server! Even with 3&times; replication, regional city-cell sharding, and historical 60-second trail buffers, the entire live global fleet fits effortlessly inside a small <strong>16–32 GB Valkey/Go in-memory spatial cluster</strong>!</li>
+      <li><strong class="text-[var(--foreground)]">Read &amp; Matching Latency Budgets:</strong> Riders opening the app generate <strong>~100,000 map-preview QPS</strong> (tolerates 3–5s stale read replicas showing nearby car icons). Active ride requests generate <strong>~20,000 dispatch matches/sec peak</strong>, demanding <strong>&lt; 200 ms</strong> from request to candidate ETA scoring and <strong>zero double-assignment</strong> of any driver!</li>
+      <li><strong class="text-[var(--foreground)]">Spatial Resolution Sizing (Uber H3):</strong> At <strong class="text-[var(--foreground)]">H3 Resolution 8</strong>, each hexagon spans ~0.74 km<sup>2</sup> (~460 m edge length)—ideal for city-wide surge pricing, supply/demand heatmaps, and coarse sharding. At <strong class="text-[var(--foreground)]">H3 Resolution 9</strong> (~0.105 km<sup>2</sup>, ~174 m edge), a single <code class="inline-code">gridDisk(k=3)</code> expands 37 contiguous hexagons covering a ~1.2 km urban pickup radius in <strong>sub-millisecond O(1) hash lookups</strong>!</li>
+    </ul>
+  </section>
+
+  <!-- Figure 38.1: End-to-End Real-Time Geospatial Dispatch Architecture -->
+  <figure class="book-figure">
+    <svg viewBox="0 0 660 250" class="w-full h-auto" role="img" aria-labelledby="fig381-title fig381-desc">
+      <title id="fig381-title">Figure 38.1: End-to-End Real-Time Geospatial Dispatch, H3 In-Memory Index, Road-ETA Router &amp; Surge Pipeline</title>
+      <desc id="fig381-desc">5M drivers stream GPS every 4s (1.25M writes/s) through Edge Location Gateway into City-Sharded H3 In-Memory Spatial Store (migrating driver_id cleanly only when H3 Res-9 cell changes) AND Kafka telemetry stream feeding ClickHouse geoToH3 real-time surge pricing. Rider dispatch requests hit the Batched Matching Engine (2-5s window) which queries H3 gridDisk(k) for top-30 drivers, calls Road-ETA Router (OSRM/Valhalla), runs min-ETA bipartite assignment, acquires an atomic fenced Driver Offer Lock, and checks PostGIS strictly for cold polygon geofences (airports/tolls).</desc>
+
+      <defs>
+        <marker id="arr381" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--muted-foreground)" />
+        </marker>
+        <marker id="arr381p" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--primary)" />
+        </marker>
+      </defs>
+
+      <!-- Driver Telemetry -->
+      <rect x="10" y="16" width="124" height="96" rx="7" fill="var(--content)" stroke="var(--border)" stroke-width="1.4" />
+      <text x="72" y="36" text-anchor="middle" fill="var(--foreground)" font-size="9.4" font-weight="700">5M Driver Apps</text>
+      <text x="72" y="53" text-anchor="middle" fill="var(--primary)" font-size="8.6" font-weight="700">1.25M GPS/sec</text>
+      <text x="72" y="70" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">4s moving / 30s idle</text>
+      <text x="72" y="84" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">Kalman GPS smooth</text>
+      <text x="72" y="99" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">Edge gRPC/UDP</text>
+
+      <!-- H3 Spatial Store -->
+      <rect x="162" y="16" width="166" height="96" rx="8" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" stroke-width="1.6" />
+      <text x="245" y="36" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="700">H3 In-Memory Spatial Store</text>
+      <text x="245" y="53" text-anchor="middle" fill="var(--foreground)" font-size="8.3">Sharded by City / H3 Res-5</text>
+      <text x="245" y="69" text-anchor="middle" fill="var(--foreground)" font-size="8.2">Map: h3_res9 &rarr; Set(drivers)</text>
+      <text x="245" y="85" text-anchor="middle" fill="var(--foreground)" font-size="8.2">640 MB total global RAM!</text>
+      <text x="245" y="101" text-anchor="middle" fill="var(--success)" font-size="8" font-weight="700">15s TTL evicts offline cars</text>
+
+      <!-- Matching Engine -->
+      <rect x="356" y="16" width="160" height="118" rx="8" fill="color-mix(in srgb, var(--primary) 10%, var(--card))" stroke="var(--primary)" stroke-width="1.5" />
+      <text x="436" y="36" text-anchor="middle" fill="var(--primary)" font-size="9.5" font-weight="700">Dispatch Matcher</text>
+      <text x="436" y="53" text-anchor="middle" fill="var(--foreground)" font-size="8.2">1. H3 gridDisk(k) Top-30</text>
+      <text x="436" y="69" text-anchor="middle" fill="var(--foreground)" font-size="8.2">2. Road-ETA Rerank</text>
+      <text x="436" y="85" text-anchor="middle" fill="var(--foreground)" font-size="8.2">3. 3s Bipartite Batch</text>
+      <text x="436" y="101" text-anchor="middle" fill="var(--foreground)" font-size="8.2">4. Atomic Offer Lock</text>
+      <text x="436" y="121" text-anchor="middle" fill="var(--primary)" font-size="8" font-weight="700">&lt;200ms Candidate Score</text>
+
+      <!-- ETA & Lock -->
+      <rect x="538" y="16" width="112" height="118" rx="8" fill="color-mix(in srgb, var(--chart-2) 10%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+      <text x="594" y="36" text-anchor="middle" fill="var(--chart-2)" font-size="9.2" font-weight="700">Road-ETA &amp; Lock</text>
+      <rect x="548" y="48" width="92" height="34" rx="4" fill="var(--content)" stroke="var(--border)" />
+      <text x="594" y="63" text-anchor="middle" fill="var(--foreground)" font-size="8" font-weight="700">OSRM / Valhalla</text>
+      <text x="594" y="75" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.5">Contraction Hier.</text>
+      <rect x="548" y="90" width="92" height="34" rx="4" fill="var(--content)" stroke="var(--border)" />
+      <text x="594" y="105" text-anchor="middle" fill="var(--warning)" font-size="8" font-weight="700">Driver Lock</text>
+      <text x="594" y="117" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.5">15s fenced lease</text>
+
+      <!-- Bottom Cold/Warm Engines -->
+      <rect x="10" y="152" width="318" height="82" rx="8" fill="color-mix(in srgb, var(--warning) 9%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
+      <text x="169" y="172" text-anchor="middle" fill="var(--warning)" font-size="9.3" font-weight="700">KAFKA &rarr; CLICKHOUSE H3 SURGE ENGINE</text>
+      <text x="169" y="190" text-anchor="middle" fill="var(--foreground)" font-size="8.3">Native <tspan font-family="monospace">geoToH3(lat, lng, 8)</tspan> + HLL Unique Riders/Drivers</text>
+      <text x="169" y="206" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.1">Computes smooth demand/supply ratio per Res-8 hex every 60s;</text>
+      <text x="169" y="221" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.1">averages neighbor rings to prevent sharp pricing cliffs!</text>
+
+      <rect x="356" y="152" width="294" height="82" rx="8" fill="var(--content)" stroke="var(--border)" stroke-width="1.4" />
+      <text x="503" y="172" text-anchor="middle" fill="var(--chart-3)" font-size="9.3" font-weight="700">POSTGIS COLD/WARM GEOFENCE STORE</text>
+      <text x="503" y="190" text-anchor="middle" fill="var(--foreground)" font-size="8.3">Complex Polygons: Airports, Toll Bridges, Zone Rules</text>
+      <text x="503" y="206" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.1">Cached via <tspan font-family="monospace">ST_Contains</tspan> &amp; pre-indexed H3 polyfills;</text>
+      <text x="503" y="221" text-anchor="middle" fill="var(--success)" font-size="8.1" font-weight="700">ZERO 1.25M/s hot GPS writes touch Postgres!</text>
+
+      <!-- Arrows -->
+      <line x1="134" y1="64" x2="161" y2="64" stroke="var(--primary)" stroke-width="1.6" marker-end="url(#arr381p)" />
+      <line x1="328" y1="64" x2="355" y2="64" stroke="var(--primary)" stroke-width="1.6" marker-end="url(#arr381p)" />
+      <line x1="516" y1="74" x2="537" y2="74" stroke="var(--primary)" stroke-width="1.5" marker-end="url(#arr381p)" />
+      <line x1="72" y1="112" x2="72" y2="151" stroke="var(--warning)" stroke-width="1.4" marker-end="url(#arr381)" />
+      <line x1="436" y1="134" x2="436" y2="151" stroke="var(--muted-foreground)" stroke-width="1.4" marker-end="url(#arr381)" />
+    </svg>
+    <figcaption><strong>Figure 38.1.</strong> Matching each workload to the right spatial engine—in-memory H3 for 1.25M/s moving writes, OSRM for road-network ETAs, ClickHouse H3 for surge analytics, and PostGIS for static polygon geofences—eliminates database bottlenecks completely.</figcaption>
+  </figure>
+
+  <!-- SECTION 2 -->
+  <section class="space-y-5">
+    <h3 class="section-heading font-bold">2. Spatial Indexing Geometry (H3 vs. Geohash vs. Quadtrees), Road ETAs &amp; Bipartite Dispatch</h3>
+    <div class="measure space-y-4 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">2.1 Why Equidistant Hexagons (Uber H3) Beat Squares (Geohash / S2 / Quadtrees)</h4>
+      <p>
+        Every geospatial system must map 2D spherical coordinates <code class="inline-code">(lat, lng)</code> into a fast 1D index key. Three classic families dominate interviews—knowing <em>why</em> Uber invented H3 immediately puts you in Staff territory (Figure 38.2):
+      </p>
+      <ul class="list-disc pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]">Geohash (Base32 Z-Order Curve / Redis GEO):</strong> Interleaves latitude and longitude bits into a prefix string (e.g., <code class="inline-code">9q8yyk</code>). Simple to implement in Redis sorted sets (<code class="inline-code">GEOADD/GEOSEARCH</code>), but flawed in two physical ways: (1) <strong class="text-[var(--foreground)]">Boundary Edge Jumps</strong>—two points 10 meters apart across the Prime Meridian or a quadrant line share zero common prefix, forcing you to always query all 8 surrounding cells; and (2) <strong class="text-[var(--foreground)]">Distorted Rectangles &amp; Unequal Neighbors</strong>—cells stretch severely near the poles, and every square has 4 edge neighbors at distance 1.0<em>d</em> plus 4 diagonal corner neighbors at 1.414<em>d</em>, skewing radius smoothing and surge pricing!</li>
+        <li><strong class="text-[var(--foreground)]">In-Memory Quadtree (Static Density Partitioning):</strong> Recursively splits dense downtown cells into 4 quadrants until each leaf holds &le; 100 entities. Great for static Yelp restaurants (dense Manhattan gets tiny cells; empty Wyoming stays huge), but terrible for 1.25M/s <em>moving</em> cars because rebalancing tree splits/merges continuously under concurrent writes requires heavy locking!</li>
+        <li><strong class="text-[var(--foreground)]">Uber H3 Hierarchical Hexagons (2026 Industry Gold Standard):</strong> Projects the Earth onto an icosahedron tiled by hexagons across 16 resolutions (<code class="inline-code">Res 0</code> continents down to <code class="inline-code">Res 15</code> ~1 m<sup>2</sup>), encoded into a single <strong>64-bit unsigned integer</strong>! Hexagons are the highest-order regular polygon that tiles a plane cleanly: every hexagon has <strong>6 neighbors whose centers are strictly equidistant</strong>! That means expanding a search radius (<code class="inline-code">gridDisk(origin, k)</code>) approximates a clean circle, smoothing surge multipliers across adjacent hexes needs no diagonal weighting hacks, and computing a driver's cell takes ~150 nanoseconds in pure CPU math (no database lookup required!).</li>
+      </ul>
+    </div>
+
+    <!-- Figure 38.2: Geohash Squares vs Uber H3 Equidistant Hexagons -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 202" class="w-full h-auto" role="img" aria-labelledby="fig382-title fig382-desc">
+        <title id="fig382-title">Figure 38.2: Geometry Comparison — Square Geohash Unequal Neighbor Distances vs. Uber H3 Equidistant Hexagons</title>
+        <desc id="fig382-desc">Left panel shows 3x3 square Geohash grid: center cell has 4 orthogonal neighbors at distance 1.0d and 4 diagonal corner neighbors at distance 1.414d, plus sharp prefix boundary discontinuity across major grid lines. Right panel shows Uber H3 k=1 hexagonal disk: center hexagon surrounded by 6 neighbors all strictly equidistant at 1.0d, encoded as compact 64-bit integer cell IDs with fast parent/child resolution traversal.</desc>
+
+        <!-- Left: Square Geohash -->
+        <rect x="10" y="12" width="312" height="178" rx="8" fill="color-mix(in srgb, var(--warning) 8%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
+        <text x="166" y="32" text-anchor="middle" fill="var(--warning)" font-size="9.6" font-weight="700">1. GEOHASH / SQUARE GRID (2 DISTANCES)</text>
+
+        <g transform="translate(88, 44)">
+          <rect x="0" y="0" width="44" height="36" fill="color-mix(in srgb, var(--error) 12%, var(--card))" stroke="var(--border)" />
+          <rect x="44" y="0" width="44" height="36" fill="var(--content)" stroke="var(--border)" />
+          <rect x="88" y="0" width="44" height="36" fill="color-mix(in srgb, var(--error) 12%, var(--card))" stroke="var(--border)" />
+          <rect x="0" y="36" width="44" height="36" fill="var(--content)" stroke="var(--border)" />
+          <rect x="44" y="36" width="44" height="36" fill="color-mix(in srgb, var(--primary) 20%, var(--card))" stroke="var(--primary)" stroke-width="1.6" />
+          <rect x="88" y="36" width="44" height="36" fill="var(--content)" stroke="var(--border)" />
+          <rect x="0" y="72" width="44" height="36" fill="color-mix(in srgb, var(--error) 12%, var(--card))" stroke="var(--border)" />
+          <rect x="44" y="72" width="44" height="36" fill="var(--content)" stroke="var(--border)" />
+          <rect x="88" y="72" width="44" height="36" fill="color-mix(in srgb, var(--error) 12%, var(--card))" stroke="var(--border)" />
+
+          <text x="66" y="58" text-anchor="middle" fill="var(--primary)" font-size="8.5" font-weight="700">Origin</text>
+          <text x="66" y="22" text-anchor="middle" fill="var(--foreground)" font-size="8">1.0d</text>
+          <text x="22" y="22" text-anchor="middle" fill="var(--error)" font-size="8" font-weight="700">1.41d</text>
+          <text x="110" y="22" text-anchor="middle" fill="var(--error)" font-size="8" font-weight="700">1.41d</text>
+          <text x="110" y="58" text-anchor="middle" fill="var(--foreground)" font-size="8">1.0d</text>
+        </g>
+
+        <text x="166" y="168" text-anchor="middle" fill="var(--error)" font-size="8.2">- Corner neighbors 41% farther + pole stretching</text>
+        <text x="166" y="182" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">- Prefix cliffs force 9-cell lookups every query</text>
+
+        <!-- Right: Uber H3 Hexagons -->
+        <rect x="338" y="12" width="312" height="178" rx="8" fill="color-mix(in srgb, var(--success) 9%, var(--card))" stroke="var(--success)" stroke-width="1.6" />
+        <text x="494" y="32" text-anchor="middle" fill="var(--success)" font-size="9.6" font-weight="700">2. UBER H3 HEXAGONS (6 EQUIDISTANT)*</text>
+
+        <!-- Clean 7-hexagon k=1 cluster centered at (494, 98) -->
+        <g stroke-width="1.4" text-anchor="middle" font-size="8">
+          <!-- Top -->
+          <polygon points="494,48 511,58 511,78 494,88 477,78 477,58" fill="var(--content)" stroke="var(--success)" />
+          <text x="494" y="71" fill="var(--success)" font-weight="700">1.0d</text>
+          <!-- Bottom -->
+          <polygon points="494,108 511,118 511,138 494,148 477,138 477,118" fill="var(--content)" stroke="var(--success)" />
+          <text x="494" y="131" fill="var(--success)" font-weight="700">1.0d</text>
+          <!-- Top-Left -->
+          <polygon points="464,65 481,75 481,95 464,105 447,95 447,75" fill="var(--content)" stroke="var(--success)" />
+          <text x="464" y="88" fill="var(--success)" font-weight="700">1.0d</text>
+          <!-- Top-Right -->
+          <polygon points="524,65 541,75 541,95 524,105 507,95 507,75" fill="var(--content)" stroke="var(--success)" />
+          <text x="524" y="88" fill="var(--success)" font-weight="700">1.0d</text>
+          <!-- Bottom-Left -->
+          <polygon points="464,95 481,105 481,125 464,135 447,125 447,105" fill="var(--content)" stroke="var(--success)" />
+          <text x="464" y="118" fill="var(--success)" font-weight="700">1.0d</text>
+          <!-- Bottom-Right -->
+          <polygon points="524,95 541,105 541,125 524,135 507,125 507,105" fill="var(--content)" stroke="var(--success)" />
+          <text x="524" y="118" fill="var(--success)" font-weight="700">1.0d</text>
+          <!-- Center Origin -->
+          <polygon points="494,78 511,88 511,108 494,118 477,108 477,88" fill="color-mix(in srgb, var(--primary) 24%, var(--card))" stroke="var(--primary)" stroke-width="1.8" />
+          <text x="494" y="101" fill="var(--primary)" font-weight="700">H3</text>
+        </g>
+
+        <text x="494" y="168" text-anchor="middle" fill="var(--success)" font-size="8.2">+ Uniform 6-neighbor radius &amp; smooth surge gradients</text>
+        <text x="494" y="182" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">+ Compact uint64 key · Native in ClickHouse &amp; pgxn/h3</text>
+      </svg>
+      <figcaption><strong>Figure 38.2.</strong> H3's uniform 6-neighbor geometry makes both k-ring candidate expansion and smooth surge-pricing heatmaps mathematically cleaner than square grids—and each cell packs into an 8-byte integer!</figcaption>
+    </figure>
+
+    <!-- Table 38.1 -->
+    <div tabindex="0" role="region" aria-labelledby="t381-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t381-cap">Table 38.1. Geospatial Indexing Engines &amp; Workload Fit Matrix.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Spatial Index</th>
+            <th scope="col">Moving-Object Write TPS</th>
+            <th scope="col">Neighbor Geometry &amp; Lookup Speed</th>
+            <th scope="col">Ideal Production Role</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Uber H3 + In-Memory Store</th>
+            <td data-label="Writes"><strong>1M+ writes/sec</strong> (O(1) set swap on cell change)</td>
+            <td data-label="Geometry">6 equidistant hex neighbors; ~150ns cell hash + <code class="inline-code">gridDisk(k)</code></td>
+            <td data-label="Role">Live driver/courier tracking, proximity dispatch &amp; surge heatmaps</td>
+          </tr>
+          <tr>
+            <th scope="row">Redis GEO (52-bit Geohash)</th>
+            <td data-label="Writes">200K–500K/sec per sharded cluster</td>
+            <td data-label="Geometry">Square Z-curve; built-in <code class="inline-code">GEOSEARCH</code> radius query</td>
+            <td data-label="Role">Fast MVP proximity search (&lt;500K vehicles) without custom H3 sharding</td>
+          </tr>
+          <tr>
+            <th scope="row">In-Memory Quadtree</th>
+            <td data-label="Writes">Poor under heavy moving updates (split/merge locks)</td>
+            <td data-label="Geometry">Adaptive variable-size squares matching urban density</td>
+            <td data-label="Role">Static/slow-moving POIs (restaurants, ATMs, EV chargers)</td>
+          </tr>
+          <tr>
+            <th scope="row">PostGIS GiST / R-Tree</th>
+            <td data-label="Writes">Low (~10K/sec before MVCC bloat degrades index!)</td>
+            <td data-label="Geometry">Exact arbitrary complex polygons (<code class="inline-code">ST_Contains</code>, <code class="inline-code">ST_Intersects</code>)</td>
+            <td data-label="Role">Cold/warm geofences: airport queues, city borders, toll bridges</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="measure space-y-4 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">2.2 Adaptive K-Ring Expansion, Road-Network ETAs &amp; Batched Bipartite Matching</h4>
+      <p>
+        Finding nearby drivers in downtown San Francisco behaves totally differently from rural Montana. Never run a fixed 10 km global scan on every request! Use <strong class="text-[var(--foreground)]">Adaptive Ring Expansion</strong> (Figure 38.3): query <code class="inline-code">gridDisk(origin, k=1)</code> (7 hexes, ~400 m radius) first. If &ge; 25 available drivers match vehicle type and filters, stop immediately—you just answered a dense urban lookup with 7 hash-set reads! Only if fewer than 25 candidates exist do you expand incrementally to <code class="inline-code">gridRing(k=2)</code> (12 new border hexes), <code class="inline-code">k=3</code> (18 hexes), up to a hard cap (e.g., <code class="inline-code">k=8</code> or parent Res-7 coarse cells in rural areas!).
+      </p>
+      <p>
+        Next comes the <strong class="text-[var(--foreground)]">River / Highway Divider Trap</strong>: Driver A sits 300 meters across the Hudson River (18 minutes driving via bridge!), while Driver B sits 900 meters straight down the same avenue (2 minutes driving!). Straight-line Haversine distance picks Driver A every time! Always pass the Top-30 H3 candidates in one batched RPC to a <strong class="text-[var(--foreground)]">Road-Network ETA Service</strong> (OSRM or Valhalla running <strong class="text-[var(--foreground)]">Contraction Hierarchies</strong> over OpenStreetMap graphs enriched with live traffic speed segments from recent driver GPS pings!), returning a many-to-one driving ETA matrix in ~15–25 ms!
+      </p>
+      <p>
+        Finally, explain <strong class="text-[var(--foreground)]">Batched Bipartite Dispatch &amp; Atomic Offer Locking</strong> (Figure 38.4): matching riders immediately one-by-one (Greedy FCFS) traps the global fleet in locally suboptimal matches—assigning Driver 1 to Rider A (3 min) forces Rider B (arriving 1 second later!) to wait 11 minutes for Driver 2, whereas swapping them gives 4 min + 4 min! Pooling pending riders and free drivers inside a city shard every <strong>2–5 seconds</strong> and solving a lightweight <strong class="text-[var(--foreground)]">Min-Weight Bipartite Assignment (Hungarian / Min-Cost Flow)</strong> slashes average fleet wait times by 10–18%! Before pushing the ride offer to Driver B's phone, acquire an atomic <strong class="text-[var(--foreground)]">15-second fenced reservation lease</strong> (<code class="inline-code">SET driver_lock:{driver_id} {offer_id} NX PX 15000</code>)—guaranteeing two overlapping dispatch batches can <em>never</em> assign the same driver to two riders simultaneously!
+      </p>
+    </div>
+
+    <!-- Figure 38.3: Adaptive K-Ring + Road-Network ETA Reranking -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 192" class="w-full h-auto" role="img" aria-labelledby="fig383-title fig383-desc">
+        <title id="fig383-title">Figure 38.3: Two-Stage Spatial Candidate Retrieval (Adaptive H3 K-Ring Filter &rarr; Road-Network ETA Rerank)</title>
+        <desc id="fig383-desc">Left panel shows Stage 1 Adaptive H3 Expansion: k=1 (7 hexes) expands to k=2 (12 ring hexes) only until 30 candidate drivers are found in under 3ms. Right panel illustrates Stage 2 Road-Network ETA Reranking: Driver A is 300m straight-line across a river barrier (18 min driving ETA — REJECTED!), while Driver B is 900m straight down the road (2 min driving ETA — SELECTED!).</desc>
+
+        <!-- Left: Adaptive K-Ring -->
+        <rect x="10" y="14" width="298" height="164" rx="8" fill="color-mix(in srgb, var(--primary) 8%, var(--card))" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="159" y="34" text-anchor="middle" fill="var(--primary)" font-size="9.5" font-weight="700">STAGE 1 · ADAPTIVE H3 K-RING (&lt;3 ms)</text>
+
+        <circle cx="159" cy="96" r="52" fill="none" stroke="var(--border)" stroke-width="1.4" stroke-dasharray="4 3" />
+        <circle cx="159" cy="96" r="34" fill="color-mix(in srgb, var(--chart-2) 10%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+        <circle cx="159" cy="96" r="16" fill="color-mix(in srgb, var(--primary) 24%, var(--card))" stroke="var(--primary)" stroke-width="1.6" />
+        <text x="159" y="100" text-anchor="middle" fill="var(--primary)" font-size="8.2" font-weight="700">k=0</text>
+        <text x="199" y="82" fill="var(--chart-2)" font-size="7.8" font-weight="700">k=1 (7 hex)</text>
+        <text x="215" y="114" fill="var(--muted-foreground)" font-size="7.8">k=2 (+12)</text>
+
+        <text x="159" y="166" text-anchor="middle" fill="var(--foreground)" font-size="8.2">Stop expanding immediately once &ge; 30 free cars found!</text>
+
+        <!-- Arrow -->
+        <text x="323" y="100" text-anchor="middle" fill="var(--primary)" font-size="14" font-weight="700">&rarr;</text>
+
+        <!-- Right: River Barrier ETA Reranking -->
+        <rect x="338" y="14" width="312" height="164" rx="8" fill="color-mix(in srgb, var(--success) 8%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="494" y="34" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="700">STAGE 2 · ROAD-GRAPH ETA RERANK (~20 ms)</text>
+
+        <!-- River bar -->
+        <rect x="444" y="46" width="22" height="96" rx="4" fill="color-mix(in srgb, var(--primary) 22%, var(--card))" stroke="var(--primary)" stroke-dasharray="3 2" />
+        <text x="455" y="98" text-anchor="middle" fill="var(--primary)" font-size="7.5" font-weight="700" transform="rotate(-90 455 98)">RIVER BARRIER</text>
+
+        <!-- Driver A across river -->
+        <circle cx="404" cy="88" r="13" fill="color-mix(in srgb, var(--error) 18%, var(--card))" stroke="var(--error)" />
+        <text x="404" y="92" text-anchor="middle" fill="var(--error)" font-size="8.5" font-weight="700">Car A</text>
+        <text x="394" y="116" text-anchor="middle" fill="var(--error)" font-size="7.8">300m air</text>
+        <text x="394" y="128" text-anchor="middle" fill="var(--error)" font-size="7.8" font-weight="700">18m drive!</text>
+
+        <!-- Rider -->
+        <circle cx="502" cy="88" r="14" fill="color-mix(in srgb, var(--warning) 20%, var(--card))" stroke="var(--warning)" stroke-width="1.6" />
+        <text x="502" y="92" text-anchor="middle" fill="var(--warning)" font-size="8.2" font-weight="700">Rider</text>
+
+        <!-- Driver B same side -->
+        <line x1="516" y1="88" x2="584" y2="88" stroke="var(--success)" stroke-width="2.4" />
+        <circle cx="598" cy="88" r="14" fill="color-mix(in srgb, var(--success) 22%, var(--card))" stroke="var(--success)" stroke-width="1.8" />
+        <text x="598" y="92" text-anchor="middle" fill="var(--success)" font-size="8.5" font-weight="700">Car B*</text>
+        <text x="598" y="116" text-anchor="middle" fill="var(--success)" font-size="7.8">900m road</text>
+        <text x="598" y="128" text-anchor="middle" fill="var(--success)" font-size="7.8" font-weight="700">2m ETA WINS!</text>
+
+        <text x="494" y="166" text-anchor="middle" fill="var(--foreground)" font-size="8.2">OSRM / Valhalla Contraction Hierarchies + Live Traffic</text>
+      </svg>
+      <figcaption><strong>Figure 38.3.</strong> Using H3 strictly as a sub-3ms spatial candidate filter before real road-network routing gives both global scalability and accurate urban ETAs.</figcaption>
+    </figure>
+
+    <!-- Figure 38.4: Atomic Driver Offer Lease & Bipartite Batching -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 184" class="w-full h-auto" role="img" aria-labelledby="fig384-title fig384-desc">
+        <title id="fig384-title">Figure 38.4: Atomic Driver Offer Reservation Lease &amp; Batched Bipartite Matching Lifecycle</title>
+        <desc id="fig384-desc">Driver state machine flowing left to right: AVAILABLE (in H3 cell set) -> OFFERED (atomic SET NX 15s fenced lease removes driver from other batches simultaneously!) -> if Driver Accepts within 15s: EN_ROUTE (fenced trip commit, removed from available H3 pool); if Driver Declines or 15s Lease Expires: AVAILABLE (immediately re-added to H3 pool while Rider automatically cascades to next-best driver).</desc>
+
+        <rect x="12" y="42" width="128" height="72" rx="7" fill="color-mix(in srgb, var(--success) 12%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="76" y="66" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="700">AVAILABLE</text>
+        <text x="76" y="83" text-anchor="middle" fill="var(--foreground)" font-size="8">Active in H3 Res-9</text>
+        <text x="76" y="97" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">GPS TTL = 15s</text>
+
+        <rect x="176" y="34" width="166" height="88" rx="7" fill="color-mix(in srgb, var(--warning) 12%, var(--card))" stroke="var(--warning)" stroke-width="1.6" />
+        <text x="259" y="55" text-anchor="middle" fill="var(--warning)" font-size="9.5" font-weight="700">OFFERED (LOCKED)</text>
+        <text x="259" y="72" text-anchor="middle" fill="var(--foreground)" font-size="8" font-family="monospace">SET lock:d1 offer NX 15s</text>
+        <text x="259" y="88" text-anchor="middle" fill="var(--foreground)" font-size="8">Zero double-offers!</text>
+        <text x="259" y="105" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">Push offer via WS + APNs</text>
+
+        <rect x="384" y="16" width="264" height="58" rx="7" fill="color-mix(in srgb, var(--primary) 12%, var(--card))" stroke="var(--primary)" stroke-width="1.5" />
+        <text x="516" y="36" text-anchor="middle" fill="var(--primary)" font-size="9.4" font-weight="700">ACCEPT (&le;15s) &rarr; EN_ROUTE (COMMITTED)</text>
+        <text x="516" y="54" text-anchor="middle" fill="var(--foreground)" font-size="8.2">Verify lock token matches offer_id &rarr; write Trip DB + evict from free H3 set</text>
+
+        <rect x="384" y="92" width="264" height="62" rx="7" fill="color-mix(in srgb, var(--error) 10%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
+        <text x="516" y="112" text-anchor="middle" fill="var(--error)" font-size="9.4" font-weight="700">DECLINE / TIMEOUT &rarr; RELEASE &amp; CASCADE</text>
+        <text x="516" y="130" text-anchor="middle" fill="var(--foreground)" font-size="8.2">Release lease &rarr; Rider falls back to Runner-Up Driver #2 in 200ms</text>
+        <text x="516" y="144" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">(3 consecutive timeouts auto-pauses ghost driver offline!)</text>
+
+        <line x1="140" y1="78" x2="175" y2="78" stroke="var(--primary)" stroke-width="1.6" />
+        <line x1="342" y1="62" x2="383" y2="45" stroke="var(--primary)" stroke-width="1.6" />
+        <line x1="342" y1="96" x2="383" y2="120" stroke="var(--error)" stroke-width="1.6" />
+      </svg>
+      <figcaption><strong>Figure 38.4.</strong> Checking the exact fenced <code class="inline-code">offer_id</code> on Driver Accept prevents the notorious late-tap race where a driver taps "Accept" at 15.2 seconds right after the rider was already reassigned to Driver #2!</figcaption>
+    </figure>
+
+    <!-- Table 38.2 -->
+    <div tabindex="0" role="region" aria-labelledby="t382-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t382-cap">Table 38.2. Geospatial Dispatch 3 AM Edge Cases &amp; Staff Mitigations.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Edge Case / Outage</th>
+            <th scope="col">Failure Symptom</th>
+            <th scope="col">Staff-Level Production Mitigation</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Airport / Concert Hotspot</th>
+            <td data-label="Symptom">3,000 drivers inside 1 airport hex overload single H3 key</td>
+            <td data-label="Mitigation">Detect airport polygon via PostGIS &rarr; switch to dedicated <strong>FIFO Virtual Queue</strong> instead of spatial k-ring!</td>
+          </tr>
+          <tr>
+            <th scope="row">Urban Canyon GPS Teleport</th>
+            <td data-label="Symptom">Bouncing skyscraper GPS snaps car onto wrong parallel highway</td>
+            <td data-label="Mitigation">Client/edge Hidden Markov Model (HMM) map-matching + Kalman velocity filter rejecting &gt;200 km/h jumps</td>
+          </tr>
+          <tr>
+            <th scope="row">Spatial Shard Crash</th>
+            <td data-label="Symptom">City RAM shard loses live driver index</td>
+            <td data-label="Mitigation">Self-healing in <strong>4 seconds!</strong> Because 5M cars re-ping every 4s, an empty replacement shard repopulates automatically with zero backup restore!</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- Listing 38.1 -->
+    <div>
+      <p class="code-caption">Listing 38.1 · src/geo/h3-index.ts — Atomic H3 Cell Migration on Driver Ping &amp; Fenced Dispatch Offer Lock (TypeScript + Redis Lua)</p>
+<pre class="book-code"><code class="language-typescript">import { latLngToCell, gridDisk } from "h3-js";
+
+// Atomic Redis Lua script: move driver between H3 Res-9 sets ONLY if cell changed!
+const UPDATE_DRIVER_CELL_LUA = `
+  local driverKey = KEYS[1]       -- "drv:{driverId}"
+  local newCellKey = KEYS[2]      -- "h3:9:{newCell}"
+  local driverId, newCell, payload, ttlSec = ARGV[1], ARGV[2], ARGV[3], tonumber(ARGV[4])
+
+  local prevCell = redis.call("HGET", driverKey, "cell")
+  if prevCell and prevCell ~= newCell then
+    redis.call("SREM", "h3:9:" .. prevCell, driverId)
+  end
+  redis.call("HSET", driverKey, "cell", newCell, "meta", payload)
+  redis.call("EXPIRE", driverKey, ttlSec)
+  redis.call("SADD", newCellKey, driverId)
+  return 1
+`;
+
+export async function ingestDriverPing(
+  valkey: ValkeyClient,
+  ping: { driverId: string; lat: number; lng: number; heading: number; status: "FREE" | "BUSY" }
+) {
+  const cell = latLngToCell(ping.lat, ping.lng, 9); // ~174m edge hexagon in ~150ns
+  if (ping.status !== "FREE") {
+    await valkey.removeFromActiveCell(ping.driverId);
+    return;
+  }
+  await valkey.eval(
+    UPDATE_DRIVER_CELL_LUA,
+    [`drv:${ping.driverId}`, `h3:9:${cell}`],
+    [ping.driverId, cell, JSON.stringify({ lat: ping.lat, lng: ping.lng, h: ping.heading }), "15"]
+  );
+}
+
+export async function findNearbyCandidates(
+  valkey: ValkeyClient,
+  lat: number,
+  lng: number,
+  minCandidates = 30
+): Promise&lt;string[]&gt; {
+  const origin = latLngToCell(lat, lng, 9);
+  const found = new Set&lt;string&gt;();
+  for (let k = 1; k &lt;= 5 &amp;&amp; found.size &lt; minCandidates; k++) {
+    const cells = gridDisk(origin, k);
+    const results = await valkey.pipelineSmembers(cells.map((c) =&gt; `h3:9:${c}`));
+    for (const batch of results) {
+      for (const drvId of batch) found.add(drvId);
+    }
+  }
+  return [...found].slice(0, minCandidates);
+}</code></pre>
+    </div>
+  </section>
+
+  <!-- SECTION 3: 20% CODING BLOCK -->
+  <section class="space-y-5 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-2">
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~12 Minutes</p>
+      <h3 class="section-heading font-bold">3. Trees Mastery #8: Lossless Wire Codec (<code class="inline-code">Serialize &amp; Deserialize Binary Tree</code> LC #297)</h3>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">LC #297 (Serialize and Deserialize Binary Tree)</strong> is a Meta/Google/Amazon Staff staple because it fuses clean DFS recursion with wire-protocol thinking. Recall from Day 36 (LC #105) that an ordinary preorder traversal without null markers is ambiguous (two different trees can share identical preorder lists!). Adding a single explicit <strong class="text-[var(--foreground)]">null sentinel (<code class="inline-code">"#"</code>)</strong> makes preorder output a <strong>bijection</strong>—every binary tree (even with duplicate or negative values!) maps 1-to-1 to a unique comma-delimited string!
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        On <code class="inline-code">deserialize</code>, avoid popping from index 0 of a Python list (<code class="inline-code">tokens.pop(0)</code> costs <code class="inline-code">O(n<sup>2</sup>)</code>!). Instead, wrap <code class="inline-code">data.split(",")</code> in a native Python <code class="inline-code">iter()</code> cursor and call <code class="inline-code">next(tokens)</code> inside a 6-line recursive builder—guaranteeing strict <code class="inline-code">O(n)</code> time and <code class="inline-code">O(n)</code> space!
+      </p>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 38.2 · Python — LC #297 Serialize and Deserialize Binary Tree (Preorder DFS + Null Sentinels · Strict O(n))</p>
+<pre class="book-code"><code class="language-python">class Codec:
+    """
+    LC #297: Preorder DFS with '#' null sentinels encodes tree structure unambiguously
+    (works cleanly with negative values and duplicate node values!).
+    Time: O(n) serialize &amp; O(n) deserialize | Space: O(n)
+    """
+    def serialize(self, root: Optional[TreeNode]) -&gt; str:
+        tokens: list[str] = []
+
+        def dfs(node: Optional[TreeNode]) -&gt; None:
+            if not node:
+                tokens.append("#")
+                return
+            tokens.append(str(node.val))
+            dfs(node.left)
+            dfs(node.right)
+
+        dfs(root)
+        return ",".join(tokens)
+
+    def deserialize(self, data: str) -&gt; Optional[TreeNode]:
+        tokens = iter(data.split(","))
+
+        def build() -&gt; Optional[TreeNode]:
+            val = next(tokens)
+            if val == "#":
+                return None
+            node = TreeNode(int(val))
+            node.left = build()
+            node.right = build()
+            return node
+
+        return build()</code></pre>
+    </div>
+
+    <!-- Figure 38.5: LC #297 Preorder Sentinel Codec Trace -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 194" class="w-full h-auto" role="img" aria-labelledby="fig385-title fig385-desc">
+        <title id="fig385-title">Figure 38.5: LC #297 Preorder Serialization Stream With Explicit Null Sentinels &amp; O(n) Iterator Decoding</title>
+        <desc id="fig385-desc">Left shows binary tree rooted at 1 with left leaf 2 and right subtree 3 (children 4 and 5). Right shows exact comma-delimited token stream "1,2,#,#,3,4,#,#,5,#,#" where every leaf emits two "#" null markers, allowing next(tokens) recursion to rebuild exact left and right boundaries in a single O(n) pass with zero list shifting.</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">LC #297 · PREORDER + '#' SENTINEL BIJECTION · O(n) ITERATOR STREAM</text>
+
+        <!-- Tree -->
+        <line x1="126" y1="54" x2="74" y2="96" stroke="var(--primary)" stroke-width="1.8" />
+        <line x1="126" y1="54" x2="178" y2="96" stroke="var(--chart-2)" stroke-width="1.8" />
+        <line x1="178" y1="96" x2="144" y2="140" stroke="var(--chart-2)" stroke-width="1.8" />
+        <line x1="178" y1="96" x2="212" y2="140" stroke="var(--chart-2)" stroke-width="1.8" />
+
+        <g font-family="monospace" text-anchor="middle" font-size="10.5" font-weight="700">
+          <circle cx="126" cy="54" r="14" fill="color-mix(in srgb, var(--primary) 20%, var(--card))" stroke="var(--primary)" stroke-width="1.8" /><text x="126" y="58" fill="var(--primary)">1</text>
+          <circle cx="74" cy="96" r="13" fill="color-mix(in srgb, var(--success) 16%, var(--card))" stroke="var(--success)" /><text x="74" y="100" fill="var(--success)">2</text>
+          <circle cx="178" cy="96" r="13" fill="color-mix(in srgb, var(--chart-2) 18%, var(--card))" stroke="var(--chart-2)" /><text x="178" y="100" fill="var(--chart-2)">3</text>
+          <circle cx="144" cy="140" r="13" fill="var(--content)" stroke="var(--chart-2)" /><text x="144" y="144" fill="var(--foreground)">4</text>
+          <circle cx="212" cy="140" r="13" fill="var(--content)" stroke="var(--chart-2)" /><text x="212" y="144" fill="var(--foreground)">5</text>
+        </g>
+
+        <!-- Wire Stream Panel -->
+        <rect x="258" y="34" width="390" height="148" rx="8" fill="var(--content)" stroke="var(--border)" />
+        <text x="453" y="55" text-anchor="middle" fill="var(--primary)" font-size="9.4" font-weight="700">SERIALIZED TOKEN STREAM (11 TOKENS = 2n + 1)</text>
+
+        <g font-family="monospace" font-size="10" text-anchor="middle" font-weight="700">
+          <rect x="272" y="68" width="28" height="24" rx="3" fill="color-mix(in srgb, var(--primary) 20%, var(--card))" stroke="var(--primary)" /><text x="286" y="84" fill="var(--primary)">1</text>
+          <rect x="305" y="68" width="28" height="24" rx="3" fill="color-mix(in srgb, var(--success) 18%, var(--card))" stroke="var(--success)" /><text x="319" y="84" fill="var(--success)">2</text>
+          <rect x="338" y="68" width="28" height="24" rx="3" fill="var(--card)" stroke="var(--border)" /><text x="352" y="84" fill="var(--muted-foreground)">#</text>
+          <rect x="371" y="68" width="28" height="24" rx="3" fill="var(--card)" stroke="var(--border)" /><text x="385" y="84" fill="var(--muted-foreground)">#</text>
+          <rect x="404" y="68" width="28" height="24" rx="3" fill="color-mix(in srgb, var(--chart-2) 18%, var(--card))" stroke="var(--chart-2)" /><text x="418" y="84" fill="var(--chart-2)">3</text>
+          <rect x="437" y="68" width="28" height="24" rx="3" fill="var(--card)" stroke="var(--chart-2)" /><text x="451" y="84" fill="var(--foreground)">4</text>
+          <rect x="470" y="68" width="28" height="24" rx="3" fill="var(--card)" stroke="var(--border)" /><text x="484" y="84" fill="var(--muted-foreground)">#</text>
+          <rect x="503" y="68" width="28" height="24" rx="3" fill="var(--card)" stroke="var(--border)" /><text x="517" y="84" fill="var(--muted-foreground)">#</text>
+          <rect x="536" y="68" width="28" height="24" rx="3" fill="var(--card)" stroke="var(--chart-2)" /><text x="550" y="84" fill="var(--foreground)">5</text>
+          <rect x="569" y="68" width="28" height="24" rx="3" fill="var(--card)" stroke="var(--border)" /><text x="583" y="84" fill="var(--muted-foreground)">#</text>
+          <rect x="602" y="68" width="28" height="24" rx="3" fill="var(--card)" stroke="var(--border)" /><text x="616" y="84" fill="var(--muted-foreground)">#</text>
+        </g>
+
+        <text x="453" y="116" text-anchor="middle" fill="var(--foreground)" font-size="8.4">Notice: Every tree with n nodes emits EXACTLY n+1 '#' null markers!</text>
+        <text x="453" y="135" text-anchor="middle" fill="var(--success)" font-size="8.4" font-weight="700">Tip: Use iter(data.split(",")) — NEVER list.pop(0) O(n&sup2;)!</text>
+        <text x="453" y="156" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">Bonus: For a BST (LC #449), omit '#' completely using (lo, hi) bounds!</text>
+      </svg>
+      <figcaption><strong>Figure 38.5.</strong> Always drop the bonus follow-up on LC #297: for a <em>Binary Search Tree (LC #449)</em>, you can omit all <code class="inline-code">#</code> sentinels completely—cutting serialized payload size by 50%—because BST bounds <code class="inline-code">(lo, hi)</code> tell you exactly when a subtree terminates!</figcaption>
+    </figure>
+  </section>
+
+  <!-- SECTION 4: RAPID RETENTION CHECK -->
+  <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
+    <h3 class="section-heading font-bold">4. 3-Minute Rapid Retention Check</h3>
+    <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Why shouldn't you store 1.25M/sec live driver GPS updates directly in PostGIS?</strong> Every update rewrites MVCC tuples and mutates GiST spatial trees, causing massive dead-tuple bloat and WAL saturation; store ephemeral live positions in an in-memory H3-indexed store (~640 MB global RAM!) and reserve PostGIS strictly for slow-changing complex geofence polygons.</li>
+      <li><strong class="text-[var(--foreground)]">What geometric advantage makes Uber H3 hexagons superior to square Geohash cells for dispatch and surge heatmaps?</strong> Every hexagon has 6 strictly equidistant neighbors (eliminating Geohash's 1.414&times; corner distortion and pole stretching), producing uniform circular <code class="inline-code">gridDisk(k)</code> rings and smooth cross-cell surge interpolation.</li>
+      <li><strong class="text-[var(--foreground)]">How does an in-memory spatial city shard recover if it crashes unexpectedly?</strong> Because every active vehicle emits GPS telemetry every 4 seconds, booting a clean replacement shard self-heals 100% of live fleet positions in ~4–8 seconds without needing slow snapshot recovery!</li>
+      <li><strong class="text-[var(--foreground)]">In LC #297, why do explicit <code class="inline-code">#</code> null sentinels eliminate the need for a second traversal array (unlike LC #105)?</strong> Each null leaf terminates recursion unambiguously via <code class="inline-code">n + 1</code> sentinel markers, creating a 1-to-1 bijection that works even with duplicate values and decodes in strict <code class="inline-code">O(n)</code> via <code class="inline-code">iter()</code>.</li>
+    </ol>
+  </section>
+
+  <section class="refs-box measure space-y-2 text-sm text-[var(--muted-foreground)]">
+    <h3 class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">Optional Further Reading</h3>
+    <ul class="list-disc pl-5 space-y-1">
+      <li><a href="https://www.uber.com/blog/h3/" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Uber Engineering — H3: Uber's Hexagonal Hierarchical Spatial Index</a> — Why equidistant hexagons beat squares for global dispatch, k-ring search, and dynamic surge pricing.</li>
+      <li><a href="https://clickhouse.com/docs/en/sql-reference/functions/geo/h3" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">ClickHouse Docs — Native H3 Geospatial Functions (<code class="inline-code">geoToH3</code> &amp; <code class="inline-code">h3kRing</code>)</a> — Real-time spatial aggregation and surge heatmaps at millions of GPS events/sec.</li>
+      <li><a href="https://project-osrm.org/" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">OSRM — High-Performance Routing Engine &amp; Contraction Hierarchies</a> — Millisecond road-network ETA matrices on continental street graphs.</li>
+    </ul>
+  </section>
+
+  <label class="day-complete-box">
+    <input type="checkbox" class="day-done-check" data-day="38" />
+    <span class="day-done-body space-y-0.5">
+      <span class="day-done-title block font-semibold text-sm">Mark Day 38 Complete</span>
+      <span class="block text-xs text-[var(--muted-foreground)]">Completed Blueprint #8 (Uber H3, In-Memory Spatial Store, Road-ETA Reranking, Atomic Offer Locks) &amp; LC #297.</span>
+    </span>
+  </label>
+</article>
