@@ -1,0 +1,446 @@
+<article id="day-32" tabindex="-1" data-part="4" data-nav="Day 32 · Blueprint #2: Global Social News Feed" data-time="~60 min (80/20)" class="space-y-10">
+  <header class="space-y-3 measure">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 32 of 90 · Part IV: Classic Scale Architectures &amp; Trees · ~48 min reading + ~12 min coding</p>
+    <h2 class="day-heading font-bold">Blueprint #2: Global Social News Feed (Hybrid Fan-Out, Celebrity Pull &amp; Two-Stage Ranking)</h2>
+    <p class="text-[var(--muted-foreground)]">
+      Master Meta's signature system-design round: 500M DAU feed math, why pure Fan-Out-on-Write collapses on 100M-follower celebrities while pure Fan-Out-on-Read collapses on p99 latency, the exact Hybrid Push/Pull merge architecture, two-stage ML ranking, cursor pagination, and bottom-up Tree post-order invariants.
+    </p>
+  </header>
+
+  <section class="nutshell-box measure space-y-2.5">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Feeds are overwhelmingly read-heavy (100:1 to 500:1):</strong> Optimize the home-feed read path to sub-100ms by pre-computing lightweight <code class="inline-code">(post_id, author_id, ts)</code> inbox lists in Valkey/Redis—never store full post JSON inside every follower's cache!</li>
+      <li><strong class="text-[var(--foreground)]">Hybrid Push/Pull solves the Celebrity Problem cleanly:</strong> Push posts asynchronously to followers' pre-computed inboxes for normal authors (&lt; 10K–50K followers); skip fan-out for mega-celebrities (&gt; 50K followers) and merge their recent posts dynamically at read time via K-way heap!</li>
+      <li><strong class="text-[var(--foreground)]">Skip inactive users &amp; hydrate objects via multi-get:</strong> Don't waste millions of Redis writes fanning out to dormant accounts inactive &gt; 30 days; hydrate <code class="inline-code">post_id</code> arrays lazily from an object cache + CDN media layer.</li>
+      <li><strong class="text-[var(--foreground)]">Never use <code class="inline-code">OFFSET</code> pagination on live feeds:</strong> New posts shift offsets and cause duplicate/skipped items; use opaque keyset cursors (<code class="inline-code">created_at_id &lt; cursor</code>) + two-stage ML candidate ranking.</li>
+      <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Single-pass post-order height propagation (<em>Diameter of Binary Tree</em>, LC #543 &amp; <em>Balanced Binary Tree</em>, LC #110) in strict <code class="inline-code">O(n)</code> time.</li>
+    </ul>
+  </section>
+
+  <!-- SECTION 1 -->
+  <section class="measure space-y-4 text-[var(--muted-foreground)]">
+    <h3 class="section-heading font-bold text-[var(--foreground)]">1. Requirements &amp; 3-Minute Capacity Math (Meta E5/E6 &amp; M1/M2 Flagship)</h3>
+    <p>
+      "Design Instagram / X / Facebook News Feed" is Meta's single most iconic system design question because it tests <strong class="text-[var(--foreground)]">asymmetric read/write amplification, extreme power-law skew (celebrities), cache memory economics, and ML ranking integration</strong> all in 45 minutes. Anchor your design with crisp opening numbers:
+    </p>
+    <ul class="list-disc pl-5 space-y-1.5">
+      <li><strong class="text-[var(--foreground)]">Scale Assumptions:</strong> <strong>500M DAU</strong>; average user opens their feed <strong>10 times/day</strong> (5B feed reads/day &rarr; <code class="inline-code">5B / 10<sup>5</sup> = 50,000 avg</code>, <strong>~200K–250K peak read QPS</strong>). Average user publishes <strong>0.2 posts/day</strong> (100M new posts/day &rarr; <code class="inline-code">1,000 avg</code>, <strong>~5,000 peak write QPS</strong>). Read:Write ratio is <strong>50:1</strong> at the edge—yet wait until you calculate <em>fan-out write amplification</em>!</li>
+      <li><strong class="text-[var(--foreground)]">The Fan-Out Multiplication Shock:</strong> If the average author has 300 followers, 5,000 posts/sec triggers <code class="inline-code">5,000 &times; 300 = 1.5M inbox writes/sec</code>. Now imagine a global celebrity with <strong>80,000,000 followers</strong> posts one photo: pure Fan-Out-on-Write suddenly demands <strong>80 million Redis writes</strong> for a single post—taking minutes, creating massive celebrity lag, and choking fan-out workers for everyone else!</li>
+      <li><strong class="text-[var(--foreground)]">Memory Sizing (Why You Store IDs, Never Full JSON!):</strong> Caching 500 recent post IDs per active user for 500M users storing full 2 KB post JSON would require <code class="inline-code">500M &times; 500 &times; 2 KB = 500 TB</code> of RAM (absurdly expensive!). Storing strictly compact <strong>16-byte <code class="inline-code">(post_id, score)</code> tuples</strong> (or 8-byte Snowflake IDs) capped at 500 items for <em>active</em> 30-day users takes strictly <code class="inline-code">500M &times; 500 &times; 16 B = 4 TB</code> across a ~64-node Valkey cluster—<strong>125&times; cheaper!</strong></li>
+    </ul>
+  </section>
+
+  <!-- Figure 32.1: Pure Push vs Pure Pull vs Hybrid Fan-Out -->
+  <figure class="book-figure">
+    <svg viewBox="0 0 660 218" class="w-full h-auto" role="img" aria-labelledby="fig321-title fig321-desc">
+      <title id="fig321-title">Figure 32.1: Fan-Out-on-Write vs. Fan-Out-on-Read vs. Hybrid Push/Pull Architecture</title>
+      <desc id="fig321-desc">Three vertical comparison cards. Card 1 (Pure Push): O(1) fast reads from pre-built inbox, but 80M-follower celebrity posts cause catastrophic write storm. Card 2 (Pure Pull): Zero write fan-out, but reading across 1,000 followed users melts DB/p99 latency. Card 3 (Hybrid Push/Pull Winner): Push normal authors (< 50K followers) into active followers' Valkey inboxes; keep celebrities (> 50K) in separate Outbox cache and K-way merge strictly the ~3-10 celebrities a user follows on read!</desc>
+
+      <!-- Card 1: Pure Push -->
+      <rect x="12" y="16" width="204" height="186" rx="8" fill="color-mix(in srgb, var(--warning) 9%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
+      <text x="114" y="37" text-anchor="middle" fill="var(--warning)" font-size="10.5" font-weight="700">1. PURE FAN-OUT-ON-WRITE</text>
+      <text x="114" y="60" text-anchor="middle" fill="var(--foreground)" font-size="9.5">Push post_id to ALL</text>
+      <text x="114" y="75" text-anchor="middle" fill="var(--foreground)" font-size="9.5">followers' Redis inboxes</text>
+      <text x="114" y="106" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="700">+ Blazing 5ms O(1) reads</text>
+      <text x="114" y="130" text-anchor="middle" fill="var(--error)" font-size="9.5" font-weight="700">- Celebrity 80M-write storm!</text>
+      <text x="114" y="150" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">- Wastes writes on inactive</text>
+      <text x="114" y="166" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">  30-day dormant users</text>
+
+      <!-- Card 2: Pure Pull -->
+      <rect x="228" y="16" width="204" height="186" rx="8" fill="color-mix(in srgb, var(--error) 8%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
+      <text x="330" y="37" text-anchor="middle" fill="var(--error)" font-size="10.5" font-weight="700">2. PURE FAN-OUT-ON-READ</text>
+      <text x="330" y="60" text-anchor="middle" fill="var(--foreground)" font-size="9.5">Save post once; merge all</text>
+      <text x="330" y="75" text-anchor="middle" fill="var(--foreground)" font-size="9.5">followees live on GET /feed</text>
+      <text x="330" y="106" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="700">+ Zero write amplification</text>
+      <text x="330" y="130" text-anchor="middle" fill="var(--error)" font-size="9.5" font-weight="700">- 500-way read fan-out!</text>
+      <text x="330" y="150" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">- Tail amplification (Day 29)</text>
+      <text x="330" y="166" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">  destroys 200K QPS p99</text>
+
+      <!-- Card 3: Hybrid Winner -->
+      <rect x="444" y="16" width="204" height="186" rx="8" fill="color-mix(in srgb, var(--success) 12%, var(--card))" stroke="var(--success)" stroke-width="1.7" />
+      <text x="546" y="37" text-anchor="middle" fill="var(--success)" font-size="10.5" font-weight="700">3. HYBRID PUSH + PULL*</text>
+      <text x="546" y="60" text-anchor="middle" fill="var(--foreground)" font-size="9.5">Normal (&lt;50K): Async Push</text>
+      <text x="546" y="75" text-anchor="middle" fill="var(--foreground)" font-size="9.5">Celebs (&gt;50K): Read Pull</text>
+      <text x="546" y="106" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="700">+ Zero celebrity lag!</text>
+      <text x="546" y="128" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="700">+ Merge only ~5 celebs</text>
+      <text x="546" y="150" text-anchor="middle" fill="var(--foreground)" font-size="9">+ Skip dormant users (&gt;30d)</text>
+      <text x="546" y="172" text-anchor="middle" fill="var(--primary)" font-size="9" font-weight="700">Industry Standard (X / IG)</text>
+    </svg>
+    <figcaption><strong>Figure 32.1.</strong> Hybrid Fan-Out exploits the social graph's power law: 99.9% of authors have few followers (cheap to push), while each reader follows only ~3–15 mega-celebrities (trivial 1-hop Valkey <code class="inline-code">MGET</code> + K-way merge on read!).</figcaption>
+  </figure>
+
+  <!-- SECTION 2 -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">2. End-to-End Architecture: Write Fan-Out Pipeline, Two-Stage Ranking &amp; Hydration</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Trace both critical paths cleanly across Figure 32.2:
+      </p>
+      <ol class="list-decimal pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]">Publish &amp; Async Fan-Out Path:</strong> User uploads media directly to S3 via a presigned URL (never proxy 10 MB videos through app servers!), then posts metadata to the <strong class="text-[var(--foreground)]">Post Service</strong>, which writes an immutable row (keyed by <code class="inline-code">UUIDv7 / Snowflake</code>) + Transactional Outbox event (Day 25) to sharded storage and updates the author's own <code class="inline-code">user_outbox:{author_id}</code> Redis ZSET. Kafka delivers the event to <strong class="text-[var(--foreground)]">Fan-Out Workers</strong>. Workers check the author's follower count in the <strong class="text-[var(--foreground)]">Social Graph Store</strong> (Meta TAO-style sharded adjacency store): if <code class="inline-code">&gt; 50,000</code> (Celebrity), <em>stop immediately</em> (the post is already sitting in <code class="inline-code">user_outbox:{celeb_id}</code> for pull!). Otherwise, fetch strictly <em>recently active</em> follower IDs in pages of 1,000 and pipeline <code class="inline-code">ZADD feed:{uid} ts post_id</code> + <code class="inline-code">ZREMRANGEBYRANK 0 -501</code> (capping inbox length at 500 entries).</li>
+        <li><strong class="text-[var(--foreground)]">Read, Hybrid Merge &amp; Two-Stage ML Ranking Path:</strong> On <code class="inline-code">GET /v1/feed?cursor=...&amp;limit=20</code>, the <strong class="text-[var(--foreground)]">Feed Aggregator</strong> runs two parallel sub-10ms Valkey reads: (a) fetch Top-200 pushed <code class="inline-code">post_ids</code> from <code class="inline-code">feed:{viewer_id}</code>, and (b) fetch the viewer's followed celebrity IDs and pull their latest ~20 posts via pipelined <code class="inline-code">MGET</code> (plus out-of-network discovery candidates from Two-Tower Vector Retrieval, Day 46!). It deduplicates muted/blocked/deleted posts via a fast Bloom filter / seen-set, merges ~250–500 candidates, passes feature vectors to a lightweight <strong class="text-[var(--foreground)]">ML Ranking Service</strong> scoring <code class="inline-code">P(like), P(reply), P(dwell)</code> in ~35ms, applies diversity rules (max 2 consecutive posts from one author), and finally batch-hydrates ONLY the winning Top-20 post objects + author avatars via Valkey <code class="inline-code">MGET</code>!</li>
+      </ol>
+      <p>
+        <strong class="text-[var(--foreground)]">Cursor Pagination &amp; Unfollow/Delete Consistency:</strong> Never paginate a moving feed with <code class="inline-code">LIMIT 20 OFFSET 40</code>—if 5 new posts arrive while the user scrolls Page 1, Page 2 repeats 5 posts! Return an opaque base64 keyset cursor encoding <code class="inline-code">(last_rank_score, last_post_id)</code>. And when a user unfollows someone or an author deletes a post, do <em>not</em> scan 50,000 follower inboxes synchronously—simply delete the canonical post object (so hydration filters tombstones automatically!) and check the viewer's cached <code class="inline-code">muted/unfollowed</code> set during read-time merge!
+      </p>
+    </div>
+
+    <!-- Figure 32.2: End-to-End Social Feed Architecture -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 236" class="w-full h-auto" role="img" aria-labelledby="fig322-title fig322-desc">
+        <title id="fig322-title">Figure 32.2: Complete Hybrid Social News Feed Write Path and Read/Ranking Path</title>
+        <desc id="fig322-desc">Top half (Write Path): Author posts -> Post DB + Outbox -> Kafka -> Fan-Out Workers query Graph Service; if < 50K followers push post_id to active Valkey User Inboxes (capped 500); if Celebrity (>50K) skip fan-out and leave in Celeb Outbox Cache. Bottom half (Read Path): Viewer calls Feed Service -> Parallel fetch (Valkey Inbox + Celeb Outbox Pull) -> Dedupe &amp; ML Ranker (500 -> 20) -> Hydrate 20 objects via Post/User Cache + CDN Media in < 95ms p95.</desc>
+
+        <text x="14" y="18" fill="var(--primary)" font-size="10.5" font-weight="700">WRITE PATH (ASYNC HYBRID FAN-OUT)</text>
+
+        <rect x="14" y="28" width="112" height="44" rx="6" fill="var(--content)" stroke="var(--border)" />
+        <text x="70" y="47" text-anchor="middle" fill="var(--foreground)" font-size="10" font-weight="700">Post Service</text>
+        <text x="70" y="62" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">DB + Outbox</text>
+
+        <line x1="126" y1="50" x2="152" y2="50" stroke="var(--primary)" stroke-width="1.5" />
+        <polygon points="152,46 159,50 152,54" fill="var(--primary)" />
+
+        <rect x="160" y="28" width="136" height="44" rx="6" fill="color-mix(in srgb, var(--primary) 13%, var(--card))" stroke="var(--primary)" />
+        <text x="228" y="47" text-anchor="middle" fill="var(--primary)" font-size="10" font-weight="700">Fan-Out Workers</text>
+        <text x="228" y="62" text-anchor="middle" fill="var(--foreground)" font-size="8.5">Check Graph Tier</text>
+
+        <!-- Two branches -->
+        <line x1="296" y1="42" x2="348" y2="38" stroke="var(--success)" stroke-width="1.5" />
+        <polygon points="348,34 355,38 348,42" fill="var(--success)" />
+        <line x1="296" y1="60" x2="348" y2="78" stroke="var(--warning)" stroke-width="1.5" stroke-dasharray="3 2" />
+        <polygon points="346,74 355,80 345,82" fill="var(--warning)" />
+
+        <rect x="356" y="22" width="290" height="32" rx="5" fill="color-mix(in srgb, var(--success) 13%, var(--card))" stroke="var(--success)" />
+        <text x="501" y="42" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="700">Normal (&lt;50K): Push IDs &rarr; Active Valkey Inboxes</text>
+
+        <rect x="356" y="62" width="290" height="32" rx="5" fill="color-mix(in srgb, var(--warning) 13%, var(--card))" stroke="var(--warning)" />
+        <text x="501" y="82" text-anchor="middle" fill="var(--warning)" font-size="9.5" font-weight="700">Celeb (&gt;50K): Skip Push (Stay in Celeb Outbox!)</text>
+
+        <!-- Divider -->
+        <line x1="14" y1="110" x2="646" y2="110" stroke="var(--border)" stroke-dasharray="4 4" />
+        <text x="14" y="128" fill="var(--chart-2)" font-size="10.5" font-weight="700">READ PATH (200K QPS · &lt; 95ms p95 BUDGET)</text>
+
+        <rect x="14" y="138" width="138" height="68" rx="7" fill="color-mix(in srgb, var(--chart-2) 12%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+        <text x="83" y="158" text-anchor="middle" fill="var(--chart-2)" font-size="10" font-weight="700">1. Candidate Pull</text>
+        <text x="83" y="176" text-anchor="middle" fill="var(--foreground)" font-size="9">Valkey Inbox +</text>
+        <text x="83" y="191" text-anchor="middle" fill="var(--foreground)" font-size="9">~5 Celeb Outboxes</text>
+
+        <line x1="152" y1="172" x2="176" y2="172" stroke="var(--chart-2)" stroke-width="1.6" />
+        <polygon points="176,168 183,172 176,176" fill="var(--chart-2)" />
+
+        <rect x="184" y="138" width="136" height="68" rx="7" fill="color-mix(in srgb, var(--primary) 12%, var(--card))" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="252" y="158" text-anchor="middle" fill="var(--primary)" font-size="10" font-weight="700">2. Filter &amp; Merge</text>
+        <text x="252" y="176" text-anchor="middle" fill="var(--foreground)" font-size="9">Drop seen/muted</text>
+        <text x="252" y="191" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">~400 IDs (10ms)</text>
+
+        <line x1="320" y1="172" x2="344" y2="172" stroke="var(--primary)" stroke-width="1.6" />
+        <polygon points="344,168 351,172 344,176" fill="var(--primary)" />
+
+        <rect x="352" y="138" width="136" height="68" rx="7" fill="color-mix(in srgb, var(--warning) 13%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
+        <text x="420" y="158" text-anchor="middle" fill="var(--warning)" font-size="10" font-weight="700">3. ML Ranker</text>
+        <text x="420" y="176" text-anchor="middle" fill="var(--foreground)" font-size="9">Score 400 &rarr; Top 20</text>
+        <text x="420" y="191" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">~35ms + diversity</text>
+
+        <line x1="488" y1="172" x2="512" y2="172" stroke="var(--success)" stroke-width="1.6" />
+        <polygon points="512,168 519,172 512,176" fill="var(--success)" />
+
+        <rect x="520" y="138" width="126" height="68" rx="7" fill="color-mix(in srgb, var(--success) 14%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="583" y="158" text-anchor="middle" fill="var(--success)" font-size="10" font-weight="700">4. Hydrate 20</text>
+        <text x="583" y="176" text-anchor="middle" fill="var(--foreground)" font-size="9">MGET Post/User</text>
+        <text x="583" y="191" text-anchor="middle" fill="var(--success)" font-size="8.5" font-weight="700">+ CDN Media URLs</text>
+
+        <text x="330" y="226" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Degradation fallback: If ML Ranker times out (&gt; 60ms), degrade gracefully to chronological K-way timestamp order!</text>
+      </svg>
+      <figcaption><strong>Figure 32.2.</strong> Notice the 3 AM degradation path: if the GPU ML ranking fleet degrades, the Feed Aggregator bypasses Stage 3 cleanly and returns chronological merged posts so users never see an error screen.</figcaption>
+    </figure>
+
+    <!-- Figure 32.3: RAM Economics Comparison (Full JSON vs Compact IDs) -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 156" class="w-full h-auto" role="img" aria-labelledby="fig323-title fig323-desc">
+        <title id="fig323-title">Figure 32.3: Feed Cache FinOps Math — Full JSON Denormalization (500 TB) vs. Compact IDs (4 TB)</title>
+        <desc id="fig323-desc">Horizontal bar comparison for 500M active users x 500 feed entries. Storing full 2KB post JSON per follower inbox requires 500 TB of Valkey RAM (~$3M/mo + impossible edit updates). Storing 16-byte (post_id, ts) tuples requires 4 TB RAM (~$24K/mo, 125x cheaper!) and reflects author edits/deletes instantly upon hydration.</desc>
+
+        <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">FEED CACHE FINOPS · 500M USERS &times; 500 ITEMS: WHY YOU NEVER CACHE FULL POST JSON IN INBOXES</text>
+
+        <text x="14" y="54" fill="var(--error)" font-size="10" font-weight="700">Full 2KB JSON Inboxes</text>
+        <rect x="176" y="40" width="446" height="22" rx="4" fill="color-mix(in srgb, var(--error) 22%, var(--card))" stroke="var(--error)" />
+        <text x="399" y="55" text-anchor="middle" fill="var(--error)" font-size="10.5" font-weight="700" font-family="monospace">500 TB RAM (~$3M/mo + stale edits/deletes!)</text>
+
+        <text x="14" y="102" fill="var(--success)" font-size="10" font-weight="700">16B (post_id, ts) Tuples</text>
+        <rect x="176" y="88" width="22" height="22" rx="4" fill="var(--success)" />
+        <text x="208" y="103" fill="var(--success)" font-size="10.5" font-weight="700" font-family="monospace">4 TB RAM (~$24K/mo — 125&times; cheaper + live hydration!)</text>
+
+        <text x="330" y="140" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Bonus: Dormant users returning after &gt; 30 days simply trigger one lazy Pull-Rebuild on first open—saving 40% more RAM!</text>
+      </svg>
+      <figcaption><strong>Figure 32.3.</strong> Calling out RAM unit economics (<code class="inline-code">500 TB &rarr; 4 TB</code>) unprompted immediately puts you in the top 5% of Staff and EM system-design candidates.</figcaption>
+    </figure>
+
+    <!-- Figure 32.4: Cursor Pagination vs Offset Bug -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 156" class="w-full h-auto" role="img" aria-labelledby="fig324-title fig324-desc">
+        <title id="fig324-title">Figure 32.4: Why OFFSET Pagination Duplicates Live Feed Posts vs. Keyset Cursor Pagination</title>
+        <desc id="fig324-desc">Left panel (Broken OFFSET): Page 1 fetches [P10, P9, P8] (offset 0, limit 3). New post P11 arrives shifting every index right by 1. Page 2 (offset 3, limit 3) returns [P8, P7, P6] -> DUPLICATE P8! Right panel (Keyset Cursor): Page 1 returns cursor='before:P8'. Even after P11 arrives, Page 2 runs WHERE id < P8 LIMIT 3 -> cleanly returns [P7, P6, P5] with O(log N) index seek!</desc>
+
+        <line x1="330" y1="12" x2="330" y2="146" stroke="var(--border)" stroke-width="1.2" stroke-dasharray="4 4" />
+
+        <text x="165" y="20" text-anchor="middle" fill="var(--error)" font-size="10.5" font-weight="700">BROKEN: OFFSET 3 (DUPLICATES + O(N) SCAN)</text>
+        <text x="24" y="48" fill="var(--foreground)" font-size="9.5" font-family="monospace">Page 1: [<tspan font-weight="700">P10, P9, P8</tspan>, P7, P6]</text>
+        <text x="24" y="72" fill="var(--warning)" font-size="9.5" font-family="monospace">+ New P11 shifts indices right!</text>
+        <text x="24" y="96" fill="var(--foreground)" font-size="9.5" font-family="monospace">Page 2: [P11, P10, P9, <tspan fill="var(--error)" font-weight="700">P8</tspan>, P7, P6]</text>
+        <text x="165" y="128" text-anchor="middle" fill="var(--error)" font-size="9.5" font-weight="700">Bug: P8 appears TWICE on scroll!</text>
+
+        <text x="495" y="20" text-anchor="middle" fill="var(--success)" font-size="10.5" font-weight="700">FIXED: KEYSET CURSOR (WHERE id &lt; P8)</text>
+        <text x="350" y="48" fill="var(--foreground)" font-size="9.5" font-family="monospace">Page 1: [P10, P9, P8] &rarr; cursor="P8"</text>
+        <text x="350" y="72" fill="var(--muted-foreground)" font-size="9.5" font-family="monospace">+ New P11 arrives at top (harmless)</text>
+        <text x="350" y="96" fill="var(--foreground)" font-size="9.5" font-family="monospace">Page 2 (&lt;P8): [<tspan fill="var(--success)" font-weight="700">P7, P6, P5</tspan>]</text>
+        <text x="495" y="128" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="700">Zero duplicates + fast O(log N) B-Tree seek!</text>
+      </svg>
+      <figcaption><strong>Figure 32.4.</strong> Keyset cursors also avoid Postgres's hidden <code class="inline-code">OFFSET 10000</code> cliff where the database must scan and discard 10,000 rows before returning 20.</figcaption>
+    </figure>
+
+    <div tabindex="0" role="region" aria-labelledby="t321-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t321-cap">Table 32.1. Social Feed Storage Partitioning &amp; Cache Topology.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Dataset</th>
+            <th scope="col">Backing Store &amp; Shard Key</th>
+            <th scope="col">Access Pattern &amp; Caching</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Social Graph (Follows)</th>
+            <td data-label="Store">Sharded Graph / TAO / Cassandra by <code class="inline-code">user_id</code></td>
+            <td data-label="Access">Store BOTH edges (<code class="inline-code">followers</code> for fan-out, <code class="inline-code">celebrities_followed</code> for fast read merge!)</td>
+          </tr>
+          <tr>
+            <th scope="row">User Feed Inboxes</th>
+            <td data-label="Store">Valkey/Redis Cluster ZSET by <code class="inline-code">viewer_id</code></td>
+            <td data-label="Access">Max 500 <code class="inline-code">(post_id, ts)</code> items; rebuild lazily on cold miss</td>
+          </tr>
+          <tr>
+            <th scope="row">Posts &amp; Media</th>
+            <td data-label="Store">Sharded Postgres/DynamoDB by <code class="inline-code">post_id</code> + S3/CDN</td>
+            <td data-label="Access">Valkey object cache + Singleflight/XFetch (Day 16) for viral celebrity posts!</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div tabindex="0" role="region" aria-labelledby="t322-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t322-cap">Table 32.2. Social Feed 3 AM Failure Modes &amp; Graceful Degradation Policies.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Component Failure</th>
+            <th scope="col">User Impact Without Mitigation</th>
+            <th scope="col">Graceful Degradation Behavior</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">ML Ranking GPU Cluster Down</th>
+            <td data-label="Impact">100% feed endpoints time out at 500ms</td>
+            <td data-label="Degrade">Circuit-break at 60ms &rarr; fall back to pure reverse-chronological merged feed</td>
+          </tr>
+          <tr>
+            <th scope="row">Fan-Out Kafka Backlog Spike</th>
+            <td data-label="Impact">New posts take minutes to appear</td>
+            <td data-label="Degrade">Always merge viewer's own recent posts on read (Read-Your-Writes!) + dynamically lower celebrity threshold from 50K to 10K!</td>
+          </tr>
+          <tr>
+            <th scope="row">Viral Celebrity Post Hot-Key</th>
+            <td data-label="Impact">1 post object melts 1 Valkey shard</td>
+            <td data-label="Degrade">2s in-process L1 LRU cache inside API pods + CDN edge caching for media</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 32.1 · src/feed/hybrid-feed.ts — Hybrid Push Inbox + Celebrity Pull Merge With Ranker Timeout Fallback (TypeScript)</p>
+<pre class="book-code"><code class="language-typescript">export interface FeedCandidate {
+  postId: string;
+  authorId: string;
+  createdAtMs: number;
+}
+
+export async function getHybridHomeFeed(
+  viewerId: string,
+  cursorMs: number,
+  limit = 20,
+  deps: { valkey: ValkeyClient; ranker: MlRankerClient; postCache: PostCache }
+) {
+  // 1. Parallel sub-10ms pull: pre-computed pushed inbox + viewer's followed celebrities
+  const [pushedRaw, celebIds, mutedAuthors] = await Promise.all([
+    deps.valkey.zrevrangebyscore(`feed:${viewerId}`, cursorMs - 1, "-inf", { limit: 200 }),
+    deps.valkey.smembers(`following:celebs:${viewerId}`),
+    deps.valkey.smembers(`muted:${viewerId}`),
+  ]);
+
+  const celebFeeds = celebIds.length
+    ? await deps.valkey.pipelineZrevrange(celebIds.map((c) =&gt; `outbox:${c}`), cursorMs - 1, 20)
+    : [];
+
+  // 2. Deduplicate, filter muted/unfollowed authors, and cap candidate pool to 400
+  const muted = new Set(mutedAuthors);
+  const seen = new Set&lt;string&gt;();
+  const candidates: FeedCandidate[] = [];
+  for (const item of [...pushedRaw, ...celebFeeds.flat()]) {
+    if (!seen.has(item.postId) &amp;&amp; !muted.has(item.authorId)) {
+      seen.add(item.postId);
+      candidates.push(item);
+    }
+  }
+  candidates.sort((a, b) =&gt; b.createdAtMs - a.createdAtMs);
+  const pool = candidates.slice(0, 400);
+
+  // 3. ML Ranking with 60ms graceful fallback to chronological order
+  let topIds: string[];
+  try {
+    topIds = await deps.ranker.rank(viewerId, pool, { topK: limit, timeoutMs: 60 });
+  } catch {
+    topIds = pool.slice(0, limit).map((c) =&gt; c.postId);
+  }
+
+  // 4. Batch-hydrate ONLY the final Top-20 objects (auto-drops deleted post tombstones!)
+  const posts = (await deps.postCache.mget(topIds)).filter(Boolean);
+  const nextCursor = posts.length ? posts[posts.length - 1].createdAtMs : null;
+  return { posts, nextCursor };
+}</code></pre>
+    </div>
+    <div class="measure space-y-4">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">2.4 Tombstones, Multi-Region Consistency &amp; Principal Interview Probes</h4>
+      <p class="text-[var(--muted-foreground)]">
+        At L6/L7 Staff and M1/M2 Engineering Manager bars, interviewers deliberately push past the happy path into the messy lifecycle mutations that break naive feed designs at 3 AM. The first trap is <strong class="text-[var(--foreground)]">deletes, unfollows, and blocks</strong>. Suppose a creator with 40,000 followers deletes a controversial post—or a viewer blocks an abusive account. If you try to synchronously scan and <code class="inline-code">ZREM</code> that post from 40,000 Valkey inboxes, you trigger a reverse write storm that blocks fan-out workers and still leaks stale posts during retries. Instead, production systems enforce <strong class="text-[var(--foreground)]">read-time enforcement with lazy compaction</strong>: deleting a post writes a short-TTL tombstone in the canonical <code class="inline-code">PostCache</code>, so Step 4 hydration drops it invisibly in zero extra hops; blocking or muting an author writes a single entry into the viewer's tiny <code class="inline-code">muted:{viewer_id}</code> set, filtering candidates in O(1) inside memory before ranking while an async low-priority sweeper trims old ZSET entries off-peak.
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        The second trap is <strong class="text-[var(--foreground)]">multi-region Read-Your-Writes and cold-start hydration</strong>. When a user in Tokyo posts a photo while their followers sit in Virginia and Frankfurt, cross-region Kafka replication naturally lags 120–250 ms. To prevent the jarring UX bug where the author refreshes and cannot see their own post, the Write Service synchronously appends the post ID to the author's local Valkey inbox before returning <code class="inline-code">201 Created</code>, while regional fan-out streams asynchronously. Equally important: never waste 4 TB of Valkey RAM maintaining pre-computed inboxes for dormant accounts that have not opened the app in 30 days. Evict inactive inboxes after 14 days of zero reads; if a dormant user returns, execute a one-time parallel pull across their top 100 most-active followed accounts to materialize a fresh 500-item ZSET in ~80 ms, then re-enroll them into push fan-out.
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        Finally, expect two crisp follow-up probes in Meta or X architecture loops: <strong class="text-[var(--foreground)]">(1) How do you handle an author crossing the 50,000-follower celebrity threshold mid-day?</strong> Promote their <code class="inline-code">tier</code> flag via a hysteresis band (promote to Celebrity Pull at 55,000 followers; demote back to Push only below 45,000) to prevent flapping, and keep dual-writing their outbox ZSET continuously for every author above 10,000 followers so switching read paths loses zero posts. <strong class="text-[var(--foreground)]">(2) Where do sponsored ads and out-of-network discovery posts enter?</strong> Never pollute the chronological Valkey inbox with ads; run a parallel Ad Auction RPC inside the same 60 ms ranking window and interleave sponsored slots deterministically after the ML ranker returns the final organic Top-20 list, enforcing frequency caps per viewer session.
+      </p>
+    </div>
+  </section>
+
+  <!-- SECTION 3: 20% CODING BLOCK -->
+  <section class="space-y-5 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-2">
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~12 Minutes</p>
+      <h3 class="section-heading font-bold">3. Trees Mastery #2: Single-Pass Post-Order Aggregation (<code class="inline-code">Diameter</code> LC #543 &amp; <code class="inline-code">Balanced Tree</code> LC #110)</h3>
+      <p class="text-[var(--muted-foreground)]">
+        Yesterday you computed simple top-down/bottom-up tree depth. The #1 trap on <strong class="text-[var(--foreground)]">Diameter of Binary Tree (LC #543)</strong> and <strong class="text-[var(--foreground)]">Balanced Binary Tree (LC #110)</strong> is recomputing subtree heights at every node—turning a linear problem into quadratic <code class="inline-code">O(n<sup>2</sup>)</code>!
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        Master the <strong class="text-[var(--foreground)]">Post-Order Height-Return Pattern</strong>: visit children <em>first</em>, compute <code class="inline-code">lh</code> and <code class="inline-code">rh</code> once in a single <code class="inline-code">O(n)</code> traversal, update your answer while combining children (<code class="inline-code">best_diameter = max(best_diameter, lh + rh)</code>; or return sentinel <code class="inline-code">-1</code> immediately in LC #110 if <code class="inline-code">abs(lh - rh) &gt; 1</code>!), and return <code class="inline-code">1 + max(lh, rh)</code> upward to your parent!
+      </p>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 32.2 · Python — Single-Pass O(n) Post-Order DFS (LC #543 Diameter &amp; LC #110 Balanced Binary Tree)</p>
+<pre class="book-code"><code class="language-python">def diameter_of_binary_tree(root: Optional[TreeNode]) -&gt; int:
+    """
+    Invariant: `dfs(node)` returns node height (edges+1 = nodes), while updating
+    `best` with the longest path passing THROUGH `node` = `left_h + right_h` edges!
+    Time: O(n) | Space: O(h)
+    """
+    best = 0
+
+    def height(node: Optional[TreeNode]) -&gt; int:
+        nonlocal best
+        if not node:
+            return 0
+        lh, rh = height(node.left), height(node.right)
+        best = max(best, lh + rh)       # Path through `node` has lh + rh edges
+        return 1 + max(lh, rh)
+
+    height(root)
+    return best
+
+
+def is_balanced(root: Optional[TreeNode]) -&gt; bool:
+    """Returns -1 sentinel upward immediately on any imbalanced subtree. Time: O(n)."""
+    def check(node: Optional[TreeNode]) -&gt; int:
+        if not node:
+            return 0
+        lh = check(node.left)
+        if lh == -1:
+            return -1
+        rh = check(node.right)
+        if rh == -1 or abs(lh - rh) &gt; 1:
+            return -1
+        return 1 + max(lh, rh)
+
+    return check(root) != -1</code></pre>
+    </div>
+
+    <!-- Figure 32.5: LC #543 Diameter Passing Through Non-Root Subtree -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 192" class="w-full h-auto" role="img" aria-labelledby="fig325-title fig325-desc">
+        <title id="fig325-title">Figure 32.5: Diameter of Binary Tree (LC #543) Highlighting Longest Path Passing Below Root</title>
+        <desc id="fig325-desc">Tree where Root 1 has tiny right child 9 (height 1) and tall left child 2 (left height 2, right height 2). Diameter passes through Node 2 (4 edges: 6->4->2->5->7) NOT through Root 1 (only 3+1=4 or less)! Bottom-up annotations show exact (lh, rh) heights returned at every node in one O(n) post-order sweep.</desc>
+
+        <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">LC #543 POST-ORDER TRACE · LONGEST PATH MAY PASS THROUGH AN INTERNAL SUBTREE (NOT ROOT!)</text>
+
+        <!-- Edges -->
+        <line x1="250" y1="48" x2="160" y2="86" stroke="var(--border)" stroke-width="1.6" />
+        <line x1="250" y1="48" x2="320" y2="86" stroke="var(--border)" stroke-width="1.6" />
+        <!-- Highlighted diameter edges through Node 2: 6-4-2-5-7 (4 edges!) -->
+        <line x1="160" y1="86" x2="100" y2="124" stroke="var(--success)" stroke-width="2.6" />
+        <line x1="100" y1="124" x2="62" y2="164" stroke="var(--success)" stroke-width="2.6" />
+        <line x1="160" y1="86" x2="220" y2="124" stroke="var(--success)" stroke-width="2.6" />
+        <line x1="220" y1="124" x2="258" y2="164" stroke="var(--success)" stroke-width="2.6" />
+
+        <g font-family="monospace" text-anchor="middle" font-size="11" font-weight="700">
+          <circle cx="250" cy="48" r="14" fill="var(--content)" stroke="var(--border)" /><text x="250" y="52" fill="var(--foreground)">1</text>
+          <circle cx="320" cy="86" r="13" fill="var(--content)" stroke="var(--border)" /><text x="320" y="90" fill="var(--muted-foreground)">9</text>
+
+          <circle cx="160" cy="86" r="15" fill="color-mix(in srgb, var(--success) 20%, var(--card))" stroke="var(--success)" stroke-width="2" /><text x="160" y="90" fill="var(--success)">2*</text>
+          <circle cx="100" cy="124" r="13" fill="color-mix(in srgb, var(--success) 15%, var(--card))" stroke="var(--success)" /><text x="100" y="128" fill="var(--success)">4</text>
+          <circle cx="62" cy="164" r="13" fill="color-mix(in srgb, var(--success) 15%, var(--card))" stroke="var(--success)" /><text x="62" y="168" fill="var(--success)">6</text>
+          <circle cx="220" cy="124" r="13" fill="color-mix(in srgb, var(--success) 15%, var(--card))" stroke="var(--success)" /><text x="220" y="128" fill="var(--success)">5</text>
+          <circle cx="258" cy="164" r="13" fill="color-mix(in srgb, var(--success) 15%, var(--card))" stroke="var(--success)" /><text x="258" y="168" fill="var(--success)">7</text>
+        </g>
+
+        <!-- Right Trace Box -->
+        <rect x="374" y="34" width="272" height="144" rx="8" fill="var(--content)" stroke="var(--border)" />
+        <text x="388" y="55" fill="var(--primary)" font-size="10.5" font-weight="700">SINGLE-PASS O(n) RETURNS</text>
+        <text x="388" y="77" fill="var(--muted-foreground)" font-size="9.5" font-family="monospace">Node 4: lh=1, rh=0 &rarr; ret 2 (d=1)</text>
+        <text x="388" y="97" fill="var(--muted-foreground)" font-size="9.5" font-family="monospace">Node 5: lh=0, rh=1 &rarr; ret 2 (d=1)</text>
+        <text x="388" y="118" fill="var(--success)" font-size="9.5" font-weight="700" font-family="monospace">Node 2: lh=2, rh=2 &rarr; d=4! ret 3</text>
+        <text x="388" y="139" fill="var(--foreground)" font-size="9.5" font-family="monospace">Node 1: lh=3, rh=1 &rarr; d=4, ret 4</text>
+        <text x="388" y="164" fill="var(--warning)" font-size="9">LC #110: At Node 1, |3-1|=2 &gt; 1 &rarr; False!</text>
+      </svg>
+      <figcaption><strong>Figure 32.5.</strong> Notice both problems run the exact same post-order height skeleton—the only difference is what global or sentinel check you perform between <code class="inline-code">lh</code> and <code class="inline-code">rh</code> before returning <code class="inline-code">1 + max(lh, rh)</code>.</figcaption>
+    </figure>
+  </section>
+
+  <!-- SECTION 4: RAPID RETENTION CHECK -->
+  <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
+    <h3 class="section-heading font-bold">4. 3-Minute Rapid Retention Check</h3>
+    <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Why does Hybrid Push/Pull beat both Pure Push and Pure Pull for global social feeds?</strong> Pure Push collapses under 80M-follower celebrity write storms; Pure Pull collapses under 500-way read fan-out; Hybrid pushes normal authors (&lt; 50K) and pulls only the ~5 celebrities each viewer follows on read.</li>
+      <li><strong class="text-[var(--foreground)]">Why store strictly 16-byte <code class="inline-code">(post_id, ts)</code> tuples inside Valkey user inboxes instead of full post JSON?</strong> Cuts RAM footprint by ~125&times; (500 TB &rarr; 4 TB for 500M users) and ensures post edits, likes, and deletions reflect immediately during final Top-20 hydration.</li>
+      <li><strong class="text-[var(--foreground)]">Why does <code class="inline-code">OFFSET</code> pagination fail on a live social feed?</strong> New posts arriving at the top shift subsequent rows downward, causing previously viewed posts to appear duplicated on Page 2—solved cleanly with opaque keyset cursors (<code class="inline-code">ts &lt; cursor</code>).</li>
+      <li><strong class="text-[var(--foreground)]">In LC #110, how does returning <code class="inline-code">-1</code> turn a naive <code class="inline-code">O(n<sup>2</sup>)</code> top-down balance check into <code class="inline-code">O(n)</code>?</strong> Every node visits its children exactly once bottom-up, propagating <code class="inline-code">-1</code> upward on the first imbalanced subtree without ever recomputing subtree heights.</li>
+    </ol>
+  </section>
+
+  <section class="refs-box measure space-y-2 text-sm text-[var(--muted-foreground)]">
+    <h3 class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">Optional Further Reading</h3>
+    <ul class="list-disc pl-5 space-y-1">
+      <li><a href="https://www.usenix.org/conference/atc13/technical-sessions/presentation/bronson" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Meta Engineering (USENIX ATC) — TAO: Facebook's Distributed Data Store for the Social Graph</a> — Read-optimized graph caching at billions of QPS.</li>
+      <li><a href="https://blog.x.com/engineering/en_us/topics/open-source/2023/twitter-recommendation-algorithm" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">X Engineering — Home Timeline Recommendation Pipeline</a> — In-network push/pull candidate sourcing + two-stage heavy ranking architecture.</li>
+    </ul>
+  </section>
+
+  <label class="day-complete-box">
+    <input type="checkbox" class="day-done-check" data-day="32" />
+    <span class="day-done-body space-y-0.5">
+      <span class="day-done-title block font-semibold text-sm">Mark Day 32 Complete</span>
+      <span class="block text-xs text-[var(--muted-foreground)]">Completed Blueprint #2 (Hybrid Push/Pull feed, RAM FinOps math, ML ranker fallback, cursors) &amp; LC #543/#110.</span>
+    </span>
+  </label>
+</article>
