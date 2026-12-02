@@ -1,0 +1,679 @@
+<article id="day-33" tabindex="-1" data-part="4" data-nav="Day 33 · Blueprint #3: Distributed Job Scheduler" data-time="~60 min (80/20)" class="space-y-10">
+  <header class="space-y-3 measure">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 33 of 90 · Part IV: Classic Scale Architectures &amp; Trees · ~48 min reading + ~12 min coding</p>
+    <h2 class="day-heading font-bold">Blueprint #3: Distributed Job Scheduler &amp; Durable Cron (Delay Queues, Leases &amp; Zombie Reapers)</h2>
+    <p class="text-[var(--muted-foreground)]">
+      Design a production distributed scheduler executing 10M daily one-time and recurring cron jobs with sub-2-second trigger jitter: time-bucketed Postgres <code class="inline-code">SKIP LOCKED</code> shards vs. Hierarchical Timing Wheels, monotonic lease fencing &amp; Zombie Reapers, deterministic 00:00 UTC jitter spreading, shuffle-sharded multi-tenant fairness, and BFS tree waves.
+    </p>
+  </header>
+
+  <section class="nutshell-box measure space-y-2.5">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Average QPS hides the 00:00 UTC Cron Cliff:</strong> 10M jobs/day averages just 116 jobs/sec, yet <code class="inline-code">0 0 * * *</code> defaults trigger an <strong>860&times; burst</strong> (100K jobs in 1 second!)—decouple schedule storage from worker execution queues.</li>
+      <li><strong class="text-[var(--foreground)]">Shard by time bucket &amp; claim lock-free via <code class="inline-code">SKIP LOCKED</code>:</strong> Naive polling (<code class="inline-code">WHERE next_run_at &le; NOW()</code>) causes lock contention and MVCC bloat; use partial composite indexes on <code class="inline-code">(shard_id, run_bucket_minute, next_run_at)</code> or preload 60s windows into Hierarchical Timing Wheels.</li>
+      <li><strong class="text-[var(--foreground)]">At-Least-Once + Fencing Epochs + Idempotency defeat zombies:</strong> Increment monotonic <code class="inline-code">lease_epoch</code> on every claim and Zombie Reaper reclaim so GC-paused pods fail stale writes, while targets deduplicate via <code class="inline-code">job_id:scheduled_epoch</code>.</li>
+      <li><strong class="text-[var(--foreground)]">Defeat cron storms &amp; noisy neighbors structurally:</strong> Spread non-exact cron jobs with deterministic jitter (<code class="inline-code">hash(job_id) % 55s</code>), and isolate 500K-job bulk tenants via Priority Lanes, Deficit Round-Robin caps, and Shuffle Sharding.</li>
+      <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> BFS level snapshots (<em>Level Order Traversal</em>, LC #102 &amp; <em>Right Side View</em>, LC #199) in <code class="inline-code">O(n)</code> time using <code class="inline-code">level_size = len(q)</code>.</li>
+    </ul>
+  </section>
+
+  <!-- SECTION 1 -->
+  <section class="measure space-y-4 text-[var(--muted-foreground)]">
+    <h3 class="section-heading font-bold text-[var(--foreground)]">1. Requirements, 3-Minute Capacity Math &amp; Why Naive Polling Collapses</h3>
+    <p>
+      "Design a Distributed Job Scheduler / Durable Cron" (like AWS EventBridge Scheduler, Stripe's billing scheduler, or Temporal timers) is a classic Staff and EM system-design round because <strong class="text-[var(--foreground)]">wall-clock time synchronizes load</strong>. Unlike consumer traffic curves, scheduled jobs slam round boundaries—midnight UTC and top-of-the-hour marks—while demanding zero dropped runs, multi-tenant fairness, and safe recovery when workers freeze mid-execution. Anchor your 45-minute walkthrough with crisp scope and capacity math:
+    </p>
+    <ul class="list-disc pl-5 space-y-1.5">
+      <li><strong class="text-[var(--foreground)]">Functional Scope:</strong> Create, update, pause, and cancel one-time delayed jobs (10-minute checkout hold expirations, reminder alerts, webhook retries) and recurring cron schedules (billing renewals, nightly ETL triggers) with IANA timezone and Daylight Saving Time (DST) handling, configurable misfire behavior, audit history, and Dead-Letter Queue (DLQ) replay.</li>
+      <li><strong class="text-[var(--foreground)]">Correctness &amp; SLO Invariants:</strong> <strong>99.99% control-plane availability</strong>; <strong>sub-2-second p99 Schedule-to-Start Delay</strong> for exact-tick jobs; synchronous durability before returning <code class="inline-code">202 Accepted</code>; <strong>At-Least-Once durable dispatch</strong> paired with deterministic downstream idempotency keys (<code class="inline-code">job_id:scheduled_epoch</code>, Day 26—because true exactly-once side effects across networks require cooperative idempotency!); and strict multi-tenant fairness.</li>
+      <li><strong class="text-[var(--foreground)]">3-Minute Capacity Math (Average vs. Midnight Cliff):</strong> <strong>10,000,000 jobs/day</strong> averages only <code class="inline-code">10M / 86,400s &approx; 116 jobs/sec</code>. Yet because customers overwhelmingly default daily cron to <code class="inline-code">0 0 * * *</code>, 1% of daily traffic—<strong>100,000 jobs firing inside 1 second at 00:00:00 UTC</strong>—triggers an <strong>860&times; burst!</strong> Storing 10M active job definitions at ~1 KB each requires strictly <strong>10 GB of hot working set</strong> (easily RAM-resident across 8 PostgreSQL shards at 1.25 GB/shard!), whereas append-only execution logs (~5 GB/day &approx; 1.8 TB/year) belong in daily-partitioned audit tables so historical rows never pollute scheduling indexes. Claiming 100-job batches in 20ms (<code class="inline-code">5,000 jobs/s</code> per dispatcher) lets just 24 partitioned dispatchers absorb 100K/sec burst claims cleanly.</li>
+    </ul>
+    <p>
+      <strong class="text-[var(--foreground)]">Why Single-Node Cron &amp; Naive DB Polling Fail:</strong> Linux <code class="inline-code">crontab</code> and single-leader Kubernetes controllers die with their host, provide no durable retries or lease fencing, and risk split-brain double-firing under naive failover. Running multiple pollers against one big table with <code class="inline-code">SELECT * FROM jobs WHERE status = 'SCHEDULED' AND next_run_at &le; NOW() LIMIT 100</code> collapses for three reasons: (1) <strong>lock contention</strong> as 20 pollers grab the same 100 rows and stall or double-dispatch; (2) <strong>Postgres MVCC index bloat</strong> as 30M daily state flips leave dead tuples faster than default autovacuum cleans them, degrading 4ms scans into 4-second page thrashing at midnight; and (3) <strong>backlog scan meltdowns</strong> when a 10-minute downstream outage leaves 200K overdue rows forcing sequential table scans.
+    </p>
+  </section>
+
+  <!-- SECTION 2 -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">2. Production Multi-Tier Architecture: Time-Bucketed Shards, Leases &amp; Zombie Reapers</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Production schedulers separate <strong class="text-[var(--foreground)]">Schedule Persistence</strong>, <strong class="text-[var(--foreground)]">Due-Time Discovery</strong>, <strong class="text-[var(--foreground)]">Fair Queueing</strong>, <strong class="text-[var(--foreground)]">Worker Execution</strong>, and <strong class="text-[var(--foreground)]">Orphan Recovery</strong> across five decoupled tiers (Figure 33.1). Dispatchers must never execute user HTTP webhooks directly—a slow 45-second target must remain isolated inside elastic worker queues!
+      </p>
+      <ol class="list-decimal pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]">Time-Bucketed Sharded Schedule Store:</strong> The Schedule API validates cron expressions, resolves IANA timezones into concrete UTC <code class="inline-code">next_run_at</code> timestamps (applying explicit DST rules so spring-forward skips and fall-back duplicate hours never double-charge!), and shards deterministically by <code class="inline-code">shard_id = hash(job_id) % S</code> (sharding by <code class="inline-code">job_id</code> spreads a mega-tenant's 500K-job burst evenly across all DB shards!). Inside each shard, create a <strong class="text-[var(--foreground)]">Partial Composite Index</strong> on <code class="inline-code">(shard_id, run_bucket_minute, next_run_at) WHERE status IN ('SCHEDULED', 'RETRY_BACKOFF')</code> where <code class="inline-code">run_bucket_minute = floor(epoch(next_run_at) / 60)</code>. Completed one-time jobs vanish from the partial index immediately, keeping the hot B-Tree tiny and cache-resident forever.</li>
+        <li><strong class="text-[var(--foreground)]">Partitioned Dispatchers (<code class="inline-code">SKIP LOCKED</code> vs. Hierarchical Timing Wheels):</strong> Partitioned dispatchers tick every 250–500ms against current and lagging minute buckets using PostgreSQL's <code class="inline-code">SELECT ... FOR UPDATE SKIP LOCKED LIMIT 100</code> (Listing 33.1). Multiple dispatchers safely poll the exact same shard in parallel without blocking: Postgres locks rows 1–100 for Dispatcher A while Dispatcher B skips them and claims rows 101–200, atomically setting <code class="inline-code">status = 'LEASED'</code>, incrementing <code class="inline-code">lease_epoch</code>, and stamping a short <code class="inline-code">lease_until = NOW() + 60s</code>. When workloads demand sub-100ms precision or 500K+ timers/sec (e.g., Kafka purgatory or ad auctions), preload the next 60 seconds from durable shards into an in-memory <strong class="text-[var(--foreground)]">Hierarchical Timing Wheel</strong> (nested second/minute/hour circular arrays) for strictly <code class="inline-code">O(1)</code> amortized insertion and firing, rebuilding the wheel from Postgres on crash.</li>
+        <li><strong class="text-[var(--foreground)]">Fair Execution Queues &amp; Heartbeating Workers:</strong> Dispatchers publish compact envelopes (<code class="inline-code">job_id, tenant_id, scheduled_epoch, lease_epoch, idempotency_key</code>) to priority-partitioned Kafka/SQS queues (using Transactional Outbox or relying on Zombie Reaper lease expiry if a dispatcher crashes between DB commit and enqueue). Stateless workers invoke target endpoints passing <code class="inline-code">Idempotency-Key: job_id:scheduled_epoch</code> and run a background <strong class="text-[var(--foreground)]">Lease Heartbeat</strong> every <code class="inline-code">lease_ttl / 3</code> (20s) to extend <code class="inline-code">lease_until</code> during long runs.</li>
+        <li><strong class="text-[var(--foreground)]">Fencing Epochs &amp; The Zombie Reaper:</strong> Suppose Worker A holds <code class="inline-code">lease_epoch = 1</code> and stalls for 75 seconds in a stop-the-world GC pause or network partition. Its 60s lease expires. An independent <strong class="text-[var(--foreground)]">Zombie Reaper</strong>—scanning a tiny partial index <code class="inline-code">WHERE status = 'LEASED' AND lease_until &lt; NOW()</code>—reclaims the orphaned job, increments <code class="inline-code">lease_epoch</code> to <code class="inline-code">2</code>, and transitions it to <code class="inline-code">RETRY_BACKOFF</code> (or <code class="inline-code">DLQ</code> once <code class="inline-code">attempts &ge; max_attempts</code>). Worker B claims epoch <code class="inline-code">2</code> and succeeds. When Zombie Worker A wakes up and attempts to heartbeat or commit completion, Postgres checks the fencing predicate <code class="inline-code">WHERE id = $1 AND lease_epoch = $2</code>, updates <strong>0 rows</strong>, and discards the zombie cleanly—while downstream targets deduplicate any duplicate HTTP call via <code class="inline-code">job_id:scheduled_epoch</code>!</li>
+      </ol>
+      <p>
+        <strong class="text-[var(--foreground)]">Recurring Cron Overlap Policy:</strong> Advancing <code class="inline-code">next_run_at</code> atomically on <em>completion</em> (Listing 33.1) naturally enforces <code class="inline-code">SKIP_OVERLAP</code> (at most one active instance if a 1-minute job takes 90 seconds). When tenants require <code class="inline-code">ALLOW_CONCURRENT</code> runs, split immutable <code class="inline-code">schedules</code> from a child <code class="inline-code">job_runs</code> table keyed by <code class="inline-code">UNIQUE(schedule_id, scheduled_epoch)</code> so dispatchers advance the parent schedule immediately without blocking on slow children.
+      </p>
+    </div>
+
+    <!-- Figure 33.1: End-to-End Distributed Job Scheduler Architecture -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 264" class="w-full h-auto" role="img" aria-labelledby="fig331-title fig331-desc">
+        <title id="fig331-title">Figure 33.1: End-to-End Distributed Job Scheduler Architecture</title>
+        <desc id="fig331-desc">Five-tier distributed job scheduler flow. Clients call Schedule API which writes synchronously into Time-Bucketed Sharded Postgres DB (Shard 0..7 indexed by run_bucket_minute and next_run_at). Partitioned Dispatcher Fleet claims batches via FOR UPDATE SKIP LOCKED (setting lease_epoch and lease_until) and publishes envelopes to Priority and Fair Execution Queues (Kafka/SQS). Stateless Worker Pool consumes envelopes, executes targets with Idempotency-Key job_id:scheduled_epoch, and sends periodic Heartbeat lease renewals back to DB. An independent Zombie Reaper scans expired leases where lease_until is past NOW and reclaims orphaned jobs to Retry Backoff or DLQ.</desc>
+
+        <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">BLUEPRINT #3 ARCHITECTURE: TIME-SHARDED STORE + SKIP LOCKED DISPATCH + LEASE REAPER</text>
+
+        <!-- Row 1: API -> Sharded DB -> Dispatcher -> Fair Queues -->
+        <rect x="14" y="34" width="112" height="62" rx="7" fill="var(--content)" stroke="var(--border)" stroke-width="1.4" />
+        <text x="70" y="55" text-anchor="middle" fill="var(--foreground)" font-size="10" font-weight="700">Schedule API</text>
+        <text x="70" y="71" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">Cron/TZ validate</text>
+        <text x="70" y="85" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">hash(job_id) % S</text>
+
+        <line x1="126" y1="65" x2="148" y2="65" stroke="var(--primary)" stroke-width="1.6" />
+        <polygon points="148,61 155,65 148,69" fill="var(--primary)" />
+
+        <rect x="156" y="30" width="166" height="70" rx="7" fill="color-mix(in srgb, var(--primary) 13%, var(--card))" stroke="var(--primary)" stroke-width="1.6" />
+        <text x="239" y="49" text-anchor="middle" fill="var(--primary)" font-size="10" font-weight="700">Sharded Schedule DB</text>
+        <text x="239" y="65" text-anchor="middle" fill="var(--foreground)" font-size="8.5">8 Postgres Shards (RAM-hot)</text>
+        <text x="239" y="80" text-anchor="middle" fill="var(--foreground)" font-size="8.5" font-family="monospace">(bucket_min, next_run_at)</text>
+        <text x="239" y="93" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">Partial Index: active rows</text>
+
+        <line x1="322" y1="65" x2="344" y2="65" stroke="var(--chart-2)" stroke-width="1.6" />
+        <polygon points="344,61 351,65 344,69" fill="var(--chart-2)" />
+
+        <rect x="352" y="30" width="144" height="70" rx="7" fill="color-mix(in srgb, var(--chart-2) 13%, var(--card))" stroke="var(--chart-2)" stroke-width="1.5" />
+        <text x="424" y="49" text-anchor="middle" fill="var(--chart-2)" font-size="10" font-weight="700">Dispatcher Fleet</text>
+        <text x="424" y="65" text-anchor="middle" fill="var(--foreground)" font-size="8.5" font-family="monospace">SKIP LOCKED LIMIT 100</text>
+        <text x="424" y="80" text-anchor="middle" fill="var(--foreground)" font-size="8.5">lease_epoch++ (60s)</text>
+        <text x="424" y="93" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">or 60s Timing Wheel</text>
+
+        <line x1="496" y1="65" x2="518" y2="65" stroke="var(--warning)" stroke-width="1.6" />
+        <polygon points="518,61 525,65 518,69" fill="var(--warning)" />
+
+        <rect x="526" y="30" width="120" height="70" rx="7" fill="color-mix(in srgb, var(--warning) 13%, var(--card))" stroke="var(--warning)" stroke-width="1.5" />
+        <text x="586" y="49" text-anchor="middle" fill="var(--warning)" font-size="10" font-weight="700">Fair Queues</text>
+        <text x="586" y="65" text-anchor="middle" fill="var(--foreground)" font-size="8.5">Kafka / SQS Lanes</text>
+        <text x="586" y="80" text-anchor="middle" fill="var(--foreground)" font-size="8.5">P0 / P1 / P2 + DRR</text>
+        <text x="586" y="93" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">Shuffle Sharded</text>
+
+        <!-- Down arrow from Fair Queues to Workers -->
+        <line x1="586" y1="100" x2="586" y2="144" stroke="var(--success)" stroke-width="1.8" />
+        <polygon points="582,144 586,151 590,144" fill="var(--success)" />
+
+        <!-- Row 2: Zombie Reaper (left) + Stateless Worker Pool (right) -->
+        <rect x="14" y="152" width="248" height="82" rx="8" fill="color-mix(in srgb, var(--error) 10%, var(--card))" stroke="var(--error)" stroke-width="1.5" />
+        <text x="138" y="172" text-anchor="middle" fill="var(--error)" font-size="10" font-weight="700">ZOMBIE REAPER (ORPHAN RECOVERY)</text>
+        <text x="26" y="191" fill="var(--foreground)" font-size="9">&bull; Scans <tspan font-family="monospace">LEASED &amp; lease_until &lt; NOW()</tspan></text>
+        <text x="26" y="208" fill="var(--foreground)" font-size="9">&bull; Bumps <tspan font-family="monospace" font-weight="700">lease_epoch++</tspan> (fences dead pod!)</text>
+        <text x="26" y="224" fill="var(--muted-foreground)" font-size="8.5">&bull; Moves to RETRY_BACKOFF or DLQ if max retries</text>
+
+        <!-- Reaper loop arrow back to Sharded DB -->
+        <line x1="196" y1="152" x2="196" y2="107" stroke="var(--error)" stroke-width="1.5" stroke-dasharray="4 2" />
+        <polygon points="192,107 196,100 200,107" fill="var(--error)" />
+        <text x="188" y="130" text-anchor="end" fill="var(--error)" font-size="8.5" font-weight="700">Reclaim</text>
+
+        <rect x="330" y="152" width="316" height="82" rx="8" fill="color-mix(in srgb, var(--success) 11%, var(--card))" stroke="var(--success)" stroke-width="1.6" />
+        <text x="488" y="172" text-anchor="middle" fill="var(--success)" font-size="10" font-weight="700">STATELESS WORKER POOL (EXECUTION + HEARTBEATS)</text>
+        <text x="342" y="191" fill="var(--foreground)" font-size="9">1. Execute target with <tspan font-family="monospace" font-weight="700">Idempotency-Key: job:epoch</tspan></text>
+        <text x="342" y="208" fill="var(--foreground)" font-size="9">2. Heartbeat every 20s (<tspan font-family="monospace">WHERE lease_epoch = $2</tspan>)</text>
+        <text x="342" y="224" fill="var(--foreground)" font-size="9">3. Atomic commit: mark done &amp; advance recurring cron</text>
+
+        <!-- Worker heartbeat & completion arrow back to Sharded DB -->
+        <path d="M 330 176 L 284 176 L 284 107" fill="none" stroke="var(--success)" stroke-width="1.6" />
+        <polygon points="280,107 284,100 288,107" fill="var(--success)" />
+        <text x="291" y="130" fill="var(--success)" font-size="8.5" font-weight="700">Heartbeat /</text>
+        <text x="291" y="142" fill="var(--success)" font-size="8.5" font-weight="700">Ack (epoch)</text>
+
+        <text x="330" y="254" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">Key invariant: Dispatchers NEVER execute user callbacks directly—slow webhooks stay isolated inside elastic worker queues.</text>
+      </svg>
+      <figcaption><strong>Figure 33.1.</strong> Decoupling durable schedule indexing from execution queues and lease-fenced workers lets each tier scale independently across midnight bursts and downstream slowdowns.</figcaption>
+    </figure>
+
+    <!-- Figure 33.2: Job Execution State Machine (Zero-Crossing Planar Layout) -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 232" class="w-full h-auto" role="img" aria-labelledby="fig332-title fig332-desc">
+        <title id="fig332-title">Figure 33.2: Durable Job Execution State Machine With Lease Fencing and Zombie Reclaim</title>
+        <desc id="fig332-desc">Planar state machine starting at SCHEDULED. Dispatcher claims job via SKIP LOCKED transitioning to LEASED with lease_epoch incremented. From LEASED, three clean branches occur: (1) Valid worker ack with matching lease_epoch transitions to SUCCEEDED (one-time terminal) or loops top-back to SCHEDULED for next recurring cron tick; (2) Expired lease_until triggers ZOMBIE_RECLAIMED bumping lease_epoch to fence stalled workers, routing either to RETRY_BACKOFF or terminal DLQ; (3) Transient worker error moves directly to RETRY_BACKOFF which loops back to SCHEDULED at backoff_ts or escalates to DLQ once max attempts exhaust.</desc>
+
+        <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">JOB STATE MACHINE · MONOTONIC FENCING EPOCH PREVENTS ZOMBIE SPLIT-BRAIN</text>
+
+        <!-- SCHEDULED -->
+        <rect x="14" y="76" width="124" height="58" rx="7" fill="color-mix(in srgb, var(--primary) 13%, var(--card))" stroke="var(--primary)" stroke-width="1.5" />
+        <text x="76" y="99" text-anchor="middle" fill="var(--primary)" font-size="10.5" font-weight="700">SCHEDULED</text>
+        <text x="76" y="117" text-anchor="middle" fill="var(--foreground)" font-size="8.5">Waiting next_run_at</text>
+
+        <!-- Arrow SCHEDULED -> LEASED -->
+        <line x1="138" y1="105" x2="180" y2="105" stroke="var(--chart-2)" stroke-width="1.8" />
+        <polygon points="180,101 187,105 180,109" fill="var(--chart-2)" />
+        <text x="162" y="96" text-anchor="middle" fill="var(--chart-2)" font-size="8.5" font-weight="700">Claim</text>
+
+        <!-- LEASED -->
+        <rect x="188" y="68" width="176" height="74" rx="8" fill="color-mix(in srgb, var(--chart-2) 14%, var(--card))" stroke="var(--chart-2)" stroke-width="1.7" />
+        <text x="276" y="90" text-anchor="middle" fill="var(--chart-2)" font-size="10.5" font-weight="700">LEASED [epoch++]</text>
+        <text x="276" y="107" text-anchor="middle" fill="var(--foreground)" font-size="9">Heartbeat extends TTL</text>
+        <text x="276" y="123" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5" font-family="monospace">guard: lease_epoch=$2</text>
+
+        <!-- Branch 1: LEASED -> SUCCEEDED (Top Right) -->
+        <line x1="364" y1="84" x2="438" y2="54" stroke="var(--success)" stroke-width="1.8" />
+        <polygon points="436,50 445,51 439,58" fill="var(--success)" />
+        <rect x="446" y="28" width="200" height="46" rx="7" fill="color-mix(in srgb, var(--success) 15%, var(--card))" stroke="var(--success)" stroke-width="1.6" />
+        <text x="546" y="48" text-anchor="middle" fill="var(--success)" font-size="10.5" font-weight="700">SUCCEEDED</text>
+        <text x="546" y="64" text-anchor="middle" fill="var(--foreground)" font-size="8.5">Done (or Cron &rarr; SCHEDULED!)</text>
+
+        <!-- Cron return dashed arc top -->
+        <path d="M 446 40 L 76 40 L 76 69" fill="none" stroke="var(--success)" stroke-width="1.3" stroke-dasharray="4 3" />
+        <polygon points="72,69 76,76 80,69" fill="var(--success)" />
+        <text x="260" y="34" text-anchor="middle" fill="var(--success)" font-size="8.5" font-weight="700">Recurring cron: advance next_run_at atomically in same TX</text>
+
+        <!-- Branch 2: LEASED -> ZOMBIE_RECLAIMED (Middle Right) -->
+        <line x1="364" y1="112" x2="438" y2="112" stroke="var(--error)" stroke-width="1.6" stroke-dasharray="3 2" />
+        <polygon points="438,108 445,112 438,116" fill="var(--error)" />
+        <text x="404" y="105" text-anchor="middle" fill="var(--error)" font-size="8" font-weight="700">TTL expired</text>
+
+        <rect x="446" y="90" width="200" height="48" rx="7" fill="color-mix(in srgb, var(--error) 12%, var(--card))" stroke="var(--error)" stroke-width="1.5" />
+        <text x="546" y="110" text-anchor="middle" fill="var(--error)" font-size="9.5" font-weight="700">ZOMBIE_RECLAIMED [epoch++]</text>
+        <text x="546" y="126" text-anchor="middle" fill="var(--foreground)" font-size="8.5">Fences stalled pod (0-row ack)</text>
+
+        <!-- Branch 3: LEASED -> RETRY_BACKOFF (Bottom Center) -->
+        <line x1="276" y1="142" x2="276" y2="164" stroke="var(--warning)" stroke-width="1.6" />
+        <polygon points="272,164 276,171 280,164" fill="var(--warning)" />
+        <text x="268" y="158" text-anchor="end" fill="var(--warning)" font-size="8" font-weight="700">5xx err</text>
+
+        <rect x="188" y="172" width="176" height="46" rx="7" fill="color-mix(in srgb, var(--warning) 13%, var(--card))" stroke="var(--warning)" stroke-width="1.5" />
+        <text x="276" y="192" text-anchor="middle" fill="var(--warning)" font-size="10" font-weight="700">RETRY_BACKOFF</text>
+        <text x="276" y="208" text-anchor="middle" fill="var(--foreground)" font-size="8.5">attempt++ &amp; exp + full jitter</text>
+
+        <!-- ZOMBIE_RECLAIMED -> RETRY_BACKOFF (clean diagonal, zero crossing!) -->
+        <line x1="446" y1="128" x2="370" y2="174" stroke="var(--warning)" stroke-width="1.4" stroke-dasharray="3 2" />
+        <polygon points="373,176 364,178 369,170" fill="var(--warning)" />
+
+        <!-- ZOMBIE_RECLAIMED -> DLQ (straight down) -->
+        <line x1="546" y1="138" x2="546" y2="164" stroke="var(--error)" stroke-width="1.6" />
+        <polygon points="542,164 546,171 550,164" fill="var(--error)" />
+        <text x="554" y="156" fill="var(--error)" font-size="8" font-weight="700">max retries</text>
+
+        <!-- RETRY_BACKOFF -> DLQ (straight right) -->
+        <line x1="364" y1="196" x2="438" y2="196" stroke="var(--error)" stroke-width="1.6" />
+        <polygon points="438,192 445,196 438,200" fill="var(--error)" />
+        <text x="404" y="190" text-anchor="middle" fill="var(--error)" font-size="8" font-weight="700">exhausted</text>
+
+        <!-- DLQ (Bottom Right) -->
+        <rect x="446" y="172" width="200" height="46" rx="7" fill="color-mix(in srgb, var(--error) 18%, var(--card))" stroke="var(--error)" stroke-width="1.7" />
+        <text x="546" y="192" text-anchor="middle" fill="var(--error)" font-size="10" font-weight="700">DEAD-LETTER QUEUE (DLQ)</text>
+        <text x="546" y="208" text-anchor="middle" fill="var(--foreground)" font-size="8.5">attempts &ge; max &rarr; alert + replay</text>
+
+        <!-- RETRY_BACKOFF -> SCHEDULED (clean bottom-left L-path, zero crossing!) -->
+        <path d="M 188 195 L 76 195 L 76 141" fill="none" stroke="var(--warning)" stroke-width="1.5" stroke-dasharray="4 2" />
+        <polygon points="72,141 76,134 80,141" fill="var(--warning)" />
+        <text x="132" y="187" text-anchor="middle" fill="var(--warning)" font-size="8.5" font-weight="700">backoff_ts due</text>
+      </svg>
+      <figcaption><strong>Figure 33.2.</strong> Incrementing <code class="inline-code">lease_epoch</code> on both dispatcher claims and Zombie Reaper takeovers turns stale worker responses into harmless zero-row no-ops.</figcaption>
+    </figure>
+
+    <div tabindex="0" role="region" aria-labelledby="t331-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t331-cap">Table 33.1. Comparing Production Distributed Scheduling Engines &amp; Storage Patterns.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Architecture</th>
+            <th scope="col">Durability &amp; Atomicity</th>
+            <th scope="col">Peak Throughput &amp; Jitter</th>
+            <th scope="col">Operational Trade-Off</th>
+            <th scope="col">Best Fit</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Postgres Sharded <code class="inline-code">SKIP LOCKED</code></th>
+            <td data-label="Durability"><strong>Full ACID</strong>; atomic lease + cron advance + outbox</td>
+            <td data-label="Throughput">~50K–150K jobs/s across 8–16 shards; 0.3–1.5s jitter</td>
+            <td data-label="Trade-Off">Needs partial indexes, HOT fillfactor &amp; tuned autovacuum</td>
+            <td data-label="Best Fit"><strong>Gold Standard</strong> for SaaS cron, billing &amp; webhooks</td>
+          </tr>
+          <tr>
+            <th scope="row">Redis / Valkey <code class="inline-code">ZSET</code> Delay Queue</th>
+            <td data-label="Durability"><strong>Weak by default</strong> (async failover can drop jobs!)</td>
+            <td data-label="Throughput">200K+ ops/s in RAM; sub-100ms trigger precision</td>
+            <td data-label="Trade-Off">Weak ad-hoc filtering by tenant/status; high RAM cost</td>
+            <td data-label="Best Fit">Ephemeral timeouts, cache refreshes &amp; low-stakes nudges</td>
+          </tr>
+          <tr>
+            <th scope="row">Temporal / Durable Execution Timers</th>
+            <td data-label="Durability"><strong>Event-sourced ACID</strong> across multi-month sagas</td>
+            <td data-label="Throughput">10K–100K+ timers/s via sharded history + matching queues</td>
+            <td data-label="Trade-Off">Heavier platform footprint &amp; deterministic SDK rules</td>
+            <td data-label="Best Fit">Multi-step workflows, billing dunning &amp; AI agent retries</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 33.1 · sql/scheduler_ops.sql &amp; src/scheduler/lease.ts — Atomic SKIP LOCKED Claim, Fencing Heartbeat &amp; Cron Advancement</p>
+<pre class="book-code"><code class="language-sql">-- Partial index keeps ONLY runnable rows in hot B-Tree (completed one-time jobs vanish!)
+CREATE INDEX idx_jobs_runnable
+  ON scheduled_jobs (shard_id, run_bucket_minute, next_run_at)
+  WHERE status IN ('SCHEDULED', 'RETRY_BACKOFF');
+
+-- Tiny partial index strictly for Zombie Reaper scans
+CREATE INDEX idx_jobs_expired_leases
+  ON scheduled_jobs (shard_id, lease_until)
+  WHERE status = 'LEASED';
+
+-- 1. ATOMIC BATCH CLAIM: Lock-free across concurrent dispatchers via SKIP LOCKED!
+WITH due AS (
+  SELECT id
+  FROM scheduled_jobs
+  WHERE shard_id = $1
+    AND run_bucket_minute &lt;= FLOOR(EXTRACT(EPOCH FROM NOW()) / 60)
+    AND next_run_at &lt;= NOW()
+    AND status IN ('SCHEDULED', 'RETRY_BACKOFF')
+  ORDER BY priority ASC, next_run_at ASC
+  FOR UPDATE SKIP LOCKED
+  LIMIT $2
+)
+UPDATE scheduled_jobs j
+SET status       = 'LEASED',
+    lease_epoch  = j.lease_epoch + 1,
+    lease_owner  = $3,
+    lease_until  = NOW() + INTERVAL '60 seconds',
+    attempts     = j.attempts + 1,
+    updated_at   = NOW()
+FROM due
+WHERE j.id = due.id
+RETURNING j.id, j.tenant_id, j.lease_epoch, j.next_run_at AS scheduled_at, j.payload;</code></pre>
+<pre class="book-code"><code class="language-typescript">// 2. WORKER HEARTBEAT &amp; FENCED COMPLETION + ATOMIC CRON ADVANCEMENT
+export async function renewLeaseHeartbeat(
+  db: PgPool, jobId: string, leaseEpoch: number, ttlSec = 60
+): Promise&lt;boolean&gt; {
+  const res = await db.query(
+    `UPDATE scheduled_jobs
+     SET lease_until = NOW() + ($3 || ' seconds')::interval, updated_at = NOW()
+     WHERE id = $1 AND lease_epoch = $2 AND status = 'LEASED'`,
+    [jobId, leaseEpoch, ttlSec]
+  );
+  // 0 rows means Zombie Reaper already bumped lease_epoch -&gt; abort work immediately!
+  return res.rowCount === 1;
+}
+
+export async function completeJobAtomically(
+  db: PgPool, jobId: string, leaseEpoch: number, nextCronRunUtc: Date | null
+): Promise&lt;"COMMITTED" | "FENCED_ZOMBIE"&gt; {
+  const client = await db.connect();
+  try {
+    await client.query("BEGIN");
+    const nextStatus = nextCronRunUtc ? "SCHEDULED" : "SUCCEEDED";
+    const nextBucket = nextCronRunUtc ? Math.floor(nextCronRunUtc.getTime() / 60_000) : null;
+
+    const updated = await client.query(
+      `UPDATE scheduled_jobs
+       SET status            = $3,
+           next_run_at       = COALESCE($4, next_run_at),
+           run_bucket_minute = COALESCE($5, run_bucket_minute),
+           lease_owner       = NULL,
+           lease_until       = NULL,
+           attempts          = CASE WHEN $4 IS NOT NULL THEN 0 ELSE attempts END,
+           updated_at        = NOW()
+       WHERE id = $1 AND lease_epoch = $2 AND status = 'LEASED'`,
+      [jobId, leaseEpoch, nextStatus, nextCronRunUtc, nextBucket]
+    );
+    if (updated.rowCount !== 1) {
+      await client.query("ROLLBACK");
+      return "FENCED_ZOMBIE";
+    }
+    await client.query(
+      `INSERT INTO job_execution_audit (job_id, lease_epoch, outcome, finished_at)
+       VALUES ($1, $2, 'SUCCEEDED', NOW())`,
+      [jobId, leaseEpoch]
+    );
+    await client.query("COMMIT");
+    return "COMMITTED";
+  } catch (err) {
+    await client.query("ROLLBACK");
+    throw err;
+  } finally {
+    client.release();
+  }
+}</code></pre>
+    </div>
+  </section>
+
+  <!-- SECTION 3 -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">3. Defeating 00:00 UTC Cron Storms, Multi-Tenant Noisy Neighbors &amp; 3 AM Ops SLOs</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Surviving 2:17 PM traffic is trivial; Staff-level durability is proved at 00:00 UTC, under a 500K-job noisy neighbor, and during 3 AM partner brownouts:
+      </p>
+      <ul class="list-disc pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]">Deterministic Jitter Spreading &amp; Misfire Policies:</strong> Almost no <code class="inline-code">0 0 * * *</code> billing or digest schedule truly needs millisecond-zero execution. Make <strong class="text-[var(--foreground)]">Windowed Jitter Cron</strong> the default (<code class="inline-code">jitter_window = 55s</code>), reserving <code class="inline-code">EXACT_TICK (0s)</code> strictly for regulated cutoffs. Computing a <em>deterministic</em> offset—<code class="inline-code">offset_sec = hash(job_id) % 55</code>—gives each customer a predictable, debuggable daily run second while slashing peak midnight load <strong>55&times;</strong> (from <code class="inline-code">100K/s</code> down to <code class="inline-code">~1,818/s</code>, Figure 33.3) at zero hardware cost! Combine this with <strong>5-second look-ahead pre-fetching</strong> into staging buffers and explicit <strong>Misfire Policies</strong> (<code class="inline-code">FIRE_ONCE_NOW</code> default, <code class="inline-code">SKIP_MISSED</code>, or <code class="inline-code">CATCH_UP_ALL</code>) so recovering from a 15-minute outage never triggers a self-inflicted catch-up stampede.</li>
+        <li><strong class="text-[var(--foreground)]">Multi-Tenant Fair Queuing &amp; Shuffle Sharding:</strong> If Whale Tenant X schedules 500,000 CSV webhooks at 09:00 AM into one shared FIFO queue, Tenant Y's 50 time-sensitive billing renewals starve for 10 minutes! Prevent noisy-neighbor outages with three layered controls (Figure 33.4): (1) <strong>Priority Lanes</strong> (<code class="inline-code">P0_CRITICAL</code>, <code class="inline-code">P1_STANDARD</code>, <code class="inline-code">P2_BULK</code>) with 50% reserved worker capacity for P0/P1; (2) <strong>Per-Tenant Concurrency Caps &amp; Deficit Round-Robin (DRR)</strong> tracking <code class="inline-code">inflight:{tenant_id}</code> in Valkey so excess Tenant X jobs spill cleanly to overflow while honest tenants finish in &lt;400ms; and (3) <strong>Shuffle Sharding</strong> assigning each tenant a deterministic random pair of <code class="inline-code">k = 2</code> cells out of <code class="inline-code">N = 16</code> worker cells (<code class="inline-code">C(16, 2) = 120</code> combinations)—even a poison-pill payload OOM-killing both assigned cells impacts fewer than 1% of other customers!</li>
+        <li><strong class="text-[var(--foreground)]">3 AM Retry Hygiene &amp; Postgres MVCC Tuning:</strong> When a downstream partner returns <code class="inline-code">503</code> after 25 seconds, lockstep retries amplify traffic 10&times; and DDoS the recovering dependency. Enforce <strong>Exponential Backoff With Full Jitter</strong> (<code class="inline-code">rand(0, min(cap, base &times; 2<sup>attempt</sup>))</code>), per-destination circuit breakers, and hard DLQ ceilings (<code class="inline-code">max_attempts = 5</code>). On PostgreSQL shards handling 30M daily updates, set <code class="inline-code">fillfactor = 80</code> (enabling Heap-Only Tuple updates that skip B-Tree writes on non-indexed <code class="inline-code">lease_until</code> heartbeats!), tune <code class="inline-code">autovacuum_vacuum_scale_factor = 0.01</code>, and retire old audit history via instant daily partition <code class="inline-code">DROP TABLE</code> instead of <code class="inline-code">DELETE</code>.</li>
+      </ul>
+    </div>
+
+    <!-- Figure 33.3: Top-of-the-Hour Cron Storm vs Deterministic Jitter Spreading -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 194" class="w-full h-auto" role="img" aria-labelledby="fig333-title fig333-desc">
+        <title id="fig333-title">Figure 33.3: 00:00 UTC Thundering Herd vs. Deterministic Cron Jitter Spreading</title>
+        <desc id="fig333-desc">Time-series throughput chart spanning 23:59:45 to 00:01:05 UTC. Red spike explodes vertically at 00:00:00 UTC to 100,000 jobs/sec (860x average load), saturating DB locks and worker queues. Green flat plateau below shows deterministic jitter spreading via offset = hash(job_id) mod 55s, smoothing the exact same 100,000 jobs evenly across 00:00:00 to 00:00:55 UTC at ~1,818 jobs/sec with 55x lower peak pressure.</desc>
+
+        <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">00:00 UTC THUNDERING HERD vs. DETERMINISTIC JITTER: 100K/s SPIKE &rarr; 1.8K/s PLATEAU</text>
+
+        <!-- Axes -->
+        <line x1="62" y1="150" x2="634" y2="150" stroke="var(--border)" stroke-width="1.4" />
+        <line x1="62" y1="34" x2="62" y2="150" stroke="var(--border)" stroke-width="1.4" />
+        <text x="54" y="44" text-anchor="end" fill="var(--error)" font-size="8.5" font-family="monospace">100K/s</text>
+        <text x="54" y="122" text-anchor="end" fill="var(--success)" font-size="8.5" font-family="monospace">1.8K/s</text>
+        <text x="54" y="150" text-anchor="end" fill="var(--muted-foreground)" font-size="8.5" font-family="monospace">0</text>
+
+        <!-- Red unjittered spike at x=160 (00:00:00) -->
+        <path d="M 68 148 L 150 148 L 160 38 L 172 138 L 210 148 L 624 148" fill="color-mix(in srgb, var(--error) 16%, transparent)" stroke="var(--error)" stroke-width="2.2" />
+        <text x="178" y="52" fill="var(--error)" font-size="9.5" font-weight="700">Unjittered 0 0 * * * : 100K jobs in 1s!</text>
+        <text x="178" y="67" fill="var(--muted-foreground)" font-size="8.5">(860&times; avg load &rarr; DB lock storm &amp; queue lag)</text>
+
+        <!-- Green flat jittered plateau from x=160 to x=540 (00:00:00 to 00:00:55) -->
+        <path d="M 68 148 L 156 148 L 162 118 L 540 118 L 546 148 L 624 148" fill="color-mix(in srgb, var(--success) 18%, transparent)" stroke="var(--success)" stroke-width="2.4" />
+        <text x="352" y="108" text-anchor="middle" fill="var(--success)" font-size="9" font-weight="700">Deterministic Jitter: hash(job_id) % 55s &rarr; ~1,818 jobs/s (55&times; calmer!)</text>
+
+        <!-- Pre-fetch zone annotation -->
+        <rect x="86" y="128" width="68" height="20" rx="3" fill="color-mix(in srgb, var(--chart-2) 16%, var(--card))" stroke="var(--chart-2)" stroke-dasharray="2 2" />
+        <text x="120" y="141" text-anchor="middle" fill="var(--chart-2)" font-size="8" font-weight="700">-5s Prefetch</text>
+
+        <!-- Time ticks -->
+        <text x="72" y="166" fill="var(--muted-foreground)" font-size="9" font-family="monospace">23:59:45</text>
+        <text x="160" y="166" text-anchor="middle" fill="var(--error)" font-size="9" font-weight="700" font-family="monospace">00:00:00</text>
+        <text x="352" y="166" text-anchor="middle" fill="var(--muted-foreground)" font-size="9" font-family="monospace">00:00:28</text>
+        <text x="540" y="166" text-anchor="middle" fill="var(--success)" font-size="9" font-weight="700" font-family="monospace">00:00:55</text>
+        <text x="630" y="166" text-anchor="end" fill="var(--muted-foreground)" font-size="9" font-family="monospace">00:01:05</text>
+
+        <text x="330" y="185" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">Zero extra hardware: reserve jitter=0s strictly for exact-tick SLAs; hash-jitter recurring cron by default.</text>
+      </svg>
+      <figcaption><strong>Figure 33.3.</strong> Deterministic hash jitter eliminates synchronized midnight bursts while preserving a consistent, debuggable run second for every individual customer schedule.</figcaption>
+    </figure>
+
+    <!-- Figure 33.4: Multi-Tenant Priority & Fair-Queuing Shedding -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 202" class="w-full h-auto" role="img" aria-labelledby="fig334-title fig334-desc">
+        <title id="fig334-title">Figure 33.4: Multi-Tenant Priority Lanes, Fair Queuing and Shuffle-Sharded Worker Isolation</title>
+        <desc id="fig334-desc">Left side shows incoming traffic mixing Tenant Y P0 Billing Renewals (50 jobs/s), Tenant Z P1 Alerts (200 jobs/s), and Whale Tenant X flooding 500,000 P2 Bulk Batch jobs. Center Fair Dispatcher applies Priority Lanes and per-tenant Deficit Round-Robin concurrency caps. Right side routes P0/P1 directly to Reserved Fast Worker Cells achieving under 400ms latency while throttling Tenant X overflow onto 2 Shuffle-Sharded Bulk Cells out of 16, preventing noisy-neighbor starvation.</desc>
+
+        <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">MULTI-TENANT FAIRNESS: ISOLATING A 500K-JOB WHALE FROM P0 BILLING &amp; ALERTS</text>
+
+        <!-- Left Inputs -->
+        <rect x="14" y="34" width="166" height="42" rx="6" fill="color-mix(in srgb, var(--success) 13%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="97" y="52" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="700">Tenant Y · P0 Billing</text>
+        <text x="97" y="67" text-anchor="middle" fill="var(--foreground)" font-size="8.5">50 jobs/s (strict &lt;2s SLO)</text>
+
+        <rect x="14" y="84" width="166" height="42" rx="6" fill="color-mix(in srgb, var(--chart-2) 12%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+        <text x="97" y="102" text-anchor="middle" fill="var(--chart-2)" font-size="9.5" font-weight="700">Tenant Z · P1 Alerts</text>
+        <text x="97" y="117" text-anchor="middle" fill="var(--foreground)" font-size="8.5">200 jobs/s (standard)</text>
+
+        <rect x="14" y="134" width="166" height="48" rx="6" fill="color-mix(in srgb, var(--error) 14%, var(--card))" stroke="var(--error)" stroke-width="1.6" />
+        <text x="97" y="153" text-anchor="middle" fill="var(--error)" font-size="9.5" font-weight="700">Whale Tenant X · P2 Bulk</text>
+        <text x="97" y="169" text-anchor="middle" fill="var(--foreground)" font-size="8.5">500,000 CSV webhooks spike!</text>
+
+        <!-- Arrows to Fair Gate -->
+        <line x1="180" y1="55" x2="215" y2="82" stroke="var(--success)" stroke-width="1.6" />
+        <polygon points="215,78 221,86 212,84" fill="var(--success)" />
+
+        <line x1="180" y1="105" x2="214" y2="105" stroke="var(--chart-2)" stroke-width="1.6" />
+        <polygon points="214,101 221,105 214,109" fill="var(--chart-2)" />
+
+        <line x1="180" y1="158" x2="215" y2="132" stroke="var(--error)" stroke-width="1.6" />
+        <polygon points="212,130 221,128 215,136" fill="var(--error)" />
+
+        <!-- Center Fair Queuing Gate -->
+        <rect x="222" y="42" width="174" height="132" rx="8" fill="color-mix(in srgb, var(--primary) 11%, var(--card))" stroke="var(--primary)" stroke-width="1.6" />
+        <text x="309" y="64" text-anchor="middle" fill="var(--primary)" font-size="10" font-weight="700">FAIR QUEUING ROUTER</text>
+        <text x="309" y="84" text-anchor="middle" fill="var(--foreground)" font-size="9">1. Priority Lanes (P0/P1/P2)</text>
+        <text x="309" y="104" text-anchor="middle" fill="var(--foreground)" font-size="9">2. Per-Tenant DRR Cap</text>
+        <text x="309" y="122" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5" font-family="monospace">inflight[X] &le; quota</text>
+        <text x="309" y="144" text-anchor="middle" fill="var(--foreground)" font-size="9">3. Shuffle Shard (2 of 16)</text>
+        <text x="309" y="161" text-anchor="middle" fill="var(--warning)" font-size="8.5" font-weight="700">Shed excess X &rarr; Overflow</text>
+
+        <!-- Output Arrows -->
+        <line x1="396" y1="74" x2="438" y2="66" stroke="var(--success)" stroke-width="1.8" />
+        <polygon points="438,62 445,65 438,70" fill="var(--success)" />
+
+        <line x1="396" y1="142" x2="438" y2="148" stroke="var(--warning)" stroke-width="1.8" stroke-dasharray="4 2" />
+        <polygon points="438,144 445,149 437,152" fill="var(--warning)" />
+
+        <!-- Right Worker Pools -->
+        <rect x="446" y="34" width="200" height="68" rx="7" fill="color-mix(in srgb, var(--success) 13%, var(--card))" stroke="var(--success)" stroke-width="1.6" />
+        <text x="546" y="54" text-anchor="middle" fill="var(--success)" font-size="10" font-weight="700">RESERVED P0/P1 CELLS</text>
+        <text x="546" y="72" text-anchor="middle" fill="var(--foreground)" font-size="9">Tenant Y &amp; Z clear in &lt;400ms</text>
+        <text x="546" y="89" text-anchor="middle" fill="var(--success)" font-size="8.5" font-weight="700">Zero noisy-neighbor impact!</text>
+
+        <rect x="446" y="114" width="200" height="68" rx="7" fill="color-mix(in srgb, var(--warning) 12%, var(--card))" stroke="var(--warning)" stroke-width="1.5" />
+        <text x="546" y="134" text-anchor="middle" fill="var(--warning)" font-size="10" font-weight="700">SHUFFLE CELLS {4, 11}</text>
+        <text x="546" y="152" text-anchor="middle" fill="var(--foreground)" font-size="9">Tenant X drains smoothly at cap</text>
+        <text x="546" y="169" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">14 other cells stay 100% clean</text>
+
+        <text x="330" y="196" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">Shuffle-sharding math: C(16, 2) = 120 cell pairs &rarr; a poison-pill tenant shares both cells with &lt;1% of customers.</text>
+      </svg>
+      <figcaption><strong>Figure 33.4.</strong> Combining reserved priority capacity, per-tenant concurrency caps, and shuffle-sharded worker cells guarantees bounded blast radius under hostile or accidental bulk floods.</figcaption>
+    </figure>
+
+    <div tabindex="0" role="region" aria-labelledby="t332-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t332-cap">Table 33.2. Distributed Scheduler 3 AM Ops SLOs, Failure Modes &amp; Production Mitigations.</caption>
+        <thead>
+          <tr>
+            <th scope="col">SLO / Alert Signal</th>
+            <th scope="col">Page Threshold</th>
+            <th scope="col">Root Cause Pattern</th>
+            <th scope="col">Automated &amp; Runbook Fix</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Schedule-to-Start Delay p99</th>
+            <td data-label="Threshold">&gt; 2s (P0) / &gt; 15s (P1)</td>
+            <td data-label="Root Cause">00:00 UTC burst saturation, index bloat, or worker starvation</td>
+            <td data-label="Fix">Enable default hash jitter, scale dispatchers, shift P2 workers to P0/P1</td>
+          </tr>
+          <tr>
+            <th scope="row">Zombie Reclaim Rate</th>
+            <td data-label="Threshold">&gt; 1% of dispatches (5m)</td>
+            <td data-label="Root Cause">Worker OOM crash loops, GC pauses &gt; <code class="inline-code">lease_ttl</code>, or heartbeat stall</td>
+            <td data-label="Fix">Quarantine poison-pill tenant to overflow; roll back deploy; tune heartbeat</td>
+          </tr>
+          <tr>
+            <th scope="row">DLQ Spike &amp; Retry Storm</th>
+            <td data-label="Threshold">&gt; 5&times; baseline DLQ/min</td>
+            <td data-label="Root Cause">Downstream partner 503 brownout amplifying lockstep retries</td>
+            <td data-label="Fix">Full-jitter exponential backoff + per-target circuit breaker; post-recovery replay</td>
+          </tr>
+          <tr>
+            <th scope="row">Postgres MVCC Dead Tuples</th>
+            <td data-label="Threshold">&gt; 20% dead ratio</td>
+            <td data-label="Root Cause">30M daily lease flips outrunning default autovacuum thresholds</td>
+            <td data-label="Fix">Set <code class="inline-code">fillfactor = 80</code> (HOT), <code class="inline-code">autovacuum_scale_factor = 0.01</code> &amp; daily partition drops</td>
+          </tr>
+          <tr>
+            <th scope="row">DST Transition Anomaly</th>
+            <td data-label="Threshold">Unexpected 2&times; or 0&times; runs</td>
+            <td data-label="Root Cause">Fixed UTC offset math failing on local 02:00 spring/fall shifts</td>
+            <td data-label="Fix">Store IANA zone (<code class="inline-code">America/New_York</code>) + explicit DST policy via <code class="inline-code">tzdata</code></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- SECTION 4: 20% CODING BLOCK -->
+  <section class="space-y-5 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-2">
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~12 Minutes</p>
+      <h3 class="section-heading font-bold">4. Trees Mastery #3: Level-Order BFS Snapshots (<code class="inline-code">Level Order</code> LC #102 &amp; <code class="inline-code">Right Side View</code> LC #199)</h3>
+      <p class="text-[var(--muted-foreground)]">
+        Days 31–32 mastered recursive and post-order <strong class="text-[var(--foreground)]">DFS</strong>. Today introduces <strong class="text-[var(--foreground)]">Breadth-First Search (BFS) wave-by-wave traversal</strong>—the exact foundation for unweighted shortest-path graph waves and level-aware trees. Always back your queue with Python's <code class="inline-code">collections.deque</code> (never <code class="inline-code">list.pop(0)</code>, which shifts elements in <code class="inline-code">O(n)</code> and degrades traversal to <code class="inline-code">O(n<sup>2</sup>)</code>!).
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        At the start of every outer <code class="inline-code">while q:</code> wave, snapshot <strong class="text-[var(--foreground)]"><code class="inline-code">level_size = len(q)</code></strong> <em>before</em> enqueuing children. Looping strictly <code class="inline-code">for i in range(level_size):</code> separates depth <code class="inline-code">d</code> cleanly from depth <code class="inline-code">d + 1</code>! In <strong class="text-[var(--foreground)]">LC #102</strong>, append every popped value into <code class="inline-code">level</code>. In <strong class="text-[var(--foreground)]">LC #199 (Right Side View)</strong>, simply capture <code class="inline-code">node.val</code> when <code class="inline-code">i == level_size - 1</code>—which automatically catches deep left-subtree nodes whenever the right branch ends early! Note the Staff space trade-off: BFS takes <code class="inline-code">O(w)</code> space (max tree width: <code class="inline-code">n/2 = O(n)</code> on balanced trees, <code class="inline-code">O(1)</code> on skewed chains—the exact mirror of DFS's <code class="inline-code">O(h)</code> stack!).
+      </p>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 33.2 · Python — Level-Order BFS Queue Snapshot (LC #102) &amp; Right Side View (LC #199)</p>
+<pre class="book-code"><code class="language-python">from collections import deque
+from typing import Optional
+
+class TreeNode:
+    def __init__(self, val: int = 0, left: "Optional[TreeNode]" = None, right: "Optional[TreeNode]" = None):
+        self.val, self.left, self.right = val, left, right
+
+
+def level_order(root: Optional[TreeNode]) -&gt; list[list[int]]:
+    """
+    LC #102 — Binary Tree Level Order Traversal.
+    Invariant: At the top of each `while q` iteration, `q` holds strictly all nodes
+    at the current depth `d` left-to-right. Capturing `level_size = len(q)` freezes
+    that exact wave boundary before pushing depth `d + 1` children.
+    Edge cases: empty tree -&gt; []; single node -&gt; [[val]]; skewed chain -&gt; [[v1], [v2], ...].
+    Time: O(n) | Space: O(w) where w &lt;= n/2 is max tree width (O(n) worst case).
+    """
+    if not root:
+        return []
+
+    result: list[list[int]] = []
+    q: deque[TreeNode] = deque([root])
+
+    while q:
+        level_size = len(q)
+        level: list[int] = []
+        for _ in range(level_size):
+            node = q.popleft()
+            level.append(node.val)
+            if node.left:
+                q.append(node.left)
+            if node.right:
+                q.append(node.right)
+        result.append(level)
+
+    return result
+
+
+def right_side_view(root: Optional[TreeNode]) -&gt; list[int]:
+    """
+    LC #199 — Binary Tree Right Side View.
+    Invariant: Within each depth wave `0 .. level_size - 1`, index `level_size - 1`
+    is guaranteed to be the rightmost node visible at that depth (even if it lives
+    inside a deeper left subtree!).
+    Time: O(n) | Space: O(w) = O(n) worst case on complete trees.
+    """
+    if not root:
+        return []
+
+    view: list[int] = []
+    q: deque[TreeNode] = deque([root])
+
+    while q:
+        level_size = len(q)
+        for i in range(level_size):
+            node = q.popleft()
+            if i == level_size - 1:
+                view.append(node.val)
+            if node.left:
+                q.append(node.left)
+            if node.right:
+                q.append(node.right)
+
+    return view</code></pre>
+    </div>
+
+    <!-- Figure 33.5: LC #102 Level-Order BFS Queue Snapshot & LC #199 Right-Side View Visual -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 218" class="w-full h-auto" role="img" aria-labelledby="fig335-title fig335-desc">
+        <title id="fig335-title">Figure 33.5: LC #102 Level-Order BFS Queue Snapshot and LC #199 Right-Side View Visual</title>
+        <desc id="fig335-desc">Left panel shows Binary Tree [1, 2, 3, null, 5, null, 4] with horizontal dashed wave lines marking Level 0 (node 1), Level 1 (nodes 2, 3), and Level 2 (nodes 5, 4). Sightlines from the right highlight rightmost nodes 1, 3, and 4 in green. Right panel traces the exact deque queue snapshots at each wave: Wave 0 len(q)=1 pops [1], rightmost=1; Wave 1 len(q)=2 pops [2, 3], rightmost=3; Wave 2 len(q)=2 pops [5, 4], rightmost=4; yielding LC #102 [[1],[2,3],[5,4]] and LC #199 [1,3,4].</desc>
+
+        <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">LC #102 BFS LEVEL SNAPSHOT &amp; LC #199 RIGHT SIDE VIEW · OUTPUT: [1, 3, 4]</text>
+
+        <!-- Horizontal Level Bands (Left side x=16..298) -->
+        <rect x="16" y="34" width="282" height="44" rx="6" fill="color-mix(in srgb, var(--primary) 7%, var(--card))" stroke="var(--border)" stroke-dasharray="3 3" />
+        <text x="24" y="50" fill="var(--primary)" font-size="8.5" font-weight="700" font-family="monospace">L0</text>
+
+        <rect x="16" y="86" width="282" height="44" rx="6" fill="color-mix(in srgb, var(--chart-2) 7%, var(--card))" stroke="var(--border)" stroke-dasharray="3 3" />
+        <text x="24" y="102" fill="var(--chart-2)" font-size="8.5" font-weight="700" font-family="monospace">L1</text>
+
+        <rect x="16" y="138" width="282" height="44" rx="6" fill="color-mix(in srgb, var(--warning) 7%, var(--card))" stroke="var(--border)" stroke-dasharray="3 3" />
+        <text x="24" y="154" fill="var(--warning)" font-size="8.5" font-weight="700" font-family="monospace">L2</text>
+
+        <!-- Tree Edges -->
+        <line x1="142" y1="56" x2="92" y2="108" stroke="var(--border)" stroke-width="1.7" />
+        <line x1="142" y1="56" x2="192" y2="108" stroke="var(--border)" stroke-width="1.7" />
+        <line x1="92" y1="108" x2="122" y2="160" stroke="var(--border)" stroke-width="1.7" />
+        <line x1="192" y1="108" x2="222" y2="160" stroke="var(--border)" stroke-width="1.7" />
+
+        <!-- Tree Nodes -->
+        <g font-family="monospace" text-anchor="middle" font-size="11.5" font-weight="700">
+          <circle cx="142" cy="56" r="15" fill="color-mix(in srgb, var(--success) 20%, var(--card))" stroke="var(--success)" stroke-width="2" />
+          <text x="142" y="60" fill="var(--success)">1</text>
+
+          <circle cx="92" cy="108" r="14" fill="var(--content)" stroke="var(--border)" stroke-width="1.4" />
+          <text x="92" y="112" fill="var(--foreground)">2</text>
+
+          <circle cx="192" cy="108" r="15" fill="color-mix(in srgb, var(--success) 20%, var(--card))" stroke="var(--success)" stroke-width="2" />
+          <text x="192" y="112" fill="var(--success)">3</text>
+
+          <circle cx="122" cy="160" r="14" fill="var(--content)" stroke="var(--border)" stroke-width="1.4" />
+          <text x="122" y="164" fill="var(--foreground)">5</text>
+
+          <circle cx="222" cy="160" r="15" fill="color-mix(in srgb, var(--success) 20%, var(--card))" stroke="var(--success)" stroke-width="2" />
+          <text x="222" y="164" fill="var(--success)">4</text>
+        </g>
+
+        <!-- Sightline arrows from Right View -->
+        <text x="291" y="48" text-anchor="end" fill="var(--success)" font-size="8.5" font-weight="700">Right view &larr;</text>
+        <line x1="286" y1="56" x2="164" y2="56" stroke="var(--success)" stroke-width="1.4" stroke-dasharray="3 2" />
+        <polygon points="166,52 159,56 166,60" fill="var(--success)" />
+        <line x1="286" y1="108" x2="214" y2="108" stroke="var(--success)" stroke-width="1.4" stroke-dasharray="3 2" />
+        <polygon points="216,104 209,108 216,112" fill="var(--success)" />
+        <line x1="286" y1="160" x2="244" y2="160" stroke="var(--success)" stroke-width="1.4" stroke-dasharray="3 2" />
+        <polygon points="246,156 239,160 246,164" fill="var(--success)" />
+
+        <!-- Right Panel: Exact Deque Wave Trace -->
+        <rect x="318" y="34" width="328" height="148" rx="8" fill="var(--content)" stroke="var(--border)" stroke-width="1.4" />
+        <text x="332" y="54" fill="var(--primary)" font-size="10" font-weight="700">DEQUE WAVE TRACE (level_size = len(q))</text>
+
+        <text x="332" y="76" fill="var(--foreground)" font-size="9" font-family="monospace">Wave 0: q=[<tspan fill="var(--success)" font-weight="700">1</tspan>]  len=1 &rarr; pop 1, push 2,3</text>
+        <text x="332" y="96" fill="var(--foreground)" font-size="9" font-family="monospace">Wave 1: q=[2,<tspan fill="var(--success)" font-weight="700">3</tspan>] len=2 &rarr; pop 2,3, push 5,4</text>
+        <text x="332" y="116" fill="var(--foreground)" font-size="9" font-family="monospace">Wave 2: q=[5,<tspan fill="var(--success)" font-weight="700">4</tspan>] len=2 &rarr; pop 5,4 (leaves)</text>
+
+        <line x1="332" y1="130" x2="632" y2="130" stroke="var(--border)" stroke-dasharray="3 3" />
+        <text x="332" y="149" fill="var(--chart-2)" font-size="9.5" font-weight="700" font-family="monospace">LC #102 Levels: [[1], [2, 3], [5, 4]]</text>
+        <text x="332" y="168" fill="var(--success)" font-size="9.5" font-weight="700" font-family="monospace">LC #199 Right : [1, 3, 4] (i == len-1)</text>
+
+        <text x="330" y="206" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">Snapshotting level_size BEFORE pushing children isolates depth d cleanly from depth d+1 in O(1) extra tracking.</text>
+      </svg>
+      <figcaption><strong>Figure 33.5.</strong> Notice how <code class="inline-code">i == level_size - 1</code> always captures the rightmost node at every depth—even when Node 4 is absent and Node 5 (under the left subtree!) becomes visible from the right.</figcaption>
+    </figure>
+  </section>
+
+  <!-- SECTION 5: RAPID RETENTION CHECK -->
+  <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
+    <h3 class="section-heading font-bold">5. 3-Minute Rapid Retention Check</h3>
+    <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Why does <code class="inline-code">SELECT ... FOR UPDATE SKIP LOCKED</code> scale multi-dispatcher polling cleanly compared to plain <code class="inline-code">SELECT</code> or <code class="inline-code">FOR UPDATE</code>?</strong> Plain <code class="inline-code">SELECT</code> risks double-dispatching identical rows, while blocking <code class="inline-code">FOR UPDATE</code> serializes sibling pollers on the same locks; <code class="inline-code">SKIP LOCKED</code> lets each concurrent dispatcher claim a disjoint batch of 100 unlocked due rows immediately.</li>
+      <li><strong class="text-[var(--foreground)]">How do <code class="inline-code">lease_epoch</code> fencing tokens and <code class="inline-code">job_id:scheduled_epoch</code> idempotency keys eliminate zombie split-brain?</strong> When a GC-paused worker misses heartbeats, the Zombie Reaper increments <code class="inline-code">lease_epoch</code> and re-dispatches; stale updates from the waking pod match 0 rows (<code class="inline-code">WHERE lease_epoch = $2</code>), while downstream targets deduplicate any duplicate HTTP call via <code class="inline-code">job_id:scheduled_epoch</code>.</li>
+      <li><strong class="text-[var(--foreground)]">Why compute cron storm jitter deterministically (<code class="inline-code">hash(job_id) % 55s</code>) instead of firing all <code class="inline-code">0 0 * * *</code> jobs at <code class="inline-code">:00</code>?</strong> Spreading 100K midnight jobs uniformly across 55 seconds cuts peak dispatch throughput 55&times; (~1,818 jobs/sec) at zero hardware cost while preserving a consistent daily run second per schedule.</li>
+      <li><strong class="text-[var(--foreground)]">In LC #102 &amp; LC #199, why snapshot <code class="inline-code">level_size = len(q)</code> before popping, and how does BFS space compare to DFS?</strong> Snapshotting <code class="inline-code">len(q)</code> freezes the exact depth-<code class="inline-code">d</code> wave boundary before depth <code class="inline-code">d + 1</code> children enqueue; BFS takes <code class="inline-code">O(w)</code> space (up to <code class="inline-code">n/2 = O(n)</code> on balanced trees vs. DFS's <code class="inline-code">O(log n)</code>, yet only <code class="inline-code">O(1)</code> on skewed chains!).</li>
+    </ol>
+  </section>
+
+  <section class="refs-box measure space-y-2 text-sm text-[var(--muted-foreground)]">
+    <h3 class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">Optional Further Reading</h3>
+    <ul class="list-disc pl-5 space-y-1">
+      <li><a href="https://www.postgresql.org/docs/current/explicit-locking.html#LOCKING-ROWS" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">PostgreSQL Official Docs — Row-Level Locks &amp; <code class="inline-code">FOR UPDATE SKIP LOCKED</code></a> — Lock-free concurrent job claims inside ACID transactions.</li>
+      <li><a href="https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Martin Kleppmann — How to Do Distributed Locking (Fencing Tokens)</a> — Why lease TTLs alone fail under GC pauses and how monotonic epochs prove safety.</li>
+      <li><a href="https://aws.amazon.com/builders-library/workload-isolation-using-shuffle-sharding/" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">AWS Builders' Library — Workload Isolation Using Shuffle-Sharding</a> — Bounding noisy-neighbor blast radius mathematically across multi-tenant fleets.</li>
+    </ul>
+  </section>
+
+  <label class="day-complete-box">
+    <input type="checkbox" class="day-done-check" data-day="33" />
+    <span class="day-done-body space-y-0.5">
+      <span class="day-done-title block font-semibold text-sm">Mark Day 33 Complete</span>
+      <span class="block text-xs text-[var(--muted-foreground)]">Completed Blueprint #3 (Time-sharded SKIP LOCKED scheduler, leases &amp; Zombie Reaper, cron jitter, shuffle-sharded fairness) &amp; LC #102/#199.</span>
+    </span>
+  </label>
+</article>
