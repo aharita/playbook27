@@ -1,0 +1,493 @@
+<article id="day-40" tabindex="-1" data-part="4" data-nav="Day 40 · Part IV Synthesis: 45-Min Pacing & Trees" data-time="~60 min (80/20)" class="space-y-10">
+  <header class="space-y-3 measure">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 40 of 90 · Part IV Synthesis: Classic Scale Architectures &amp; Trees · ~48 min reading + ~12 min coding</p>
+    <h2 class="day-heading font-bold">Part IV Synthesis: The 45-Minute Big Tech System Design Pacing Rubric (Meta vs. Google vs. Amazon) &amp; Complete Tree Pattern Map</h2>
+    <p class="text-[var(--muted-foreground)]">
+      Consolidate all nine internet-scale blueprints (Days 31–39) into a disciplined, repeatable 45-minute execution clock calibrated to Meta M1/E6, Google L6/L7, Amazon SDM, and Stripe rubrics—eliminating down-leveling pacing traps, linking every prompt to its killer invariant, and mastering BST Deletion (LC #450).
+    </p>
+  </header>
+
+  <section class="nutshell-box measure space-y-2.5">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Most veteran engineers fail system design on <em>pacing</em>, not knowledge:</strong> Spending 18 minutes debating minor REST paths or drawing generic load balancers leaves zero time for the 20-minute deep dive where L6/L7 and M1/M2 leveling signals actually live!</li>
+      <li><strong class="text-[var(--foreground)]">Follow the strict 4 / 4 / 10 / 20 / 7 Minute Clock:</strong> Scope (4m) &rarr; Capacity Math &amp; Contract (4m) &rarr; Working End-to-End Skeleton (10m) &rarr; <strong>2–3 Deep Dives driven proactively by you (20m)</strong> &rarr; 3 AM Failure Modes, FinOps &amp; Phased Rollout (7m).</li>
+      <li><strong class="text-[var(--foreground)]">Calibrate deliberately to the host company's bar:</strong> <strong class="text-[var(--foreground)]">Meta</strong> rewards product-data modeling, API clarity, and pragmatic scaling; <strong class="text-[var(--foreground)]">Google</strong> probes distributed storage physics, consensus, tail latency, and global failover; <strong class="text-[var(--foreground)]">Amazon</strong> demands operational 3 AM blast-radius cells, CloudWatch SLOs, and cost unit economics!</li>
+      <li><strong class="text-[var(--foreground)]">Every classic blueprint reduces to one dominant physical bottleneck:</strong> Contention (Day 31), Fan-Out Skew (Day 32), Durable Timing/Leases (Day 33), Financial Zero-Sum Consistency (Day 34), Cardinality Memory (Day 35), Stateful Broadcast/Convergence (Day 36), Priority/Vendor Isolation (Day 37), Moving Spatial Indexing (Day 38), or Bandwidth/CAS Dedup (Day 39).</li>
+      <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Delete Node in a BST (LC #450) — cleanly handling all three structural deletion cases in <code class="inline-code">O(h)</code> time using the In-Order Successor replacement pattern.</li>
+    </ul>
+  </section>
+
+  <!-- SECTION 1 -->
+  <section class="measure space-y-4 text-[var(--muted-foreground)]">
+    <h3 class="section-heading font-bold text-[var(--foreground)]">1. Why Experienced Engineers Get Down-Leveled to L5—and the 45-Minute Clock That Fixes It</h3>
+    <p>
+      Across hundreds of real Big Tech calibration committees, the most painful outcome for an engineer with 15+ years of real-world production leadership is not a flat rejection—it is a <strong class="text-[var(--foreground)]">Senior (L5/E5) down-level</strong> caused by running out of time before demonstrating Staff/EM depth. When an interviewer says <em>"Design a global notification system"</em> or <em>"Design a payment ledger,"</em> they intentionally hand you an ambiguous 10-word prompt to test whether <strong>you drive the room</strong> like an L6/L7 owner or wait passively for hints like an L4/L5 implementer.
+    </p>
+    <p>
+      Treat the 45-minute clock as a hard SLA (Figure 40.1). Literally write timestamps in the corner of your Excalidraw/whiteboard (<code class="inline-code">04 · 08 · 18 · 38 · 45</code>) and narrate transitions cleanly out loud: <em>"Now that we have a working end-to-end write and read path at minute 17, I see three critical bottlenecks that will break at 250K QPS—celebrity fan-out skew, cache memory economics, and ranker timeouts. Let's drill into #1 and #2 first; does that align with what you'd like to explore?"</em> That single sentence signals <strong class="text-[var(--foreground)]">executive composure, proactive bottleneck identification, and collaborative alignment</strong> in ten seconds!
+    </p>
+    <ul class="list-disc pl-5 space-y-1.5">
+      <li><strong class="text-[var(--foreground)]">Minutes 0–4 (Scope &amp; Non-Functional Anchors):</strong> Lock 3 core user flows (explicitly naming 2 things you are scoping OUT for v1!), target DAU/QPS, consistency requirement (Strong ACID vs. Eventual), and p99 latency SLA. Never ask 15 unfocused trivia questions—propose concrete assumptions and ask for confirmation!</li>
+      <li><strong class="text-[var(--foreground)]">Minutes 4–8 (Math That Drives Architecture &amp; Crisp APIs):</strong> Do ONLY math that actually changes an architectural box! Calculate QPS peak (3–5&times; avg), RAM working set (proves whether live state fits in 640 MB RAM like Day 38 or 4 TB Valkey IDs like Day 32!), and egress/storage cost (proves why you need CDN/presigned S3 like Day 39). Sketch 2–3 idiomatic REST/gRPC endpoints showing <code class="inline-code">Idempotency-Key</code> and opaque cursor pagination.</li>
+      <li><strong class="text-[var(--foreground)]">Minutes 8–18 (Minimal End-to-End Working Skeleton):</strong> Draw the cleanest happy-path boxes linking Client &rarr; Edge &rarr; Stateless Service &rarr; Core Store &rarr; Async Queue &rarr; Read Path. Trace one write and one read aloud from left to right. <strong class="text-[var(--foreground)]">Hard Rule:</strong> Be completely done with the basic skeleton by Minute 18 so you have 20 full minutes for Staff-level deep dives!</li>
+      <li><strong class="text-[var(--foreground)]">Minutes 18–38 (2–3 Proactive Deep Dives — Where L6/L7/M2 Is Won!):</strong> Zoom into the exact data structures, database schema/shard keys, Lua/SQL concurrency scripts, hot-key defenses, and explicit trade-offs (<em>"We could pick X or Y; X gives A at cost B, so given our SLA we pick Y"</em>).</li>
+      <li><strong class="text-[var(--foreground)]">Minutes 38–45 (3 AM SRE, FinOps, Security &amp; Evolution):</strong> Proactively address multi-region/cell blast radius, 2 concrete failure scenarios + graceful degradation, OTel golden-signal alerts, unit-economics cost levers, and how you would phase this rollout safely in production without a Big-Bang rewrite!</li>
+    </ul>
+  </section>
+
+  <!-- Figure 40.1: The Exact 45-Minute System Design Pacing Clock -->
+  <figure class="book-figure">
+    <svg viewBox="0 0 660 198" class="w-full h-auto" role="img" aria-labelledby="fig401-title fig401-desc">
+      <title id="fig401-title">Figure 40.1: The 45-Minute Big Tech System Design Execution Clock (4 / 4 / 10 / 20 / 7 Minutes)</title>
+      <desc id="fig401-desc">Proportional 45-minute horizontal timeline split into five phases: 0-4m Scope &amp; SLAs (9%), 4-8m Architecture-Driving Math &amp; APIs (9%), 8-18m Working E2E Skeleton (22%), 18-38m Proactive Staff Deep Dives (44% — highlighted as the L6/L7/M2 decision zone!), and 38-45m 3 AM Ops, FinOps &amp; Phased Rollout (16%). Below each block sits the exact L5 trap to avoid and the L6/L7 signal to deliver.</desc>
+
+      <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">45-MINUTE SYSTEM DESIGN CLOCK · PROPORTIONAL TIME BUDGET (HARD SLA!)</text>
+
+      <!-- Proportional Bars (total width 636px for 45 min = ~14.13 px/min) -->
+      <!-- 0-4m (57px) -->
+      <rect x="12" y="34" width="60" height="46" rx="5" fill="color-mix(in srgb, var(--chart-2) 16%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+      <text x="42" y="54" text-anchor="middle" fill="var(--chart-2)" font-size="9" font-weight="700">0–4m</text>
+      <text x="42" y="69" text-anchor="middle" fill="var(--foreground)" font-size="7.8">Scope</text>
+
+      <!-- 4-8m (60px) -->
+      <rect x="76" y="34" width="66" height="46" rx="5" fill="color-mix(in srgb, var(--primary) 16%, var(--card))" stroke="var(--primary)" stroke-width="1.4" />
+      <text x="109" y="54" text-anchor="middle" fill="var(--primary)" font-size="9" font-weight="700">4–8m</text>
+      <text x="109" y="69" text-anchor="middle" fill="var(--foreground)" font-size="7.8">Math+API</text>
+
+      <!-- 8-18m (136px) -->
+      <rect x="146" y="34" width="136" height="46" rx="5" fill="color-mix(in srgb, var(--warning) 15%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
+      <text x="214" y="54" text-anchor="middle" fill="var(--warning)" font-size="9" font-weight="700">8–18m (10 min)</text>
+      <text x="214" y="69" text-anchor="middle" fill="var(--foreground)" font-size="8">Working E2E Skeleton</text>
+
+      <!-- 18-38m (260px — Hero Zone!) -->
+      <rect x="286" y="30" width="260" height="54" rx="6" fill="color-mix(in srgb, var(--success) 18%, var(--card))" stroke="var(--success)" stroke-width="2" />
+      <text x="416" y="52" text-anchor="middle" fill="var(--success)" font-size="10" font-weight="700">18–38m · PROACTIVE DEEP DIVES*</text>
+      <text x="416" y="70" text-anchor="middle" fill="var(--foreground)" font-size="8.4" font-weight="700">Where L6 / L7 / M1 / M2 Is Won! (44% of clock)</text>
+
+      <!-- 38-45m (98px) -->
+      <rect x="550" y="34" width="98" height="46" rx="5" fill="color-mix(in srgb, var(--chart-3) 16%, var(--card))" stroke="var(--chart-3)" stroke-width="1.4" />
+      <text x="599" y="54" text-anchor="middle" fill="var(--chart-3)" font-size="9" font-weight="700">38–45m</text>
+      <text x="599" y="69" text-anchor="middle" fill="var(--foreground)" font-size="7.8">3 AM + FinOps</text>
+
+      <!-- Callout Cards Below -->
+      <rect x="12" y="100" width="204" height="84" rx="7" fill="var(--content)" stroke="var(--border)" />
+      <text x="114" y="119" text-anchor="middle" fill="var(--error)" font-size="8.8" font-weight="700">L5 DOWN-LEVEL TRAPS</text>
+      <text x="114" y="137" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">&bull; Math that changes zero boxes</text>
+      <text x="114" y="152" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">&bull; Still drawing basic DBs at min 28</text>
+      <text x="114" y="167" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">&bull; Naming buzzwords w/o trade-offs</text>
+
+      <rect x="228" y="100" width="204" height="84" rx="7" fill="color-mix(in srgb, var(--success) 8%, var(--card))" stroke="var(--success)" />
+      <text x="330" y="119" text-anchor="middle" fill="var(--success)" font-size="8.8" font-weight="700">L6/L7 STAFF SIGNALS</text>
+      <text x="330" y="137" text-anchor="middle" fill="var(--foreground)" font-size="8">&bull; Drives own deep-dive agenda</text>
+      <text x="330" y="152" text-anchor="middle" fill="var(--foreground)" font-size="8">&bull; Exact schemas, Lua &amp; invariants</text>
+      <text x="330" y="167" text-anchor="middle" fill="var(--foreground)" font-size="8">&bull; Quantifies X vs. Y explicitly</text>
+
+      <rect x="444" y="100" width="204" height="84" rx="7" fill="color-mix(in srgb, var(--primary) 8%, var(--card))" stroke="var(--primary)" />
+      <text x="546" y="119" text-anchor="middle" fill="var(--primary)" font-size="8.8" font-weight="700">M1/M2 EM MULTIPLIERS</text>
+      <text x="546" y="137" text-anchor="middle" fill="var(--foreground)" font-size="8">&bull; Names unit-economics FinOps lever</text>
+      <text x="546" y="152" text-anchor="middle" fill="var(--foreground)" font-size="8">&bull; Owns 3 AM graceful degradation</text>
+      <text x="546" y="167" text-anchor="middle" fill="var(--foreground)" font-size="8">&bull; Scopes safe MVP &rarr; Hyperscale</text>
+    </svg>
+    <figcaption><strong>Figure 40.1.</strong> Protecting a full 20 minutes for proactive deep dives (18–38m) plus 7 minutes for operational readiness &amp; FinOps (38–45m) is the single highest-leverage habit in Big Tech architecture loops.</figcaption>
+  </figure>
+
+  <!-- SECTION 2 -->
+  <section class="space-y-5">
+    <h3 class="section-heading font-bold">2. Company Rubric Calibration (Meta vs. Google vs. Amazon vs. Stripe) &amp; Complete Blueprint Map</h3>
+    <div class="measure space-y-4 text-[var(--muted-foreground)]">
+      <p>
+        Not all system design interviews grade the same dimension equally. Presenting a 15-minute Raft quorum proof in a Meta Product Architecture round loses points for over-engineering, whereas hand-waving consistency invariants in a Google L6 Infrastructure round triggers an instant down-level! Before every onsite, tune your emphasis cleanly to the company's internal rubric (Figure 40.2):
+      </p>
+      <ul class="list-disc pl-5 space-y-1.5">
+        <li><strong class="text-[var(--foreground)]">Meta (Product Architecture vs. Infra Design · E6 / M1 / M2):</strong> Meta splits design loops deliberately. In <em>Product Architecture</em>, interviewers heavily reward clean API contracts, relational/graph data schemas, pagination/cursor ergonomics, abuse/privacy controls, client offline/optimistic UX, and pragmatic build-vs-buy trade-offs (like Hybrid Push/Pull in Day 32). In <em>Infra Design</em>, drill deeply into tail latency, cache hit ratios, hot-key sharding, and storage write amplification.</li>
+        <li><strong class="text-[var(--foreground)]">Google (L6 / L7 Distributed Systems Design):</strong> Google interviewers actively push scale up by 100&times; halfway through the interview (<em>"Now assume 10B users across 4 continents and one subsea cable gets cut!"</em>). Earn Strong Hire by knowing storage engine internals (B-Tree vs. LSM, Day 11), linearizability vs. eventual consistency (Day 23), probabilistic sketches (Day 35), hedged tail requests (Day 29), and zero-downtime data migration!</li>
+        <li><strong class="text-[var(--foreground)]">Amazon (SDM / L6–L7 Principal Bar):</strong> Amazon grades system design explicitly through its <strong class="text-[var(--foreground)]">Operational Excellence &amp; Frugality</strong> Leadership Principles. Always draw Cell-Based blast-radius boundaries (Day 18), explicit dead-letter/backpressure queues, CloudWatch SLO alarms with automated circuit breakers, and concrete cloud cost math (e.g., S3 lifecycle tiers, SMS-to-Push cascades, or 500 TB &rarr; 4 TB Valkey ID compression)!</li>
+        <li><strong class="text-[var(--foreground)]">Stripe / Anthropic / High-Growth Scale-Ups:</strong> Prioritize <strong class="text-[var(--foreground)]">correctness under partial failure and real-world pragmatism</strong>: atomic idempotency keys, zero-sum immutable ledgers, clean failure-state machines, backward-compatible API evolution, and simple boring technology (PostgreSQL + Redis + Temporal) pushed systematically to its ceiling before introducing exotic distributed stores!</li>
+      </ul>
+    </div>
+
+    <!-- Figure 40.2: Company Rubric Calibration Compass -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 198" class="w-full h-auto" role="img" aria-labelledby="fig402-title fig402-desc">
+        <title id="fig402-title">Figure 40.2: Big Tech System Design Rubric Calibration (Meta vs. Google vs. Amazon vs. Stripe/Anthropic)</title>
+        <desc id="fig402-desc">Four side-by-side company rubric cards summarizing each company's primary grading focus, favorite Part IV blueprints, and instant down-level trigger: Meta (Product API/Schema + Pragmatic Scale), Google (Global Storage Physics + 100x Push), Amazon (Cell Blast Radius + 3 AM Ops + FinOps), and Stripe/Anthropic (Idempotent Correctness + Boring Tech Excellence).</desc>
+
+        <rect x="10" y="14" width="154" height="170" rx="8" fill="color-mix(in srgb, var(--primary) 9%, var(--card))" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="87" y="36" text-anchor="middle" fill="var(--primary)" font-size="9.6" font-weight="700">META (E6 / M1-M2)</text>
+        <text x="87" y="56" text-anchor="middle" fill="var(--foreground)" font-size="8.2" font-weight="700">Product + Scale</text>
+        <text x="87" y="74" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">&bull; Crisp API &amp; Cursors</text>
+        <text x="87" y="89" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">&bull; Hybrid Push/Pull</text>
+        <text x="87" y="104" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">&bull; Privacy &amp; Ranking</text>
+        <line x1="22" y1="120" x2="152" y2="120" stroke="var(--border)" />
+        <text x="87" y="138" text-anchor="middle" fill="var(--error)" font-size="8" font-weight="700">Trap: Over-engineering</text>
+        <text x="87" y="153" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">custom Raft when PG</text>
+        <text x="87" y="166" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">+ Valkey wins!</text>
+
+        <rect x="172" y="14" width="154" height="170" rx="8" fill="color-mix(in srgb, var(--success) 9%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+        <text x="249" y="36" text-anchor="middle" fill="var(--success)" font-size="9.6" font-weight="700">GOOGLE (L6 / L7)</text>
+        <text x="249" y="56" text-anchor="middle" fill="var(--foreground)" font-size="8.2" font-weight="700">Systems Physics</text>
+        <text x="249" y="74" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">&bull; Global 100&times; Scaling</text>
+        <text x="249" y="89" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">&bull; Sketches / Spanner</text>
+        <text x="249" y="104" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">&bull; Tail p99 &amp; Caching</text>
+        <line x1="184" y1="120" x2="314" y2="120" stroke="var(--border)" />
+        <text x="249" y="138" text-anchor="middle" fill="var(--error)" font-size="8" font-weight="700">Trap: Hand-waving</text>
+        <text x="249" y="153" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">consistency bounds or</text>
+        <text x="249" y="166" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">disk/RAM math!</text>
+
+        <rect x="334" y="14" width="154" height="170" rx="8" fill="color-mix(in srgb, var(--warning) 9%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
+        <text x="411" y="36" text-anchor="middle" fill="var(--warning)" font-size="9.6" font-weight="700">AMAZON (SDM / PE)</text>
+        <text x="411" y="56" text-anchor="middle" fill="var(--foreground)" font-size="8.2" font-weight="700">3 AM Ops &amp; FinOps</text>
+        <text x="411" y="74" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">&bull; Cell Blast Radius</text>
+        <text x="411" y="89" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">&bull; Priority Bulkheads</text>
+        <text x="411" y="104" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">&bull; Unit Cost Frugality</text>
+        <line x1="346" y1="120" x2="476" y2="120" stroke="var(--border)" />
+        <text x="411" y="138" text-anchor="middle" fill="var(--error)" font-size="8" font-weight="700">Trap: Happy-path</text>
+        <text x="411" y="153" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">diagrams with zero</text>
+        <text x="411" y="166" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">failure/cost guardrails!</text>
+
+        <rect x="496" y="14" width="154" height="170" rx="8" fill="color-mix(in srgb, var(--chart-2) 9%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+        <text x="573" y="36" text-anchor="middle" fill="var(--chart-2)" font-size="9.6" font-weight="700">STRIPE / ANTHROPIC</text>
+        <text x="573" y="56" text-anchor="middle" fill="var(--foreground)" font-size="8.2" font-weight="700">Correctness Craft</text>
+        <text x="573" y="74" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">&bull; Atomic Idempotency</text>
+        <text x="573" y="89" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">&bull; Double-Entry ACID</text>
+        <text x="573" y="104" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">&bull; Graceful Rollout</text>
+        <line x1="508" y1="120" x2="638" y2="120" stroke="var(--border)" />
+        <text x="573" y="138" text-anchor="middle" fill="var(--error)" font-size="8" font-weight="700">Trap: Sloppy retries</text>
+        <text x="573" y="153" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">or un-audited</text>
+        <text x="573" y="166" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">external boundaries!</text>
+      </svg>
+      <figcaption><strong>Figure 40.2.</strong> The underlying engineering fundamentals never change, but tilting your 20-minute deep dive toward the host company's primary calibration axis maximizes your Strong Hire signal.</figcaption>
+    </figure>
+
+    <!-- Figure 40.3: Complete 9-Blueprint Pattern Map -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 226" class="w-full h-auto" role="img" aria-labelledby="fig403-title fig403-desc">
+        <title id="fig403-title">Figure 40.3: Part IV Master 9-Blueprint Pattern Recognition Grid (Days 31–39)</title>
+        <desc id="fig403-desc">3x3 visual grid mapping every Part IV classic blueprint (Days 31-39) to its signature killer bottleneck and core architectural weapon: D31 Flash Sale (Contention -> Waiting Room + Lua Hold + Partial Unique Index), D32 News Feed (Skew -> Hybrid Push/Pull + ID ZSETs), D33 Job Scheduler (Timers/Zombies -> Bucketed SKIP LOCKED + Fenced Leases), D34 Payment Ledger (Correctness/Hot Acct -> Split-Plane + Fee Sub-Shards + 3-Way Recon), D35 Analytics (Cardinality -> CMS + HLL + ClickHouse), D36 Collab/Presence (Convergence/Fanout -> WS Gateways + CRDT Actors + Viewport Presence), D37 Notifications (HOL/Vendors -> Priority Bulkheads + Multi-Vendor DLR), D38 Geo Dispatch (Moving Writes -> In-RAM H3 + Road ETA + Offer Lock), D39 File Sync (Bandwidth -> FastCDC + Presigned S3 + Safe CAS GC).</desc>
+
+        <g font-size="8">
+          <!-- Row 1 -->
+          <rect x="10" y="10" width="208" height="64" rx="6" fill="var(--content)" stroke="var(--primary)" stroke-width="1.2" />
+          <text x="20" y="27" fill="var(--primary)" font-weight="700" font-size="8.8">D31 · Flash Sale / Ticketmaster</text>
+          <text x="20" y="43" fill="var(--foreground)">Bottleneck: Extreme row contention</text>
+          <text x="20" y="59" fill="var(--success)" font-weight="700">Edge Queue + Lua Hold + Unique Idx</text>
+
+          <rect x="226" y="10" width="208" height="64" rx="6" fill="var(--content)" stroke="var(--primary)" stroke-width="1.2" />
+          <text x="236" y="27" fill="var(--primary)" font-weight="700" font-size="8.8">D32 · Global Social News Feed</text>
+          <text x="236" y="43" fill="var(--foreground)">Bottleneck: 80M celebrity fan-out</text>
+          <text x="236" y="59" fill="var(--success)" font-weight="700">Hybrid Push/Pull + 16B Valkey IDs</text>
+
+          <rect x="442" y="10" width="208" height="64" rx="6" fill="var(--content)" stroke="var(--primary)" stroke-width="1.2" />
+          <text x="452" y="27" fill="var(--primary)" font-weight="700" font-size="8.8">D33 · Distributed Job Scheduler</text>
+          <text x="452" y="43" fill="var(--foreground)">Bottleneck: 00:00 herd &amp; zombies</text>
+          <text x="452" y="59" fill="var(--success)" font-weight="700">Bucketed SKIP LOCKED + Fencing</text>
+
+          <!-- Row 2 -->
+          <rect x="10" y="82" width="208" height="64" rx="6" fill="var(--content)" stroke="var(--chart-2)" stroke-width="1.2" />
+          <text x="20" y="99" fill="var(--chart-2)" font-weight="700" font-size="8.8">D34 · Global Payment Ledger</text>
+          <text x="20" y="115" fill="var(--foreground)">Bottleneck: Zero-sum &amp; fee locks</text>
+          <text x="20" y="131" fill="var(--success)" font-weight="700">Split-Plane + Sub-Shards + 3-Way Recon</text>
+
+          <rect x="226" y="82" width="208" height="64" rx="6" fill="var(--content)" stroke="var(--chart-2)" stroke-width="1.2" />
+          <text x="236" y="99" fill="var(--chart-2)" font-weight="700" font-size="8.8">D35 · Real-Time Analytics / Top-K</text>
+          <text x="236" y="115" fill="var(--foreground)">Bottleneck: TB exact cardinality</text>
+          <text x="236" y="131" fill="var(--success)" font-weight="700">CMS + 12KB HLL + Salted ClickHouse</text>
+
+          <rect x="442" y="82" width="208" height="64" rx="6" fill="var(--content)" stroke="var(--chart-2)" stroke-width="1.2" />
+          <text x="452" y="99" fill="var(--chart-2)" font-weight="700" font-size="8.8">D36 · Collab Editing &amp; Presence</text>
+          <text x="452" y="115" fill="var(--foreground)">Bottleneck: Convergence &amp; O(N&sup2;)</text>
+          <text x="452" y="131" fill="var(--success)" font-weight="700">WS Edge + CRDT Actors + Viewport Sub</text>
+
+          <!-- Row 3 -->
+          <rect x="10" y="154" width="208" height="64" rx="6" fill="var(--content)" stroke="var(--warning)" stroke-width="1.2" />
+          <text x="20" y="171" fill="var(--warning)" font-weight="700" font-size="8.8">D37 · Global Notification Fan-Out</text>
+          <text x="20" y="187" fill="var(--foreground)">Bottleneck: HOL block &amp; SMS cost</text>
+          <text x="20" y="203" fill="var(--success)" font-weight="700">P0/P1/P2 Bulkheads + DLR Failover</text>
+
+          <rect x="226" y="154" width="208" height="64" rx="6" fill="var(--content)" stroke="var(--warning)" stroke-width="1.2" />
+          <text x="236" y="171" fill="var(--warning)" font-weight="700" font-size="8.8">D38 · Geospatial Dispatch (Uber)</text>
+          <text x="236" y="187" fill="var(--foreground)">Bottleneck: 1.25M/s moving writes</text>
+          <text x="236" y="203" fill="var(--success)" font-weight="700">In-RAM H3 Hex + Road ETA + Lock</text>
+
+          <rect x="442" y="154" width="208" height="64" rx="6" fill="var(--content)" stroke="var(--warning)" stroke-width="1.2" />
+          <text x="452" y="171" fill="var(--warning)" font-weight="700" font-size="8.8">D39 · Global File Sync &amp; Media</text>
+          <text x="452" y="187" fill="var(--foreground)">Bottleneck: PB egress &amp; chunk shift</text>
+          <text x="452" y="203" fill="var(--success)" font-weight="700">FastCDC + Presigned S3 + Safe GC</text>
+        </g>
+      </svg>
+      <figcaption><strong>Figure 40.3.</strong> Nearly every "novel" classic scale prompt you will ever encounter in a Big Tech loop is a direct composition of two of these nine foundational blueprints (for example, <em>"Design Twitch Live Chat + View Counter"</em> = Day 36 WS Edge/Fan-Out + Day 35 Salted Pre-Aggregation/HLL!).</figcaption>
+    </figure>
+
+    <!-- Table 40.1 -->
+    <div tabindex="0" role="region" aria-labelledby="t401-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t401-cap">Table 40.1. Cross-Blueprint Architectural Invariants &amp; FinOps Levers Cheat Sheet.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Blueprint Family</th>
+            <th scope="col">Never Propose (Red Flag)</th>
+            <th scope="col">Staff/EM Winning Primitive</th>
+            <th scope="col">Signature FinOps Lever</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Contention / Money (D31, D34)</th>
+            <td data-label="Red Flag">Floating-point balances or unsharded global fee locks</td>
+            <td data-label="Primitive">Integer minor units, atomic Lua/SQL partial index, 64-way fee shards</td>
+            <td data-label="FinOps">Edge JWT queue sheds 99% bot load before DB tier</td>
+          </tr>
+          <tr>
+            <th scope="row">Fan-Out / Broadcast (D32, D36, D37)</th>
+            <td data-label="Red Flag">Synchronous O(N) fan-out or shared P0/P2 Kafka queue</td>
+            <td data-label="Primitive">Hybrid Push/Pull, viewport presence, P0/P1/P2 isolated bulkheads</td>
+            <td data-label="FinOps">16B ID ZSETs (125&times; less RAM) + Free Push before SMS</td>
+          </tr>
+          <tr>
+            <th scope="row">Streaming / Moving Data (D35, D38)</th>
+            <td data-label="Red Flag">Exact hash maps in RAM or 1M/s GPS writes to PostGIS</td>
+            <td data-label="Primitive">Salted 2-stage Flink + CMS/HLL + In-RAM H3 hex store</td>
+            <td data-label="FinOps">ClickHouse 30d NVMe TTL &rarr; S3 Iceberg (-85% cost)</td>
+          </tr>
+          <tr>
+            <th scope="row">Async Jobs / Storage (D33, D39)</th>
+            <td data-label="Red Flag">Proxying 4 GB files through API pods or raw DB polling</td>
+            <td data-label="Primitive">Time-bucketed <code class="inline-code">SKIP LOCKED</code> + FastCDC + Presigned S3 URLs</td>
+            <td data-label="FinOps">CDN Origin Shield / R2 + 7d S3 multipart abort rule</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- Table 40.2 -->
+    <div tabindex="0" role="region" aria-labelledby="t402-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t402-cap">Table 40.2. Live Interview Behavior Calibration: Senior (L5) vs. Staff / EM (L6/L7/M1/M2).</caption>
+        <thead>
+          <tr>
+            <th scope="col">Interview Dimension</th>
+            <th scope="col">Senior (L5) Baseline</th>
+            <th scope="col">Staff / Technical EM (L6 / L7 / M1 / M2) Strong Hire</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Driving Ambiguity</th>
+            <td data-label="L5">Waits for interviewer to pick next component to discuss</td>
+            <td data-label="L6/M2">Explicitly ranks top 3 bottlenecks by risk &amp; leads deep dives cleanly</td>
+          </tr>
+          <tr>
+            <th scope="row">Technology Choices</th>
+            <td data-label="L5">Drops "Kafka + Redis + Cassandra" without justifying why</td>
+            <td data-label="L6/M2">States exact workload threshold where Postgres stops working &amp; why alternative wins</td>
+          </tr>
+          <tr>
+            <th scope="row">Failure &amp; Migration</th>
+            <td data-label="L5">Stops once happy path works; ignores live cutover risk</td>
+            <td data-label="L6/M2">Designs graceful degradation + dual-write/strangler phased migration with zero downtime</td>
+          </tr>
+          <tr>
+            <th scope="row">Business / Org Alignment</th>
+            <td data-label="L5">Purely technical view detached from cloud bill or team count</td>
+            <td data-label="L6/M2">Links architectural complexity to FinOps unit cost, on-call toil &amp; team ownership boundaries</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- Listing 40.1 -->
+    <div>
+      <p class="code-caption">Listing 40.1 · playbook/design-opening-script.ts — Reusable 90-Second Opening Contract &amp; Deep-Dive Transition Script</p>
+<pre class="book-code"><code class="language-typescript">// Memorize this 4-checkpoint structure so you NEVER stall or run out of time on ANY prompt!
+export const SYSTEM_DESIGN_45M_PROTOCOL = {
+  min_00_04_scope: [
+    "Confirm 3 P0 user flows + explicitly defer 2 non-core features to v2.",
+    "Pin consistency model (Strong ACID vs. Eventual), peak QPS, and p99 SLO.",
+  ],
+  min_04_08_math_and_api: [
+    "Compute ONLY box-changing math: peak writes/reads, hot RAM set, egress/storage TB.",
+    "Write 2-3 clean endpoints with Idempotency-Key + opaque keyset cursor (never OFFSET!).",
+  ],
+  min_08_18_e2e_skeleton: [
+    "Draw smallest complete working system (Client -&gt; Edge -&gt; Service -&gt; Store -&gt; Async).",
+    "Trace 1 Write + 1 Read end-to-end. HARD STOP on basic skeleton at Minute 18!",
+  ],
+  min_18_38_staff_deep_dives: [
+    "Say: 'Three bottlenecks threaten our SLO: (A), (B), (C). Let's drill into A &amp; B first.'",
+    "Show concrete schema/shard keys, atomic Lua/SQL invariants, and X vs. Y trade-offs.",
+  ],
+  min_38_45_ops_finops_rollout: [
+    "Walk through 2 concrete 3 AM failures + automatic graceful degradation / circuit breakers.",
+    "Name top 1-2 FinOps unit-cost levers + phased canary rollout (no Big-Bang rewrites).",
+  ],
+} as const;</code></pre>
+    </div>
+
+    <!-- Figure 40.4: Complete 10-Day Tree & Trie Pattern Decision Tree -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 202" class="w-full h-auto" role="img" aria-labelledby="fig404-title fig404-desc">
+        <title id="fig404-title">Figure 40.4: Part IV Complete 10-Day Binary Tree, BST &amp; Trie Coding Pattern Decision Map (Days 31–40)</title>
+        <desc id="fig404-desc">Five crisp coding archetypes covering all 14 Part IV tree problems: (1) Post-Order Height/Split (LC #104, #543, #110, #124 — return single branch upward, update global arch/sentinel), (2) Top-Down Bounds &amp; BST Ordering (LC #98, #235, #230, #450 — exploit sorted invariant for O(h)), (3) Level-Order BFS Queue Snapshot (LC #102, #199 — loop len(q) per level), (4) Structural Codec &amp; Reconstruction (LC #226, #105, #297 — preorder cursor + hash map or '#' sentinel), and (5) Prefix Trie + Backtrack Pruning (LC #212 — prune empty leaves on unwind).</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">PART IV COMPLETE TREE &amp; TRIE PATTERN MAP (14 PROBLEMS &rarr; 5 REUSABLE SKELETONS)</text>
+
+        <rect x="10" y="34" width="204" height="72" rx="7" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+        <text x="112" y="53" text-anchor="middle" fill="var(--success)" font-size="8.8" font-weight="700">1. POST-ORDER SPLIT (O(n))</text>
+        <text x="112" y="70" text-anchor="middle" fill="var(--foreground)" font-size="8">LC #104, #543, #110, #124, #236</text>
+        <text x="112" y="87" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">Compute L, R first &rarr; global/sentinel</text>
+        <text x="112" y="99" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">Return single branch upward!</text>
+
+        <rect x="228" y="34" width="204" height="72" rx="7" fill="color-mix(in srgb, var(--primary) 10%, var(--card))" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="330" y="53" text-anchor="middle" fill="var(--primary)" font-size="8.8" font-weight="700">2. BST INVARIANT / BOUNDS</text>
+        <text x="330" y="70" text-anchor="middle" fill="var(--foreground)" font-size="8">LC #235, #98, #230, #450</text>
+        <text x="330" y="87" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">Pass (lo, hi), iterative O(h) walk,</text>
+        <text x="330" y="99" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">In-order sorted / Successor delete</text>
+
+        <rect x="446" y="34" width="204" height="72" rx="7" fill="color-mix(in srgb, var(--chart-2) 10%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+        <text x="548" y="53" text-anchor="middle" fill="var(--chart-2)" font-size="8.8" font-weight="700">3. BFS LEVEL SNAPSHOT</text>
+        <text x="548" y="70" text-anchor="middle" fill="var(--foreground)" font-size="8">LC #102, #199 (Right View)</text>
+        <text x="548" y="87" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">deque + <tspan font-family="monospace">for _ in range(len(q))</tspan></text>
+        <text x="548" y="99" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">Exact depth / zigzag / rightmost</text>
+
+        <rect x="10" y="118" width="314" height="70" rx="7" fill="color-mix(in srgb, var(--warning) 10%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
+        <text x="167" y="137" text-anchor="middle" fill="var(--warning)" font-size="8.8" font-weight="700">4. STRUCTURAL CODEC &amp; REBUILD (O(n))</text>
+        <text x="167" y="155" text-anchor="middle" fill="var(--foreground)" font-size="8">LC #226 Invert, #105 Pre+Inorder, #297 Serialize</text>
+        <text x="167" y="172" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">O(1) idx_map or '#' sentinel + iter() (zero list slicing!)</text>
+
+        <rect x="336" y="118" width="314" height="70" rx="7" fill="color-mix(in srgb, var(--chart-3) 10%, var(--card))" stroke="var(--chart-3)" stroke-width="1.4" />
+        <text x="493" y="137" text-anchor="middle" fill="var(--chart-3)" font-size="8.8" font-weight="700">5. PREFIX TRIE + DEAD-LEAF PRUNING</text>
+        <text x="493" y="155" text-anchor="middle" fill="var(--foreground)" font-size="8">LC #208, #211 (Part III) &amp; LC #212 Word Search II</text>
+        <text x="493" y="172" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">Share prefixes + mark '#' in-place + prune empty leaves!</text>
+      </svg>
+      <figcaption><strong>Figure 40.4.</strong> With Part IV complete, you now hold all five tree/Trie coding skeletons cold—clearing the runway for Part V's AI Infrastructure Blueprints &amp; Graph Mastery (Days 41–50)!</figcaption>
+    </figure>
+  </section>
+
+  <!-- SECTION 3: 20% CODING BLOCK -->
+  <section class="space-y-5 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-2">
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~12 Minutes</p>
+      <h3 class="section-heading font-bold">3. Trees Mastery #10: Complete BST Mutation (<code class="inline-code">Delete Node in a BST</code> LC #450)</h3>
+      <p class="text-[var(--muted-foreground)]">
+        We finish our 10-day Tree &amp; BST mastery track with the cleanest structural pointer-hygiene problem of the entire set: <strong class="text-[var(--foreground)]">Delete Node in a BST (LC #450)</strong>. Finding the target node takes <code class="inline-code">O(h)</code> standard BST search; once <code class="inline-code">root.val == key</code>, cleanly handle the three mutually exclusive cases without leaking dangling pointers:
+      </p>
+      <ul class="list-disc pl-5 space-y-1 text-sm text-[var(--muted-foreground)]">
+        <li><strong class="text-[var(--foreground)]">Case 1 (Leaf — 0 children):</strong> Return <code class="inline-code">None</code>.</li>
+        <li><strong class="text-[var(--foreground)]">Case 2 (Single child):</strong> Return whichever child exists (<code class="inline-code">if not root.left: return root.right</code>; <code class="inline-code">if not root.right: return root.left</code>)—notice this also cleanly subsumes Case 1!</li>
+        <li><strong class="text-[var(--foreground)]">Case 3 (Two children):</strong> Locate the <strong class="text-[var(--foreground)]">In-Order Successor</strong> (the smallest node in <code class="inline-code">root.right</code>—walk left until <code class="inline-code">succ.left is None</code>). Copy <code class="inline-code">succ.val</code> into <code class="inline-code">root.val</code>, then recursively delete <code class="inline-code">succ.val</code> from <code class="inline-code">root.right</code> (guaranteed to hit Case 1 or Case 2 because the successor has no left child!). Total time: strictly <code class="inline-code">O(h)</code>!</li>
+      </ul>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 40.2 · Python — LC #450 Delete Node in a BST (Clean 3-Case Recursive O(h) Solution)</p>
+<pre class="book-code"><code class="language-python">def delete_node(root: Optional[TreeNode], key: int) -&gt; Optional[TreeNode]:
+    """
+    LC #450: Locate `key` in O(h), then resolve 0/1/2-child deletion preserving BST invariant.
+    For 2 children: swap value with In-Order Successor (leftmost of right subtree) and
+    delete the successor node (which has at most 1 child!).
+    Time: O(h) [O(log n) balanced, O(n) skewed] | Space: O(h) recursion stack
+    """
+    if not root:
+        return None
+
+    if key &lt; root.val:
+        root.left = delete_node(root.left, key)
+    elif key &gt; root.val:
+        root.right = delete_node(root.right, key)
+    else:
+        # Case 1 (Leaf) &amp; Case 2 (Single Child) handled in 4 lines!
+        if not root.left:
+            return root.right
+        if not root.right:
+            return root.left
+
+        # Case 3 (Two Children): find In-Order Successor (min of right subtree)
+        succ = root.right
+        while succ.left:
+            succ = succ.left
+
+        root.val = succ.val
+        root.right = delete_node(root.right, succ.val)
+
+    return root</code></pre>
+    </div>
+
+    <!-- Figure 40.5: LC #450 Delete Node in a BST Case 3 Trace -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 194" class="w-full h-auto" role="img" aria-labelledby="fig405-title fig405-desc">
+        <title id="fig405-title">Figure 40.5: LC #450 Delete Node in a BST — Case 3 Two-Child Replacement via In-Order Successor</title>
+        <desc id="fig405-desc">Left tree deletes Node 5 (two children: left 3, right 8 with left child 6 and right child 9). Step 1 finds In-Order Successor = leftmost node of right subtree = 6. Right tree shows Result: Node 5's value becomes 6, and original leaf 6 is deleted from Node 8's left link — preserving global BST ordering [3 &lt; 6 &lt; 8 &lt; 9] in O(h) time.</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">LC #450 · CASE 3 (TWO CHILDREN): REPLACE WITH IN-ORDER SUCCESSOR (MIN OF RIGHT SUBTREE)</text>
+
+        <!-- Before Tree -->
+        <rect x="12" y="34" width="278" height="148" rx="8" fill="var(--content)" stroke="var(--border)" />
+        <text x="151" y="53" text-anchor="middle" fill="var(--error)" font-size="9" font-weight="700">BEFORE · DELETE key = 5</text>
+
+        <line x1="138" y1="78" x2="84" y2="114" stroke="var(--border)" stroke-width="1.6" />
+        <line x1="138" y1="78" x2="196" y2="114" stroke="var(--primary)" stroke-width="1.8" />
+        <line x1="196" y1="114" x2="160" y2="152" stroke="var(--success)" stroke-width="2" />
+        <line x1="196" y1="114" x2="234" y2="152" stroke="var(--border)" stroke-width="1.6" />
+
+        <g font-family="monospace" text-anchor="middle" font-size="10.5" font-weight="700">
+          <circle cx="138" cy="78" r="14" fill="color-mix(in srgb, var(--error) 20%, var(--card))" stroke="var(--error)" stroke-width="2" /><text x="138" y="82" fill="var(--error)">5&times;</text>
+          <circle cx="84" cy="114" r="13" fill="var(--card)" stroke="var(--border)" /><text x="84" y="118" fill="var(--foreground)">3</text>
+          <circle cx="196" cy="114" r="13" fill="var(--card)" stroke="var(--primary)" /><text x="196" y="118" fill="var(--foreground)">8</text>
+          <circle cx="160" cy="152" r="14" fill="color-mix(in srgb, var(--success) 22%, var(--card))" stroke="var(--success)" stroke-width="2" /><text x="160" y="156" fill="var(--success)">6*</text>
+          <circle cx="234" cy="152" r="13" fill="var(--card)" stroke="var(--border)" /><text x="234" y="156" fill="var(--foreground)">9</text>
+        </g>
+        <text x="82" y="156" text-anchor="middle" fill="var(--success)" font-size="8" font-weight="700">Successor = 6</text>
+
+        <!-- Arrow -->
+        <text x="330" y="112" text-anchor="middle" fill="var(--primary)" font-size="15" font-weight="700">&rarr;</text>
+        <text x="330" y="130" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">copy 6</text>
+        <text x="330" y="142" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">del leaf 6</text>
+
+        <!-- After Tree -->
+        <rect x="370" y="34" width="278" height="148" rx="8" fill="var(--content)" stroke="var(--success)" stroke-width="1.4" />
+        <text x="509" y="53" text-anchor="middle" fill="var(--success)" font-size="9" font-weight="700">AFTER · VALID BST PRESERVED (O(h))</text>
+
+        <line x1="496" y1="78" x2="442" y2="114" stroke="var(--border)" stroke-width="1.6" />
+        <line x1="496" y1="78" x2="554" y2="114" stroke="var(--success)" stroke-width="1.8" />
+        <line x1="554" y1="114" x2="592" y2="152" stroke="var(--border)" stroke-width="1.6" />
+
+        <g font-family="monospace" text-anchor="middle" font-size="10.5" font-weight="700">
+          <circle cx="496" cy="78" r="14" fill="color-mix(in srgb, var(--success) 22%, var(--card))" stroke="var(--success)" stroke-width="2" /><text x="496" y="82" fill="var(--success)">6</text>
+          <circle cx="442" cy="114" r="13" fill="var(--card)" stroke="var(--border)" /><text x="442" y="118" fill="var(--foreground)">3</text>
+          <circle cx="554" cy="114" r="13" fill="var(--card)" stroke="var(--success)" /><text x="554" y="118" fill="var(--foreground)">8</text>
+          <circle cx="592" cy="152" r="13" fill="var(--card)" stroke="var(--border)" /><text x="592" y="156" fill="var(--foreground)">9</text>
+        </g>
+        <text x="509" y="170" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">In-order: [3, 6, 8, 9] · Strictly sorted!</text>
+      </svg>
+      <figcaption><strong>Figure 40.5.</strong> Bonus interview tip: if your BST nodes store heavy objects or external pointers that shouldn't have their internal value mutated, re-link the successor's actual <code class="inline-code">TreeNode</code> pointer into place rather than copying <code class="inline-code">succ.val</code>!</figcaption>
+    </figure>
+  </section>
+
+  <!-- SECTION 4: RAPID RETENTION CHECK -->
+  <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
+    <h3 class="section-heading font-bold">4. 3-Minute Rapid Retention Check</h3>
+    <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">By what exact minute must your basic working end-to-end architecture skeleton be complete in a 45-minute loop, and why?</strong> Minute 18—guaranteeing a full 20-minute window (18–38m) for 2–3 deep dives plus 7 minutes (38–45m) for 3 AM ops and FinOps where L6/L7/M2 hiring signals actually get scored!</li>
+      <li><strong class="text-[var(--foreground)]">How does an Amazon SDM/Principal architecture emphasis differ from a Meta Product Architecture loop?</strong> Meta focuses sharply on clean API contracts, data modeling, pagination/UX ergonomics, and pragmatic scaling; Amazon heavily probes Cell-Based blast radius, 3 AM failure/DLQ resilience, and FinOps unit-cost frugality.</li>
+      <li><strong class="text-[var(--foreground)]">If an interviewer asks you to design "Twitch Live Chat + Concurrent Viewer Count," which two Part IV blueprints compose cleanly to solve it?</strong> Day 36 (Stateless WebSocket Edge Gateways + Rate-Limited Room Fan-Out + Slow-Consumer Eviction) paired with Day 35 (Salted Two-Stage Pre-Aggregation + 12 KB HyperLogLog unique viewer sketches)!</li>
+      <li><strong class="text-[var(--foreground)]">In LC #450 (Delete Node in a BST), why is deleting the In-Order Successor after copying its value guaranteed to hit Case 1 or Case 2?</strong> Because the In-Order Successor is the leftmost node of the right subtree, so its <code class="inline-code">left</code> child is guaranteed to be <code class="inline-code">None</code>!</li>
+    </ol>
+  </section>
+
+  <section class="refs-box measure space-y-2 text-sm text-[var(--muted-foreground)]">
+    <h3 class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">Optional Further Reading</h3>
+    <ul class="list-disc pl-5 space-y-1">
+      <li><a href="https://www.hellointerview.com/learn/system-design/in-a-hurry/delivery" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Hello Interview — System Design Delivery Framework &amp; Big Tech Leveling Signals</a> — Concrete L5 vs. L6/Staff pacing rubrics across Meta, Google, and Amazon.</li>
+      <li><a href="https://aws.amazon.com/builders-library/" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">The Amazon Builders' Library — Cell-Based Reliability, Backpressure &amp; Operational Excellence</a> — Gold-standard 3 AM operations patterns for Amazon SDM and Principal loops.</li>
+    </ul>
+  </section>
+
+  <label class="day-complete-box">
+    <input type="checkbox" class="day-done-check" data-day="40" />
+    <span class="day-done-body space-y-0.5">
+      <span class="day-done-title block font-semibold text-sm">Mark Day 40 Complete</span>
+      <span class="block text-xs text-[var(--muted-foreground)]">Completed Part IV Synthesis (45-Minute Pacing Rubric, Company Compass, 9-Blueprint Map, Tree Pattern Map) &amp; LC #450!</span>
+    </span>
+  </label>
+</article>
