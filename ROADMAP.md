@@ -11,7 +11,7 @@
 | :--- | :--- | :--- | :--- |
 | **Part I** | Days 1–10 | AI-Native Engineering, Big Tech Ops & Strategy Foundations | **Live** (`10/10`) |
 | **Part II** | Days 11–20 | Storage Engines, Replication, Sharding & Low-Level Systems | **Live** (`10/10`) |
-| **Part III** | Days 21–30 | Transactions, Consensus, Async Reliability & Stateful Design | **In Progress** (`6/10`) |
+| **Part III** | Days 21–30 | Transactions, Consensus, Async Reliability & Stateful Design | **In Progress** (`7/10`) |
 | **Part IV** | Days 31–40 | Classic Internet-Scale Architectures & Trees/BST Mastery | Planned (`0/10`) |
 | **Part V** | Days 41–50 | Modern AI/ML Infrastructure Architectures & Graph Mastery | Planned (`0/10`) |
 | **Part VI** | Days 51–60 | Brownfield Code Reviews, Concurrency & Intervals/Heaps | Planned (`0/10`) |
@@ -59,7 +59,7 @@
 - [x] **Day 24:** Distributed Transactions: Two-Phase Commit (2PC) Coordinator Failures vs. Saga Orchestration & Compensating Actions — *Coding: LC #208 Implement Trie (Prefix Tree)*
 - [x] **Day 25:** Event-Driven Reliability: Transactional Outbox Pattern, Debezium CDC & Solving Dual-Write Corruption — *Coding: LC #211 Design Add and Search Words Data Structure*
 - [x] **Day 26:** Exactly-Once Semantics Myth: Atomic Idempotency Keys, Double-Entry Ledger Accounting & Webhook Deduplication — *Coding: LC #380 Insert Delete GetRandom O(1)*
-- [ ] **Day 27:** Message Brokers & Stream Processing: Kafka Partition Ordering, Consumer Group Rebalancing, Backpressure & Poison-Pill DLQs — *Coding: LC #355 Design Twitter*
+- [x] **Day 27:** Message Brokers & Stream Processing: Kafka Partition Ordering, Consumer Group Rebalancing, Backpressure & Poison-Pill DLQs — *Coding: LC #355 Design Twitter*
 - [ ] **Day 28:** Distributed Rate Limiters: Token Bucket, Leaky Bucket, Sliding Window Log/Counter & Redis Lua Atomic Scripts — *Coding: LC #362 Design Hit Counter / Rate Limiter*
 - [ ] **Day 29:** Distributed Unique ID Generators (Snowflake, UUIDv7, ULID), Clock Skew (NTP vs. TrueTime) & Latency Tail Budgets — *Coding: LC #155 Min Stack & LC #622 Design Circular Queue*
 - [ ] **Day 30:** Part III Synthesis: Consistency & Async Reliability Decision Trees + 10 Hardest Consensus/Transaction Probes — *Coding: LC #295 Find Median from Data Stream*

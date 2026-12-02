@@ -1,0 +1,523 @@
+<article id="day-27" tabindex="-1" data-part="3" data-nav="Day 27 · Kafka KRaft, KIP-848 &amp; Backpressure" data-time="~60 min (80/20)" class="space-y-10">
+  <header class="space-y-3 measure">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 27 of 90 · Part III: Transactions, Consensus &amp; Stateful Design · ~48 min reading + ~12 min coding</p>
+    <h2 class="day-heading font-bold">Message Brokers &amp; Stream Processing: Kafka KRaft, KIP-848 Rebalancing, Backpressure &amp; Poison-Pill DLQs</h2>
+    <p class="text-[var(--muted-foreground)]">
+      Understand modern high-throughput event streaming (updated for Apache Kafka 4.0): log-based brokers vs. traditional work queues, KRaft metadata consensus and KIP-848 zero-pause rebalancing, Uber's non-blocking retry/DLQ topology, reactive backpressure, and K-way heap newsfeed merging.
+    </p>
+  </header>
+
+  <section class="nutshell-box measure space-y-2.5">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Kafka is a distributed commit log, not a pop-and-delete queue:</strong> Events stay immutable for days/weeks while independent consumer groups track their own integer offsets—enabling multi-service fan-out and bug-fix time-travel replay.</li>
+      <li><strong class="text-[var(--foreground)]">Kafka 4.0 modernized cluster ops with KRaft + KIP-848:</strong> ZooKeeper is gone (KRaft scales metadata to millions of partitions), and KIP-848 replaces "stop-the-world" rebalance freezes with server-driven incremental partition handoffs.</li>
+      <li><strong class="text-[var(--foreground)]">Never retry poison pills inline on the main partition:</strong> One malformed payload blocks every message behind it (Head-of-Line blocking); route failures to non-blocking delayed Retry Topics and a forensic Dead Letter Queue (DLQ).</li>
+      <li><strong class="text-[var(--foreground)]">Commit offsets strictly AFTER durable processing + enforce backpressure:</strong> Auto-committing on poll loses data on crash; unbounded async batch fan-out causes OOMs—use <code class="inline-code">pause()</code>/<code class="inline-code">resume()</code> and monitor Consumer Lag in seconds.</li>
+      <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> K-way max-heap merge over per-user timelines (<em>Design Twitter</em>, LC #355) in <code class="inline-code">O(k log k)</code> feed latency.</li>
+    </ul>
+  </section>
+
+  <!-- SECTION 1 -->
+  <section class="measure space-y-4 text-[var(--muted-foreground)]">
+    <h3 class="section-heading font-bold text-[var(--foreground)]">1. Append-Only Commit Logs (Kafka) vs. Traditional Work Queues (SQS / Sidekiq)</h3>
+    <p>
+      Many full-stack teams grow up on background job queues like Sidekiq (Redis), AWS SQS, or RabbitMQ—where a producer enqueues a task, one worker pops it, executes it, and deletes it forever. When scaling into multi-service event-driven platforms (analytics, billing, audit trails, search indexing, AI feature pipelines), interviewers routinely probe: <em>"Why choose Apache Kafka (or Redpanda/WarpStream) over SQS here, and when is SQS actually the smarter operational choice?"</em>
+    </p>
+    <p>
+      The architectural divide comes down to <strong class="text-[var(--foreground)]">destructively popping individual jobs vs. tailing an immutable, partitioned append-only log</strong>:
+    </p>
+    <ul class="list-disc pl-5 space-y-2">
+      <li><strong class="text-[var(--foreground)]">Traditional Work Queues (SQS Standard, Sidekiq, RabbitMQ):</strong> Track delivery state <em>per individual message</em> via visibility timeouts and acknowledgments. Excellent for unordered, variable-duration background tasks (sending emails, rendering PDFs, calling flaky partner APIs) where one slow 45-second task must NOT stall other workers, and where scaling up to 200 concurrent workers requires zero pre-partitioning! Trade-off: once a job is ACKed, it vanishes—you cannot replay yesterday's stream into a newly launched ML service.</li>
+      <li><strong class="text-[var(--foreground)]">Log-Based Brokers (Apache Kafka, Redpanda, AWS Kinesis):</strong> Split each topic into <code class="inline-code">P</code> ordered, immutable append-only disk logs called <strong class="text-[var(--foreground)]">Partitions</strong>. Producers route causally related events (e.g., all events for <code class="inline-code">order_id = 42</code>) to the exact same partition via <code class="inline-code">murmur2(key) % P</code>, guaranteeing strict per-key ordering. Because Kafka writes sequentially to disk and serves consumers straight from the OS Page Cache via Linux <code class="inline-code">sendfile()</code> zero-copy syscalls, a single broker sustains hundreds of MB/sec! Better yet, multiple independent <strong class="text-[var(--foreground)]">Consumer Groups</strong> (Billing, Search, Snowflake Lakehouse) read the exact same log at completely different speeds—and if Billing ships a bug, you fix the code, reset its offset back 6 hours, and replay cleanly!</li>
+    </ul>
+    <p>
+      <strong class="text-[var(--foreground)]">Crucial Scaling Rule for Partitions:</strong> Within a single Consumer Group, <strong class="text-[var(--foreground)]">at most one consumer instance can own a given partition at a time</strong>. If your topic has 12 partitions and you autoscale to 24 pods during Black Friday, 12 pods sit 100% idle! Over-partition sensibly up front (e.g., 24–64 partitions for medium topics), knowing you can increase partition count later—at the cost of remapping key hashes for new events.
+    </p>
+  </section>
+
+  <!-- Figure 27.1: Work Queue vs Partitioned Commit Log -->
+  <figure class="book-figure">
+    <svg viewBox="0 0 660 206" class="w-full h-auto" role="img" aria-labelledby="fig271-title fig271-desc">
+      <title id="fig271-title">Figure 27.1: Destructive Work Queue (SQS/Sidekiq) vs. Immutable Partitioned Commit Log (Kafka)</title>
+      <desc id="fig271-desc">Left panel (SQS / Sidekiq): Per-message queue; Worker A pops Msg 1 (deleted on ACK) while Worker B pops Msg 2 in parallel; great for unordered slow tasks, no replay. Right panel (Kafka Commit Log): Append-only Partition 0 [offset 0..5] retained 7 days. Consumer Group A (Billing) reads offset 5 in real time while Consumer Group B (Data Lake) reads offset 2 independently and can rewind to offset 0 after a bug fix.</desc>
+
+      <line x1="268" y1="12" x2="268" y2="196" stroke="var(--border)" stroke-width="1.2" stroke-dasharray="4 4" />
+
+      <!-- Left: Queue -->
+      <text x="134" y="20" text-anchor="middle" fill="var(--chart-2)" font-size="10.5" font-weight="700">WORK QUEUE (SQS / SIDEKIQ)</text>
+      <rect x="20" y="36" width="228" height="44" rx="6" fill="var(--content)" stroke="var(--border)" />
+      <rect x="30" y="45" width="46" height="26" rx="4" fill="color-mix(in srgb, var(--chart-2) 18%, var(--card))" stroke="var(--chart-2)" />
+      <text x="53" y="62" text-anchor="middle" fill="var(--chart-2)" font-size="9.5" font-weight="700">Job 1</text>
+      <rect x="84" y="45" width="46" height="26" rx="4" fill="color-mix(in srgb, var(--chart-2) 18%, var(--card))" stroke="var(--chart-2)" />
+      <text x="107" y="62" text-anchor="middle" fill="var(--chart-2)" font-size="9.5" font-weight="700">Job 2</text>
+      <rect x="138" y="45" width="46" height="26" rx="4" fill="color-mix(in srgb, var(--chart-2) 18%, var(--card))" stroke="var(--chart-2)" />
+      <text x="161" y="62" text-anchor="middle" fill="var(--chart-2)" font-size="9.5" font-weight="700">Job 3</text>
+      <text x="216" y="62" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">...</text>
+
+      <line x1="53" y1="80" x2="53" y2="108" stroke="var(--chart-2)" stroke-width="1.5" />
+      <line x1="107" y1="80" x2="176" y2="108" stroke="var(--chart-2)" stroke-width="1.5" />
+
+      <rect x="20" y="110" width="98" height="34" rx="5" fill="var(--content)" stroke="var(--border)" />
+      <text x="69" y="131" text-anchor="middle" fill="var(--foreground)" font-size="9.5">Worker 1 (del)</text>
+      <rect x="148" y="110" width="100" height="34" rx="5" fill="var(--content)" stroke="var(--border)" />
+      <text x="198" y="131" text-anchor="middle" fill="var(--foreground)" font-size="9.5">Worker 2 (del)</text>
+
+      <text x="134" y="168" text-anchor="middle" fill="var(--success)" font-size="9.5">+ Scales workers freely (no HoL)</text>
+      <text x="134" y="185" text-anchor="middle" fill="var(--error)" font-size="9.5">- Deleted on ACK (zero replay)</text>
+
+      <!-- Right: Kafka Log -->
+      <text x="464" y="20" text-anchor="middle" fill="var(--primary)" font-size="10.5" font-weight="700">PARTITIONED LOG (KAFKA / REDPANDA)</text>
+
+      <!-- Immutable log cells 0..5 -->
+      <g font-family="monospace" text-anchor="middle" font-size="10">
+        <rect x="288" y="38" width="54" height="34" rx="4" fill="var(--content)" stroke="var(--border)" /><text x="315" y="59" fill="var(--muted-foreground)">off 0</text>
+        <rect x="346" y="38" width="54" height="34" rx="4" fill="var(--content)" stroke="var(--border)" /><text x="373" y="59" fill="var(--muted-foreground)">off 1</text>
+        <rect x="404" y="38" width="54" height="34" rx="4" fill="color-mix(in srgb, var(--warning) 18%, var(--card))" stroke="var(--warning)" stroke-width="1.5" /><text x="431" y="59" fill="var(--warning)" font-weight="700">off 2</text>
+        <rect x="462" y="38" width="54" height="34" rx="4" fill="var(--content)" stroke="var(--border)" /><text x="489" y="59" fill="var(--foreground)">off 3</text>
+        <rect x="520" y="38" width="54" height="34" rx="4" fill="var(--content)" stroke="var(--border)" /><text x="547" y="59" fill="var(--foreground)">off 4</text>
+        <rect x="578" y="38" width="66" height="34" rx="4" fill="color-mix(in srgb, var(--success) 18%, var(--card))" stroke="var(--success)" stroke-width="1.6" /><text x="611" y="59" fill="var(--success)" font-weight="700">off 5*</text>
+      </g>
+
+      <!-- Group B pointer at off 2 -->
+      <line x1="431" y1="104" x2="431" y2="76" stroke="var(--warning)" stroke-width="1.6" />
+      <polygon points="427,78 431,72 435,78" fill="var(--warning)" />
+      <rect x="306" y="106" width="184" height="38" rx="6" fill="color-mix(in srgb, var(--warning) 11%, var(--card))" stroke="var(--warning)" />
+      <text x="398" y="123" text-anchor="middle" fill="var(--warning)" font-size="9.5" font-weight="700">Group B · Lakehouse</text>
+      <text x="398" y="137" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">Reads off=2; rewindable!</text>
+
+      <!-- Group A pointer at off 5 -->
+      <line x1="611" y1="104" x2="611" y2="76" stroke="var(--success)" stroke-width="1.6" />
+      <polygon points="607,78 611,72 615,78" fill="var(--success)" />
+      <rect x="502" y="106" width="142" height="38" rx="6" fill="color-mix(in srgb, var(--success) 12%, var(--card))" stroke="var(--success)" />
+      <text x="573" y="123" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="700">Group A · Billing</text>
+      <text x="573" y="137" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">Live tail @ off=5</text>
+
+      <text x="464" y="168" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="600">+ Multi-consumer fan-out, strict per-key order, replay</text>
+      <text x="464" y="185" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">Zero-copy OS page-cache reads &rarr; 1M+ msgs/sec</text>
+    </svg>
+    <figcaption><strong>Figure 27.1.</strong> Use SQS/Sidekiq for independent task execution with variable runtimes; use Kafka when multiple downstream teams need the same durable ordered event stream with time-travel replay.</figcaption>
+  </figure>
+
+  <section class="space-y-4">
+    <div tabindex="0" role="region" aria-labelledby="t271-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t271-cap">Table 27.1. Choosing the Right Async Messaging Infrastructure (2026 Production Standards).</caption>
+        <thead>
+          <tr>
+            <th scope="col">Broker / Queue</th>
+            <th scope="col">Ordering Scope</th>
+            <th scope="col">Replay / Fan-Out</th>
+            <th scope="col">Best Production Use Case</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Apache Kafka 4.0 (KRaft)</th>
+            <td data-label="Ordering">Strict per partition key</td>
+            <td data-label="Replay">Days–infinite (tiered S3); N independent groups</td>
+            <td data-label="Use Case">High-throughput event bus, CDC/Outbox pipelines, real-time analytics</td>
+          </tr>
+          <tr>
+            <th scope="row">AWS SQS (Standard / FIFO)</th>
+            <td data-label="Ordering">Best-effort (or per MessageGroupId in FIFO)</td>
+            <td data-label="Replay">None (deleted on ACK; pair w/ SNS for fan-out)</td>
+            <td data-label="Use Case">Serverless decoupled jobs, webhook processing, zero-ops AWS queues</td>
+          </tr>
+          <tr>
+            <th scope="row">Redis / Sidekiq / BullMQ</th>
+            <td data-label="Ordering">Priority queues; loose per-job ordering</td>
+            <td data-label="Replay">Transient in RAM (limited durability vs. WAL)</td>
+            <td data-label="Use Case">Low-latency app background jobs (emails, retries, scheduled tasks)</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- SECTION 2 -->
+  <section class="measure space-y-4 text-[var(--muted-foreground)]">
+    <h3 class="section-heading font-bold text-[var(--foreground)]">2. Kafka 4.0 Modernization: KRaft Metadata &amp; KIP-848 Zero-Freeze Rebalancing</h3>
+    <p>
+      If you still cite "ZooKeeper bottlenecks" or "stop-the-world consumer group rebalances" as inevitable Kafka flaws in a 2026–2027 Staff/EM interview, you sound five years out of date. Apache Kafka 4.0 completed two massive architectural upgrades you should know cold:
+    </p>
+    <ul class="list-disc pl-5 space-y-2">
+      <li><strong class="text-[var(--foreground)]">KRaft (Kafka Raft Metadata Mode):</strong> Completely removed external Apache ZooKeeper clusters by embedding Raft consensus directly inside Kafka controller nodes. Metadata propagates via an internal event log, cutting controller failover from tens of seconds to milliseconds and raising cluster limits from ~200,000 partitions into the <strong>millions</strong> while simplifying operations dramatically.</li>
+      <li><strong class="text-[var(--foreground)]">KIP-848 (Next-Gen Server-Side Consumer Rebalance Protocol):</strong> Under Kafka's legacy client-driven rebalance protocol, rolling a single Kubernetes deployment pod forced <em>every consumer in the group</em> to revoke all partitions, stop processing completely, synchronize with a client leader, and wait to re-acquire partitions—creating recurring 10–30 second lag spikes ("rebalance storms") during normal autoscaling! <strong class="text-[var(--foreground)]">KIP-848 moves assignment calculation to the broker's Group Coordinator</strong> and uses monotonic member epochs: when Pod 10 restarts, <em>only the 2 partitions owned by Pod 10</em> smoothly hand off incrementally while Pods 1–9 keep processing at 100% throughput with <strong>zero global stop-the-world pause</strong>!</li>
+    </ul>
+  </section>
+
+  <!-- Figure 27.2: Legacy Eager Rebalance vs KIP-848 Incremental -->
+  <figure class="book-figure">
+    <svg viewBox="0 0 660 186" class="w-full h-auto" role="img" aria-labelledby="fig272-title fig272-desc">
+      <title id="fig272-title">Figure 27.2: Legacy Stop-the-World Rebalance Freeze vs. Kafka 4.0 KIP-848 Incremental Rebalance</title>
+      <desc id="fig272-desc">Two timeline diagrams comparing what happens when Pod 3 restarts during a rolling deploy. Top (Legacy Eager Protocol): Pods 1, 2, and 3 ALL freeze processing (red stop-the-world gap) while revoking and recalculating assignments client-side. Bottom (Kafka 4.0 KIP-848): Broker coordinator incrementally reassigns ONLY Pod 3's partitions using member epochs; Pods 1 and 2 continue processing uninterrupted (solid green bars) with zero lag cliff.</desc>
+
+      <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">ROLLING DEPLOY OF POD 3: LEGACY REBALANCE FREEZE vs. KIP-848 INCREMENTAL HANDOFF</text>
+
+      <!-- Top: Legacy -->
+      <text x="14" y="42" fill="var(--error)" font-size="10" font-weight="700">LEGACY EAGER PROTOCOL (ALL PODS HALT!)</text>
+      <text x="14" y="64" fill="var(--muted-foreground)" font-size="9.5" font-family="monospace">Pod 1</text>
+      <rect x="64" y="52" width="160" height="16" rx="3" fill="var(--success)" />
+      <rect x="228" y="52" width="176" height="16" rx="3" fill="color-mix(in srgb, var(--error) 24%, var(--card))" stroke="var(--error)" />
+      <text x="316" y="64" text-anchor="middle" fill="var(--error)" font-size="8.5" font-weight="700">STOP-THE-WORLD FREEZE</text>
+      <rect x="408" y="52" width="236" height="16" rx="3" fill="var(--success)" />
+
+      <text x="14" y="86" fill="var(--muted-foreground)" font-size="9.5" font-family="monospace">Pod 2</text>
+      <rect x="64" y="74" width="160" height="16" rx="3" fill="var(--success)" />
+      <rect x="228" y="74" width="176" height="16" rx="3" fill="color-mix(in srgb, var(--error) 24%, var(--card))" stroke="var(--error)" />
+      <text x="316" y="86" text-anchor="middle" fill="var(--error)" font-size="8.5" font-weight="700">UNNECESSARILY PAUSED!</text>
+      <rect x="408" y="74" width="236" height="16" rx="3" fill="var(--success)" />
+
+      <!-- Bottom: KIP-848 -->
+      <text x="14" y="118" fill="var(--success)" font-size="10" font-weight="700">KAFKA 4.0 KIP-848 (SERVER-SIDE EPOCH-DRIVEN INCREMENTAL)</text>
+      <text x="14" y="140" fill="var(--muted-foreground)" font-size="9.5" font-family="monospace">Pod 1</text>
+      <rect x="64" y="128" width="580" height="16" rx="3" fill="var(--success)" />
+      <text x="354" y="140" text-anchor="middle" fill="var(--card)" font-size="9" font-weight="700">ZERO PAUSE · CONTINUOUS 100% THROUGHPUT</text>
+
+      <text x="14" y="162" fill="var(--muted-foreground)" font-size="9.5" font-family="monospace">Pod 2</text>
+      <rect x="64" y="150" width="580" height="16" rx="3" fill="var(--success)" />
+      <text x="354" y="162" text-anchor="middle" fill="var(--card)" font-size="9" font-weight="700">ONLY POD 3's PARTITIONS HAND OFF INCREMENTALLY</text>
+    </svg>
+    <figcaption><strong>Figure 27.2.</strong> KIP-848 removes one of Kafka's historically worst operational hazards—letting large microservices scale pods elastically without inducing cascading rebalance lag spikes.</figcaption>
+  </figure>
+
+  <!-- SECTION 3 -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">3. Defeating Poison Pills &amp; Backpressure: Non-Blocking Retries, DLQs &amp; Safe Offset Commits</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        In production streaming pipelines, two operational anti-patterns cause 80% of 3 AM pages:
+      </p>
+      <ol class="list-decimal pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]">Head-of-Line Poison-Pill Blocking:</strong> Suppose Partition 7 receives a malformed JSON event (or an upstream user account missing a required tax field) at offset 1,000. If your consumer catches the error and retries offset 1,000 in a loop for 30 minutes without advancing, <strong>every single healthy customer event at offsets 1,001 through 500,000 sits completely frozen behind that one bad event!</strong> Solve this with <strong class="text-[var(--foreground)]">Uber's Non-Blocking Retry + DLQ Architecture</strong> (Figure 27.3): classify errors into <em>Non-Retryable</em> (schema/validation bug &rarr; emit straight to <code class="inline-code">orders.dlq</code> with full exception headers and advance offset immediately) vs. <em>Transient</em> (DB timeout &rarr; emit to <code class="inline-code">orders.retry-1m</code> &rarr; <code class="inline-code">orders.retry-15m</code> &rarr; <code class="inline-code">orders.dlq</code> after max attempts), preserving throughput on the main topic!</li>
+        <li><strong class="text-[var(--foreground)]">Auto-Commit Data Loss &amp; Unbounded Async Fan-Out:</strong> Never enable <code class="inline-code">enable.auto.commit = true</code> on mission-critical streams! Auto-commit advances your offset on a background timer even if your pod crashes before finishing the DB write—silently dropping customer data. Equally fatal: spawning <code class="inline-code">Promise.all(batch.map(...))</code> without bounds over a 500-message batch exhausts Postgres connections and blows past <code class="inline-code">max.poll.interval.ms</code> (triggering fake dead-consumer evictions!). Always use <strong class="text-[var(--foreground)]">bounded worker concurrency + <code class="inline-code">consumer.pause()</code> backpressure</strong>, committing offset <code class="inline-code">N + 1</code> strictly <em>after</em> durable sink persistence (or DLQ handoff) completes!</li>
+      </ol>
+    </div>
+
+    <!-- Figure 27.3: Non-Blocking Retry & DLQ Topology -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 198" class="w-full h-auto" role="img" aria-labelledby="fig273-title fig273-desc">
+        <title id="fig273-title">Figure 27.3: Non-Blocking Tiered Retry Topics and Poison-Pill Dead Letter Queue (DLQ)</title>
+        <desc id="fig273-desc">Main Topic flows into Main Consumer. Healthy events commit cleanly (green). Transient errors route asynchronously to Retry-1m Topic (waits 60s), then Retry-15m Topic (waits 15m), then DLQ Topic after max attempts. Schema/poison-pill errors route straight to DLQ with original offset, key, and stack trace headers so Main Topic NEVER stalls behind a single bad event. A Replay Tool re-ingests fixed DLQ messages safely.</desc>
+
+        <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">NON-BLOCKING RETRY + DLQ TOPOLOGY: MAIN PARTITION NEVER BLOCKS ON A POISON PILL</text>
+
+        <!-- Main Topic -> Consumer -->
+        <rect x="14" y="36" width="122" height="44" rx="7" fill="color-mix(in srgb, var(--primary) 13%, var(--card))" stroke="var(--primary)" stroke-width="1.5" />
+        <text x="75" y="55" text-anchor="middle" fill="var(--primary)" font-size="10" font-weight="700">orders.main</text>
+        <text x="75" y="70" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">High-speed path</text>
+
+        <line x1="136" y1="58" x2="164" y2="58" stroke="var(--primary)" stroke-width="1.6" />
+        <polygon points="164,54 171,58 164,62" fill="var(--primary)" />
+
+        <rect x="172" y="36" width="136" height="44" rx="7" fill="color-mix(in srgb, var(--chart-2) 13%, var(--card))" stroke="var(--chart-2)" stroke-width="1.5" />
+        <text x="240" y="55" text-anchor="middle" fill="var(--chart-2)" font-size="10" font-weight="700">Main Consumer</text>
+        <text x="240" y="70" text-anchor="middle" fill="var(--foreground)" font-size="9">Commits after handoff</text>
+
+        <!-- Success path right -->
+        <line x1="308" y1="58" x2="496" y2="58" stroke="var(--success)" stroke-width="1.8" />
+        <polygon points="496,54 503,58 496,62" fill="var(--success)" />
+        <text x="404" y="51" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="700">99.9% Healthy &rarr; Sink DB</text>
+
+        <rect x="504" y="36" width="142" height="44" rx="7" fill="color-mix(in srgb, var(--success) 14%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="575" y="55" text-anchor="middle" fill="var(--success)" font-size="10" font-weight="700">Ledger / App DB</text>
+        <text x="575" y="70" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">+ Inbox Dedup</text>
+
+        <!-- Retry path down -->
+        <line x1="210" y1="80" x2="210" y2="124" stroke="var(--warning)" stroke-width="1.6" />
+        <polygon points="206,124 210,131 214,124" fill="var(--warning)" />
+        <text x="152" y="108" fill="var(--warning)" font-size="9" font-weight="700">5xx / Timeout</text>
+
+        <!-- Poison pill straight to DLQ -->
+        <line x1="274" y1="80" x2="532" y2="128" stroke="var(--error)" stroke-width="1.5" stroke-dasharray="4 2" />
+        <polygon points="530,124 538,130 528,132" fill="var(--error)" />
+        <text x="412" y="102" fill="var(--error)" font-size="9" font-weight="700">4xx Poison Pill (skip retries!)</text>
+
+        <!-- Retry 1m -->
+        <rect x="134" y="132" width="140" height="46" rx="7" fill="color-mix(in srgb, var(--warning) 13%, var(--card))" stroke="var(--warning)" />
+        <text x="204" y="152" text-anchor="middle" fill="var(--warning)" font-size="9.5" font-weight="700">orders.retry-1m</text>
+        <text x="204" y="168" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">Delay 60s &amp; re-try</text>
+
+        <line x1="274" y1="155" x2="314" y2="155" stroke="var(--warning)" stroke-width="1.5" />
+        <polygon points="314,151 321,155 314,159" fill="var(--warning)" />
+
+        <!-- Retry 15m -->
+        <rect x="322" y="132" width="142" height="46" rx="7" fill="color-mix(in srgb, var(--warning) 13%, var(--card))" stroke="var(--warning)" />
+        <text x="393" y="152" text-anchor="middle" fill="var(--warning)" font-size="9.5" font-weight="700">orders.retry-15m</text>
+        <text x="393" y="168" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">Delay 15m &amp; re-try</text>
+
+        <line x1="464" y1="155" x2="496" y2="155" stroke="var(--error)" stroke-width="1.6" />
+        <polygon points="496,151 503,155 496,159" fill="var(--error)" />
+
+        <!-- DLQ -->
+        <rect x="504" y="132" width="142" height="46" rx="7" fill="color-mix(in srgb, var(--error) 14%, var(--card))" stroke="var(--error)" stroke-width="1.5" />
+        <text x="575" y="152" text-anchor="middle" fill="var(--error)" font-size="10" font-weight="700">orders.dlq</text>
+        <text x="575" y="168" text-anchor="middle" fill="var(--foreground)" font-size="8.5">Alert + Replay CLI</text>
+      </svg>
+      <figcaption><strong>Figure 27.3.</strong> Trade-off to state explicitly in interviews: non-blocking retry topics sacrifice strict per-key ordering for the failing key while it sits in retry—if strict ordering on a key is sacred (e.g., bank balance sequence), pause strictly that key or use a stateful pending-key store.</figcaption>
+    </figure>
+
+    <!-- Figure 27.4: Reactive Backpressure Loop -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 154" class="w-full h-auto" role="img" aria-labelledby="fig274-title fig274-desc">
+        <title id="fig274-title">Figure 27.4: Reactive Consumer Backpressure Loop Preventing OOM and Rebalance Eviction</title>
+        <desc id="fig274-desc">Closed-loop flow: Kafka Poll fetches batch into Bounded In-Flight Buffer (max 32). When downstream DB p99 rises and buffer reaches high-water mark (32), consumer calls consumer.pause(partition) while continuing lightweight poll heartbeats so broker does NOT kick pod out of group. Once in-flight drains below low-water mark (16), consumer commits processed offset and calls consumer.resume().</desc>
+
+        <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">REACTIVE BACKPRESSURE: PAUSE FETCHING WITHOUT DROPPING CONSUMER HEARTBEATS</text>
+
+        <rect x="14" y="38" width="144" height="74" rx="7" fill="color-mix(in srgb, var(--primary) 12%, var(--card))" stroke="var(--primary)" />
+        <text x="86" y="59" text-anchor="middle" fill="var(--primary)" font-size="10" font-weight="700">1. Kafka Poll</text>
+        <text x="86" y="77" text-anchor="middle" fill="var(--foreground)" font-size="9">Fetch batch</text>
+        <text x="86" y="95" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">Keeps heartbeat live</text>
+
+        <line x1="158" y1="75" x2="180" y2="75" stroke="var(--primary)" stroke-width="1.5" />
+        <polygon points="180,71 187,75 180,79" fill="var(--primary)" />
+
+        <rect x="188" y="38" width="154" height="74" rx="7" fill="color-mix(in srgb, var(--warning) 13%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
+        <text x="265" y="59" text-anchor="middle" fill="var(--warning)" font-size="10" font-weight="700">2. Bounded Queue</text>
+        <text x="265" y="77" text-anchor="middle" fill="var(--foreground)" font-size="9">High-water = 32 &rarr; pause()</text>
+        <text x="265" y="95" text-anchor="middle" fill="var(--success)" font-size="9" font-weight="600">Low-water = 16 &rarr; resume()</text>
+
+        <line x1="342" y1="75" x2="364" y2="75" stroke="var(--chart-2)" stroke-width="1.5" />
+        <polygon points="364,71 371,75 364,79" fill="var(--chart-2)" />
+
+        <rect x="372" y="38" width="132" height="74" rx="7" fill="color-mix(in srgb, var(--chart-2) 12%, var(--card))" stroke="var(--chart-2)" />
+        <text x="438" y="59" text-anchor="middle" fill="var(--chart-2)" font-size="10" font-weight="700">3. Sink DB / API</text>
+        <text x="438" y="77" text-anchor="middle" fill="var(--foreground)" font-size="9">Max 8 workers</text>
+        <text x="438" y="95" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">Zero pool overload</text>
+
+        <line x1="504" y1="75" x2="526" y2="75" stroke="var(--success)" stroke-width="1.5" />
+        <polygon points="526,71 533,75 526,79" fill="var(--success)" />
+
+        <rect x="534" y="38" width="112" height="74" rx="7" fill="color-mix(in srgb, var(--success) 13%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="590" y="59" text-anchor="middle" fill="var(--success)" font-size="10" font-weight="700">4. Manual ACK</text>
+        <text x="590" y="77" text-anchor="middle" fill="var(--foreground)" font-size="9">commit(off + 1)</text>
+        <text x="590" y="95" text-anchor="middle" fill="var(--success)" font-size="8.5" font-weight="700">Zero lost msgs!</text>
+
+        <text x="330" y="138" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Alert on Consumer Lag in SECONDS (processing time to drain), not raw offset count—10K msgs might be 0.5s or 4 hours!</text>
+      </svg>
+      <figcaption><strong>Figure 27.4.</strong> Pausing partition consumption keeps your pod's RAM flat and protects Postgres while keeping the Kafka consumer heartbeat alive so no rebalance storm occurs.</figcaption>
+    </figure>
+
+    <div tabindex="0" role="region" aria-labelledby="t272-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t272-cap">Table 27.2. Kafka 3 AM Operational Hazards &amp; Production Fixes.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Streaming Incident</th>
+            <th scope="col">Root Cause</th>
+            <th scope="col">Permanent Architectural Fix</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Lag spikes during normal deploys</th>
+            <td data-label="Cause">Legacy eager rebalance pauses all consumers</td>
+            <td data-label="Fix">Upgrade to Kafka 4.0 KIP-848 server-side incremental rebalancing</td>
+          </tr>
+          <tr>
+            <th scope="row">Partition stuck on 1 bad event</th>
+            <td data-label="Cause">Infinite inline retry on schema/validation poison pill</td>
+            <td data-label="Fix">Route non-retryable errors immediately to DLQ with full forensic headers</td>
+          </tr>
+          <tr>
+            <th scope="row">Missing events after pod OOM kill</th>
+            <td data-label="Cause"><code class="inline-code">enable.auto.commit=true</code> committed offsets mid-flight</td>
+            <td data-label="Fix">Disable auto-commit; commit offset strictly after DB/Inbox ACID commit</td>
+          </tr>
+          <tr>
+            <th scope="row">Consumer keeps getting kicked out</th>
+            <td data-label="Cause">Slow batch processing exceeded <code class="inline-code">max.poll.interval.ms</code></td>
+            <td data-label="Fix">Shrink <code class="inline-code">max.poll.records</code> + use <code class="inline-code">pause()</code>/<code class="inline-code">resume()</code> backpressure</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 27.1 · src/streaming/safe-consumer.ts — Manual-Commit Consumer With Poison-Pill DLQ Routing (TypeScript)</p>
+<pre class="book-code"><code class="language-typescript">export interface StreamMessage {
+  topic: string;
+  partition: number;
+  offset: string;
+  key: string | null;
+  value: Buffer;
+  headers: Record&lt;string, string&gt;;
+}
+
+export async function processMessageSafely(
+  msg: StreamMessage,
+  handler: (payload: unknown) =&gt; Promise&lt;void&gt;,
+  producer: KafkaProducer,
+  commitOffset: (nextOffset: string) =&gt; Promise&lt;void&gt;
+): Promise&lt;void&gt; {
+  const retryCount = Number(msg.headers["x-retry-count"] ?? "0");
+  let parsed: unknown;
+
+  try {
+    parsed = JSON.parse(msg.value.toString("utf8"));
+  } catch (parseErr: any) {
+    // Non-retryable poison pill: route straight to DLQ and advance offset!
+    await sendToTopic(producer, `${msg.topic}.dlq`, msg, "JSON_PARSE_ERROR", parseErr.message, retryCount);
+    await commitOffset(String(BigInt(msg.offset) + 1n));
+    return;
+  }
+
+  try {
+    await handler(parsed); // Must be idempotent via Consumer Inbox table (Day 25)!
+  } catch (err: any) {
+    const isTransient = err?.retryable === true;
+    const targetTopic =
+      !isTransient || retryCount &gt;= 2
+        ? `${msg.topic}.dlq`
+        : retryCount === 0
+          ? `${msg.topic}.retry-1m`
+          : `${msg.topic}.retry-15m`;
+
+    await sendToTopic(producer, targetTopic, msg, err?.code ?? "HANDLER_ERR", String(err?.message), retryCount + 1);
+  }
+
+  // Commit offset ONLY after handler succeeded OR event was durably handed off to Retry/DLQ
+  await commitOffset(String(BigInt(msg.offset) + 1n));
+}</code></pre>
+    </div>
+  </section>
+
+  <!-- SECTION 4: 20% CODING BLOCK -->
+  <section class="space-y-5 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-2">
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~12 Minutes</p>
+      <h3 class="section-heading font-bold">4. Stateful Design #7: K-Way Heap Feed Merge (<code class="inline-code">Design Twitter</code>, LC #355)</h3>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">Design Twitter (LC #355)</strong> bridges coding interviews straight into Part IV's Global Social Feed System Design (Day 32)! Each user stores their own append-only tweet list tagged with a monotonic counter <code class="inline-code">time</code>, plus a hash set of <code class="inline-code">followees</code>.
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        How do you serve <code class="inline-code">getNewsFeed(userId)</code> (the 10 most recent tweets across the user + all <code class="inline-code">F</code> people they follow) WITHOUT collecting and sorting all <code class="inline-code">M</code> historical tweets? Use <strong class="text-[var(--foreground)]">K-Way Merge with a Max-Heap</strong> (negated timestamp in Python's min-heap <code class="inline-code">heapq</code>): push strictly the <em>single newest tweet</em> from each followee (<code class="inline-code">(-time, tweetId, followeeId, idx - 1)</code>), then pop at most <strong>10 times</strong>—each time pushing the popped followee's next older tweet! Runtime drops from <code class="inline-code">O(M log M)</code> down to <strong class="text-[var(--foreground)]"><code class="inline-code">O(F + 10 log F)</code></strong>!
+      </p>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 27.2 · Python — K-Way Max-Heap Timeline Merge (NeetCode / LC #355 Design Twitter)</p>
+<pre class="book-code"><code class="language-python">import heapq
+from collections import defaultdict
+
+class Twitter:
+    """
+    Fan-Out-on-Read Architecture:
+      - `postTweet`: O(1) append with monotonic global timestamp.
+      - `follow` / `unfollow`: O(1) hash-set mutation.
+      - `getNewsFeed`: O(F + 10 log F) k-way heap merge across F followees.
+    """
+    def __init__(self) -&gt; None:
+        self.tick = 0
+        self.tweets: dict[int, list[tuple[int, int]]] = defaultdict(list)
+        self.following: dict[int, set[int]] = defaultdict(set)
+
+    def postTweet(self, userId: int, tweetId: int) -&gt; None:
+        self.tick += 1
+        self.tweets[userId].append((self.tick, tweetId))
+
+    def getNewsFeed(self, userId: int) -&gt; list[int]:
+        sources = self.following[userId] | {userId}
+        heap: list[tuple[int, int, int, int]] = []
+
+        # Seed heap with ONLY the latest tweet from each followed user
+        for uid in sources:
+            if self.tweets[uid]:
+                idx = len(self.tweets[uid]) - 1
+                ts, tid = self.tweets[uid][idx]
+                heap.append((-ts, tid, uid, idx - 1))
+        heapq.heapify(heap)  # O(F) bottom-up heapify!
+
+        feed: list[int] = []
+        while heap and len(feed) &lt; 10:
+            _, tid, uid, prev_idx = heapq.heappop(heap)
+            feed.append(tid)
+            if prev_idx &gt;= 0:
+                ts, prev_tid = self.tweets[uid][prev_idx]
+                heapq.heappush(heap, (-ts, prev_tid, uid, prev_idx - 1))
+        return feed
+
+    def follow(self, followerId: int, followeeId: int) -&gt; None:
+        if followerId != followeeId:
+            self.following[followerId].add(followeeId)
+
+    def unfollow(self, followerId: int, followeeId: int) -&gt; None:
+        self.following[followerId].discard(followeeId)</code></pre>
+    </div>
+
+    <!-- Figure 27.5: LC #355 K-Way Heap Visual -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 184" class="w-full h-auto" role="img" aria-labelledby="fig275-title fig275-desc">
+        <title id="fig275-title">Figure 27.5: Design Twitter (LC #355) K-Way Max-Heap Merge Over Followee Timelines</title>
+        <desc id="fig275-desc">Left side shows 3 followee reverse-chronological lists: User A [(t=9, T9), (t=4, T4)], User B [(t=12, T12), (t=8, T8)], User C [(t=6, T6)]. Center Max-Heap holds ONLY 3 frontier items [(-12, T12), (-9, T9), (-6, T6)]. Popping (-12, T12) emits T12 and advances ONLY User B's pointer to push (-8, T8), extracting Top-10 in O(F + 10 log F).</desc>
+
+        <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">LC #355 K-WAY HEAP MERGE · SEED 1 LATEST TWEET PER FOLLOWEE, POP AT MOST 10&times;</text>
+
+        <!-- 3 User Lists -->
+        <rect x="14" y="34" width="212" height="36" rx="6" fill="var(--content)" stroke="var(--border)" />
+        <text x="26" y="56" fill="var(--foreground)" font-size="10" font-family="monospace">User A: [t=4:T4, <tspan fill="var(--chart-2)" font-weight="700">t=9:T9*</tspan>]</text>
+
+        <rect x="14" y="78" width="212" height="36" rx="6" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" />
+        <text x="26" y="100" fill="var(--foreground)" font-size="10" font-family="monospace">User B: [t=8:T8, <tspan fill="var(--success)" font-weight="700">t=12:T12*</tspan>]</text>
+
+        <rect x="14" y="122" width="212" height="36" rx="6" fill="var(--content)" stroke="var(--border)" />
+        <text x="26" y="144" fill="var(--foreground)" font-size="10" font-family="monospace">User C: [<tspan fill="var(--primary)" font-weight="700">t=6:T6*</tspan>]</text>
+
+        <!-- Arrows to Heap -->
+        <line x1="226" y1="52" x2="268" y2="86" stroke="var(--chart-2)" stroke-width="1.4" />
+        <line x1="226" y1="96" x2="268" y2="96" stroke="var(--success)" stroke-width="1.8" />
+        <line x1="226" y1="140" x2="268" y2="106" stroke="var(--primary)" stroke-width="1.4" />
+
+        <!-- Max Heap Box -->
+        <rect x="270" y="42" width="182" height="108" rx="8" fill="color-mix(in srgb, var(--primary) 11%, var(--card))" stroke="var(--primary)" stroke-width="1.5" />
+        <text x="361" y="62" text-anchor="middle" fill="var(--primary)" font-size="10" font-weight="700">MAX-HEAP (SIZE &le; F)</text>
+        <text x="361" y="84" text-anchor="middle" fill="var(--success)" font-size="10.5" font-weight="700" font-family="monospace">TOP: (-12, T12, B)</text>
+        <text x="361" y="104" text-anchor="middle" fill="var(--foreground)" font-size="9.5" font-family="monospace">(-9, T9, A)</text>
+        <text x="361" y="122" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5" font-family="monospace">(-6, T6, C)</text>
+        <text x="361" y="140" text-anchor="middle" fill="var(--warning)" font-size="8.5">Pop B &rarr; push (-8, T8)</text>
+
+        <line x1="452" y1="96" x2="480" y2="96" stroke="var(--success)" stroke-width="1.8" />
+        <polygon points="480,92 487,96 480,100" fill="var(--success)" />
+
+        <!-- Output Feed -->
+        <rect x="488" y="48" width="158" height="96" rx="8" fill="color-mix(in srgb, var(--success) 12%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="567" y="70" text-anchor="middle" fill="var(--success)" font-size="10" font-weight="700">TOP-10 FEED</text>
+        <text x="567" y="94" text-anchor="middle" fill="var(--foreground)" font-size="10.5" font-family="monospace">1. T12 (t=12)</text>
+        <text x="567" y="112" text-anchor="middle" fill="var(--foreground)" font-size="10.5" font-family="monospace">2. T9  (t=9)</text>
+        <text x="567" y="130" text-anchor="middle" fill="var(--foreground)" font-size="10.5" font-family="monospace">3. T8  (t=8)</text>
+
+        <text x="330" y="176" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Optimization: Only ever slice the last 10 tweets per user—nobody can contribute more than 10 items to a Top-10 feed!</text>
+      </svg>
+      <figcaption><strong>Figure 27.5.</strong> Using bottom-up <code class="inline-code">heapq.heapify(heap)</code> seeds <code class="inline-code">F</code> followees in <code class="inline-code">O(F)</code> rather than <code class="inline-code">O(F log F)</code>—and storing at most 10 tweets per user bounds memory neatly if tweets are only queried via Top-10 feeds.</figcaption>
+    </figure>
+  </section>
+
+  <!-- SECTION 5: RAPID RETENTION CHECK -->
+  <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
+    <h3 class="section-heading font-bold">5. 3-Minute Rapid Retention Check</h3>
+    <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Why does autoscaling a Kafka consumer group from 12 pods to 24 pods deliver zero speedup on a 12-partition topic?</strong> At most one consumer instance within a Consumer Group can read a given partition simultaneously, leaving the extra 12 pods idle until partition count increases.</li>
+      <li><strong class="text-[var(--foreground)]">How does Kafka 4.0's KIP-848 eliminate rolling-deploy lag spikes?</strong> The broker's Group Coordinator incrementally reassigns only the departing pod's partitions using member epochs, letting unaffected pods process continuously without a global stop-the-world pause.</li>
+      <li><strong class="text-[var(--foreground)]">Why must you disable <code class="inline-code">enable.auto.commit</code> on financial or CDC consumers?</strong> Periodic background commits can advance the offset before your DB write finishes—permanently losing messages if the pod crashes mid-batch.</li>
+      <li><strong class="text-[var(--foreground)]">In LC #355, why do we push only 1 tweet per followee into the max-heap initially?</strong> Because each user's tweet list is already sorted chronologically, keeping heap size bounded by <code class="inline-code">F</code> followees (instead of all <code class="inline-code">M</code> historical tweets) delivers <code class="inline-code">O(F + 10 log F)</code> feed assembly.</li>
+    </ol>
+  </section>
+
+  <section class="refs-box measure space-y-2 text-sm text-[var(--muted-foreground)]">
+    <h3 class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">Optional Further Reading</h3>
+    <ul class="list-disc pl-5 space-y-1">
+      <li><a href="https://cwiki.apache.org/confluence/display/KAFKA/KIP-848%3A+The+Next+Generation+of+the+Consumer+Rebalance+Protocol" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Apache Kafka KIP-848 Specification</a> — Server-driven incremental consumer group rebalancing in Kafka 4.0.</li>
+      <li><a href="https://www.uber.com/blog/reliable-reprocessing/" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Uber Engineering — Building Reliable Reprocessing and Dead Letter Queues With Apache Kafka</a> — Non-blocking retry topic architecture at global scale.</li>
+    </ul>
+  </section>
+
+  <label class="day-complete-box">
+    <input type="checkbox" class="day-done-check" data-day="27" />
+    <span class="day-done-body space-y-0.5">
+      <span class="day-done-title block font-semibold text-sm">Mark Day 27 Complete</span>
+      <span class="block text-xs text-[var(--muted-foreground)]">Completed Kafka KRaft &amp; KIP-848, work queues vs. logs, non-blocking DLQs, backpressure, and LC #355.</span>
+    </span>
+  </label>
+</article>
