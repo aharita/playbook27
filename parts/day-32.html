@@ -35,7 +35,7 @@
   <figure class="book-figure">
     <svg viewBox="0 0 660 218" class="w-full h-auto" role="img" aria-labelledby="fig321-title fig321-desc">
       <title id="fig321-title">Figure 32.1: Fan-Out-on-Write vs. Fan-Out-on-Read vs. Hybrid Push/Pull Architecture</title>
-      <desc id="fig321-desc">Three vertical comparison cards. Card 1 (Pure Push): O(1) fast reads from pre-built inbox, but 80M-follower celebrity posts cause catastrophic write storm. Card 2 (Pure Pull): Zero write fan-out, but reading across 1,000 followed users melts DB/p99 latency. Card 3 (Hybrid Push/Pull Winner): Push normal authors (< 50K followers) into active followers' Valkey inboxes; keep celebrities (> 50K) in separate Outbox cache and K-way merge strictly the ~3-10 celebrities a user follows on read!</desc>
+      <desc id="fig321-desc">Three vertical comparison cards. Card 1 (Pure Push): O(1) fast reads from pre-built inbox, but 80M-follower celebrity posts cause catastrophic write storm. Card 2 (Pure Pull): Zero write fan-out, but reading across 1,000 followed users melts DB/p99 latency. Card 3 (Hybrid Push/Pull Winner): Push normal authors (&lt; 50K followers) into active followers' Valkey inboxes; keep celebrities (&gt; 50K) in separate Outbox cache and K-way merge strictly the ~3-10 celebrities a user follows on read!</desc>
 
       <!-- Card 1: Pure Push -->
       <rect x="12" y="16" width="204" height="186" rx="8" fill="color-mix(in srgb, var(--warning) 9%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
@@ -90,7 +90,7 @@
     <figure class="book-figure">
       <svg viewBox="0 0 660 236" class="w-full h-auto" role="img" aria-labelledby="fig322-title fig322-desc">
         <title id="fig322-title">Figure 32.2: Complete Hybrid Social News Feed Write Path and Read/Ranking Path</title>
-        <desc id="fig322-desc">Top half (Write Path): Author posts -> Post DB + Outbox -> Kafka -> Fan-Out Workers query Graph Service; if < 50K followers push post_id to active Valkey User Inboxes (capped 500); if Celebrity (>50K) skip fan-out and leave in Celeb Outbox Cache. Bottom half (Read Path): Viewer calls Feed Service -> Parallel fetch (Valkey Inbox + Celeb Outbox Pull) -> Dedupe &amp; ML Ranker (500 -> 20) -> Hydrate 20 objects via Post/User Cache + CDN Media in < 95ms p95.</desc>
+        <desc id="fig322-desc">Top half (Write Path): Author posts -&gt; Post DB + Outbox -&gt; Kafka -&gt; Fan-Out Workers query Graph Service; if &lt; 50K followers push post_id to active Valkey User Inboxes (capped 500); if Celebrity (&gt;50K) skip fan-out and leave in Celeb Outbox Cache. Bottom half (Read Path): Viewer calls Feed Service -&gt; Parallel fetch (Valkey Inbox + Celeb Outbox Pull) -&gt; Dedupe &amp; ML Ranker (500 -&gt; 20) -&gt; Hydrate 20 objects via Post/User Cache + CDN Media in &lt; 95ms p95.</desc>
 
         <text x="14" y="18" fill="var(--primary)" font-size="10.5" font-weight="700">WRITE PATH (ASYNC HYBRID FAN-OUT)</text>
 
@@ -180,7 +180,7 @@
     <figure class="book-figure">
       <svg viewBox="0 0 660 156" class="w-full h-auto" role="img" aria-labelledby="fig324-title fig324-desc">
         <title id="fig324-title">Figure 32.4: Why OFFSET Pagination Duplicates Live Feed Posts vs. Keyset Cursor Pagination</title>
-        <desc id="fig324-desc">Left panel (Broken OFFSET): Page 1 fetches [P10, P9, P8] (offset 0, limit 3). New post P11 arrives shifting every index right by 1. Page 2 (offset 3, limit 3) returns [P8, P7, P6] -> DUPLICATE P8! Right panel (Keyset Cursor): Page 1 returns cursor='before:P8'. Even after P11 arrives, Page 2 runs WHERE id < P8 LIMIT 3 -> cleanly returns [P7, P6, P5] with O(log N) index seek!</desc>
+        <desc id="fig324-desc">Left panel (Broken OFFSET): Page 1 fetches [P10, P9, P8] (offset 0, limit 3). New post P11 arrives shifting every index right by 1. Page 2 (offset 3, limit 3) returns [P8, P7, P6] -&gt; DUPLICATE P8! Right panel (Keyset Cursor): Page 1 returns cursor='before:P8'. Even after P11 arrives, Page 2 runs WHERE id &lt; P8 LIMIT 3 -&gt; cleanly returns [P7, P6, P5] with O(log N) index seek!</desc>
 
         <line x1="330" y1="12" x2="330" y2="146" stroke="var(--border)" stroke-width="1.2" stroke-dasharray="4 4" />
 
@@ -380,7 +380,7 @@ def is_balanced(root: Optional[TreeNode]) -&gt; bool:
     <figure class="book-figure">
       <svg viewBox="0 0 660 192" class="w-full h-auto" role="img" aria-labelledby="fig325-title fig325-desc">
         <title id="fig325-title">Figure 32.5: Diameter of Binary Tree (LC #543) Highlighting Longest Path Passing Below Root</title>
-        <desc id="fig325-desc">Tree where Root 1 has tiny right child 9 (height 1) and tall left child 2 (left height 2, right height 2). Diameter passes through Node 2 (4 edges: 6->4->2->5->7) NOT through Root 1 (only 3+1=4 or less)! Bottom-up annotations show exact (lh, rh) heights returned at every node in one O(n) post-order sweep.</desc>
+        <desc id="fig325-desc">Tree where Root 1 has tiny right child 9 (height 1) and tall left child 2 (left height 2, right height 2). Diameter passes through Node 2 (4 edges: 6-&gt;4-&gt;2-&gt;5-&gt;7) NOT through Root 1 (only 3+1=4 or less)! Bottom-up annotations show exact (lh, rh) heights returned at every node in one O(n) post-order sweep.</desc>
 
         <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">LC #543 POST-ORDER TRACE · LONGEST PATH MAY PASS THROUGH AN INTERNAL SUBTREE (NOT ROOT!)</text>
 

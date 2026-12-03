@@ -153,7 +153,7 @@ export async function handlePaymentWebhook(req: Request, res: Response, db: Db, 
     <figure class="book-figure">
       <svg viewBox="0 0 660 180" class="w-full h-auto" role="img" aria-labelledby="fig523-title fig523-desc">
         <title id="fig523-title">Figure 52.3: Non-Atomic Dual-Write Crash Windows vs. Single-Transaction Inbox + Ledger + Outbox</title>
-        <desc id="fig523-desc">Top strip shows Flawed PR #5109 executing 5 separate I/O calls with crash traps between each: crash after UPDATE wallets -> double credit on retry; crash before kafka.publish -> paid order never ships; sync email exceeds 5s -> Stripe retries infinitely! Bottom strip shows Hardened Single ACID Transaction: Inbox INSERT ON CONFLICT + Monotonic Order Guard + Balanced Double-Entry Journal + Outbox INSERT all commit atomically in 15ms -> HTTP 200 -> Async CDC Relay emits Kafka &amp; Email safely!</desc>
+        <desc id="fig523-desc">Top strip shows Flawed PR #5109 executing 5 separate I/O calls with crash traps between each: crash after UPDATE wallets -&gt; double credit on retry; crash before kafka.publish -&gt; paid order never ships; sync email exceeds 5s -&gt; Stripe retries infinitely! Bottom strip shows Hardened Single ACID Transaction: Inbox INSERT ON CONFLICT + Monotonic Order Guard + Balanced Double-Entry Journal + Outbox INSERT all commit atomically in 15ms -&gt; HTTP 200 -&gt; Async CDC Relay emits Kafka &amp; Email safely!</desc>
 
         <rect x="10" y="14" width="640" height="68" rx="8" fill="color-mix(in srgb, var(--error) 8%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
         <text x="24" y="33" fill="var(--error)" font-size="9" font-weight="700">1. FLAWED PR #5109 · 5 UNGUARDED I/O HOPS (DOUBLE CREDITS, LOST ORDERS &amp; 5s TIMEOUTS!)</text>
@@ -175,7 +175,7 @@ export async function handlePaymentWebhook(req: Request, res: Response, db: Db, 
     <figure class="book-figure">
       <svg viewBox="0 0 660 168" class="w-full h-auto" role="img" aria-labelledby="fig524-title fig524-desc">
         <title id="fig524-title">Figure 52.4: Monotonic Payment State Machine Blocking Out-of-Order Webhook Regressions</title>
-        <desc id="fig524-desc">Directed acyclic state progression: PENDING -> AUTHORIZED -> PAID -> REFUNDED / DISPUTED. Shows delayed payment.succeeded arriving after state is already REFUNDED: guarded SQL WHERE status IN ('PENDING', 'AUTHORIZED') affects 0 rows, logs out-of-order notice, and returns HTTP 200 safely without reverting state!</desc>
+        <desc id="fig524-desc">Directed acyclic state progression: PENDING -&gt; AUTHORIZED -&gt; PAID -&gt; REFUNDED / DISPUTED. Shows delayed payment.succeeded arriving after state is already REFUNDED: guarded SQL WHERE status IN ('PENDING', 'AUTHORIZED') affects 0 rows, logs out-of-order notice, and returns HTTP 200 safely without reverting state!</desc>
 
         <rect x="20" y="42" width="110" height="40" rx="6" fill="var(--content)" stroke="var(--border)" /><text x="75" y="66" text-anchor="middle" fill="var(--foreground)" font-size="9" font-weight="700">PENDING</text>
         <rect x="164" y="42" width="118" height="40" rx="6" fill="color-mix(in srgb, var(--primary) 12%, var(--card))" stroke="var(--primary)" /><text x="223" y="66" text-anchor="middle" fill="var(--primary)" font-size="9" font-weight="700">AUTHORIZED</text>
@@ -338,7 +338,7 @@ def erase_overlap_intervals(intervals: list[list[int]]) -&gt; int:
     <figure class="book-figure">
       <svg viewBox="0 0 660 190" class="w-full h-auto" role="img" aria-labelledby="fig525-title fig525-desc">
         <title id="fig525-title">Figure 52.5: LC #253 Start-Sort Min-Heap Room Reuse vs. LC #435 End-Sort Greedy Proof</title>
-        <desc id="fig525-desc">Left panel (LC #253): Meetings [0,30], [5,10], [15,20]: [0,30] takes Room 1 (heap=[30]); [5,10] overlaps (5&lt;30) so opens Room 2 (heap=[10,30]); [15,20] sees earliest end 10 &lt;= 15 -> reuses Room 2 (heap=[20,30]) -> min rooms = 2! Right panel (LC #435): Why start-sort fails on [1,100], [2,3], [4,5] -> keeping long [1,100] deletes TWO meetings, whereas End-Sort keeps [2,3] &amp; [4,5] deleting strictly ONE ([1,100])!</desc>
+        <desc id="fig525-desc">Left panel (LC #253): Meetings [0,30], [5,10], [15,20]: [0,30] takes Room 1 (heap=[30]); [5,10] overlaps (5&lt;30) so opens Room 2 (heap=[10,30]); [15,20] sees earliest end 10 &lt;= 15 -&gt; reuses Room 2 (heap=[20,30]) -&gt; min rooms = 2! Right panel (LC #435): Why start-sort fails on [1,100], [2,3], [4,5] -&gt; keeping long [1,100] deletes TWO meetings, whereas End-Sort keeps [2,3] &amp; [4,5] deleting strictly ONE ([1,100])!</desc>
 
         <!-- Left: LC #253 -->
         <rect x="10" y="12" width="312" height="166" rx="8" fill="var(--content)" stroke="var(--primary)" stroke-width="1.4" />

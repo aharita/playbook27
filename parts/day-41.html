@@ -42,7 +42,7 @@
   <figure class="book-figure">
     <svg viewBox="0 0 660 254" class="w-full h-auto" role="img" aria-labelledby="fig411-title fig411-desc">
       <title id="fig411-title">Figure 41.1: End-to-End Enterprise Permissioned Hybrid RAG Architecture (CDC Ingestion, Zanzibar ReBAC &amp; Grounded Synthesis)</title>
-      <desc id="fig411-desc">Top Ingestion Plane: Enterprise Connectors (Drive/Slack/Jira/Okta SCIM) feed Kafka CDC into Layout-Aware Parser + SHA-256 Diff Chunker + Contextual Header Enricher -> writes vectors and BM25 postings tagged with org_id and flattened ACL group tokens into Hybrid Index, while writing relationship tuples into OpenFGA/Zanzibar. Bottom Query Plane: User query hits Deterministic Authz Middleware (never inside LLM!) -> pre-filtered Hybrid Search (BM25 + DiskANN) -> RRF + Cross-Encoder Rerank -> Live OpenFGA double-check on final Top-8 -> Grounded LLM with inline citations and audit log.</desc>
+      <desc id="fig411-desc">Top Ingestion Plane: Enterprise Connectors (Drive/Slack/Jira/Okta SCIM) feed Kafka CDC into Layout-Aware Parser + SHA-256 Diff Chunker + Contextual Header Enricher -&gt; writes vectors and BM25 postings tagged with org_id and flattened ACL group tokens into Hybrid Index, while writing relationship tuples into OpenFGA/Zanzibar. Bottom Query Plane: User query hits Deterministic Authz Middleware (never inside LLM!) -&gt; pre-filtered Hybrid Search (BM25 + DiskANN) -&gt; RRF + Cross-Encoder Rerank -&gt; Live OpenFGA double-check on final Top-8 -&gt; Grounded LLM with inline citations and audit log.</desc>
 
       <defs>
         <marker id="arr411" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
@@ -144,7 +144,7 @@
     <figure class="book-figure">
       <svg viewBox="0 0 660 202" class="w-full h-auto" role="img" aria-labelledby="fig412-title fig412-desc">
         <title id="fig412-title">Figure 41.2: Why Pure Post-Filtering Destroys Recall vs. Principal-Token Pre-Filter + Live OpenFGA Verification</title>
-        <desc id="fig412-desc">Left panel (Post-Filter Anti-Pattern): Vector ANN returns Top-50 global hits, 48 of which are Exec/HR restricted; post-filter strips 48 chunks leaving only 2 scraps and starving LLM context. Right panel (2026 Hybrid Winner): Expand Alice's ~30 principal tokens (user/teams/folders) -> push inline into BM25 + DiskANN pre-filter so all Top-50 retrieved candidates are 100% authorized -> rerank to Top-8 -> run 10ms live OpenFGA BatchCheck on 8 doc IDs closing any CDC revocation race.</desc>
+        <desc id="fig412-desc">Left panel (Post-Filter Anti-Pattern): Vector ANN returns Top-50 global hits, 48 of which are Exec/HR restricted; post-filter strips 48 chunks leaving only 2 scraps and starving LLM context. Right panel (2026 Hybrid Winner): Expand Alice's ~30 principal tokens (user/teams/folders) -&gt; push inline into BM25 + DiskANN pre-filter so all Top-50 retrieved candidates are 100% authorized -&gt; rerank to Top-8 -&gt; run 10ms live OpenFGA BatchCheck on 8 doc IDs closing any CDC revocation race.</desc>
 
         <!-- Left: Post-Filter -->
         <rect x="10" y="14" width="302" height="174" rx="8" fill="color-mix(in srgb, var(--error) 8%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
@@ -230,7 +230,7 @@
     <figure class="book-figure">
       <svg viewBox="0 0 660 184" class="w-full h-auto" role="img" aria-labelledby="fig413-title fig413-desc">
         <title id="fig413-title">Figure 41.3: Sub-Second Offboarding Revocation &amp; Metadata-Only Vector Patch Pipeline</title>
-        <desc id="fig413-desc">Timeline showing Alice leaving Finance at 09:00:00. At +50ms Okta SCIM deletes OpenFGA tuple (user:alice, member, team:finance) and publishes Valkey pub/sub cache invalidation. At +200ms any live RAG query hits OpenFGA BatchCheck -> IMMEDIATELY BLOCKED! Meanwhile at +1.5s Kafka CDC sync worker patches flattened acl_allow metadata payload in Vector Index with ZERO vector re-embedding cost.</desc>
+        <desc id="fig413-desc">Timeline showing Alice leaving Finance at 09:00:00. At +50ms Okta SCIM deletes OpenFGA tuple (user:alice, member, team:finance) and publishes Valkey pub/sub cache invalidation. At +200ms any live RAG query hits OpenFGA BatchCheck -&gt; IMMEDIATELY BLOCKED! Meanwhile at +1.5s Kafka CDC sync worker patches flattened acl_allow metadata payload in Vector Index with ZERO vector re-embedding cost.</desc>
 
         <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">SUB-SECOND REVOCATION TIMELINE · ZERO RE-EMBEDDING COST &amp; ZERO GHOST LEAKS</text>
 
@@ -271,7 +271,7 @@
     <figure class="book-figure">
       <svg viewBox="0 0 660 184" class="w-full h-auto" role="img" aria-labelledby="fig414-title fig414-desc">
         <title id="fig414-title">Figure 41.4: Small-to-Big Parent Expansion, Abstention Threshold Gate &amp; Post-Generation Citation Verification</title>
-        <desc id="fig414-desc">Pipeline showing retrieved 350-token child chunks passing through Cross-Encoder reranker score threshold check (if max score &lt; 0.35 -> Abstain cleanly with zero hallucination!). Above threshold, expand children into 1,000-token Parent Sections wrapped in &lt;source id="S1"&gt; XML blocks -> LLM generates cited response -> Deterministic Citation Verifier validates every [S#] tag exists, belongs to authorized set, and matches source span before streaming to UI.</desc>
+        <desc id="fig414-desc">Pipeline showing retrieved 350-token child chunks passing through Cross-Encoder reranker score threshold check (if max score &lt; 0.35 -&gt; Abstain cleanly with zero hallucination!). Above threshold, expand children into 1,000-token Parent Sections wrapped in &lt;source id="S1"&gt; XML blocks -&gt; LLM generates cited response -&gt; Deterministic Citation Verifier validates every [S#] tag exists, belongs to authorized set, and matches source span before streaming to UI.</desc>
 
         <rect x="12" y="26" width="136" height="122" rx="7" fill="var(--content)" stroke="var(--primary)" stroke-width="1.4" />
         <text x="80" y="47" text-anchor="middle" fill="var(--primary)" font-size="9" font-weight="700">1. Child Hit &rarr; Parent</text>
@@ -528,7 +528,7 @@ def max_area_of_island(grid: list[list[int]]) -&gt; int:
   <section class="refs-box measure space-y-2 text-sm text-[var(--muted-foreground)]">
     <h3 class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">Optional Further Reading</h3>
     <ul class="list-disc pl-5 space-y-1">
-      <li><a href="https://openfga.dev/docs/getting-started/immutable-rag" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">OpenFGA (CNCF) — Fine-Grained Authorization &amp; Zanzibar ReBAC for Enterprise RAG</a> — Relationship modeling, <code class="inline-code">BatchCheck</code>, and hybrid ACL filtering patterns.</li>
+      <li><a href="https://openfga.dev/docs/fga" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">OpenFGA (CNCF) — Fine-Grained Authorization &amp; Zanzibar ReBAC for Enterprise RAG</a> — Relationship modeling, <code class="inline-code">BatchCheck</code>, and hybrid ACL filtering patterns.</li>
       <li><a href="https://www.anthropic.com/news/contextual-retrieval" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Anthropic Research — Contextual Retrieval (BM25 + Embeddings + Reranking)</a> — Quantified recall gains from prepending chunk-level document context headers.</li>
       <li><a href="https://research.google/pubs/zanzibar-googles-consistent-global-authorization-system/" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Google Research (USENIX ATC) — Zanzibar: Google's Consistent, Global Authorization System</a> — The foundational relationship-graph architecture behind Google Drive &amp; YouTube ACLs.</li>
     </ul>

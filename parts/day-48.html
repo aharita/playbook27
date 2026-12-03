@@ -41,7 +41,7 @@
   <figure class="book-figure">
     <svg viewBox="0 0 660 250" class="w-full h-auto" role="img" aria-labelledby="fig481-title fig481-desc">
       <title id="fig481-title">Figure 48.1: End-to-End Sub-500ms Multimodal Voice &amp; Video Real-Time AI Streaming Architecture</title>
-      <desc id="fig481-desc">Browser/Mobile client captures 20ms Opus audio (with AEC echo cancellation) + 1 FPS adaptive video keyframes over UDP WebRTC to nearest Edge SFU PoP. Edge SFU routes over private fiber to regional Voice Agent Worker running Acoustic Silero VAD + Semantic Turn Detector + Barge-In Interruption Controller. Worker orchestrates either Cascaded Pipeline (Streaming STT -> Cached-Prefix LLM -> Clause-Streamed TTS) OR Native Speech-to-Speech Model, plus parallel Async Tool Execution with filler masking.</desc>
+      <desc id="fig481-desc">Browser/Mobile client captures 20ms Opus audio (with AEC echo cancellation) + 1 FPS adaptive video keyframes over UDP WebRTC to nearest Edge SFU PoP. Edge SFU routes over private fiber to regional Voice Agent Worker running Acoustic Silero VAD + Semantic Turn Detector + Barge-In Interruption Controller. Worker orchestrates either Cascaded Pipeline (Streaming STT -&gt; Cached-Prefix LLM -&gt; Clause-Streamed TTS) OR Native Speech-to-Speech Model, plus parallel Async Tool Execution with filler masking.</desc>
 
       <defs>
         <marker id="arr481" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
@@ -129,7 +129,7 @@
     <figure class="book-figure">
       <svg viewBox="0 0 660 186" class="w-full h-auto" role="img" aria-labelledby="fig482-title fig482-desc">
         <title id="fig482-title">Figure 48.2: Latency Waterfall Comparison — Serial Turn-Based (2,700 ms) vs. Clause-Pipelined Cascade (480 ms) vs. Native S2S (300 ms)</title>
-        <desc id="fig482-desc">Three horizontal time waterfalls compared against the 500ms human natural-turn threshold line. Bar 1 (Serial Naive): VAD 400ms + Full STT 500ms + Full LLM 1200ms + Full TTS 600ms = 2,700ms (broken UX!). Bar 2 (Overlapped Streaming Cascade): Live STT + EOT 120ms + LLM TTFT 180ms + First Clause TTS 115ms + WebRTC 65ms = 480ms (natural cadence!). Bar 3 (Native S2S): Direct Audio Token In -> Native Audio Token Out = 300ms.</desc>
+        <desc id="fig482-desc">Three horizontal time waterfalls compared against the 500ms human natural-turn threshold line. Bar 1 (Serial Naive): VAD 400ms + Full STT 500ms + Full LLM 1200ms + Full TTS 600ms = 2,700ms (broken UX!). Bar 2 (Overlapped Streaming Cascade): Live STT + EOT 120ms + LLM TTFT 180ms + First Clause TTS 115ms + WebRTC 65ms = 480ms (natural cadence!). Bar 3 (Native S2S): Direct Audio Token In -&gt; Native Audio Token Out = 300ms.</desc>
 
         <!-- 500ms vertical SLA line -->
         <line x1="234" y1="26" x2="234" y2="174" stroke="var(--success)" stroke-width="1.6" stroke-dasharray="4 3" />
@@ -218,7 +218,7 @@
     <figure class="book-figure">
       <svg viewBox="0 0 660 184" class="w-full h-auto" role="img" aria-labelledby="fig483-title fig483-desc">
         <title id="fig483-title">Figure 48.3: Semantic Turn-Taking &amp; Sub-80ms Barge-In Interruption State Machine</title>
-        <desc id="fig483-desc">Four-state voice conversation FSM: LISTENING (Silero VAD + streaming STT) -> Semantic EOT Classifier checks P(done): if dangling phrase ("and um...") stretch timer to 1200ms; if complete thought trigger THINKING/STREAMING in 200ms -> SPEAKING (WebRTC audio out). If user interrupts during SPEAKING: BARGE-IN fires in under 80ms, aborting LLM+TTS, clearing playback buffer, and truncating assistant transcript strictly to last spoken timestamp before returning to LISTENING.</desc>
+        <desc id="fig483-desc">Four-state voice conversation FSM: LISTENING (Silero VAD + streaming STT) -&gt; Semantic EOT Classifier checks P(done): if dangling phrase ("and um...") stretch timer to 1200ms; if complete thought trigger THINKING/STREAMING in 200ms -&gt; SPEAKING (WebRTC audio out). If user interrupts during SPEAKING: BARGE-IN fires in under 80ms, aborting LLM+TTS, clearing playback buffer, and truncating assistant transcript strictly to last spoken timestamp before returning to LISTENING.</desc>
 
         <rect x="10" y="34" width="136" height="106" rx="7" fill="color-mix(in srgb, var(--primary) 10%, var(--card))" stroke="var(--primary)" stroke-width="1.5" />
         <text x="78" y="55" text-anchor="middle" fill="var(--primary)" font-size="9.2" font-weight="700">1. LISTENING</text>
@@ -258,7 +258,7 @@
     <figure class="book-figure">
       <svg viewBox="0 0 660 172" class="w-full h-auto" role="img" aria-labelledby="fig484-title fig484-desc">
         <title id="fig484-title">Figure 48.4: Masking Multi-Second Tool Latency With Natural Conversational Fillers &amp; Speculative Read Pre-Fetch</title>
-        <desc id="fig484-desc">Two-track parallel timeline during a 1,400ms Order Lookup API call: Audio Track plays natural spoken bridge ("Let me pull up your latest order...") over 1,100ms while Backend Track executes the CRM REST RPC concurrently in 1,400ms -> user perceives only 300ms pause instead of 1,400ms dead air! Read-only lookups can even fire speculatively on stable STT partials.</desc>
+        <desc id="fig484-desc">Two-track parallel timeline during a 1,400ms Order Lookup API call: Audio Track plays natural spoken bridge ("Let me pull up your latest order...") over 1,100ms while Backend Track executes the CRM REST RPC concurrently in 1,400ms -&gt; user perceives only 300ms pause instead of 1,400ms dead air! Read-only lookups can even fire speculatively on stable STT partials.</desc>
 
         <text x="14" y="20" fill="var(--foreground)" font-size="10" font-weight="700">MASKING 1,400 ms EXTERNAL TOOL LATENCY &rarr; 300 ms PERCEIVED WAIT!</text>
 
@@ -425,7 +425,7 @@
     <figure class="book-figure">
       <svg viewBox="0 0 660 192" class="w-full h-auto" role="img" aria-labelledby="fig485-title fig485-desc">
         <title id="fig485-title">Figure 48.5: LC #1584 Dense Prim's Minimum Spanning Tree Growing Cut vs. Kruskal Sparse Trade-Off</title>
-        <desc id="fig485-desc">Left shows 4 2D points A(0,0), B(2,2), C(3,10), D(5,2) connected greedily by shortest cut edges: A->B (cost 4), B->D (cost 3), B->C (cost 9) = Total MST cost 16. Right compares Prim's O(N^2)/O(N) dense array sweep (best when E ~ N^2) vs. Kruskal's O(E log E) Union-Find (best when graph is sparse with explicit edge list).</desc>
+        <desc id="fig485-desc">Left shows 4 2D points A(0,0), B(2,2), C(3,10), D(5,2) connected greedily by shortest cut edges: A-&gt;B (cost 4), B-&gt;D (cost 3), B-&gt;C (cost 9) = Total MST cost 16. Right compares Prim's O(N^2)/O(N) dense array sweep (best when E ~ N^2) vs. Kruskal's O(E log E) Union-Find (best when graph is sparse with explicit edge list).</desc>
 
         <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">LC #1584 · PRIM'S MST CUT PROPERTY (DENSE O(N&sup2;) / O(N) SPACE)</text>
 

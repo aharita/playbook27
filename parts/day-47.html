@@ -36,7 +36,7 @@
   <figure class="book-figure">
     <svg viewBox="0 0 660 250" class="w-full h-auto" role="img" aria-labelledby="fig471-title fig471-desc">
       <title id="fig471-title">Figure 47.1: End-to-End Enterprise Guardrails, Reversible PII Tokenization Proxy &amp; Streaming Output Moderation</title>
-      <desc id="fig471-desc">Inside Private VPC Boundary: User prompt passes through (1) Unicode Normalizer + Deterministic Checksum/Secret + Local ONNX NER Redactor replacing real PII with consistent request-scoped placeholders stored in KMS-encrypted ephemeral Valkey (TTL 300s). (2) Sanitized prompt launches Parallel Speculative Race: Main External LLM runs simultaneously with 35ms Prompt-Injection/Safety Classifier; if BLOCK, cancel LLM before Token #1 flushes! (3) Safe LLM SSE tokens flow through a 32-token Sliding Window Output Classifier checking toxicity/policy -> (4) Reversible Detokenizer restores exact placeholders inside VPC before delivering clean text to user + immutable audit log.</desc>
+      <desc id="fig471-desc">Inside Private VPC Boundary: User prompt passes through (1) Unicode Normalizer + Deterministic Checksum/Secret + Local ONNX NER Redactor replacing real PII with consistent request-scoped placeholders stored in KMS-encrypted ephemeral Valkey (TTL 300s). (2) Sanitized prompt launches Parallel Speculative Race: Main External LLM runs simultaneously with 35ms Prompt-Injection/Safety Classifier; if BLOCK, cancel LLM before Token #1 flushes! (3) Safe LLM SSE tokens flow through a 32-token Sliding Window Output Classifier checking toxicity/policy -&gt; (4) Reversible Detokenizer restores exact placeholders inside VPC before delivering clean text to user + immutable audit log.</desc>
 
       <defs>
         <marker id="arr471" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
@@ -123,7 +123,7 @@
     <figure class="book-figure">
       <svg viewBox="0 0 660 186" class="w-full h-auto" role="img" aria-labelledby="fig472-title fig472-desc">
         <title id="fig472-title">Figure 47.2: Sequential Guardrail Latency Tax vs. Parallel Speculative Classifier Racing</title>
-        <desc id="fig472-desc">Top strip (Sequential Anti-Pattern): PII Redact (8ms) -> Input Classifier (55ms) -> Policy Guard (80ms) -> LLM Prefill (450ms) = 593ms TTFT (+143ms penalty on every benign user!). Bottom strip (Parallel Speculative Race): PII Redact (8ms) -> Launch Main LLM Prefill (450ms) AND Safety/Policy Classifiers (80ms) simultaneously; classifiers finish 370ms BEFORE Token #1 arrives -> 458ms TTFT (+0ms classifier tax on 99.5% safe traffic; instant abort on 0.5% attacks!).</desc>
+        <desc id="fig472-desc">Top strip (Sequential Anti-Pattern): PII Redact (8ms) -&gt; Input Classifier (55ms) -&gt; Policy Guard (80ms) -&gt; LLM Prefill (450ms) = 593ms TTFT (+143ms penalty on every benign user!). Bottom strip (Parallel Speculative Race): PII Redact (8ms) -&gt; Launch Main LLM Prefill (450ms) AND Safety/Policy Classifiers (80ms) simultaneously; classifiers finish 370ms BEFORE Token #1 arrives -&gt; 458ms TTFT (+0ms classifier tax on 99.5% safe traffic; instant abort on 0.5% attacks!).</desc>
 
         <!-- Sequential -->
         <rect x="10" y="14" width="640" height="72" rx="8" fill="color-mix(in srgb, var(--error) 8%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
@@ -201,7 +201,7 @@
     <figure class="book-figure">
       <svg viewBox="0 0 660 176" class="w-full h-auto" role="img" aria-labelledby="fig473-title fig473-desc">
         <title id="fig473-title">Figure 47.3: Destructive Redaction (Breaks Reasoning) vs. Reversible Per-Request Entity Tokenization</title>
-        <desc id="fig473-desc">Top compares Destructive Redaction: "Draft email from Alice (a@x.io) to Bob" -> "[REDACTED] ([REDACTED]) to [REDACTED]" -> LLM hallucinates confusion! Bottom shows Reversible Entity Tokenization: "Draft email from &lt;PERSON_1&gt; (&lt;EMAIL_1&gt;) to &lt;PERSON_2&gt;" -> External LLM reasons cleanly over distinct symbols -> VPC Proxy restores real Alice/Bob/email on output stream with zero raw PII leaving VPC.</desc>
+        <desc id="fig473-desc">Top compares Destructive Redaction: "Draft email from Alice (a@x.io) to Bob" -&gt; "[REDACTED] ([REDACTED]) to [REDACTED]" -&gt; LLM hallucinates confusion! Bottom shows Reversible Entity Tokenization: "Draft email from &lt;PERSON_1&gt; (&lt;EMAIL_1&gt;) to &lt;PERSON_2&gt;" -&gt; External LLM reasons cleanly over distinct symbols -&gt; VPC Proxy restores real Alice/Bob/email on output stream with zero raw PII leaving VPC.</desc>
 
         <rect x="10" y="14" width="640" height="64" rx="7" fill="color-mix(in srgb, var(--error) 8%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
         <text x="24" y="34" fill="var(--error)" font-size="9" font-weight="700">1. DESTRUCTIVE REDACTION (CORRUPTS ENTITY COREFERENCE!)</text>
@@ -219,7 +219,7 @@
     <figure class="book-figure">
       <svg viewBox="0 0 660 182" class="w-full h-auto" role="img" aria-labelledby="fig474-title fig474-desc">
         <title id="fig474-title">Figure 47.4: Sliding-Window Streaming Output Safety Gate &amp; Shadow Classifier Promotion Ladder</title>
-        <desc id="fig474-desc">Left panel shows LLM token stream flowing into a 32-token sliding sentence lookahead buffer (~220ms). Safety SLM scores each completed clause with 8-token overlap so boundary-split violations cannot slip through; SAFE flushes to client, UNSAFE aborts stream and sends UI safety_replace frame. Right panel shows Shadow Classifier Promotion: deploy v2 classifier in dark shadow mode -> compare FP/FN against v1 -> verify &lt;0.2% over-refusal rate -> gradually shift 1% -> 10% -> 100%.</desc>
+        <desc id="fig474-desc">Left panel shows LLM token stream flowing into a 32-token sliding sentence lookahead buffer (~220ms). Safety SLM scores each completed clause with 8-token overlap so boundary-split violations cannot slip through; SAFE flushes to client, UNSAFE aborts stream and sends UI safety_replace frame. Right panel shows Shadow Classifier Promotion: deploy v2 classifier in dark shadow mode -&gt; compare FP/FN against v1 -&gt; verify &lt;0.2% over-refusal rate -&gt; gradually shift 1% -&gt; 10% -&gt; 100%.</desc>
 
         <rect x="10" y="14" width="340" height="154" rx="8" fill="color-mix(in srgb, var(--primary) 8%, var(--card))" stroke="var(--primary)" stroke-width="1.4" />
         <text x="180" y="34" text-anchor="middle" fill="var(--primary)" font-size="9.3" font-weight="700">1. SLIDING-WINDOW STREAMING OUTPUT GATE</text>
@@ -364,7 +364,7 @@
     <figure class="book-figure">
       <svg viewBox="0 0 660 194" class="w-full h-auto" role="img" aria-labelledby="fig475-title fig475-desc">
         <title id="fig475-title">Figure 47.5: LC #787 Bellman-Ford Round Snapshot Invariant (Why prev = dist[:] Prevents Multi-Hop Cascading)</title>
-        <desc id="fig475-desc">Left shows 3-city chain 0 -(100)-> 1 -(100)-> 2 plus direct flight 0 -(500)-> 2 with k=0 stops allowed (max 1 edge!). Without prev=dist[:], Round 1 relaxes 0->1 (100) and then IMMEDIATELY cascades 1->2 (200) illegally using 2 edges in 1 round! With prev=dist[:], Round 1 reads prev[1]=INF so 1->2 cannot fire until Round 2, returning exact valid cost 500 for k=0 (and 200 for k=1!).</desc>
+        <desc id="fig475-desc">Left shows 3-city chain 0 -(100)-&gt; 1 -(100)-&gt; 2 plus direct flight 0 -(500)-&gt; 2 with k=0 stops allowed (max 1 edge!). Without prev=dist[:], Round 1 relaxes 0-&gt;1 (100) and then IMMEDIATELY cascades 1-&gt;2 (200) illegally using 2 edges in 1 round! With prev=dist[:], Round 1 reads prev[1]=INF so 1-&gt;2 cannot fire until Round 2, returning exact valid cost 500 for k=0 (and 200 for k=1!).</desc>
 
         <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">LC #787 · BELLMAN-FORD ROUND SNAPSHOT (k = 0 STOPS &rArr; STRICTLY 1 EDGE!)</text>
 

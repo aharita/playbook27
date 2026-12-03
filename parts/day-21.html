@@ -253,7 +253,7 @@
     <figure class="book-figure">
       <svg viewBox="0 0 660 242" class="w-full h-auto" role="img" aria-labelledby="fig213-title fig213-desc">
         <title id="fig213-title">Figure 21.3: Write Skew Sequence Diagram — Two Doctors Go Off-Call Simultaneously Under Snapshot Isolation</title>
-        <desc id="fig213-desc">Three-lifeline sequence diagram with T1 (Dr. Alice) on the left, Postgres MVCC Repeatable Read in the center, and T2 (Dr. Bob) on the right. Initial state has both Alice and Bob on call (count=2, rule >= 1). Both T1 and T2 query on_call count from the same snapshot and receive 2. T1 updates row id=alice to false; T2 updates disjoint row id=bob to false. Because the updated row sets do not intersect, both commits succeed, leaving zero doctors on call and breaking the application invariant.</desc>
+        <desc id="fig213-desc">Three-lifeline sequence diagram with T1 (Dr. Alice) on the left, Postgres MVCC Repeatable Read in the center, and T2 (Dr. Bob) on the right. Initial state has both Alice and Bob on call (count=2, rule &gt;= 1). Both T1 and T2 query on_call count from the same snapshot and receive 2. T1 updates row id=alice to false; T2 updates disjoint row id=bob to false. Because the updated row sets do not intersect, both commits succeed, leaving zero doctors on call and breaking the application invariant.</desc>
 
         <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">WRITE SKEW SEQUENCE · SNAPSHOT ISOLATION ALLOWS DISJOINT ROW UPDATES TO BREAK INVARIANT</text>
 
@@ -337,7 +337,7 @@
     <figure class="book-figure">
       <svg viewBox="0 0 660 232" class="w-full h-auto" role="img" aria-labelledby="fig214-title fig214-desc">
         <title id="fig214-title">Figure 21.4: PostgreSQL SSI rw-Antidependency Cycle Detection vs. Google Cloud Spanner TrueTime Commit Wait</title>
-        <desc id="fig214-desc">Two side-by-side panels. Left panel shows PostgreSQL SSI: T1 (Alice) and T2 (Bob) both hold non-blocking SIREAD locks on Shift #42. T1's update creates an rw-antidependency edge from T2 to T1, and T2's update creates an edge from T1 to T2, closing a dangerous rw-cycle. When T1 commits, Postgres aborts T2 with SQLSTATE 40001 so the client retries safely. Right panel shows Google Cloud Spanner TrueTime: T1 acquires 2PL locks, picks commit timestamp s1 = TT.now().latest, and sleeps through a bounded Commit Wait (<= 2 epsilon, under 14ms) until TT.now().earliest > s1 before releasing locks, mathematically guaranteeing any subsequent global transaction T2 receives s2 > s1.</desc>
+        <desc id="fig214-desc">Two side-by-side panels. Left panel shows PostgreSQL SSI: T1 (Alice) and T2 (Bob) both hold non-blocking SIREAD locks on Shift #42. T1's update creates an rw-antidependency edge from T2 to T1, and T2's update creates an edge from T1 to T2, closing a dangerous rw-cycle. When T1 commits, Postgres aborts T2 with SQLSTATE 40001 so the client retries safely. Right panel shows Google Cloud Spanner TrueTime: T1 acquires 2PL locks, picks commit timestamp s1 = TT.now().latest, and sleeps through a bounded Commit Wait (&lt;= 2 epsilon, under 14ms) until TT.now().earliest &gt; s1 before releasing locks, mathematically guaranteeing any subsequent global transaction T2 receives s2 &gt; s1.</desc>
 
         <line x1="330" y1="12" x2="330" y2="222" stroke="var(--border)" stroke-width="1.2" stroke-dasharray="4 4" />
 

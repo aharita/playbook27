@@ -40,7 +40,7 @@
   <figure class="book-figure">
     <svg viewBox="0 0 660 198" class="w-full h-auto" role="img" aria-labelledby="fig281-title fig281-desc">
       <title id="fig281-title">Figure 28.1: Fixed-Window 2x Boundary Burst Trap vs. Sliding Window Counter Overlap Formula</title>
-      <desc id="fig281-desc">Left panel (Fixed Window, limit 100/min): 100 requests arrive at 00:55-00:59 and 100 arrive at 01:00-01:04 -> 200 requests pass inside a 10-second rolling window (2x breach!). Right panel (Sliding Window Counter at 01:15, 25% into current minute): combines 75% of previous minute (0.75 * 84 = 63) + 100% of current minute (36) = 99 <= 100, stopping boundary bursts in 32 bytes of RAM.</desc>
+      <desc id="fig281-desc">Left panel (Fixed Window, limit 100/min): 100 requests arrive at 00:55-00:59 and 100 arrive at 01:00-01:04 -&gt; 200 requests pass inside a 10-second rolling window (2x breach!). Right panel (Sliding Window Counter at 01:15, 25% into current minute): combines 75% of previous minute (0.75 * 84 = 63) + 100% of current minute (36) = 99 &lt;= 100, stopping boundary bursts in 32 bytes of RAM.</desc>
 
       <line x1="330" y1="12" x2="330" y2="188" stroke="var(--border)" stroke-width="1.2" stroke-dasharray="4 4" />
 
@@ -88,7 +88,7 @@
   <figure class="book-figure">
     <svg viewBox="0 0 660 186" class="w-full h-auto" role="img" aria-labelledby="fig282-title fig282-desc">
       <title id="fig282-title">Figure 28.2: Token Bucket (Burst + Variable Cost) vs. Leaky Bucket / GCRA (Uniform Outflow)</title>
-      <desc id="fig282-desc">Left panel (Token Bucket): Refills at R tokens/sec up to capacity B; allows short burst of 50 requests or deducts variable cost (e.g. 4,000 LLM tokens) in one atomic step; rejects with 429 when tokens < cost. Right panel (Leaky Bucket / GCRA): Absorbs spiky inputs into a bounded queue / TAT schedule and emits requests at strictly constant intervals (1/R sec), shielding fragile downstream payment/vendor APIs from microbursts.</desc>
+      <desc id="fig282-desc">Left panel (Token Bucket): Refills at R tokens/sec up to capacity B; allows short burst of 50 requests or deducts variable cost (e.g. 4,000 LLM tokens) in one atomic step; rejects with 429 when tokens &lt; cost. Right panel (Leaky Bucket / GCRA): Absorbs spiky inputs into a bounded queue / TAT schedule and emits requests at strictly constant intervals (1/R sec), shielding fragile downstream payment/vendor APIs from microbursts.</desc>
 
       <line x1="330" y1="12" x2="330" y2="176" stroke="var(--border)" stroke-width="1.2" stroke-dasharray="4 4" />
 
@@ -211,7 +211,7 @@
     <figure class="book-figure">
       <svg viewBox="0 0 660 184" class="w-full h-auto" role="img" aria-labelledby="fig283-title fig283-desc">
         <title id="fig283-title">Figure 28.3: Multi-Pod TOCTOU Quota Leak vs. Single-Threaded Atomic Redis Lua Script</title>
-        <desc id="fig283-desc">Left panel (Broken GET+SET): Pod A and Pod B both GET tokens=1 simultaneously, both allow the request, and both SET tokens=0 -> quota breached! Right panel (Atomic Redis Lua EVALSHA): Pod A and Pod B both invoke EVALSHA; Redis executes Pod A's entire refill-check-decrement atomically (1 -> 0, ALLOW), then executes Pod B (sees 0 -> REJECT 429) in ~0.3ms with zero locks.</desc>
+        <desc id="fig283-desc">Left panel (Broken GET+SET): Pod A and Pod B both GET tokens=1 simultaneously, both allow the request, and both SET tokens=0 -&gt; quota breached! Right panel (Atomic Redis Lua EVALSHA): Pod A and Pod B both invoke EVALSHA; Redis executes Pod A's entire refill-check-decrement atomically (1 -&gt; 0, ALLOW), then executes Pod B (sees 0 -&gt; REJECT 429) in ~0.3ms with zero locks.</desc>
 
         <line x1="330" y1="12" x2="330" y2="174" stroke="var(--border)" stroke-width="1.2" stroke-dasharray="4 4" />
 
@@ -392,7 +392,7 @@ return { allowed, math.floor(tokens), retry_after }</code></pre>
     <figure class="book-figure">
       <svg viewBox="0 0 660 186" class="w-full h-auto" role="img" aria-labelledby="fig285-title fig285-desc">
         <title id="fig285-title">Figure 28.5: Design Hit Counter (LC #362) 300-Slot Circular Bucket Array Handling High Burst Load</title>
-        <desc id="fig285-desc">Fixed 300-slot ring array showing idx 0..299. Slot 1 holds (ts=301, hits=450) — overwriting expired ts=1 cleanly on wraparound! Slot 2 holds stale (ts=2, hits=99) ignored because 301 - 2 = 299? Wait: 302 - 2 = 300 >= 300 (expired!). Slot 299 holds active (ts=299, hits=120). Total memory stays constant 2.4KB regardless of QPS.</desc>
+        <desc id="fig285-desc">Fixed 300-slot ring array showing idx 0..299. Slot 1 holds (ts=301, hits=450) — overwriting expired ts=1 cleanly on wraparound! Slot 2 holds stale (ts=2, hits=99) ignored because 301 - 2 = 299? Wait: 302 - 2 = 300 &gt;= 300 (expired!). Slot 299 holds active (ts=299, hits=120). Total memory stays constant 2.4KB regardless of QPS.</desc>
 
         <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">LC #362 CIRCULAR RING (WINDOW = 300s) · getHits(ts = 302) SUMS SLOTS WITH (302 - times[i]) &lt; 300</text>
 

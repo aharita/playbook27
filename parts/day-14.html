@@ -115,7 +115,7 @@
     <figure class="book-figure">
       <svg viewBox="0 0 660 212" class="w-full h-auto" role="img" aria-labelledby="fig142-title fig142-desc">
         <title id="fig142-title">Figure 14.2: Row-Level LWW Silent Data Loss vs. Field-Level LWW-Map CRDT Merge</title>
-        <desc id="fig142-desc">Top baseline record #42: { temp: 36, notes: "OK" }. Offline Device A sets temp=41 at t=10:01; Offline Device B sets notes="Damaged seal" at t=10:02. Bottom Left (Row-Level LWW): Entire row from t=10:02 wins -> { temp: 36, notes: "Damaged seal" } SILENTLY ERASING Device A's critical temp=41 reading! Bottom Right (Field-Level CRDT Map): Compares HLC per field -> { temp: 41 (10:01), notes: "Damaged seal" (10:02) } preserving BOTH concurrent edits with zero data loss.</desc>
+        <desc id="fig142-desc">Top baseline record #42: { temp: 36, notes: "OK" }. Offline Device A sets temp=41 at t=10:01; Offline Device B sets notes="Damaged seal" at t=10:02. Bottom Left (Row-Level LWW): Entire row from t=10:02 wins -&gt; { temp: 36, notes: "Damaged seal" } SILENTLY ERASING Device A's critical temp=41 reading! Bottom Right (Field-Level CRDT Map): Compares HLC per field -&gt; { temp: 41 (10:01), notes: "Damaged seal" (10:02) } preserving BOTH concurrent edits with zero data loss.</desc>
 
         <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">CONCURRENT OFFLINE EDITS TO RECORD #42: BASELINE { temp: 36, notes: "OK" }</text>
 
@@ -246,7 +246,7 @@ export function mergeLwwDocuments(local: LwwDocument, remote: LwwDocument): LwwD
     <figure class="book-figure">
       <svg viewBox="0 0 660 202" class="w-full h-auto" role="img" aria-labelledby="fig143-title fig143-desc">
         <title id="fig143-title">Figure 14.3: Dynamo Leaderless Quorum Intersection (N=3, W=2, R=2) and Read Repair</title>
-        <desc id="fig143-desc">Client writes v=7 to N=3 replicas: Node 1 and Node 2 ACK (W=2 committed), while Node 3 is temporarily slow and stays at stale v=6. Next client reads from R=2 nodes (Node 2 holding v=7 and Node 3 holding v=6). Because W+R=4 > N=3, Node 2 overlaps and returns fresh v=7 to client, while coordinator triggers asynchronous Read Repair writing v=7 onto stale Node 3.</desc>
+        <desc id="fig143-desc">Client writes v=7 to N=3 replicas: Node 1 and Node 2 ACK (W=2 committed), while Node 3 is temporarily slow and stays at stale v=6. Next client reads from R=2 nodes (Node 2 holding v=7 and Node 3 holding v=6). Because W+R=4 &gt; N=3, Node 2 overlaps and returns fresh v=7 to client, while coordinator triggers asynchronous Read Repair writing v=7 onto stale Node 3.</desc>
 
         <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">LEADERLESS QUORUM (N = 3, W = 2, R = 2) + SELF-HEALING READ REPAIR</text>
 
@@ -299,7 +299,7 @@ export function mergeLwwDocuments(local: LwwDocument, remote: LwwDocument): LwwD
     <figure class="book-figure">
       <svg viewBox="0 0 660 176" class="w-full h-auto" role="img" aria-labelledby="fig144-title fig144-desc">
         <title id="fig144-title">Figure 14.4: Why Sloppy Quorums Break Naive W + R &gt; N Consistency During Network Partitions</title>
-        <desc id="fig144-desc">Network partition line divides Home Replicas (R1, R2, R3 holding stale v6) from Client A and Standby Nodes (S4, S5). With Sloppy Quorum enabled, Client A writes v7 to S4 and S5 (W=2 succeeds on non-home nodes!). Meanwhile Client B on the left reads R1 and R2 (R=2 succeeds!) and observes stale v6 despite W+R > N until partition heals and Hinted Handoff delivers v7 to home nodes.</desc>
+        <desc id="fig144-desc">Network partition line divides Home Replicas (R1, R2, R3 holding stale v6) from Client A and Standby Nodes (S4, S5). With Sloppy Quorum enabled, Client A writes v7 to S4 and S5 (W=2 succeeds on non-home nodes!). Meanwhile Client B on the left reads R1 and R2 (R=2 succeeds!) and observes stale v6 despite W+R &gt; N until partition heals and Hinted Handoff delivers v7 to home nodes.</desc>
 
         <text x="14" y="18" fill="var(--error)" font-size="11" font-weight="700">INTERVIEW TRAP: SLOPPY QUORUM BREAKS W + R &gt; N OVERLAP DURING A PARTITION</text>
 
@@ -412,7 +412,7 @@ export function mergeLwwDocuments(local: LwwDocument, remote: LwwDocument): LwwD
     <figure class="book-figure">
       <svg viewBox="0 0 660 186" class="w-full h-auto" role="img" aria-labelledby="fig145-title fig145-desc">
         <title id="fig145-title">Figure 14.5: Monotonic Answer-Space Feasibility Predicate for LC #875 (piles = [3, 6, 7, 11], h = 8)</title>
-        <desc id="fig145-desc">Horizontal answer space for eating speed k=1..11. Speeds k=1 (27h), k=2 (15h), k=3 (10h) evaluate False (red, exceed h=8). At k=4 (1+2+2+3 = 8h), predicate flips permanently to True (green) for k=4..11. Binary search tests mid=6 (True -> hi=6), mid=3 (False -> lo=4), mid=5 (True -> hi=5), mid=4 (True -> hi=4 == lo) converging on optimal k*=4 in just 4 evaluations.</desc>
+        <desc id="fig145-desc">Horizontal answer space for eating speed k=1..11. Speeds k=1 (27h), k=2 (15h), k=3 (10h) evaluate False (red, exceed h=8). At k=4 (1+2+2+3 = 8h), predicate flips permanently to True (green) for k=4..11. Binary search tests mid=6 (True -&gt; hi=6), mid=3 (False -&gt; lo=4), mid=5 (True -&gt; hi=5), mid=4 (True -&gt; hi=4 == lo) converging on optimal k*=4 in just 4 evaluations.</desc>
 
         <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">LC #875 ANSWER SPACE · piles = [3, 6, 7, 11], h = 8 &rarr; FIND FIRST TRUE (k* = 4)</text>
 
@@ -464,7 +464,7 @@ export function mergeLwwDocuments(local: LwwDocument, remote: LwwDocument): LwwD
     <ul class="list-disc pl-5 space-y-1">
       <li><a href="https://www.allthingsdistributed.com/files/amazon-dynamo-sosp2007.pdf" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Amazon Dynamo Paper (SOSP 2007)</a> — Canonical paper on leaderless quorums, sloppy quorums, hinted handoff, and Merkle trees.</li>
       <li><a href="https://automerge.org/docs/hello/" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Automerge CRDT Documentation</a> — Practical local-first JSON/document CRDT design and columnar storage.</li>
-      <li><a href="https://docs.powersync.com/architecture/overview" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">PowerSync Architecture Overview</a> — Server-authoritative Postgres-to-SQLite offline sync with outbox queues.</li>
+      <li><a href="https://powersync.com/" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">PowerSync Architecture Overview</a> — Server-authoritative Postgres-to-SQLite offline sync with outbox queues.</li>
     </ul>
   </section>
 

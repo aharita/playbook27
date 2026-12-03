@@ -35,7 +35,7 @@
   <figure class="book-figure">
     <svg viewBox="0 0 660 250" class="w-full h-auto" role="img" aria-labelledby="fig421-title fig421-desc">
       <title id="fig421-title">Figure 42.1: End-to-End Multi-Tenant LLM Gateway, Token Reservation, Prefix Routing &amp; Chargeback Architecture</title>
-      <desc id="fig421-desc">Client apps send OpenAI-compatible SSE requests into async Rust/Go Gateway Edge Pods. Step 1 validates tenant API key, PII policy, and runs atomic Two-Phase Token Budget Reservation in Valkey. Step 2 checks Tenant-Scoped Exact &amp; Semantic Cache. On miss, Step 3 Prefix-Aware Smart Router selects sticky upstream pool (Anthropic / OpenAI / Gemini / Self-Hosted vLLM) with pre-first-token failover on 429/529. On SSE stream close or abort, Step 4 refunds unused reserved micro-dollars to Valkey and streams immutable usage events to Kafka -> ClickHouse FinOps Chargeback.</desc>
+      <desc id="fig421-desc">Client apps send OpenAI-compatible SSE requests into async Rust/Go Gateway Edge Pods. Step 1 validates tenant API key, PII policy, and runs atomic Two-Phase Token Budget Reservation in Valkey. Step 2 checks Tenant-Scoped Exact &amp; Semantic Cache. On miss, Step 3 Prefix-Aware Smart Router selects sticky upstream pool (Anthropic / OpenAI / Gemini / Self-Hosted vLLM) with pre-first-token failover on 429/529. On SSE stream close or abort, Step 4 refunds unused reserved micro-dollars to Valkey and streams immutable usage events to Kafka -&gt; ClickHouse FinOps Chargeback.</desc>
 
       <defs>
         <marker id="arr421" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
@@ -128,7 +128,7 @@
     <figure class="book-figure">
       <svg viewBox="0 0 660 190" class="w-full h-auto" role="img" aria-labelledby="fig422-title fig422-desc">
         <title id="fig422-title">Figure 42.2: Two-Phase Token &amp; Micro-Dollar Reservation Preventing Concurrent LLM Budget Overdrafts</title>
-        <desc id="fig422-desc">Three-step horizontal flow. Step 1 (Pre-Flight Reserve): Estimate prompt (8K tokens) + max_tokens (4K) = worst-case $0.084 -> atomically deduct from tenant Valkey balance BEFORE calling LLM (blocks concurrent 200-request stampedes!). Step 2 (Zero-Buffer SSE Stream): Upstream emits 600 actual output tokens with 6K cached prompt hit = true cost $0.017. Step 3 (Finally True-Up Settlement): Atomically refund +$0.067 unused reserve back to Valkey and emit exact billing event to ClickHouse.</desc>
+        <desc id="fig422-desc">Three-step horizontal flow. Step 1 (Pre-Flight Reserve): Estimate prompt (8K tokens) + max_tokens (4K) = worst-case $0.084 -&gt; atomically deduct from tenant Valkey balance BEFORE calling LLM (blocks concurrent 200-request stampedes!). Step 2 (Zero-Buffer SSE Stream): Upstream emits 600 actual output tokens with 6K cached prompt hit = true cost $0.017. Step 3 (Finally True-Up Settlement): Atomically refund +$0.067 unused reserve back to Valkey and emit exact billing event to ClickHouse.</desc>
 
         <rect x="10" y="22" width="194" height="146" rx="8" fill="color-mix(in srgb, var(--warning) 10%, var(--card))" stroke="var(--warning)" stroke-width="1.5" />
         <text x="107" y="42" text-anchor="middle" fill="var(--warning)" font-size="9.4" font-weight="700">1. PRE-FLIGHT RESERVE</text>
