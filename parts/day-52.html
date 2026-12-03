@@ -1,0 +1,408 @@
+<article id="day-52" tabindex="-1" data-part="6" data-nav="Day 52 · PR Audit #2: Payment Webhook & Outbox" data-time="~60 min (80/20)" class="space-y-10">
+  <header class="space-y-3 measure">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 52 of 90 · Part VI: Brownfield Reviews, Concurrency &amp; Intervals/Heaps · ~48 min reading + ~12 min coding</p>
+    <h2 class="day-heading font-bold">Live Code Review Workshop #2: Auditing a Payment Webhook, Ledger &amp; Outbox PR (Replay Attacks, Rounding &amp; Non-Atomic Writes)</h2>
+    <p class="text-[var(--muted-foreground)]">
+      Master Stripe, Square, and fintech Staff/EM code reviews: catching nine catastrophic payment defects hidden inside a 45-line webhook handler (timing-attack HMAC <code class="inline-code">===</code>, parsed-body signature bugs, missing replay windows, IEEE 754 float-penny drift, dual-write DB/Kafka corruption, and out-of-order state regressions) plus Interval Scheduling (LC #253 &amp; LC #435).
+    </p>
+  </header>
+
+  <section class="nutshell-box measure space-y-2.5">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Verify webhook HMACs over raw unparsed bytes using constant-time equality:</strong> Computing HMAC over <code class="inline-code">JSON.stringify(req.body)</code> fails silently on whitespace/key-order differences, comparing with <code class="inline-code">===</code> leaks signature bytes via timing side-channels (use <code class="inline-code">crypto.timingSafeEqual</code>!), and omitting a 300-second timestamp check allows infinite webhook replay attacks!</li>
+      <li><strong class="text-[var(--foreground)]">Never process money with JavaScript <code class="inline-code">Number</code> floats:</strong> Expressions like <code class="inline-code">amount * 0.029</code> suffer IEEE 754 binary rounding drift and create unbalanced multi-leg journal entries; parse strictly integer minor units (<code class="inline-code">BigInt</code>) and assign the remainder leg deterministically (<code class="inline-code">merchant = gross - fee</code>)!</li>
+      <li><strong class="text-[var(--foreground)]">Eliminate dual-write corruption &amp; duplicate webhook crediting atomically:</strong> Persist <code class="inline-code">webhook_inbox(event_id UNIQUE)</code>, ledger journal rows, AND <code class="inline-code">outbox_events</code> inside ONE single ACID PostgreSQL transaction—never call <code class="inline-code">kafka.publish()</code> or external HTTP APIs mid-handler after <code class="inline-code">COMMIT</code>!</li>
+      <li><strong class="text-[var(--foreground)]">Webhooks arrive out of order and time out aggressively:</strong> A delayed <code class="inline-code">payment.succeeded</code> arriving AFTER <code class="inline-code">payment.refunded</code> must NEVER roll state backward; validate monotonic state transitions and ACK fast (&lt; 2 seconds) by handing slow PDF/email work to async outbox workers!</li>
+      <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Intervals Mastery #2 — Concurrent Peak Capacity via Min-Heap (<em>Meeting Rooms II</em>, LC #253) and End-Time Greedy Optimization (<em>Non-Overlapping Intervals</em>, LC #435).</li>
+    </ul>
+  </section>
+
+  <!-- SECTION 1 -->
+  <section class="measure space-y-4 text-[var(--muted-foreground)]">
+    <h3 class="section-heading font-bold text-[var(--foreground)]">1. Workshop Exercise: Audit Flawed Payment Webhook PR #5109 (Spot All 9 Bugs!)</h3>
+    <p>
+      Payment webhook handlers sit at the single most treacherous boundary in backend engineering: untrusted public internet HTTP traffic triggering irreversible financial credits, merchant payouts, and downstream fulfillment! Unlike an internal microservice bug that merely throws HTTP 500, a flawed webhook handler lets attackers <strong class="text-[var(--foreground)]">forge fake <code class="inline-code">payment.succeeded</code> events, double-credit wallets on retries, leak pennies across thousands of split invoices, or silently drop paid orders during Kafka hiccups</strong>.
+    </p>
+    <p>
+      Read <strong class="text-[var(--foreground)]">Listing 52.1</strong> carefully using yesterday's 4-Pass Severity Funnel (Security &rarr; Atomicity/Idempotency &rarr; Money Math &rarr; Operational Reliability) and identify all nine production defects before inspecting our line-by-line audit!
+    </p>
+
+    <!-- Listing 52.1: Flawed Payment Webhook PR -->
+    <div>
+      <p class="code-caption">Listing 52.1 · PR #5109 (FLAWED!) — src/billing/webhook-handler.ts — Spot All 9 Fintech &amp; Reliability Defects!</p>
+<pre class="book-code"><code class="language-typescript">// PR #5109: "Handle Stripe payment_intent.succeeded webhook &amp; credit merchant balance"
+import crypto from "node:crypto";
+
+export async function handlePaymentWebhook(req: Request, res: Response, db: Db, kafka: Kafka) {
+  const sig = req.headers["x-webhook-sig"] as string;
+  // BUG 1 &amp; 2: Hashes re-serialized JSON (not raw bytes!) &amp; uses timing-vulnerable !==
+  // BUG 3: Never validates signed timestamp tolerance -&gt; vulnerable to replay attacks!
+  const expected = crypto.createHmac("sha256", process.env.WEBHOOK_SECRET!)
+    .update(JSON.stringify(req.body)).digest("hex");
+  if (sig !== expected) return res.status(401).send("Invalid signature");
+
+  const { event_id, type, data } = req.body;
+  // BUG 4: Non-atomic check-then-act dedup! Two concurrent retries BOTH pass this SELECT!
+  const exists = await db.queryOne("SELECT 1 FROM processed_webhooks WHERE id = $1", [event_id]);
+  if (exists) return res.status(200).send("Already processed");
+
+  if (type === "payment_intent.succeeded") {
+    // BUG 5: IEEE 754 floating-point money math &amp; independent rounding breaks zero-sum!
+    const grossDollars = parseFloat(data.amount_dollars);
+    const feeDollars = Math.round(grossDollars * 0.029 * 100) / 100;
+    const merchantNet = grossDollars - feeDollars;
+
+    // BUG 6: Mutates balance directly (not immutable double-entry!) AND no monotonic state guard
+    await db.execute("UPDATE orders SET status = 'PAID' WHERE id = $1", [data.order_id]);
+    await db.execute("UPDATE wallets SET balance = balance + $1 WHERE merchant_id = $2",
+      [merchantNet, data.merchant_id]);
+    await db.execute("INSERT INTO processed_webhooks (id) VALUES ($1)", [event_id]);
+
+    // BUG 7 &amp; 8: Dual-write outside transaction + slow sync email risks Stripe 5s timeout -&gt; infinite retry!
+    await kafka.publish("orders.paid", { orderId: data.order_id, merchantNet });
+    await sendReceiptPdfEmail(data.customer_email, data.order_id);
+  }
+  return res.status(200).send("OK"); // BUG 9: Uncaught DB errors return 500 blindly even on poison JSON!
+}</code></pre>
+    </div>
+  </section>
+
+  <!-- SECTION 2 -->
+  <section class="space-y-5">
+    <h3 class="section-heading font-bold">2. Deep Dissection: Cryptographic Replay Guards, Integer Split Math &amp; Atomic Outbox</h3>
+
+    <!-- Figure 52.1: Webhook Cryptographic Verification & Replay Guard -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 186" class="w-full h-auto" role="img" aria-labelledby="fig521-title fig521-desc">
+        <title id="fig521-title">Figure 52.1: Four-Layer Payment Webhook Security Gate (Raw Bytes, Constant-Time HMAC, 300s Replay Guard &amp; Atomic Inbox)</title>
+        <desc id="fig521-desc">Four sequential verification shields: Shield 1 preserves exact raw TCP request Buffer before JSON parsing; Shield 2 validates signed timestamp |now - t| &lt;= 300s (defeating capture-and-replay attacks!); Shield 3 computes HMAC-SHA256(secret, t + "." + rawBytes) and compares via crypto.timingSafeEqual (defeating byte-by-byte timing leaks!); Shield 4 performs atomic INSERT INTO webhook_inbox ON CONFLICT DO NOTHING inside the exact same DB transaction as the ledger commit.</desc>
+
+        <rect x="10" y="18" width="148" height="148" rx="8" fill="color-mix(in srgb, var(--primary) 9%, var(--card))" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="84" y="38" text-anchor="middle" fill="var(--primary)" font-size="9" font-weight="700">1. RAW BYTES</text>
+        <text x="84" y="59" text-anchor="middle" fill="var(--foreground)" font-size="8">Read raw <tspan font-family="monospace">Buffer</tspan></text>
+        <text x="84" y="74" text-anchor="middle" fill="var(--foreground)" font-size="8">BEFORE JSON parse!</text>
+        <text x="84" y="99" text-anchor="middle" fill="var(--error)" font-size="7.8">Never re-stringify</text>
+        <text x="84" y="114" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.7">(key order / unicode</text>
+        <text x="84" y="128" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.7">breaks valid sigs!)</text>
+
+        <rect x="174" y="18" width="148" height="148" rx="8" fill="color-mix(in srgb, var(--warning) 9%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
+        <text x="248" y="38" text-anchor="middle" fill="var(--warning)" font-size="9" font-weight="700">2. REPLAY WINDOW</text>
+        <text x="248" y="59" text-anchor="middle" fill="var(--foreground)" font-size="8">Parse signed <tspan font-family="monospace">t=...</tspan></text>
+        <text x="248" y="75" text-anchor="middle" fill="var(--warning)" font-size="8.2" font-weight="700" font-family="monospace">|now - t| &le; 300s</text>
+        <text x="248" y="100" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">Rejects stale captured</text>
+        <text x="248" y="115" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">payloads replayed</text>
+        <text x="248" y="130" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">days later!</text>
+
+        <rect x="338" y="18" width="148" height="148" rx="8" fill="color-mix(in srgb, var(--error) 9%, var(--card))" stroke="var(--error)" stroke-width="1.5" />
+        <text x="412" y="38" text-anchor="middle" fill="var(--error)" font-size="9" font-weight="700">3. CONSTANT-TIME</text>
+        <text x="412" y="59" text-anchor="middle" fill="var(--foreground)" font-size="8" font-family="monospace">HMAC(k, t+"."+raw)</text>
+        <text x="412" y="77" text-anchor="middle" fill="var(--error)" font-size="8.1" font-weight="700" font-family="monospace">timingSafeEqual()</text>
+        <text x="412" y="100" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">Never use <tspan font-family="monospace">===</tspan>!</text>
+        <text x="412" y="115" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">Check equal buffer</text>
+        <text x="412" y="130" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">length first!</text>
+
+        <rect x="502" y="18" width="148" height="148" rx="8" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="576" y="38" text-anchor="middle" fill="var(--success)" font-size="9" font-weight="700">4. ATOMIC INBOX</text>
+        <text x="576" y="59" text-anchor="middle" fill="var(--foreground)" font-size="7.9" font-family="monospace">INSERT ... ON CONFLICT</text>
+        <text x="576" y="74" text-anchor="middle" fill="var(--foreground)" font-size="7.9" font-family="monospace">DO NOTHING</text>
+        <text x="576" y="99" text-anchor="middle" fill="var(--success)" font-size="8" font-weight="700">Inside SAME Tx!</text>
+        <text x="576" y="115" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.7">Eliminates parallel</text>
+        <text x="576" y="129" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.7">double-credit race!</text>
+      </svg>
+      <figcaption><strong>Figure 52.1.</strong> Note the dual secret-rotation detail for Staff reviews: always accept an <em>array</em> of active webhook secrets (<code class="inline-code">[currentSecret, previousSecret]</code>) during 24-hour key rotations so zero legitimate webhooks fail with HTTP 401 mid-rotation!</figcaption>
+    </figure>
+
+    <div class="measure space-y-4 text-[var(--muted-foreground)]">
+      <p>
+        Let's unpack the four deeper systemic traps in PR #5109 that turn minor code bugs into six-figure financial discrepancies:
+      </p>
+      <ul class="list-disc pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]">Trap A — Check-Then-Act Race &amp; Non-Atomic Dual Writes (Figures 52.1 &amp; 52.3):</strong> In Listing 52.1, Stripe retries an event 40 ms after a load-balancer hiccup, delivering two identical HTTP POST requests to two API pods at the exact same millisecond. Both execute <code class="inline-code">SELECT 1 FROM processed_webhooks</code>, both see zero rows, and <strong>both credit the merchant's wallet twice!</strong> Worse still, the four SQL/Kafka statements run outside a single transaction: if the pod crashes between <code class="inline-code">UPDATE wallets</code> and <code class="inline-code">INSERT processed_webhooks</code>, the next Stripe retry credits the wallet a <em>third</em> time; and if <code class="inline-code">kafka.publish()</code> fails after SQL commits, the warehouse never ships a paid order! Fix all three atomically inside ONE <code class="inline-code">BEGIN ... COMMIT</code> transaction: <code class="inline-code">INSERT INTO webhook_inbox(event_id) ON CONFLICT DO NOTHING RETURNING event_id</code> (if 0 rows returned, rollback &amp; return HTTP 200!), post balanced immutable double-entry ledger lines, and insert the <code class="inline-code">orders.paid</code> row into <code class="inline-code">outbox_events</code> (Day 25)—returning HTTP 200 in <strong>&lt; 25 ms</strong> while async workers send emails and publish Kafka safely!</li>
+        <li><strong class="text-[var(--foreground)]">Trap B — Floating-Point Drift &amp; Zero-Sum Penny Leakage (Figure 52.2):</strong> In IEEE 754 binary64 floating point, <code class="inline-code">19.99 * 100</code> evaluates to <code class="inline-code">1998.9999999999998</code>, and splitting a $10.00 order three ways (<code class="inline-code">3.33 + 3.33 + 3.33 = 9.99</code>) silently destroys 1 penny on every single order—creating a $100,000 reconciliation break across 10M orders! Store and transmit ALL amounts strictly as integer minor units (<code class="inline-code">amount_minor: bigint</code>, e.g., <code class="inline-code">1000n</code> cents—respecting zero-decimal currencies like JPY <code class="inline-code">¥1000</code> and three-decimal currencies like KWD!), compute fee/tax legs via explicit integer basis-point arithmetic (<code class="inline-code">(gross * 290n + 5000n) / 10000n</code>), and compute the final leg strictly as <code class="inline-code">merchant = gross - fee - tax</code> so <code class="inline-code">SUM(Dr) === SUM(Cr)</code> holds mathematically to the exact minor unit!</li>
+        <li><strong class="text-[var(--foreground)]">Trap C — Out-of-Order Webhook Regressions &amp; Poison-Pill Retry Storms (Figure 52.4):</strong> Never blindly execute <code class="inline-code">UPDATE orders SET status = 'PAID' WHERE id = $1</code>! Payment providers guarantee at-least-once delivery—NOT strict ordering. If <code class="inline-code">charge.refunded</code> arrives at 12:00:01 and a delayed retry of <code class="inline-code">payment_intent.succeeded</code> arrives at 12:00:04, an unguarded <code class="inline-code">UPDATE</code> flips a refunded order back to <code class="inline-code">'PAID'</code> and ships free merchandise! Always guard state transitions explicitly: <code class="inline-code">WHERE id = $1 AND status IN ('PENDING', 'AUTHORIZED')</code>! Equally vital: distinguish transient errors (DB connection drop &rarr; return <code class="inline-code">503</code> so Stripe retries!) from permanent payload bugs (unknown currency / malformed schema &rarr; persist to a Webhook DLQ table + alert on-call + return <code class="inline-code">200</code> so Stripe doesn't disable your entire webhook endpoint after 72 hours of consecutive 5xx failures!).</li>
+      </ul>
+    </div>
+
+    <!-- Figure 52.2: Floating-Point Drift vs Integer Basis-Point Conservation -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 176" class="w-full h-auto" role="img" aria-labelledby="fig522-title fig522-desc">
+        <title id="fig522-title">Figure 52.2: IEEE 754 Float Rounding Leakage vs. Integer Minor-Unit Remainder Conservation</title>
+        <desc id="fig522-desc">Left panel shows Float Danger: parseFloat("19.99") * 100 = 1998.9999999999998 and independent rounding on percentage splits loses/creates pennies, failing zero-sum accounting audits! Right panel shows Staff Integer Math: store exact minor units (1999n cents), compute fee with integer basis points (gross * 290n + 5000n) / 10000n = 58n, and derive merchant = gross - fee = 1941n so 58 + 1941 == 1999 ALWAYS!</desc>
+
+        <rect x="10" y="14" width="302" height="148" rx="8" fill="color-mix(in srgb, var(--error) 8%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
+        <text x="161" y="34" text-anchor="middle" fill="var(--error)" font-size="9.2" font-weight="700">1. IEEE 754 FLOAT DRIFT (UNBALANCED!)</text>
+        <text x="161" y="58" text-anchor="middle" fill="var(--foreground)" font-size="8.2" font-family="monospace">0.1 + 0.2 === 0.30000000000000004</text>
+        <text x="161" y="76" text-anchor="middle" fill="var(--foreground)" font-size="8.2" font-family="monospace">19.99 * 100 === 1998.9999999999998</text>
+        <text x="161" y="98" text-anchor="middle" fill="var(--error)" font-size="8.2" font-weight="700">3-way split $10.00 = $3.33 &times; 3 = $9.99!</text>
+        <text x="161" y="122" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.9">1 cent evaporated per order &rarr; $100K</text>
+        <text x="161" y="138" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.9">SOX audit break at 10M orders!</text>
+
+        <rect x="330" y="14" width="320" height="148" rx="8" fill="color-mix(in srgb, var(--success) 9%, var(--card))" stroke="var(--success)" stroke-width="1.6" />
+        <text x="490" y="34" text-anchor="middle" fill="var(--success)" font-size="9.2" font-weight="700">2. INTEGER MINOR UNITS + REMAINDER*</text>
+        <text x="490" y="58" text-anchor="middle" fill="var(--primary)" font-size="8.2" font-family="monospace">gross = 1999n  // exact USD cents</text>
+        <text x="490" y="76" text-anchor="middle" fill="var(--foreground)" font-size="8.2" font-family="monospace">fee   = (gross * 290n + 5000n) / 10000n</text>
+        <text x="490" y="94" text-anchor="middle" fill="var(--success)" font-size="8.3" font-weight="700" font-family="monospace">merch = gross - fee  // 1941n exact!</text>
+        <text x="490" y="122" text-anchor="middle" fill="var(--foreground)" font-size="8">58n + 1941n === 1999n mathematically!</text>
+        <text x="490" y="138" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.9">Respect ISO-4217 exponents (JPY=0, USD=2, KWD=3)</text>
+      </svg>
+      <figcaption><strong>Figure 52.2.</strong> For N-way equal splits (e.g., splitting $10.00 across 3 sellers), allocate <code class="inline-code">floor(1000 / 3) = 333</code> cents each and distribute the exact <code class="inline-code">1000 % 3 = 1</code> remainder cent deterministically to the first <code class="inline-code">r</code> recipients (or platform rounding account)!</figcaption>
+    </figure>
+
+    <!-- Figure 52.3: Non-Atomic Dual Write vs Single-Transaction Inbox + Outbox -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 180" class="w-full h-auto" role="img" aria-labelledby="fig523-title fig523-desc">
+        <title id="fig523-title">Figure 52.3: Non-Atomic Dual-Write Crash Windows vs. Single-Transaction Inbox + Ledger + Outbox</title>
+        <desc id="fig523-desc">Top strip shows Flawed PR #5109 executing 5 separate I/O calls with crash traps between each: crash after UPDATE wallets -> double credit on retry; crash before kafka.publish -> paid order never ships; sync email exceeds 5s -> Stripe retries infinitely! Bottom strip shows Hardened Single ACID Transaction: Inbox INSERT ON CONFLICT + Monotonic Order Guard + Balanced Double-Entry Journal + Outbox INSERT all commit atomically in 15ms -> HTTP 200 -> Async CDC Relay emits Kafka &amp; Email safely!</desc>
+
+        <rect x="10" y="14" width="640" height="68" rx="8" fill="color-mix(in srgb, var(--error) 8%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
+        <text x="24" y="33" fill="var(--error)" font-size="9" font-weight="700">1. FLAWED PR #5109 · 5 UNGUARDED I/O HOPS (DOUBLE CREDITS, LOST ORDERS &amp; 5s TIMEOUTS!)</text>
+        <text x="24" y="54" fill="var(--foreground)" font-size="8" font-family="monospace">[SELECT] &rarr; [UPD orders] &rarr; <tspan fill="var(--error)" font-weight="700">[UPD wallets] &times;CRASH</tspan> &rarr; [INS dedup] &rarr; <tspan fill="var(--error)" font-weight="700">[Kafka] &times;FAIL</tspan> &rarr; [Sync PDF 4s]</text>
+        <text x="24" y="71" fill="var(--muted-foreground)" font-size="7.7">Any pod restart or timeout leaves wallets, orders, dedup log, and Kafka permanently inconsistent!</text>
+
+        <rect x="10" y="94" width="640" height="74" rx="8" fill="color-mix(in srgb, var(--success) 9%, var(--card))" stroke="var(--success)" stroke-width="1.6" />
+        <text x="24" y="113" fill="var(--success)" font-size="9" font-weight="700">2. ATOMIC INBOX + LEDGER + OUTBOX · ONE POSTGRES TX (&lt;20 ms HTTP 200 ACK!)*</text>
+        <rect x="24" y="124" width="406" height="32" rx="5" fill="color-mix(in srgb, var(--primary) 14%, var(--card))" stroke="var(--primary)" />
+        <text x="227" y="144" text-anchor="middle" fill="var(--primary)" font-size="8.1" font-weight="700">BEGIN TX: Inbox Unique + Guarded Order + Double-Entry + Outbox &rarr; COMMIT</text>
+        <text x="444" y="144" text-anchor="middle" fill="var(--success)" font-size="12" font-weight="700">&rarr;</text>
+        <rect x="458" y="124" width="178" height="32" rx="5" fill="var(--content)" stroke="var(--success)" />
+        <text x="547" y="144" text-anchor="middle" fill="var(--success)" font-size="8" font-weight="700">HTTP 200 (Async CDC &rarr; Kafka/Email)</text>
+      </svg>
+      <figcaption><strong>Figure 52.3.</strong> Keeping the synchronous webhook HTTP path strictly to one fast ACID Postgres transaction guarantees &lt; 25 ms p99 responses, zero Stripe 5-second timeouts, and exact atomic consistency across all downstream consumers!</figcaption>
+    </figure>
+
+    <!-- Figure 52.4: Monotonic Order State Machine & Out-of-Order Rejection -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 168" class="w-full h-auto" role="img" aria-labelledby="fig524-title fig524-desc">
+        <title id="fig524-title">Figure 52.4: Monotonic Payment State Machine Blocking Out-of-Order Webhook Regressions</title>
+        <desc id="fig524-desc">Directed acyclic state progression: PENDING -> AUTHORIZED -> PAID -> REFUNDED / DISPUTED. Shows delayed payment.succeeded arriving after state is already REFUNDED: guarded SQL WHERE status IN ('PENDING', 'AUTHORIZED') affects 0 rows, logs out-of-order notice, and returns HTTP 200 safely without reverting state!</desc>
+
+        <rect x="20" y="42" width="110" height="40" rx="6" fill="var(--content)" stroke="var(--border)" /><text x="75" y="66" text-anchor="middle" fill="var(--foreground)" font-size="9" font-weight="700">PENDING</text>
+        <rect x="164" y="42" width="118" height="40" rx="6" fill="color-mix(in srgb, var(--primary) 12%, var(--card))" stroke="var(--primary)" /><text x="223" y="66" text-anchor="middle" fill="var(--primary)" font-size="9" font-weight="700">AUTHORIZED</text>
+        <rect x="316" y="42" width="110" height="40" rx="6" fill="color-mix(in srgb, var(--success) 14%, var(--card))" stroke="var(--success)" /><text x="371" y="66" text-anchor="middle" fill="var(--success)" font-size="9" font-weight="700">PAID</text>
+        <rect x="460" y="42" width="176" height="40" rx="6" fill="color-mix(in srgb, var(--chart-2) 14%, var(--card))" stroke="var(--chart-2)" /><text x="548" y="66" text-anchor="middle" fill="var(--chart-2)" font-size="9" font-weight="700">REFUNDED / DISPUTED</text>
+
+        <line x1="130" y1="62" x2="163" y2="62" stroke="var(--primary)" stroke-width="1.6" />
+        <line x1="282" y1="62" x2="315" y2="62" stroke="var(--success)" stroke-width="1.6" />
+        <line x1="426" y1="62" x2="459" y2="62" stroke="var(--chart-2)" stroke-width="1.6" />
+
+        <!-- Blocked backward arrow -->
+        <path d="M 548 82 Q 460 124 371 84" fill="none" stroke="var(--error)" stroke-width="1.8" stroke-dasharray="4 3" />
+        <text x="460" y="118" text-anchor="middle" fill="var(--error)" font-size="8.4" font-weight="700">BLOCKED! Late payment.succeeded cannot revert REFUNDED &rarr; PAID!</text>
+        <text x="330" y="148" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">SQL Guard: <tspan fill="var(--foreground)" font-family="monospace">UPDATE orders SET status='PAID' WHERE id=$1 AND status IN ('PENDING','AUTHORIZED')</tspan></text>
+      </svg>
+      <figcaption><strong>Figure 52.4.</strong> Never model webhook handlers as dumb <code class="inline-code">SET status = event.status</code> overwrites—enforce monotonic forward-only transitions in SQL so out-of-order deliveries are harmless no-ops!</figcaption>
+    </figure>
+
+    <!-- Table 52.1 -->
+    <div tabindex="0" role="region" aria-labelledby="t521-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t521-cap">Table 52.1. Complete Staff/EM Line-by-Line Audit of Payment Webhook PR #5109.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Bug # &amp; Severity</th>
+            <th scope="col">Flaw in PR #5109</th>
+            <th scope="col">Financial / Security Impact</th>
+            <th scope="col">Hardened Fix</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">#1, #2, #3 · <strong class="text-[var(--error)]">P0 Security</strong></th>
+            <td data-label="Flaw">HMAC on <code class="inline-code">JSON.stringify(body)</code>, <code class="inline-code">!==</code>, no timestamp window</td>
+            <td data-label="Impact">Signature breakage, timing leak &amp; infinite replay of forged/old charges!</td>
+            <td data-label="Fix">Raw <code class="inline-code">Buffer</code> HMAC + <code class="inline-code">timingSafeEqual</code> + 300s timestamp tolerance</td>
+          </tr>
+          <tr>
+            <th scope="row">#4 · <strong class="text-[var(--error)]">P0 Money</strong></th>
+            <td data-label="Flaw">Separate <code class="inline-code">SELECT</code> dedup check before write</td>
+            <td data-label="Impact">Parallel retries pass simultaneously &rarr; merchant credited 2&times;!</td>
+            <td data-label="Fix">Atomic <code class="inline-code">INSERT webhook_inbox(id) ON CONFLICT DO NOTHING</code> in TX</td>
+          </tr>
+          <tr>
+            <th scope="row">#5 · <strong class="text-[var(--error)]">P0 Money</strong></th>
+            <td data-label="Flaw"><code class="inline-code">parseFloat</code> &amp; float multiplication for fees</td>
+            <td data-label="Impact">IEEE 754 penny drift breaks zero-sum SOX reconciliation</td>
+            <td data-label="Fix">Strict integer minor units (<code class="inline-code">BigInt</code>) + remainder-leg subtraction</td>
+          </tr>
+          <tr>
+            <th scope="row">#6 · <strong class="text-[var(--error)]">P0 Correctness</strong></th>
+            <td data-label="Flaw">Mutable <code class="inline-code">wallets.balance</code> + unguarded <code class="inline-code">status='PAID'</code></td>
+            <td data-label="Impact">Zero audit trail; out-of-order retry reverts <code class="inline-code">REFUNDED &rarr; PAID</code></td>
+            <td data-label="Fix">Immutable double-entry journal + monotonic <code class="inline-code">WHERE status IN (...)</code></td>
+          </tr>
+          <tr>
+            <th scope="row">#7, #8, #9 · <strong class="text-[var(--warning)]">P1 Ops</strong></th>
+            <td data-label="Flaw">Post-commit Kafka + sync PDF email + raw 500 on poison JSON</td>
+            <td data-label="Impact">Dropped orders, 5s Stripe timeout retry loops, disabled endpoint!</td>
+            <td data-label="Fix">Transactional Outbox + async workers + DLQ + calibrated HTTP status</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- Table 52.2 -->
+    <div tabindex="0" role="region" aria-labelledby="t522-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t522-cap">Table 52.2. Webhook HTTP Status Code Contract (Preventing Retry Storms &amp; Disabled Endpoints).</caption>
+        <thead>
+          <tr>
+            <th scope="col">Condition</th>
+            <th scope="col">Return HTTP Status</th>
+            <th scope="col">Provider Behavior &amp; Why</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Valid new event OR duplicate <code class="inline-code">event_id</code> OR stale out-of-order event</th>
+            <td data-label="Status"><code class="inline-code">200 OK</code></td>
+            <td data-label="Why">Stops redundant retries cleanly once safely recorded in inbox</td>
+          </tr>
+          <tr>
+            <th scope="row">Invalid HMAC signature or expired timestamp (&gt; 300s)</th>
+            <td data-label="Status"><code class="inline-code">401 Unauthorized</code></td>
+            <td data-label="Why">Rejects spoofed/replayed payloads immediately before touching DB</td>
+          </tr>
+          <tr>
+            <th scope="row">Transient DB outage / pool exhaustion / serialization 40001</th>
+            <td data-label="Status"><code class="inline-code">503 Service Unavailable</code></td>
+            <td data-label="Why">Triggers provider exponential backoff retry until infra recovers</td>
+          </tr>
+          <tr>
+            <th scope="row">Valid HMAC, unknown schema / permanent business bug</th>
+            <td data-label="Status">Quarantine to DLQ &rarr; <code class="inline-code">200 OK</code></td>
+            <td data-label="Why">Pages on-call for replay WITHOUT tripping Stripe's auto-disable circuit breaker!</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- SECTION 3: 20% CODING BLOCK -->
+  <section class="space-y-5 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-2">
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~12 Minutes</p>
+      <h3 class="section-heading font-bold">3. Intervals Mastery #2: Peak Concurrency &amp; End-Time Greedy (<code class="inline-code">Meeting Rooms II</code> LC #253 &amp; <code class="inline-code">Non-Overlapping Intervals</code> LC #435)</h3>
+      <p class="text-[var(--muted-foreground)]">
+        These two interval scheduling classics test two completely different sorting keys—mix them up and your solution silently fails edge cases!
+      </p>
+      <ul class="list-disc pl-5 space-y-1 text-sm text-[var(--muted-foreground)]">
+        <li><strong class="text-[var(--foreground)]">LC #253 (Meeting Rooms II — Peak Concurrent Overlap):</strong> Sort meetings by <strong class="text-[var(--foreground)]">START time</strong> and maintain a <strong class="text-[var(--foreground)]">Min-Heap of active room END times</strong>! When a new meeting <code class="inline-code">[start, end]</code> arrives, peek at the earliest-finishing room <code class="inline-code">heap[0]</code>: if <code class="inline-code">heap[0] &lt;= start</code>, that room just freed up—pop and reuse it! Then push <code class="inline-code">end</code>. Because you pop at most once per push, <code class="inline-code">len(heap)</code> at the end (or max heap size) equals the exact minimum number of rooms!</li>
+        <li><strong class="text-[var(--foreground)]">LC #435 (Non-Overlapping Intervals — Minimum Removals):</strong> Sort strictly by <strong class="text-[var(--foreground)]">END time</strong>! Why? Intuitively, keeping the interval that finishes <em>earliest</em> leaves the maximum open timeline to fit future intervals! Sweep left-to-right tracking <code class="inline-code">prev_end</code>: if <code class="inline-code">start &lt; prev_end</code> (strictly overlapping—touching endpoints <code class="inline-code">[1, 2]</code> and <code class="inline-code">[2, 3]</code> do NOT overlap!), increment <code class="inline-code">removals += 1</code> and keep the earlier <code class="inline-code">prev_end</code>; otherwise advance <code class="inline-code">prev_end = end</code>!</li>
+      </ul>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 52.2 · Python — LC #253 Meeting Rooms II (Start-Sort + Min-Heap) &amp; LC #435 Non-Overlapping Intervals (End-Sort Greedy)</p>
+<pre class="book-code"><code class="language-python">import heapq
+
+
+def min_meeting_rooms(intervals: list[list[int]]) -&gt; int:
+    """
+    LC #253: Sort by START time; track active rooms in a Min-Heap of END times.
+    Reuse earliest-ending room whenever `heap[0] &lt;= start`.
+    Time: O(n log n) | Space: O(n)
+    """
+    if not intervals:
+        return 0
+    intervals.sort(key=lambda iv: iv[0])
+    end_heap: list[int] = []
+
+    for start, end in intervals:
+        if end_heap and end_heap[0] &lt;= start:
+            heapq.heappop(end_heap)      # Room became free; reuse it!
+        heapq.heappush(end_heap, end)
+
+    return len(end_heap)                 # Peak concurrency preserved cleanly!
+
+
+def erase_overlap_intervals(intervals: list[list[int]]) -&gt; int:
+    """
+    LC #435: Sort by END time! Greedily keep the interval finishing earliest
+    to maximize remaining open runway for future meetings.
+    Time: O(n log n) | Space: O(1) auxiliary
+    """
+    intervals.sort(key=lambda iv: iv[1])
+    removals = 0
+    prev_end = float("-inf")
+
+    for start, end in intervals:
+        if start &lt; prev_end:             # Overlaps -&gt; drop current (later-ending) interval!
+            removals += 1
+        else:
+            prev_end = end
+    return removals</code></pre>
+    </div>
+
+    <!-- Figure 52.5: LC #253 Min-Heap Rooms vs LC #435 End-Time Greedy Proof -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 190" class="w-full h-auto" role="img" aria-labelledby="fig525-title fig525-desc">
+        <title id="fig525-title">Figure 52.5: LC #253 Start-Sort Min-Heap Room Reuse vs. LC #435 End-Sort Greedy Proof</title>
+        <desc id="fig525-desc">Left panel (LC #253): Meetings [0,30], [5,10], [15,20]: [0,30] takes Room 1 (heap=[30]); [5,10] overlaps (5&lt;30) so opens Room 2 (heap=[10,30]); [15,20] sees earliest end 10 &lt;= 15 -> reuses Room 2 (heap=[20,30]) -> min rooms = 2! Right panel (LC #435): Why start-sort fails on [1,100], [2,3], [4,5] -> keeping long [1,100] deletes TWO meetings, whereas End-Sort keeps [2,3] &amp; [4,5] deleting strictly ONE ([1,100])!</desc>
+
+        <!-- Left: LC #253 -->
+        <rect x="10" y="12" width="312" height="166" rx="8" fill="var(--content)" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="166" y="31" text-anchor="middle" fill="var(--primary)" font-size="9.4" font-weight="700">LC #253 · SORT BY START + END MIN-HEAP</text>
+
+        <text x="24" y="57" fill="var(--muted-foreground)" font-size="8">Rm 1:</text>
+        <rect x="60" y="44" width="244" height="20" rx="3" fill="color-mix(in srgb, var(--primary) 20%, var(--card))" stroke="var(--primary)" />
+        <text x="182" y="58" text-anchor="middle" fill="var(--primary)" font-size="8.2" font-family="monospace" font-weight="700">[0, 30]</text>
+
+        <text x="24" y="88" fill="var(--muted-foreground)" font-size="8">Rm 2:</text>
+        <rect x="92" y="75" width="76" height="20" rx="3" fill="color-mix(in srgb, var(--success) 20%, var(--card))" stroke="var(--success)" />
+        <text x="130" y="89" text-anchor="middle" fill="var(--success)" font-size="8.2" font-family="monospace" font-weight="700">[5, 10]</text>
+        <rect x="192" y="75" width="76" height="20" rx="3" fill="color-mix(in srgb, var(--success) 20%, var(--card))" stroke="var(--success)" />
+        <text x="230" y="89" text-anchor="middle" fill="var(--success)" font-size="8.2" font-family="monospace" font-weight="700">[15, 20]*</text>
+
+        <text x="166" y="118" text-anchor="middle" fill="var(--foreground)" font-size="8.2" font-family="monospace">heap: [30] &rarr; [10,30] &rarr; pop 10 &rarr; [20,30]</text>
+        <text x="166" y="140" text-anchor="middle" fill="var(--success)" font-size="8.4" font-weight="700">10 &le; 15 &rArr; Reuse Room 2! Answer = 2</text>
+        <text x="166" y="162" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">Alt: Chronological 2-pointer sweep over sorted starts &amp; ends</text>
+
+        <!-- Right: LC #435 -->
+        <rect x="338" y="12" width="312" height="166" rx="8" fill="var(--content)" stroke="var(--warning)" stroke-width="1.4" />
+        <text x="494" y="31" text-anchor="middle" fill="var(--warning)" font-size="9.4" font-weight="700">LC #435 · MUST SORT BY END TIME!</text>
+
+        <rect x="358" y="46" width="272" height="20" rx="3" fill="color-mix(in srgb, var(--error) 18%, var(--card))" stroke="var(--error)" stroke-dasharray="4 2" />
+        <text x="494" y="60" text-anchor="middle" fill="var(--error)" font-size="8.2" font-family="monospace" font-weight="700">[1, 100] &larr; DROP THIS ONE!</text>
+
+        <rect x="382" y="76" width="84" height="20" rx="3" fill="color-mix(in srgb, var(--success) 20%, var(--card))" stroke="var(--success)" />
+        <text x="424" y="90" text-anchor="middle" fill="var(--success)" font-size="8.2" font-family="monospace" font-weight="700">[2, 3] KEEP</text>
+
+        <rect x="494" y="76" width="84" height="20" rx="3" fill="color-mix(in srgb, var(--success) 20%, var(--card))" stroke="var(--success)" />
+        <text x="536" y="90" text-anchor="middle" fill="var(--success)" font-size="8.2" font-family="monospace" font-weight="700">[4, 5] KEEP</text>
+
+        <text x="494" y="122" text-anchor="middle" fill="var(--foreground)" font-size="8.2">End-sorted: [2,3], [4,5], [1,100]</text>
+        <text x="494" y="142" text-anchor="middle" fill="var(--success)" font-size="8.4" font-weight="700">Keeps 2 short intervals &rarr; Removals = 1!</text>
+        <text x="494" y="162" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">Same End-Sort greedy crushes LC #452 (Burst Balloons Arrows)!</text>
+      </svg>
+      <figcaption><strong>Figure 52.5.</strong> Memorize this clean dichotomy: <strong>"How many resources overlap concurrently?"</strong> &rarr; Sort by <em>Start</em> + Min-Heap of Ends; <strong>"Maximize kept non-overlapping intervals / minimize removals?"</strong> &rarr; Sort by <em>End</em>!</figcaption>
+    </figure>
+  </section>
+
+  <!-- SECTION 4: RAPID RETENTION CHECK -->
+  <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
+    <h3 class="section-heading font-bold">4. 3-Minute Rapid Retention Check</h3>
+    <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">What three cryptographic checks are mandatory before parsing any inbound payment webhook?</strong> Compute HMAC-SHA256 over the <em>raw unparsed request byte Buffer</em>, reject timestamps older than 300 seconds (blocking replay attacks), and compare digests using constant-time <code class="inline-code">crypto.timingSafeEqual()</code>!</li>
+      <li><strong class="text-[var(--foreground)]">Why does <code class="inline-code">SELECT 1 FROM processed_webhooks</code> fail to prevent double-crediting a merchant?</strong> Two concurrent webhook retries arriving milliseconds apart both observe 0 rows and both credit the wallet; replace it with an atomic <code class="inline-code">INSERT ... ON CONFLICT DO NOTHING</code> inside the exact same ACID transaction as the double-entry journal and Outbox insert!</li>
+      <li><strong class="text-[var(--foreground)]">How should a webhook handler respond when a validly signed event has a permanent schema bug vs. a temporary database outage?</strong> Return <code class="inline-code">503</code> on transient DB failures so Stripe retries with backoff; on permanent schema bugs, quarantine to a DLQ + page on-call and return <code class="inline-code">200 OK</code> so 72 hours of 500s don't auto-disable your webhook endpoint!</li>
+      <li><strong class="text-[var(--foreground)]">Why must LC #435 (Non-Overlapping Intervals) sort by END time while LC #253 (Meeting Rooms II) sorts by START time?</strong> Sorting by end time leaves maximum open runway to fit the most non-overlapping meetings (minimizing removals); sorting by start time lets a min-heap track active rooms chronologically to find exact peak overlap!</li>
+    </ol>
+  </section>
+
+  <section class="refs-box measure space-y-2 text-sm text-[var(--muted-foreground)]">
+    <h3 class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">Optional Further Reading</h3>
+    <ul class="list-disc pl-5 space-y-1">
+      <li><a href="https://docs.stripe.com/webhooks/signature" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Stripe Docs — Webhook Signature Verification, Raw Payloads &amp; Replay Defense</a> — Production best practices for HMAC verification, key rotation, and fast async ACKs.</li>
+      <li><a href="https://martinfowler.com/eaaCatalog/money.html" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Martin Fowler — The Money Pattern (Integer Minor Units &amp; Remainder Allocation)</a> — Why floating-point arithmetic is banned in financial accounting systems.</li>
+    </ul>
+  </section>
+
+  <label class="day-complete-box">
+    <input type="checkbox" class="day-done-check" data-day="52" />
+    <span class="day-done-body space-y-0.5">
+      <span class="day-done-title block font-semibold text-sm">Mark Day 52 Complete</span>
+      <span class="block text-xs text-[var(--muted-foreground)]">Completed Live PR Audit #2 (Payment Webhooks, Timing/Replay Attacks, Integer Splits, Atomic Inbox+Outbox) &amp; LC #253/#435.</span>
+    </span>
+  </label>
+</article>
