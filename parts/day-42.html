@@ -1,0 +1,552 @@
+<article id="day-42" tabindex="-1" data-part="5" data-nav="Day 42 · AI #2: Multi-Tenant LLM Gateway" data-time="~60 min (80/20)" class="space-y-10">
+  <header class="space-y-3 measure">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 42 of 90 · Part V: AI/ML Infrastructure &amp; Graphs · ~48 min reading + ~12 min coding</p>
+    <h2 class="day-heading font-bold">AI Blueprint #2: Multi-Tenant LLM Gateway &amp; Token Rate Limiter (Streaming SSE, Semantic Caching, Multi-Provider Failover &amp; Chargeback)</h2>
+    <p class="text-[var(--muted-foreground)]">
+      Master the core AI platform engineering round across Fortune 500s and AI labs: building a sub-10ms overhead LLM proxy handling 100K+ concurrent SSE streams, two-phase token-budget reservation/settlement, tenant-safe semantic caching, prefix-affinity multi-provider failover without thrashing KV caches, and Graph Cloning + Multi-Source BFS (LC #133 &amp; LC #994).
+    </p>
+  </header>
+
+  <section class="nutshell-box measure space-y-2.5">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Requests-Per-Minute (RPM) rate limits are meaningless for LLMs:</strong> One 100-token classify call costs $0.0001 while one 150K-token reasoning request costs $2.50 (25,000&times; variance!); gate every call with <strong class="text-[var(--foreground)]">Two-Phase Token Reservation &amp; Settlement</strong> (reserve estimated worst-case tokens upfront, then refund unused output tokens atomically on stream close!).</li>
+      <li><strong class="text-[var(--foreground)]">Stream SSE with zero-copy backpressure &amp; abort propagation:</strong> Proxy upstream chunks immediately without buffering full JSON bodies; crucially, propagate downstream client TCP disconnects to upstream <code class="inline-code">AbortController</code> immediately so abandoned browser tabs don't keep burning $15/1M output tokens!</li>
+      <li><strong class="text-[var(--foreground)]">Prefix-Affinity Routing protects 75–90% Prompt Cache discounts:</strong> Naive round-robin load balancing across two API accounts or providers destroys KV prefix caches! Route sticky by <code class="inline-code">hash(tenant_id, system_prompt_hash)</code> and fail over strictly <em>before</em> Byte #1 arrives (on HTTP 429/529 or TTFT &gt; 2.5s)!</li>
+      <li><strong class="text-[var(--foreground)]">Scope Semantic Caching strictly by tenant + eligibility policy:</strong> Never share a global semantic cache across customers or enable it on personalized RAG/tool-use prompts—restrict semantic hits (&ge; 0.96 cosine + exact model/temperature match) strictly to static FAQ/classification routes!</li>
+      <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Graph Mastery #2 — Deep Graph Copying with Cycle Memoization (<em>Clone Graph</em>, LC #133) and Simultaneous Wave Propagation (<em>Rotting Oranges</em>, LC #994).</li>
+    </ul>
+  </section>
+
+  <!-- SECTION 1 -->
+  <section class="measure space-y-4 text-[var(--muted-foreground)]">
+    <h3 class="section-heading font-bold text-[var(--foreground)]">1. Requirements, Asymmetric Cost Math &amp; Why Standard API Gateways Break</h3>
+    <p>
+      "Design an Enterprise Multi-Tenant LLM Gateway (like Cloudflare AI Gateway, OpenRouter, or an internal Big Tech GenAI Proxy)" tests whether you can bridge classic high-concurrency networking with <strong class="text-[var(--foreground)]">streaming token economics, variable multi-second request lifetimes, and FinOps chargeback governance</strong>. Standard NGINX/Envoy gateways assume stateless 50 ms REST calls with uniform cost per request; LLM traffic breaks every single assumption:
+    </p>
+    <ul class="list-disc pl-5 space-y-1.5">
+      <li><strong class="text-[var(--foreground)]">Scale &amp; Connection Concurrency Math:</strong> Assume <strong>5,000 QPS peak LLM calls</strong> across 2,000 internal apps/tenants. Unlike a 20 ms REST endpoint (which holds only 100 concurrent sockets at 5K QPS), an average reasoning/streaming LLM call stays open for <strong>12 seconds</strong> (60s at p99!). By Little's Law (<code class="inline-code">L = &lambda; &times; W</code>), 5,000 QPS &times; 12s = <strong>60,000–120,000 simultaneously open long-lived HTTP/2 &amp; SSE connections!</strong> Thread-per-request servers (legacy Gunicorn/Tomcat) collapse instantly; build the proxy data plane in async event-driven <strong>Rust (Tokio/Pingora) or Go</strong> adding <strong>&lt; 8 ms p99 proxy overhead</strong>!</li>
+      <li><strong class="text-[var(--foreground)]">Asymmetric Token Economics (Input vs. Cached vs. Output):</strong> Modern frontier pricing charges roughly <strong>5&times; more per output token than input token</strong> (e.g., $3/1M input vs. $15/1M output) and gives <strong>75–90% discounts on cached input prefixes</strong> ($0.30/1M cached)! Therefore, a flat token counter misprices spend by 50&times;—your rate limiter and FinOps ledger MUST account in <strong class="text-[var(--foreground)]">micro-dollars (integer 1/1,000,000 USD)</strong> weighted by <code class="inline-code">(uncached_in, cached_in, out_tokens)</code> per model!</li>
+      <li><strong class="text-[var(--foreground)]">Hard Multi-Tenant Isolation &amp; Governance SLAs:</strong> Enforce per-tenant RPM, TPM, concurrent-stream caps, and hard daily/monthly dollar spend kill-switches (preventing a runaway agent <code class="inline-code">while(true)</code> bug from burning $250K overnight!), plus PII redaction hooks (Day 47) and unified OpenAI-compatible schema translation across Anthropic, OpenAI, Google Gemini, and self-hosted vLLM endpoints!</li>
+    </ul>
+  </section>
+
+  <!-- Figure 42.1: End-to-End Multi-Tenant LLM Gateway Architecture -->
+  <figure class="book-figure">
+    <svg viewBox="0 0 660 250" class="w-full h-auto" role="img" aria-labelledby="fig421-title fig421-desc">
+      <title id="fig421-title">Figure 42.1: End-to-End Multi-Tenant LLM Gateway, Token Reservation, Prefix Routing &amp; Chargeback Architecture</title>
+      <desc id="fig421-desc">Client apps send OpenAI-compatible SSE requests into async Rust/Go Gateway Edge Pods. Step 1 validates tenant API key, PII policy, and runs atomic Two-Phase Token Budget Reservation in Valkey. Step 2 checks Tenant-Scoped Exact &amp; Semantic Cache. On miss, Step 3 Prefix-Aware Smart Router selects sticky upstream pool (Anthropic / OpenAI / Gemini / Self-Hosted vLLM) with pre-first-token failover on 429/529. On SSE stream close or abort, Step 4 refunds unused reserved micro-dollars to Valkey and streams immutable usage events to Kafka -> ClickHouse FinOps Chargeback.</desc>
+
+      <defs>
+        <marker id="arr421" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--muted-foreground)" />
+        </marker>
+        <marker id="arr421p" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--primary)" />
+        </marker>
+      </defs>
+
+      <!-- Apps -->
+      <rect x="10" y="34" width="110" height="106" rx="7" fill="var(--content)" stroke="var(--border)" stroke-width="1.4" />
+      <text x="65" y="56" text-anchor="middle" fill="var(--foreground)" font-size="9.4" font-weight="700">2K Tenant Apps</text>
+      <text x="65" y="74" text-anchor="middle" fill="var(--primary)" font-size="8.4" font-weight="700">60K–120K SSE</text>
+      <text x="65" y="90" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">Unified Schema</text>
+      <text x="65" y="105" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">Virtual API Key</text>
+      <text x="65" y="122" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">Cost Center Tag</text>
+
+      <!-- Gateway Edge -->
+      <rect x="146" y="16" width="160" height="142" rx="8" fill="color-mix(in srgb, var(--primary) 10%, var(--card))" stroke="var(--primary)" stroke-width="1.5" />
+      <text x="226" y="36" text-anchor="middle" fill="var(--primary)" font-size="9.5" font-weight="700">LLM Gateway (Rust/Go)</text>
+      <text x="226" y="54" text-anchor="middle" fill="var(--foreground)" font-size="8.2">1. Auth + PII Redact Hook</text>
+      <text x="226" y="70" text-anchor="middle" fill="var(--foreground)" font-size="8.2">2. Valkey 2-Phase Reserve</text>
+      <text x="226" y="86" text-anchor="middle" fill="var(--foreground)" font-size="8.2">3. Tenant Exact/Sem Cache</text>
+      <text x="226" y="102" text-anchor="middle" fill="var(--foreground)" font-size="8.2">4. Zero-Buffer SSE Proxy</text>
+      <text x="226" y="118" text-anchor="middle" fill="var(--foreground)" font-size="8.2">5. Client Abort Propagate</text>
+      <text x="226" y="142" text-anchor="middle" fill="var(--success)" font-size="8.2" font-weight="700">&lt; 8 ms p99 Proxy Overhead</text>
+
+      <!-- Smart Router -->
+      <rect x="334" y="16" width="144" height="142" rx="8" fill="color-mix(in srgb, var(--chart-2) 10%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+      <text x="406" y="36" text-anchor="middle" fill="var(--chart-2)" font-size="9.4" font-weight="700">Prefix Smart Router</text>
+      <text x="406" y="56" text-anchor="middle" fill="var(--foreground)" font-size="8.2">&bull; Sticky Prefix Hash</text>
+      <text x="406" y="72" text-anchor="middle" fill="var(--foreground)" font-size="8.2">&bull; 3-Tier Cost Routing</text>
+      <text x="406" y="88" text-anchor="middle" fill="var(--foreground)" font-size="8.2">&bull; Pre-Byte-1 Failover</text>
+      <text x="406" y="104" text-anchor="middle" fill="var(--foreground)" font-size="8.2">&bull; 429/529 Circuit Break</text>
+      <text x="406" y="122" text-anchor="middle" fill="var(--foreground)" font-size="8.2">&bull; Schema Adapter</text>
+      <text x="406" y="143" text-anchor="middle" fill="var(--chart-2)" font-size="8" font-weight="700">Preserves 90% KV Hits!</text>
+
+      <!-- Model Providers -->
+      <rect x="506" y="16" width="144" height="142" rx="8" fill="color-mix(in srgb, var(--success) 9%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+      <text x="578" y="36" text-anchor="middle" fill="var(--success)" font-size="9.4" font-weight="700">Upstream Providers</text>
+      <rect x="518" y="46" width="120" height="22" rx="4" fill="var(--content)" stroke="var(--border)" />
+      <text x="578" y="60" text-anchor="middle" fill="var(--foreground)" font-size="8">Anthropic / Bedrock</text>
+      <rect x="518" y="74" width="120" height="22" rx="4" fill="var(--content)" stroke="var(--border)" />
+      <text x="578" y="88" text-anchor="middle" fill="var(--foreground)" font-size="8">OpenAI / Azure PTU</text>
+      <rect x="518" y="102" width="120" height="22" rx="4" fill="var(--content)" stroke="var(--border)" />
+      <text x="578" y="116" text-anchor="middle" fill="var(--foreground)" font-size="8">Google Vertex Gemini</text>
+      <rect x="518" y="130" width="120" height="22" rx="4" fill="var(--content)" stroke="var(--primary)" />
+      <text x="578" y="144" text-anchor="middle" fill="var(--primary)" font-size="8" font-weight="700">Self-Hosted vLLM</text>
+
+      <!-- Bottom Quota & FinOps Bar -->
+      <rect x="10" y="178" width="296" height="60" rx="7" fill="color-mix(in srgb, var(--warning) 10%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
+      <text x="158" y="198" text-anchor="middle" fill="var(--warning)" font-size="9" font-weight="700">VALKEY · REAL-TIME BUDGET &amp; KILL-SWITCH</text>
+      <text x="158" y="216" text-anchor="middle" fill="var(--foreground)" font-size="8.2">Atomic Lua Reserve &rarr; Settle Refund (Micro-USD + TPM)</text>
+      <text x="158" y="230" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">Hard cap stops runaway agent loops in &lt;1ms!</text>
+
+      <rect x="334" y="178" width="316" height="60" rx="7" fill="var(--content)" stroke="var(--border)" stroke-width="1.3" />
+      <text x="492" y="198" text-anchor="middle" fill="var(--chart-3)" font-size="9" font-weight="700">ASYNC KAFKA &rarr; CLICKHOUSE FINOPS CHARGEBACK</text>
+      <text x="492" y="216" text-anchor="middle" fill="var(--foreground)" font-size="8.2">Logs exact (in, cached, out) tokens, TTFT, TPOT, cache hit %</text>
+      <text x="492" y="230" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">Per-org/team P&amp;L dashboards + Shadow Eval Sampling</text>
+
+      <!-- Arrows -->
+      <line x1="120" y1="87" x2="145" y2="87" stroke="var(--primary)" stroke-width="1.6" marker-end="url(#arr421p)" />
+      <line x1="306" y1="87" x2="333" y2="87" stroke="var(--primary)" stroke-width="1.6" marker-end="url(#arr421p)" />
+      <line x1="478" y1="87" x2="505" y2="87" stroke="var(--primary)" stroke-width="1.6" marker-end="url(#arr421p)" />
+      <line x1="204" y1="158" x2="204" y2="177" stroke="var(--warning)" stroke-width="1.4" marker-end="url(#arr421)" />
+      <line x1="264" y1="158" x2="380" y2="177" stroke="var(--muted-foreground)" stroke-width="1.4" marker-end="url(#arr421)" />
+    </svg>
+    <figcaption><strong>Figure 42.1.</strong> Decoupling synchronous sub-millisecond Valkey quota enforcement from asynchronous Kafka/ClickHouse billing analytics keeps proxy overhead under 8 ms while delivering penny-accurate chargeback.</figcaption>
+  </figure>
+
+  <!-- SECTION 2 -->
+  <section class="space-y-5">
+    <h3 class="section-heading font-bold">2. Two-Phase Token Reservation, Tenant-Safe Semantic Caching &amp; Streaming Failover</h3>
+    <div class="measure space-y-4 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">2.1 Two-Phase Token &amp; Budget Reservation (Stopping Concurrent Over-Drafts!)</h4>
+      <p>
+        Why can't you just deduct tokens <em>after</em> the LLM finishes responding? Imagine Tenant X has strictly <strong>$5.00</strong> remaining in their daily budget, and an infinite retry loop launches <strong>200 concurrent long-context reasoning calls</strong> at the exact same millisecond! If you check <code class="inline-code">spend &lt; $5.00</code> pre-flight without reserving budget, all 200 requests see $5.00 remaining, pass through simultaneously, and rack up <strong>$300.00 in upstream charges</strong> before Stream #1 finishes!
+      </p>
+      <p>
+        Solve concurrent quota bypass cleanly with <strong class="text-[var(--foreground)]">Two-Phase Token &amp; Micro-Dollar Reservation</strong> (Figure 42.2):
+      </p>
+      <ol class="list-decimal pl-5 space-y-1.5">
+        <li><strong class="text-[var(--foreground)]">Phase 1 — Atomic Pre-Flight Reserve (Valkey Lua):</strong> Estimate prompt tokens rapidly in pure CPU (~0.2 ms using byte-length heuristic <code class="inline-code">ceil(bytes / 3.5)</code> or fast Rust <code class="inline-code">tiktoken</code>/<code class="inline-code">o200k_base</code>) and cap un-specified <code class="inline-code">max_tokens</code> to a sane default (e.g., 4,096). Compute worst-case reservation cost <code class="inline-code">reserved_micro_usd</code> and deduct it atomically inside a Redis Lua script checking BOTH sliding-window TPM AND daily hard spend cap—plus incrementing an <code class="inline-code">active_streams:{tenant}</code> concurrency gauge! If insufficient budget exists, reject instantly with <code class="inline-code">HTTP 429</code> + <code class="inline-code">Retry-After</code> before touching any paid GPU!</li>
+        <li><strong class="text-[var(--foreground)]">Phase 2 — Exact Post-Stream Settlement (True-Up Refund):</strong> Upstream SSE streams include exact provider token usage (<code class="inline-code">prompt_tokens, cached_tokens, completion_tokens</code>) in their final <code class="inline-code">usage</code> chunk (via <code class="inline-code">stream_options: { include_usage: true }</code>). In a <code class="inline-code">finally</code> block (even if the client aborted mid-stream!), compute exact <code class="inline-code">actual_micro_usd</code> (counting generated chunks if aborted before final usage frame!), atomically credit back <code class="inline-code">delta = reserved_micro_usd - actual_micro_usd</code> to Valkey, decrement <code class="inline-code">active_streams</code>, and emit one immutable metering event to Kafka!</li>
+      </ol>
+    </div>
+
+    <!-- Figure 42.2: Two-Phase Token Reservation & Settlement -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 190" class="w-full h-auto" role="img" aria-labelledby="fig422-title fig422-desc">
+        <title id="fig422-title">Figure 42.2: Two-Phase Token &amp; Micro-Dollar Reservation Preventing Concurrent LLM Budget Overdrafts</title>
+        <desc id="fig422-desc">Three-step horizontal flow. Step 1 (Pre-Flight Reserve): Estimate prompt (8K tokens) + max_tokens (4K) = worst-case $0.084 -> atomically deduct from tenant Valkey balance BEFORE calling LLM (blocks concurrent 200-request stampedes!). Step 2 (Zero-Buffer SSE Stream): Upstream emits 600 actual output tokens with 6K cached prompt hit = true cost $0.017. Step 3 (Finally True-Up Settlement): Atomically refund +$0.067 unused reserve back to Valkey and emit exact billing event to ClickHouse.</desc>
+
+        <rect x="10" y="22" width="194" height="146" rx="8" fill="color-mix(in srgb, var(--warning) 10%, var(--card))" stroke="var(--warning)" stroke-width="1.5" />
+        <text x="107" y="42" text-anchor="middle" fill="var(--warning)" font-size="9.4" font-weight="700">1. PRE-FLIGHT RESERVE</text>
+        <text x="107" y="62" text-anchor="middle" fill="var(--foreground)" font-size="8.2">Prompt: ~8K | max_out: 4K</text>
+        <text x="107" y="79" text-anchor="middle" fill="var(--warning)" font-size="9" font-weight="700" font-family="monospace">Reserve: -84,000 &mu;USD</text>
+        <text x="107" y="99" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">Single Atomic Valkey Lua:</text>
+        <text x="107" y="114" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">&bull; Check TPM + Daily Cap</text>
+        <text x="107" y="129" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">&bull; Incr active_streams</text>
+        <text x="107" y="152" text-anchor="middle" fill="var(--error)" font-size="8" font-weight="700">Blocks 200x parallel loops!</text>
+
+        <text x="219" y="98" text-anchor="middle" fill="var(--primary)" font-size="14" font-weight="700">&rarr;</text>
+
+        <rect x="234" y="22" width="192" height="146" rx="8" fill="color-mix(in srgb, var(--primary) 10%, var(--card))" stroke="var(--primary)" stroke-width="1.5" />
+        <text x="330" y="42" text-anchor="middle" fill="var(--primary)" font-size="9.4" font-weight="700">2. ZERO-BUFFER SSE</text>
+        <text x="330" y="64" text-anchor="middle" fill="var(--foreground)" font-size="8.2">Upstream actual usage:</text>
+        <text x="330" y="81" text-anchor="middle" fill="var(--foreground)" font-size="8.1" font-family="monospace">in: 2K | cache: 6K | out: 600</text>
+        <text x="330" y="101" text-anchor="middle" fill="var(--primary)" font-size="9" font-weight="700" font-family="monospace">Actual: 17,000 &mu;USD</text>
+        <text x="330" y="125" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">Client closes tab early?</text>
+        <text x="330" y="140" text-anchor="middle" fill="var(--success)" font-size="8" font-weight="700">Abort upstream immediately!</text>
+
+        <text x="441" y="98" text-anchor="middle" fill="var(--success)" font-size="14" font-weight="700">&rarr;</text>
+
+        <rect x="456" y="22" width="194" height="146" rx="8" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" stroke-width="1.6" />
+        <text x="553" y="42" text-anchor="middle" fill="var(--success)" font-size="9.4" font-weight="700">3. FINALLY SETTLEMENT</text>
+        <text x="553" y="64" text-anchor="middle" fill="var(--foreground)" font-size="8.2">True-up unused reserve:</text>
+        <text x="553" y="82" text-anchor="middle" fill="var(--success)" font-size="9" font-weight="700" font-family="monospace">Refund: +67,000 &mu;USD</text>
+        <text x="553" y="104" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">&bull; Decr active_streams</text>
+        <text x="553" y="119" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">&bull; Emit Kafka Billing Event</text>
+        <text x="553" y="134" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">&bull; 90s lease TTL recovers</text>
+        <text x="553" y="148" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">  crashed proxy pods!</text>
+      </svg>
+      <figcaption><strong>Figure 42.2.</strong> Exact micro-dollar accounting captures the 50&times; price gap between cached prompt tokens and frontier output tokens, preventing silent margin collapse.</figcaption>
+    </figure>
+
+    <!-- Table 42.1 -->
+    <div tabindex="0" role="region" aria-labelledby="t421-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t421-cap">Table 42.1. Multi-Dimensional LLM Gateway Quota &amp; FinOps Controls.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Quota Dimension</th>
+            <th scope="col">What Abuse / Failure It Prevents</th>
+            <th scope="col">Enforcement Mechanism</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Weighted TPM (Input/Output)</th>
+            <td data-label="Prevents">Upstream provider HTTP 429 saturation starving sibling teams</td>
+            <td data-label="Mechanism">Sliding token bucket in Valkey Lua using Two-Phase Reserve/Refund</td>
+          </tr>
+          <tr>
+            <th scope="row">Concurrent Active Streams</th>
+            <td data-label="Prevents">One slow batch job hoarding 20,000 open SSE sockets</td>
+            <td data-label="Mechanism">Per-tenant atomic semaphore gauge with 120s auto-expiry watchdog</td>
+          </tr>
+          <tr>
+            <th scope="row">Daily / Monthly Hard &mu;USD Cap</th>
+            <td data-label="Prevents">Runaway recursive agent loop burning $100K over a weekend</td>
+            <td data-label="Mechanism">Soft alerts at 70%/90% + hard fail-closed circuit breaker at 100%!</td>
+          </tr>
+          <tr>
+            <th scope="row">PTU / Provisioned Spillover</th>
+            <td data-label="Prevents">Paying on-demand rates while reserved GPU capacity sits idle (or vice versa)</td>
+            <td data-label="Mechanism">Route baseline traffic to Provisioned Throughput first; spill burst seamlessly to Pay-Go!</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="measure space-y-4 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">2.2 Tenant-Scoped Semantic Caching &amp; Pre-Byte-1 Multi-Provider Failover</h4>
+      <p>
+        Interviewers love probing two subtle traps inside LLM Gateways: <strong class="text-[var(--foreground)]">Semantic Caching Privacy</strong> and <strong class="text-[var(--foreground)]">Mid-Stream Failover Semantics</strong> (Figures 42.3 &amp; 42.4):
+      </p>
+      <ul class="list-disc pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]">Semantic Cache Hygiene (Figure 42.3):</strong> An exact SHA-256 cache on <code class="inline-code">(tenant_id, model, temperature=0, canonical_messages)</code> is 100% safe and cuts repeated CI/eval/support queries to 3 ms at $0 cost. By contrast, a <em>Semantic Vector Cache</em> (matching <em>"How do I reset my password?"</em> to <em>"Forgot login credentials"</em> at cosine &ge; 0.96) is extraordinarily dangerous if turned on globally: (1) Cross-tenant hits leak confidential data; (2) Subtle numeric differences (<em>"Refund order #1042"</em> vs. <em>"Refund order #1043"</em> have cosine similarity 0.992!) return completely wrong answers! Therefore, make semantic caching <strong>opt-in per route</strong>, strictly partitioned by <code class="inline-code">tenant_id + policy_version</code>, and disabled automatically whenever tool-calling, RAG user context, or <code class="inline-code">temperature &gt; 0.1</code> is present!</li>
+        <li><strong class="text-[var(--foreground)]">Prefix-Affinity Routing &amp; Pre-Byte-1 Failover (Figure 42.4):</strong> Suppose your enterprise holds both AWS Bedrock (Claude) and Anthropic Direct API—or Azure OpenAI East + West regions. Never spray requests round-robin across both endpoints! Each upstream caches KV tensors for your 8,000-token system prompt locally (Day 3); splitting traffic 50/50 cuts cache hit rate in half! Instead, use <strong class="inline-code">consistent-hash prefix affinity</strong> (<code class="inline-code">hash(tenant_id, first_2k_chars)</code>) to pin a workload to its primary endpoint. If Primary returns HTTP <code class="inline-code">429/503/529</code> OR fails to yield Token #1 within a calibrated TTFT hedge budget (e.g., 2.5s), transparently retry on Secondary <em>before any SSE bytes leave the gateway</em>! Once Byte #1 has already streamed to the client, NEVER retry transparently (which would splice two different sentences together!)—instead emit a structured SSE <code class="inline-code">event: error</code> frame so the client SDK handles clean recovery.</li>
+      </ul>
+    </div>
+
+    <!-- Figure 42.3: Tenant-Scoped Exact & Semantic Cache Gate -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 186" class="w-full h-auto" role="img" aria-labelledby="fig423-title fig423-desc">
+        <title id="fig423-title">Figure 42.3: Two-Tier Tenant-Scoped LLM Cache (Exact SHA-256 + Opt-In Semantic Cache Safety Guards)</title>
+        <desc id="fig423-desc">Decision flow filtering cache eligibility: First check cache_policy (BYPASS immediately if tools, RAG user context, or temp &gt; 0.1). Tier 1 checks exact Valkey key sha256(tenant_id, model, prompt) in 2ms (zero false positives). Tier 2 (strictly opt-in static routes!) embeds query in 15ms and queries tenant-partitioned HNSW at cosine &ge; 0.96 + entity-mismatch guard (blocks order #1042 vs #1043 collisions!).</desc>
+
+        <rect x="10" y="24" width="136" height="138" rx="7" fill="color-mix(in srgb, var(--error) 9%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
+        <text x="78" y="45" text-anchor="middle" fill="var(--error)" font-size="8.9" font-weight="700">1. ELIGIBILITY GATE</text>
+        <text x="78" y="66" text-anchor="middle" fill="var(--foreground)" font-size="8">Bypass cache if:</text>
+        <text x="78" y="83" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">&bull; Tool calls / Agents</text>
+        <text x="78" y="98" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">&bull; User-scoped RAG</text>
+        <text x="78" y="113" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">&bull; temp &gt; 0.1 / no-store</text>
+        <text x="78" y="140" text-anchor="middle" fill="var(--error)" font-size="7.8" font-weight="700">Zero privacy leaks!</text>
+
+        <rect x="172" y="24" width="144" height="138" rx="7" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="244" y="45" text-anchor="middle" fill="var(--success)" font-size="8.9" font-weight="700">2. EXACT SHA CACHE</text>
+        <text x="244" y="66" text-anchor="middle" fill="var(--foreground)" font-size="8" font-family="monospace">k=sha(org,model,msg)</text>
+        <text x="244" y="85" text-anchor="middle" fill="var(--success)" font-size="8.4" font-weight="700">Hit: 2 ms · $0 cost!</text>
+        <text x="244" y="106" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">100% deterministic</text>
+        <text x="244" y="121" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">Great for evals, CI,</text>
+        <text x="244" y="136" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">&amp; repeated doc summaries</text>
+
+        <rect x="342" y="24" width="158" height="138" rx="7" fill="color-mix(in srgb, var(--primary) 10%, var(--card))" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="421" y="45" text-anchor="middle" fill="var(--primary)" font-size="8.9" font-weight="700">3. SEMANTIC (OPT-IN)</text>
+        <text x="421" y="66" text-anchor="middle" fill="var(--foreground)" font-size="8">Partition by <tspan font-family="monospace">tenant_id</tspan></text>
+        <text x="421" y="82" text-anchor="middle" fill="var(--foreground)" font-size="8">Cosine &ge; 0.96 + Entity</text>
+        <text x="421" y="97" text-anchor="middle" fill="var(--foreground)" font-size="8">number/ID equality!</text>
+        <text x="421" y="118" text-anchor="middle" fill="var(--warning)" font-size="7.8" font-weight="700">Blocks "#1042 vs #1043"</text>
+        <text x="421" y="138" text-anchor="middle" fill="var(--primary)" font-size="7.9">Hit: 20 ms · $0.00001</text>
+
+        <rect x="524" y="24" width="126" height="138" rx="7" fill="var(--content)" stroke="var(--border)" />
+        <text x="587" y="45" text-anchor="middle" fill="var(--chart-2)" font-size="8.9" font-weight="700">4. CACHE MISS</text>
+        <text x="587" y="72" text-anchor="middle" fill="var(--foreground)" font-size="8.1">Dispatch sticky</text>
+        <text x="587" y="88" text-anchor="middle" fill="var(--foreground)" font-size="8.1">upstream provider</text>
+        <text x="587" y="114" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">Async backfill</text>
+        <text x="587" y="129" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">on clean HTTP 200</text>
+
+        <line x1="146" y1="93" x2="171" y2="93" stroke="var(--primary)" stroke-width="1.5" />
+        <line x1="316" y1="93" x2="341" y2="93" stroke="var(--primary)" stroke-width="1.5" />
+        <line x1="500" y1="93" x2="523" y2="93" stroke="var(--primary)" stroke-width="1.5" />
+      </svg>
+      <figcaption><strong>Figure 42.3.</strong> Checking extracted numeric/entity equality alongside cosine similarity &ge; 0.96 fixes the notorious semantic cache collision bug where two prompts differing only by an order number or date return a mismatched cached reply!</figcaption>
+    </figure>
+
+    <!-- Figure 42.4: Pre-Byte-1 Failover vs Mid-Stream Error Handling -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 182" class="w-full h-auto" role="img" aria-labelledby="fig424-title fig424-desc">
+        <title id="fig424-title">Figure 42.4: Prefix-Sticky Multi-Provider Failover State Machine (Pre-First-Token Retry vs. Post-First-Token Clean Error)</title>
+        <desc id="fig424-desc">State diagram showing Primary Sticky Endpoint selected via prefix hash. Before Byte #1 streams: HTTP 429/529 or TTFT timeout &gt; 2.5s triggers automatic transparent failover to Backup Endpoint (same model family/cross-region or fallback tier) with zero user disruption. After Byte #1 has flushed to client: upstream drop NEVER retries mid-sentence; gateway emits clean SSE error event and settles partial token usage cleanly.</desc>
+
+        <rect x="10" y="42" width="144" height="84" rx="7" fill="color-mix(in srgb, var(--primary) 10%, var(--card))" stroke="var(--primary)" stroke-width="1.5" />
+        <text x="82" y="64" text-anchor="middle" fill="var(--primary)" font-size="9.2" font-weight="700">PRIMARY STICKY</text>
+        <text x="82" y="82" text-anchor="middle" fill="var(--foreground)" font-size="8">Pinned by prefix hash</text>
+        <text x="82" y="97" text-anchor="middle" fill="var(--success)" font-size="8" font-weight="700">Maximizes KV cache</text>
+        <text x="82" y="114" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.6">TTFT Timer: 2.5s</text>
+
+        <rect x="192" y="16" width="214" height="66" rx="7" fill="color-mix(in srgb, var(--warning) 12%, var(--card))" stroke="var(--warning)" stroke-width="1.5" />
+        <text x="299" y="36" text-anchor="middle" fill="var(--warning)" font-size="9" font-weight="700">PRE-BYTE-1 FAILURE (429 / 529 / TTFT)</text>
+        <text x="299" y="54" text-anchor="middle" fill="var(--foreground)" font-size="8.2">Safe to retry transparently!</text>
+        <text x="299" y="69" text-anchor="middle" fill="var(--success)" font-size="8" font-weight="700">Fail over &rarr; Backup Region / Provider</text>
+
+        <rect x="192" y="100" width="214" height="66" rx="7" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="299" y="120" text-anchor="middle" fill="var(--success)" font-size="9" font-weight="700">TOKEN #1 FLUSHED &rarr; STREAMING</text>
+        <text x="299" y="138" text-anchor="middle" fill="var(--foreground)" font-size="8.2">Zero-copy SSE pipe to client</text>
+        <text x="299" y="153" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">Watchdog: 15s inter-token timeout</text>
+
+        <rect x="444" y="100" width="204" height="66" rx="7" fill="color-mix(in srgb, var(--error) 10%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
+        <text x="546" y="120" text-anchor="middle" fill="var(--error)" font-size="9" font-weight="700">MID-STREAM DROP (NO RETRY!)</text>
+        <text x="546" y="138" text-anchor="middle" fill="var(--foreground)" font-size="8">Emit <tspan font-family="monospace">event: error</tspan> + settle partial</text>
+        <text x="546" y="153" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">Never splice 2 answers together!</text>
+
+        <rect x="444" y="16" width="204" height="66" rx="7" fill="color-mix(in srgb, var(--chart-2) 10%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+        <text x="546" y="36" text-anchor="middle" fill="var(--chart-2)" font-size="9" font-weight="700">BACKUP POOL ACTIVE</text>
+        <text x="546" y="54" text-anchor="middle" fill="var(--foreground)" font-size="8">Translate schema (e.g. Claude &harr; Bedrock)</text>
+        <text x="546" y="69" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">Trip primary breaker for 30s half-open</text>
+
+        <line x1="154" y1="66" x2="191" y2="48" stroke="var(--warning)" stroke-width="1.6" />
+        <line x1="154" y1="104" x2="191" y2="130" stroke="var(--success)" stroke-width="1.6" />
+        <line x1="406" y1="48" x2="443" y2="48" stroke="var(--chart-2)" stroke-width="1.5" />
+        <line x1="406" y1="133" x2="443" y2="133" stroke="var(--error)" stroke-width="1.5" />
+      </svg>
+      <figcaption><strong>Figure 42.4.</strong> Failing over across identical model endpoints hosted in separate regions/clouds (e.g., Anthropic Direct &rarr; AWS Bedrock / Vertex Claude) preserves identical prompt behavior and JSON schemas without degrading product quality!</figcaption>
+    </figure>
+
+    <!-- Table 42.2 -->
+    <div tabindex="0" role="region" aria-labelledby="t422-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t422-cap">Table 42.2. Multi-Tenant LLM Gateway 3 AM Failure Playbook.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Incident</th>
+            <th scope="col">Production Impact</th>
+            <th scope="col">Automated Gateway Mitigation</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Upstream HTTP 529 / Outage</th>
+            <td data-label="Impact">100% AI copilot requests stall for 60s before failing</td>
+            <td data-label="Mitigation">Adaptive circuit breaker + 2.5s pre-byte-1 hedge failover to backup cloud/region</td>
+          </tr>
+          <tr>
+            <th scope="row">Noisy-Neighbor Token Hog</th>
+            <td data-label="Impact">1 batch script exhausts company-wide OpenAI TPM quota</td>
+            <td data-label="Mitigation">Separate interactive vs. batch virtual keys + priority-tiered TPM token buckets</td>
+          </tr>
+          <tr>
+            <th scope="row">Client Abandonment Storm</th>
+            <td data-label="Impact">Users close tabs mid-stream, burning $50K/mo in ghost output tokens</td>
+            <td data-label="Mitigation">Link incoming HTTP response <code class="inline-code">close</code> event straight to upstream <code class="inline-code">AbortController.abort()</code>!</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- Listing 42.1 -->
+    <div>
+      <p class="code-caption">Listing 42.1 · src/gateway/llm-proxy.ts — Two-Phase Micro-USD Token Reservation, Abort Propagation &amp; Pre-Byte-1 Failover (TypeScript)</p>
+<pre class="book-code"><code class="language-typescript">export async function handleChatStream(
+  req: ChatRequest,
+  clientSignal: AbortSignal,
+  writeSse: (chunk: string) =&gt; void,
+  deps: { quota: QuotaLedger; router: ProviderRouter; metrics: BillingQueue }
+) {
+  const estPromptTokens = Math.ceil(req.serializedBytes / 3.5);
+  const maxOut = Math.min(req.maxTokens ?? 4096, 16384);
+  const reserveMicroUsd = deps.quota.estimateMaxMicroUsd(req.model, estPromptTokens, maxOut);
+
+  // Phase 1: Atomic Valkey Lua reservation (TPM + daily $ kill-switch + active streams)
+  const reservationId = await deps.quota.tryReserve(req.tenantId, reserveMicroUsd, estPromptTokens + maxOut);
+  if (!reservationId) {
+    throw new HttpError(429, "Tenant token/budget quota exceeded");
+  }
+
+  let sentFirstByte = false;
+  let actualUsage = { uncachedIn: estPromptTokens, cachedIn: 0, out: 0 };
+  const upstreamAbort = new AbortController();
+  clientSignal.addEventListener("abort", () =&gt; upstreamAbort.abort(), { once: true });
+
+  try {
+    // Prefix-sticky ordered endpoint list: [Primary, BackupCloudRegion]
+    const endpoints = deps.router.resolvePrefixStickyChain(req.tenantId, req.systemPrefixHash, req.model);
+    let stream: AsyncIterable&lt;SseEvent&gt; | null = null;
+
+    for (const ep of endpoints) {
+      try {
+        stream = await ep.openStreamWithTtftTimeout(req, { ttftMs: 2500, signal: upstreamAbort.signal });
+        break;
+      } catch (err) {
+        deps.router.recordPreFlightFailure(ep.id, err);
+        if (ep === endpoints[endpoints.length - 1]) throw err; // Exhausted failover chain
+      }
+    }
+
+    for await (const ev of stream!) {
+      if (ev.deltaText) {
+        sentFirstByte = true;
+        actualUsage.out += ev.approxDeltaTokens;
+        writeSse(`data: ${JSON.stringify(ev.deltaText)}\n\n`);
+      }
+      if (ev.finalUsage) actualUsage = ev.finalUsage;
+    }
+  } catch (err) {
+    if (sentFirstByte) {
+      // NEVER retry mid-sentence! Emit clean protocol error frame.
+      writeSse(`event: error\ndata: ${JSON.stringify({ code: "UPSTREAM_INTERRUPTED" })}\n\n`);
+    } else {
+      throw err;
+    }
+  } finally {
+    // Phase 2: Exact True-Up Settlement refunding unused reserved micro-USD!
+    const actualMicroUsd = deps.quota.computeExactMicroUsd(req.model, actualUsage);
+    await deps.quota.settleAndRefund(req.tenantId, reservationId, reserveMicroUsd, actualMicroUsd);
+    deps.metrics.enqueue({ tenantId: req.tenantId, model: req.model, actualUsage, actualMicroUsd });
+  }
+}</code></pre>
+    </div>
+  </section>
+
+  <!-- SECTION 3: 20% CODING BLOCK -->
+  <section class="space-y-5 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-2">
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~12 Minutes</p>
+      <h3 class="section-heading font-bold">3. Graph Mastery #2: Cycle-Safe Cloning &amp; Multi-Source BFS (<code class="inline-code">Clone Graph</code> LC #133 &amp; <code class="inline-code">Rotting Oranges</code> LC #994)</h3>
+      <p class="text-[var(--muted-foreground)]">
+        Two quintessential graph primitives dominate Meta, Google, and Amazon coding loops: <strong class="text-[var(--foreground)]">LC #133 (Clone Graph)</strong> tests whether you prevent infinite recursion on undirected cycles by caching <code class="inline-code">old_to_new[node] = copy</code> <em>before</em> recursing into <code class="inline-code">node.neighbors</code>; and <strong class="text-[var(--foreground)]">LC #994 (Rotting Oranges)</strong> introduces <strong class="text-[var(--foreground)]">Multi-Source Simultaneous BFS</strong>!
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        On LC #994, never launch separate BFS runs from each initially rotten orange—that costs <code class="inline-code">O((M &times; N)<sup>2</sup>)</code>! Instead, scan the grid once to count <code class="inline-code">fresh</code> oranges and push <strong>ALL initially rotten <code class="inline-code">2</code> cells into a single <code class="inline-code">deque</code> at minute 0</strong>! Every level-order wave advances all rotting fronts simultaneously by 1 minute in strict <code class="inline-code">O(M &times; N)</code> time; return <code class="inline-code">minutes</code> if <code class="inline-code">fresh == 0</code> else <code class="inline-code">-1</code>!
+      </p>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 42.2 · Python — LC #133 Clone Graph (Cycle-Safe Memo DFS) &amp; LC #994 Rotting Oranges (Multi-Source BFS)</p>
+<pre class="book-code"><code class="language-python">from collections import deque
+
+
+def clone_graph(node: Optional["Node"]) -&gt; Optional["Node"]:
+    """
+    LC #133: Deep-copy an undirected connected graph with cycles.
+    Key invariant: Register `clones[curr] = copy` BEFORE iterating neighbors so
+    back-edges resolve in O(1) instead of recursing infinitely!
+    Time: O(V + E) | Space: O(V)
+    """
+    if not node:
+        return None
+    clones: dict[Node, Node] = {}
+
+    def dfs(curr: "Node") -&gt; "Node":
+        if curr in clones:
+            return clones[curr]
+        copy = Node(curr.val)
+        clones[curr] = copy              # Register BEFORE recursing neighbors!
+        for nei in curr.neighbors:
+            copy.neighbors.append(dfs(nei))
+        return copy
+
+    return dfs(node)
+
+
+def oranges_rotting(grid: list[list[int]]) -&gt; int:
+    """
+    LC #994: Multi-Source Simultaneous BFS wave propagation.
+    Seed ALL initially rotten cells (value 2) into the queue at minute 0!
+    Time: O(M * N) | Space: O(M * N)
+    """
+    rows, cols = len(grid), len(grid[0])
+    q: deque[tuple[int, int]] = deque()
+    fresh = 0
+
+    for r in range(rows):
+        for c in range(cols):
+            if grid[r][c] == 2:
+                q.append((r, c))
+            elif grid[r][c] == 1:
+                fresh += 1
+
+    minutes = 0
+    while q and fresh &gt; 0:               # Stop immediately once fresh hits 0!
+        minutes += 1
+        for _ in range(len(q)):
+            r, c = q.popleft()
+            for dr, dc in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                nr, nc = r + dr, c + dc
+                if 0 &lt;= nr &lt; rows and 0 &lt;= nc &lt; cols and grid[nr][nc] == 1:
+                    grid[nr][nc] = 2     # Mark rotten ON ENQUEUE!
+                    fresh -= 1
+                    q.append((nr, nc))
+
+    return minutes if fresh == 0 else -1</code></pre>
+    </div>
+
+    <!-- Figure 42.5: LC #133 Cycle Memo Map & LC #994 Multi-Source BFS Wave -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 194" class="w-full h-auto" role="img" aria-labelledby="fig425-title fig425-desc">
+        <title id="fig425-title">Figure 42.5: LC #133 Cycle-Safe Clone Map &amp; LC #994 Multi-Source BFS Wavefronts</title>
+        <desc id="fig425-desc">Left panel shows LC #133 4-node cycle 1-2-3-4-1: registering clones[1]=1' before traversing neighbors guarantees when Node 4 visits neighbor 1, it returns existing pointer 1' in O(1) instead of infinite recursion. Right panel shows LC #994 3x3 grid seeded with two rotten sources at t=0 propagating synchronized t=1 and t=2 wave rings until fresh=0.</desc>
+
+        <!-- Left: LC #133 -->
+        <rect x="10" y="12" width="310" height="170" rx="8" fill="var(--content)" stroke="var(--border)" />
+        <text x="165" y="31" text-anchor="middle" fill="var(--primary)" font-size="9.5" font-weight="700">LC #133 · CYCLE-SAFE CLONE MAP · O(V + E)</text>
+
+        <line x1="76" y1="64" x2="152" y2="64" stroke="var(--primary)" stroke-width="1.8" />
+        <line x1="152" y1="64" x2="152" y2="124" stroke="var(--primary)" stroke-width="1.8" />
+        <line x1="152" y1="124" x2="76" y2="124" stroke="var(--primary)" stroke-width="1.8" />
+        <line x1="76" y1="124" x2="76" y2="64" stroke="var(--error)" stroke-width="2" stroke-dasharray="4 2" />
+
+        <g font-family="monospace" text-anchor="middle" font-size="10.5" font-weight="700">
+          <circle cx="76" cy="64" r="13" fill="color-mix(in srgb, var(--primary) 20%, var(--card))" stroke="var(--primary)" /><text x="76" y="68" fill="var(--primary)">1</text>
+          <circle cx="152" cy="64" r="13" fill="var(--card)" stroke="var(--primary)" /><text x="152" y="68" fill="var(--foreground)">2</text>
+          <circle cx="152" cy="124" r="13" fill="var(--card)" stroke="var(--primary)" /><text x="152" y="128" fill="var(--foreground)">3</text>
+          <circle cx="76" cy="124" r="13" fill="var(--card)" stroke="var(--primary)" /><text x="76" y="128" fill="var(--foreground)">4</text>
+        </g>
+
+        <rect x="186" y="48" width="122" height="92" rx="6" fill="var(--card)" stroke="var(--border)" />
+        <text x="247" y="66" text-anchor="middle" fill="var(--success)" font-size="8.4" font-weight="700">clones{old:new}</text>
+        <text x="247" y="84" text-anchor="middle" fill="var(--foreground)" font-size="8.4" font-family="monospace">1 &rarr; 1' (early!)</text>
+        <text x="247" y="100" text-anchor="middle" fill="var(--foreground)" font-size="8.4" font-family="monospace">2 &rarr; 2', 3 &rarr; 3'</text>
+        <text x="247" y="116" text-anchor="middle" fill="var(--foreground)" font-size="8.4" font-family="monospace">4 &rarr; 4' hits 1'!</text>
+        <text x="247" y="132" text-anchor="middle" fill="var(--success)" font-size="7.8">O(1) cycle break</text>
+
+        <text x="165" y="168" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">Register BEFORE recursing neighbors!</text>
+
+        <!-- Right: LC #994 -->
+        <rect x="340" y="12" width="310" height="170" rx="8" fill="var(--content)" stroke="var(--border)" />
+        <text x="495" y="31" text-anchor="middle" fill="var(--warning)" font-size="9.5" font-weight="700">LC #994 · MULTI-SOURCE BFS · O(M &times; N)</text>
+
+        <g transform="translate(362, 46)" font-family="monospace" font-size="9.5" font-weight="700" text-anchor="middle">
+          <rect x="0" y="0" width="38" height="32" rx="3" fill="color-mix(in srgb, var(--error) 24%, var(--card))" stroke="var(--error)" /><text x="19" y="20" fill="var(--error)">t=0</text>
+          <rect x="42" y="0" width="38" height="32" rx="3" fill="color-mix(in srgb, var(--warning) 20%, var(--card))" stroke="var(--warning)" /><text x="61" y="20" fill="var(--warning)">t=1</text>
+          <rect x="84" y="0" width="38" height="32" rx="3" fill="color-mix(in srgb, var(--primary) 16%, var(--card))" stroke="var(--primary)" /><text x="103" y="20" fill="var(--primary)">t=2</text>
+
+          <rect x="0" y="36" width="38" height="32" rx="3" fill="color-mix(in srgb, var(--warning) 20%, var(--card))" stroke="var(--warning)" /><text x="19" y="56" fill="var(--warning)">t=1</text>
+          <rect x="42" y="36" width="38" height="32" rx="3" fill="color-mix(in srgb, var(--primary) 16%, var(--card))" stroke="var(--primary)" /><text x="61" y="56" fill="var(--primary)">t=2</text>
+          <rect x="84" y="36" width="38" height="32" rx="3" fill="var(--card)" stroke="var(--border)" /><text x="103" y="56" fill="var(--muted-foreground)">0</text>
+
+          <rect x="0" y="72" width="38" height="32" rx="3" fill="var(--card)" stroke="var(--border)" /><text x="19" y="92" fill="var(--muted-foreground)">0</text>
+          <rect x="42" y="72" width="38" height="32" rx="3" fill="color-mix(in srgb, var(--warning) 20%, var(--card))" stroke="var(--warning)" /><text x="61" y="92" fill="var(--warning)">t=1</text>
+          <rect x="84" y="72" width="38" height="32" rx="3" fill="color-mix(in srgb, var(--error) 24%, var(--card))" stroke="var(--error)" /><text x="103" y="92" fill="var(--error)">t=0</text>
+        </g>
+
+        <text x="568" y="68" text-anchor="middle" fill="var(--error)" font-size="8.2" font-weight="700">Seed BOTH t=0</text>
+        <text x="568" y="83" text-anchor="middle" fill="var(--error)" font-size="8.2" font-weight="700">sources upfront!</text>
+        <text x="568" y="108" text-anchor="middle" fill="var(--foreground)" font-size="8">Guard: while q</text>
+        <text x="568" y="122" text-anchor="middle" fill="var(--foreground)" font-size="8">and fresh &gt; 0</text>
+        <text x="568" y="142" text-anchor="middle" fill="var(--success)" font-size="8.2" font-weight="700">Ans = 2 min!</text>
+
+        <text x="495" y="168" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">Avoids off-by-one extra wave when last orange rots!</text>
+      </svg>
+      <figcaption><strong>Figure 42.5.</strong> Notice the subtle <code class="inline-code">while q and fresh &gt; 0</code> guard on LC #994: without checking <code class="inline-code">fresh &gt; 0</code>, the queue processes the final already-rotten frontier for one extra empty wave and overcounts <code class="inline-code">minutes</code> by +1!</figcaption>
+    </figure>
+  </section>
+
+  <!-- SECTION 4: RAPID RETENTION CHECK -->
+  <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
+    <h3 class="section-heading font-bold">4. 3-Minute Rapid Retention Check</h3>
+    <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Why does deducting LLM tokens purely after stream completion allow massive budget overdrafts?</strong> Hundreds of concurrent requests can inspect remaining balance before Stream #1 finishes; Two-Phase Reservation deducts worst-case micro-dollars atomically pre-flight and refunds unused output tokens cleanly in <code class="inline-code">finally</code>.</li>
+      <li><strong class="text-[var(--foreground)]">Why should a multi-provider LLM router use prefix-sticky routing instead of naive round-robin?</strong> Round-robin splits identical system prompts across upstream endpoints and destroys 75–90% prompt-cache KV hits; sticky prefix hashing maximizes cache hit rate while failing over only on pre-byte-1 errors (429/529/TTFT timeout).</li>
+      <li><strong class="text-[var(--foreground)]">Why must you NEVER transparently retry an SSE stream after Token #1 has flushed to the client?</strong> Retrying mid-stream would splice two incoherent generations together; emit a structured SSE error frame and let the client retry cleanly from scratch.</li>
+      <li><strong class="text-[var(--foreground)]">In LC #994 (Rotting Oranges), why does checking <code class="inline-code">while q and fresh &gt; 0</code> prevent an off-by-one bug?</strong> Once the last fresh orange rots, it sits in <code class="inline-code">q</code>—stopping immediately when <code class="inline-code">fresh == 0</code> avoids incrementing <code class="inline-code">minutes</code> for one redundant empty final wave!</li>
+    </ol>
+  </section>
+
+  <section class="refs-box measure space-y-2 text-sm text-[var(--muted-foreground)]">
+    <h3 class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">Optional Further Reading</h3>
+    <ul class="list-disc pl-5 space-y-1">
+      <li><a href="https://developers.cloudflare.com/ai-gateway/" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Cloudflare AI Gateway — Edge LLM Caching, Rate Limiting &amp; Multi-Provider Fallbacks</a> — Real-world streaming proxy architecture and observability patterns.</li>
+      <li><a href="https://docs.anthropic.com/en/docs/build-with-claude/prompt-caching" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Anthropic Docs — Prompt Caching &amp; Prefix Affinity Mechanics</a> — Why sticky prefix routing unlocks 90% cost savings and 2&times; faster TTFT.</li>
+    </ul>
+  </section>
+
+  <label class="day-complete-box">
+    <input type="checkbox" class="day-done-check" data-day="42" />
+    <span class="day-done-body space-y-0.5">
+      <span class="day-done-title block font-semibold text-sm">Mark Day 42 Complete</span>
+      <span class="block text-xs text-[var(--muted-foreground)]">Completed AI Blueprint #2 (Multi-Tenant LLM Gateway, Two-Phase Micro-USD Quota, Prefix Failover, Semantic Cache) &amp; LC #133/#994.</span>
+    </span>
+  </label>
+</article>
