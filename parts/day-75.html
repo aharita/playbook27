@@ -1,0 +1,388 @@
+<article id="day-75" tabindex="-1" data-part="8" data-nav="Day 75 · Skill vs Will, Coaching/PIP & N-Queens" data-time="~60 min (80/20)" class="space-y-10">
+  <header class="space-y-3 measure">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 75 of 90 · Part VIII: Flattened Org Leadership, Business ROI, Talent Density &amp; Staff Alignment · ~48 min reading + ~12 min coding</p>
+    <h2 class="day-heading font-bold">Skill vs. Will Underperformance, Coaching Turnarounds &amp; The Fair, Evidence-Based 30-Day PIP / Exit Playbook</h2>
+    <p class="text-[var(--muted-foreground)]">
+      Master the #1 People Management competency probed in Meta, Google, and Amazon EM interviews: isolating Conditions vs. Skill vs. Will gaps before acting, replacing Ruinous Empathy with clear SBI feedback, structuring fair objective coaching turnarounds and 30-day PIPs with zero surprises, protecting top-performer morale, and O(1)-Constraint Backtracking (LC #51 N-Queens).
+    </p>
+  </header>
+
+  <section class="nutshell-box measure space-y-2.5">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Always diagnose Conditions FIRST, then Skill vs. Will:</strong> Never put an engineer on a PIP for vague specs, shifting priorities, or missing access (Conditions Gap)! Apply structured mentoring for <strong>Skill Gaps</strong> ("can't do yet") and rapid, unambiguous accountability for <strong>Will Gaps</strong> ("won't do / cultural drag")!</li>
+      <li><strong class="text-[var(--foreground)]">Ruinous Empathy hurts BOTH the struggling engineer AND your best performers:</strong> Avoiding tough feedback out of kindness denies the underperformer a real chance to grow while quietly driving your top seniors to quit because they carry double the load!</li>
+      <li><strong class="text-[var(--foreground)]">A formal PIP must NEVER be a surprise:</strong> Follow the transparent 4-step ladder: (1) Direct SBI feedback in 1:1s, (2) Written 30-day Informal Coaching Plan, (3) HR-partnered objective 30-day PIP (with fair achievable milestones, NOT an impossible trap!), and (4) Dignified exit if unresolved!</li>
+      <li><strong class="text-[var(--foreground)]">Document observable facts, NEVER vague adjectives:</strong> Write <em>"3 of 4 PRs in Sprint 12 omitted tenant auth checks and missed committed milestones without warning"</em>—never <em>"seems unmotivated"</em> or <em>"not a culture fit"!</em></li>
+      <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Backtracking Hard Capstone — Constraint Propagation with 3 <code class="inline-code">O(1)</code> Diagonal Sets (<em>N-Queens</em>, LC #51)!</li>
+    </ul>
+  </section>
+
+  <!-- SECTION 1 -->
+  <section class="space-y-6">
+    <div class="measure space-y-4">
+      <h3 class="section-heading font-bold">1. The 3-Way Diagnostic Framework: Conditions vs. Skill vs. Will</h3>
+      <p class="text-[var(--muted-foreground)]">
+        Every single Big Tech Engineering Manager loop asks some variant of: <em>"Tell me about a time you managed a chronically underperforming engineer—how did you diagnose the root cause, what did you try, and what was the outcome?"</em> Interviewers immediately reject two opposite failure patterns: the <strong class="text-[var(--foreground)]">Conflict-Avoidant Manager</strong> who lets a struggling teammate drift for nine months out of misplaced empathy, and the <strong class="text-[var(--foreground)]">Punitive Manager</strong> who leaps straight to HR termination without ever checking whether the team's own broken onboarding or shifting specs caused the miss!
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        Great engineering leaders diagnose underperformance systematically across <strong class="text-[var(--foreground)]">three distinct root causes</strong> in strict order:
+      </p>
+      <ol class="list-decimal pl-5 space-y-2 text-[var(--muted-foreground)]">
+        <li><strong class="text-[var(--foreground)]">Root Cause #1 — Conditions Gap (Fix the System FIRST!):</strong> Look in the mirror before blaming the IC! Did the engineer receive ambiguous specs that changed three times mid-sprint? Are they drowning in undocumented legacy code with zero onboarding buddy? Are they facing a sudden personal/medical crisis where temporary leave or scope adjustment is the right human move? If the environment is broken, fix the environment!</li>
+        <li><strong class="text-[var(--foreground)]">Root Cause #2 — Skill Gap ("Can't Do Yet" · High Will, Low Skill):</strong> The engineer cares deeply, responds openly to feedback, and works diligently—yet struggles with L5 architectural decomposition, production debugging, or unfamiliar domain abstractions (often after a premature promotion or hiring level mismatch). <em>Correct Intervention:</em> <strong class="text-[var(--foreground)]">Structured Coaching &amp; Scaffolding!</strong> Pair them with a Staff/Senior mentor, require lightweight 1-page mini-RFCs before coding, break epics into crisp 2-day milestones, and run weekly formative check-ins! Many outstanding Senior engineers started from a compassionate, well-scaffolded Skill turnaround!</li>
+        <li><strong class="text-[var(--foreground)]">Root Cause #3 — Will Gap ("Won't Do" · High Skill, Low Will / Behavioral Drag):</strong> The engineer possesses the technical ability, yet repeatedly blows past deadlines without flagging risk, pushes hostile or dismissive PR reviews that chill psychological safety, skips tests/on-call duties, or deflects all feedback defensively. <em>Correct Intervention:</em> <strong class="text-[var(--foreground)]">Immediate Radical Clarity &amp; Time-Bound Consequences!</strong> You cannot train willingness with extra coding tutorials—name the exact observable behavior, state the non-negotiable bar, and escalate rapidly to a formal PIP or exit if behavior does not shift decisively!</li>
+      </ol>
+    </div>
+
+    <!-- Figure 75.1: Conditions / Skill / Will Diagnostic Matrix -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 212" class="w-full h-auto" role="img" aria-labelledby="fig751-title fig751-desc">
+        <title id="fig751-title">Figure 75.1: The 3-Way Underperformance Diagnostic — Conditions vs. Skill vs. Will</title>
+        <desc id="fig751-desc">Diagnostic triage diagram starting from Missed Bar -> Gate 1 Conditions Check (Ambiguous specs, broken tooling, personal crisis -> Fix System First!) -> Gate 2 Skill vs Will split: High Will + Skill Gap routes to 30-60d Scaffolding &amp; Mentorship Turnaround; Low Will / Cultural Drag routes to Direct SBI Expectation Reset &amp; Rapid Formal 30d PIP / Exit.</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">UNDERPERFORMANCE TRIAGE · DIAGNOSE CONDITIONS FIRST, THEN SKILL VS. WILL</text>
+
+        <!-- Gate 1 -->
+        <rect x="130" y="32" width="400" height="36" rx="7" fill="color-mix(in srgb, var(--primary) 12%, var(--card))" stroke="var(--primary)" stroke-width="1.5" />
+        <text x="330" y="54" text-anchor="middle" fill="var(--primary)" font-size="8.4" font-weight="700">STEP 1: CHECK CONDITIONS FIRST (SPECS, ACCESS, TOIL, LIFE EVENT?)</text>
+
+        <line x1="210" y1="68" x2="114" y2="96" stroke="var(--chart-2)" stroke-width="1.4" />
+        <line x1="330" y1="68" x2="330" y2="96" stroke="var(--success)" stroke-width="1.4" />
+        <line x1="450" y1="68" x2="546" y2="96" stroke="var(--error)" stroke-width="1.4" />
+
+        <!-- Conditions -->
+        <rect x="12" y="96" width="204" height="104" rx="8" fill="var(--content)" stroke="var(--chart-2)" stroke-width="1.4" />
+        <text x="114" y="114" text-anchor="middle" fill="var(--chart-2)" font-size="8.2" font-weight="700">CONDITIONS GAP</text>
+        <text x="24" y="133" fill="var(--foreground)" font-size="7.5">&bull; Shifting specs / zero onboarding</text>
+        <text x="24" y="148" fill="var(--foreground)" font-size="7.5">&bull; Toxic peer or personal crisis</text>
+        <text x="24" y="168" fill="var(--chart-2)" font-size="7.5" font-weight="700">Action: Fix system, clarify PRD,</text>
+        <text x="24" y="182" fill="var(--chart-2)" font-size="7.5" font-weight="700">or support leave — NO PIP!</text>
+
+        <!-- Skill -->
+        <rect x="228" y="96" width="204" height="104" rx="8" fill="color-mix(in srgb, var(--success) 8%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+        <text x="330" y="114" text-anchor="middle" fill="var(--success)" font-size="8.2" font-weight="700">SKILL GAP ("CAN'T YET")</text>
+        <text x="240" y="133" fill="var(--foreground)" font-size="7.5">&bull; High effort, coachable attitude</text>
+        <text x="240" y="148" fill="var(--foreground)" font-size="7.5">&bull; Lacks design/scale/stack depth</text>
+        <text x="240" y="168" fill="var(--success)" font-size="7.5" font-weight="700">Action: 30–60d Coaching Plan,</text>
+        <text x="240" y="182" fill="var(--success)" font-size="7.5" font-weight="700">pairing, mini-RFCs &amp; mentoring</text>
+
+        <!-- Will -->
+        <rect x="444" y="96" width="204" height="104" rx="8" fill="color-mix(in srgb, var(--error) 8%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
+        <text x="546" y="114" text-anchor="middle" fill="var(--error)" font-size="8.2" font-weight="700">WILL GAP ("WON'T DO")</text>
+        <text x="456" y="133" fill="var(--foreground)" font-size="7.5">&bull; Defensive, ignores direct feedback</text>
+        <text x="456" y="148" fill="var(--foreground)" font-size="7.5">&bull; Silent misses, hostile PR tone</text>
+        <text x="456" y="168" fill="var(--error)" font-size="7.5" font-weight="700">Action: Immediate SBI reset &rarr;</text>
+        <text x="456" y="182" fill="var(--error)" font-size="7.5" font-weight="700">Formal 30-day PIP / Exit fast!</text>
+      </svg>
+      <figcaption class="figure-caption">Figure 75.1 — High-trust managers protect people from broken systems while moving decisively on chronic Will Gaps that drag down high performers!</figcaption>
+    </figure>
+  </section>
+
+  <!-- SECTION 2 -->
+  <section class="space-y-6 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-4">
+      <h3 class="section-heading font-bold">2. The Zero-Surprise 4-Step Escalation Ladder &amp; Writing a Fair 30-Day PIP</h3>
+      <p class="text-[var(--muted-foreground)]">
+        Kim Scott's <strong class="text-[var(--foreground)]">Radical Candor</strong> captures the emotional trap most new engineering managers fall into: <strong class="text-[var(--foreground)]">Ruinous Empathy</strong>. You care about the person, so you soften critical feedback into polite hints (<em>"Maybe we could tighten up PR testing a bit next sprint?"</em>). The engineer walks away thinking they are doing fine—until six months later you drop a shocking "Needs Improvement" rating or sudden PIP on their desk! That is neither kind nor fair; <strong class="text-[var(--foreground)]">clarity IS kindness!</strong>
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        Execute every performance intervention using the <strong class="text-[var(--foreground)]">Zero-Surprise 4-Step Escalation Ladder</strong> in close partnership with your HR Business Partner (HRBP):
+      </p>
+      <ol class="list-decimal pl-5 space-y-2 text-[var(--muted-foreground)]">
+        <li><strong class="text-[var(--foreground)]">Stage 1 — Immediate Direct SBI Feedback (Weeks 1–2):</strong> Deliver feedback within 48 hours of an incident using <strong class="text-[var(--foreground)]">Situation &rarr; Behavior &rarr; Impact (SBI)</strong>: <em>"In Sprint 14's checkout release (S), your PR shipped without updating the Pact test and skipped flagging the 3-day delay until Friday afternoon (B), which blocked QA and pushed our launch across the weekend (I). At Senior L5, I expect risks flagged within 24 hours and automated tests covering every contract change. What got in the way, and how do we prevent this next sprint?"</em> Follow up with a brief 3-bullet recap in your shared 1:1 doc!</li>
+        <li><strong class="text-[var(--foreground)]">Stage 2 — Written Informal Coaching Plan (30 Days):</strong> If the pattern persists across 2–3 cycles, sit down calmly and state explicitly: <em>"Right now your output is tracking below the L5 bar. I want you to succeed here, so let's align on a written 30-day coaching plan with 3 crystal-clear deliverables and weekly Friday checkpoints—and if we don't hit these consistently, the next step will be a formal Performance Improvement Plan."</em> Zero ambiguity, 100% genuine support!</li>
+        <li><strong class="text-[var(--foreground)]">Stage 3 — Formal Evidence-Based 30-Day PIP (HR-Partnered):</strong> If the informal coaching plan fails (or immediately on severe behavioral breaches), co-author a formal 30-day PIP with HRBP. Three ethical rules for a genuinely fair PIP:
+          <br />&bull; <strong class="text-[var(--foreground)]">Binary, Observable, Level-Appropriate Milestones:</strong> Every goal must represent normal core L-level expectations (e.g., ship 2 scoped Medium features end-to-end with &le;1 review rework cycle, complete all assigned on-call runbook updates, proactively post daily yellow/red blockers)—NEVER an impossible 70-hour/week trap!
+          <br />&bull; <strong class="text-[var(--foreground)]">Weekly Written Progress Memos:</strong> Document factual progress (Green/Yellow/Red per milestone) every Friday so neither the engineer nor HR has any doubt on Day 30.
+          <br />&bull; <strong class="text-[var(--foreground)]">Respectful Severance Option (When Company Policy Offers It):</strong> Many Big Tech orgs (Meta, Amazon Pivot, Stripe) offer an upfront choice between completing the 30-day coaching PIP OR taking a dignified transition/severance package immediately—letting engineers exit with dignity when they know the role fit isn't right!</li>
+        <li><strong class="text-[var(--foreground)]">Stage 4 — Outcome Execution &amp; Team Care:</strong> If they genuinely hit the sustained bar (and keep hitting it 60 days later!), celebrate the turnaround sincerely and rebuild trust! If they miss the milestones, execute a brief, compassionate, fully prepared exit with HRBP—never humiliate, never broadcast private performance history to peers, and communicate calmly to the team how ownership will transition smoothly.</li>
+      </ol>
+    </div>
+
+    <!-- Figure 75.2: Zero-Surprise 4-Stage Escalation Ladder -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 184" class="w-full h-auto" role="img" aria-labelledby="fig752-title fig752-desc">
+        <title id="fig752-title">Figure 75.2: The Zero-Surprise Performance Escalation Ladder (SBI &rarr; Coaching &rarr; PIP &rarr; Outcome)</title>
+        <desc id="fig752-desc">Four-stage progression: Stage 1 Immediate SBI feedback logged in 1:1 doc -> Stage 2 Written 30-Day Informal Coaching Plan (explicit warning that formal PIP follows if unmet) -> Stage 3 HRBP-partnered Objective 30-Day PIP with weekly written scorecards -> Stage 4 Sustained Turnaround Celebration OR Dignified Exit.</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">ZERO-SURPRISE PERFORMANCE LADDER · CLARITY IS KINDNESS AT EVERY STEP</text>
+
+        <rect x="10" y="38" width="148" height="114" rx="8" fill="var(--content)" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="84" y="56" text-anchor="middle" fill="var(--primary)" font-size="8.1" font-weight="700">1. DIRECT SBI</text>
+        <text x="84" y="75" text-anchor="middle" fill="var(--foreground)" font-size="7.4">Within 48h of miss</text>
+        <text x="84" y="90" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.3">Situation &rarr; Behavior</text>
+        <text x="84" y="105" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.3">&rarr; Business Impact</text>
+        <text x="84" y="136" text-anchor="middle" fill="var(--primary)" font-size="7.3" font-weight="700">Recap in 1:1 doc!</text>
+
+        <text x="167" y="98" text-anchor="middle" fill="var(--primary)" font-size="11" font-weight="700">&rarr;</text>
+
+        <rect x="176" y="38" width="148" height="114" rx="8" fill="color-mix(in srgb, var(--chart-2) 10%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+        <text x="250" y="56" text-anchor="middle" fill="var(--chart-2)" font-size="8.1" font-weight="700">2. COACHING (30d)</text>
+        <text x="250" y="75" text-anchor="middle" fill="var(--foreground)" font-size="7.4">Written informal plan</text>
+        <text x="250" y="90" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.3">3 concrete milestones</text>
+        <text x="250" y="105" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.3">Mentor + weekly sync</text>
+        <text x="250" y="136" text-anchor="middle" fill="var(--chart-2)" font-size="7.3" font-weight="700">Explicit PIP warning</text>
+
+        <text x="333" y="98" text-anchor="middle" fill="var(--warning)" font-size="11" font-weight="700">&rarr;</text>
+
+        <rect x="342" y="38" width="148" height="114" rx="8" fill="color-mix(in srgb, var(--warning) 10%, var(--card))" stroke="var(--warning)" stroke-width="1.5" />
+        <text x="416" y="56" text-anchor="middle" fill="var(--warning)" font-size="8.1" font-weight="700">3. FORMAL PIP (30d)</text>
+        <text x="416" y="75" text-anchor="middle" fill="var(--foreground)" font-size="7.4">Co-authored w/ HRBP</text>
+        <text x="416" y="90" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.3">Fair normal-level bar</text>
+        <text x="416" y="105" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.3">Weekly written status</text>
+        <text x="416" y="136" text-anchor="middle" fill="var(--warning)" font-size="7.3" font-weight="700">Zero trap goals!</text>
+
+        <text x="499" y="98" text-anchor="middle" fill="var(--success)" font-size="11" font-weight="700">&rarr;</text>
+
+        <rect x="508" y="38" width="142" height="114" rx="8" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="579" y="56" text-anchor="middle" fill="var(--success)" font-size="8.1" font-weight="700">4. CLEAN OUTCOME</text>
+        <text x="579" y="76" text-anchor="middle" fill="var(--success)" font-size="7.4" font-weight="700">Pass: Sustain &amp; cheer!</text>
+        <text x="579" y="96" text-anchor="middle" fill="var(--error)" font-size="7.4" font-weight="700">Miss: Dignified exit</text>
+        <text x="579" y="114" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.2">Zero gossip; protect</text>
+        <text x="579" y="136" text-anchor="middle" fill="var(--foreground)" font-size="7.3" font-weight="700">high-bar team trust!</text>
+      </svg>
+      <figcaption class="figure-caption">Figure 75.2 — Roughly 40–50% of Skill-Gap engineers turn around permanently at Stage 2 when given crystal-clear expectations and real scaffolding early!</figcaption>
+    </figure>
+
+    <!-- Table 75.1: Vague vs Evidence-Based Documentation -->
+    <div tabindex="0" role="region" aria-labelledby="tbl751-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="tbl751-cap" class="text-left text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)] pb-2">Table 75.1 · Writing Objective, HR-Ready Evidence vs. Legally/Ethically Broken Labels</caption>
+        <thead>
+          <tr>
+            <th scope="col">Broken / Subjective Statement (NEVER WRITE)</th>
+            <th scope="col">Objective, Evidence-Based SBI Rewrite</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td data-label="Broken / Subjective Statement (NEVER WRITE)"><em>"Alex has a bad attitude and isn't a team player."</em></td>
+            <td data-label="Objective, Evidence-Based SBI Rewrite"><em>"In PR #412 and #419, Alex closed review comments asking for error handling without explanation and missed 2 scheduled design reviews without notice."</em></td>
+          </tr>
+          <tr>
+            <td data-label="Broken / Subjective Statement (NEVER WRITE)"><em>"Jordan is too slow for Senior level."</em></td>
+            <td data-label="Objective, Evidence-Based SBI Rewrite"><em>"Across Sprints 9–11, 3 scoped 5-day tasks took 14–18 days each with zero early risk escalation, requiring two senior engineers to rewrite core DB queries."</em></td>
+          </tr>
+          <tr>
+            <td data-label="Broken / Subjective Statement (NEVER WRITE)"><em>"Show more ownership over the next 30 days."</em></td>
+            <td data-label="Objective, Evidence-Based SBI Rewrite"><em>"Author 1 reviewed RFC by Day 10, deliver Feature X to prod with &ge;90% integration test pass &amp; &le;1 rework round by Day 25, and post yellow blockers within 24h."</em></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- Listing 75.1: Fair 30-Day Evidence-Based PIP Template -->
+    <div>
+      <p class="code-caption">Listing 75.1 · playbook/fair-30-day-pip.md — Objective, Achievable 30-Day Performance Plan Structure (HRBP-Reviewed)</p>
+<pre class="book-code"><code class="language-markdown">## 30-Day Performance Improvement Plan · Senior SWE (L5) · Role Alignment
+- **Historical Context (Zero Surprises):** Follows verbal SBI feedback (May 4, May 18) &amp; 30-day Coaching Plan (June 1–30).
+- **Measurable Success Criteria (Normal Sustained L5 Scope — Achievable Within 40h/wk):**
+  1. **Technical Quality:** Deliver Payment Reconciliation endpoint (`PROJ-841`) with reviewed mini-RFC by Day 7,
+     real-DB integration tests, zero P0/P1 review defects, and production rollout by Day 21.
+  2. **Proactive Risk Communication:** Post explicit Green/Yellow/Red updates every Tuesday/Friday; escalate any
+     blocker &gt;24h old immediately rather than waiting until sprint close.
+  3. **Collaborative Engineering:** Complete assigned peer PR reviews within 1 business day using constructive
+     Conventional Comments; complete 1 primary on-call week following runbooks cleanly.
+- **Manager Support Commitment:** Weekly 30-min Friday written checkpoint + Staff peer pairing office hours (2h/wk).</code></pre>
+    </div>
+
+    <!-- Table 75.2: Protecting Top Performers -->
+    <div tabindex="0" role="region" aria-labelledby="tbl752-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="tbl752-cap" class="text-left text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)] pb-2">Table 75.2 · How Handling Underperformance Impacts Your Best Engineers</caption>
+        <thead>
+          <tr>
+            <th scope="col">Manager Behavior</th>
+            <th scope="col">Signal Sent to Top Performers</th>
+            <th scope="col">6-Month Retention Effect</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td data-label="Manager Behavior"><strong>Tolerates chronic Will/Skill miss indefinitely</strong></td>
+            <td data-label="Signal Sent to Top Performers">"Standards don't matter; high performers just get rewarded with extra cleanup work!"</td>
+            <td data-label="6-Month Retention Effect">Best L5/L6 engineers quietly interview and resign!</td>
+          </tr>
+          <tr>
+            <td data-label="Manager Behavior"><strong>Coaches fairly, documents objectively, acts decisively</strong></td>
+            <td data-label="Signal Sent to Top Performers">"Leadership is humane, fair, transparent, AND fiercely protects talent density!"</td>
+            <td data-label="6-Month Retention Effect">Stronger psychological safety, pride, and internal referrals!</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- SECTION 3: 20% CODING BLOCK -->
+  <section class="space-y-5 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-2">
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · Backtracking Hard Capstone · ~12 Minutes</p>
+      <h3 class="section-heading font-bold">3. O(1)-Constraint Backtracking (<code class="inline-code">LC #51 N-Queens</code>)</h3>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">LC #51 (N-Queens)</strong> is the iconic Hard backtracking capstone that shows off <strong class="text-[var(--foreground)]">O(1) Constraint Propagation</strong>! Place <code class="inline-code">n</code> queens on an <code class="inline-code">n &times; n</code> chessboard so no two queens share the same row, column, or diagonal.
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        Place exactly ONE queen per row (<code class="inline-code">row = 0 .. n-1</code>)—eliminating row conflicts automatically! Now how do we verify column AND diagonal conflicts in <strong class="text-[var(--foreground)]">strict <code class="inline-code">O(1)</code></strong> without scanning the whole board? Use two classic coordinate invariants:
+      </p>
+      <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+        <li><strong class="text-[var(--foreground)]">Column Set (<code class="inline-code">cols</code>):</strong> Tracks occupied <code class="inline-code">c</code>.</li>
+        <li><strong class="text-[var(--foreground)]">Main Diagonal Set (<code class="inline-code">r - c</code>):</strong> Every cell along any top-left &rarr; bottom-right diagonal shares the EXACT SAME constant <code class="inline-code">row - col</code>!</li>
+        <li><strong class="text-[var(--foreground)]">Anti-Diagonal Set (<code class="inline-code">r + c</code>):</strong> Every cell along any top-right &rarr; bottom-left diagonal shares the EXACT SAME constant <code class="inline-code">row + col</code>!</li>
+      </ul>
+      <p class="text-[var(--muted-foreground)]">
+        Check all three sets in <code class="inline-code">O(1)</code>, Choose (add to 3 sets + record column), Explore <code class="inline-code">row + 1</code>, and Unchoose (remove from 3 sets)! Time complexity: <code class="inline-code">O(N!)</code> heavily pruned; Space: <code class="inline-code">O(N)</code>!
+      </p>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 75.2 · Python — LC #51 N-Queens (Row-by-Row Backtracking + 3 O(1) Diagonal Sets · O(N!))</p>
+<pre class="book-code"><code class="language-python">def solve_n_queens(n: int) -&gt; list[list[str]]:
+    """
+    LC #51: Place N queens on an N x N board with O(1) conflict checking.
+    Diagonal invariants:
+      - Main diagonal (top-left -&gt; bottom-right): `row - col` is CONSTANT!
+      - Anti-diagonal (top-right -&gt; bottom-left): `row + col` is CONSTANT!
+    Time: O(N!) heavily pruned | Space: O(N) auxiliary sets &amp; stack
+    """
+    res: list[list[str]] = []
+    cols: set[int] = set()
+    diag1: set[int] = set()                      # r - c
+    diag2: set[int] = set()                      # r + c
+    queens: list[int] = []                       # queens[r] = column of queen in row r
+
+    def backtrack(r: int) -&gt; None:
+        if r == n:
+            res.append(["." * c + "Q" + "." * (n - 1 - c) for c in queens])
+            return
+
+        for c in range(n):
+            if c in cols or (r - c) in diag1 or (r + c) in diag2:
+                continue                         # O(1) conflict prune!
+            cols.add(c); diag1.add(r - c); diag2.add(r + c)
+            queens.append(c)                     # 1. Choose
+            backtrack(r + 1)                     # 2. Explore next row
+            queens.pop()                         # 3. Unchoose!
+            cols.remove(c); diag1.remove(r - c); diag2.remove(r + c)
+
+    backtrack(0)
+    return res</code></pre>
+    </div>
+
+    <!-- Figure 75.3, 75.4 & 75.5: Radical Candor Quadrant + Diagonal Math Visual + 4-Queens Solution -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 162" class="w-full h-auto" role="img" aria-labelledby="fig753-title fig753-desc">
+        <title id="fig753-title">Figure 75.3: Radical Candor Feedback Quadrant — Why Ruinous Empathy Fails Everyone</title>
+        <desc id="fig753-desc">2x2 quadrant contrasting Care Personally (Y-axis) vs Challenge Directly (X-axis): Top-Right Radical Candor (Care + Direct Clarity = Growth &amp; Trust), Top-Left Ruinous Empathy (Care without Honesty = Surprise PIPs!), Bottom-Right Obnoxious Aggression (Harsh without Care = Fear), Bottom-Left Manipulative Insincerity (Worst).</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">FEEDBACK QUADRANT · WHY CARING PERSONALLY DEMANDS CHALLENGING DIRECTLY</text>
+
+        <rect x="14" y="34" width="308" height="54" rx="7" fill="color-mix(in srgb, var(--warning) 9%, var(--card))" stroke="var(--warning)" />
+        <text x="168" y="54" text-anchor="middle" fill="var(--warning)" font-size="8.2" font-weight="700">RUINOUS EMPATHY (MOST COMMON EM TRAP!)</text>
+        <text x="168" y="72" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.4">Soft hints &rarr; person thinks they're fine &rarr; blindsided later!</text>
+
+        <rect x="338" y="34" width="308" height="54" rx="7" fill="color-mix(in srgb, var(--success) 11%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="492" y="54" text-anchor="middle" fill="var(--success)" font-size="8.3" font-weight="700">RADICAL CANDOR (TARGET ZONE!)</text>
+        <text x="492" y="72" text-anchor="middle" fill="var(--foreground)" font-size="7.4">Warm human support + crystal-clear bar &amp; SBI evidence!</text>
+
+        <rect x="14" y="96" width="308" height="54" rx="7" fill="var(--content)" stroke="var(--border)" />
+        <text x="168" y="116" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.1" font-weight="700">MANIPULATIVE INSINCERITY</text>
+        <text x="168" y="134" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.4">Fake praise to their face, harsh calibration behind closed doors</text>
+
+        <rect x="338" y="96" width="308" height="54" rx="7" fill="color-mix(in srgb, var(--error) 8%, var(--card))" stroke="var(--error)" />
+        <text x="492" y="116" text-anchor="middle" fill="var(--error)" font-size="8.1" font-weight="700">OBNOXIOUS AGGRESSION</text>
+        <text x="492" y="134" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.4">Brutal public criticism with zero coaching &rarr; kills psych safety</text>
+      </svg>
+      <figcaption class="figure-caption">Figure 75.3 — Never confuse kindness with niceness: giving someone polite hints while secretly preparing their PIP is Ruinous Empathy, whereas giving crisp early truth IS kindness!</figcaption>
+    </figure>
+
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 156" class="w-full h-auto" role="img" aria-labelledby="fig754-title fig754-desc">
+        <title id="fig754-title">Figure 75.4: LC #51 N-Queens Diagonal Coordinate Invariants — (r - c) and (r + c)</title>
+        <desc id="fig754-desc">Side-by-side 4x4 grid math proving why every cell on a main diagonal shares constant r-c (e.g. (0,1),(1,2),(2,3) all equal -1) while every cell on an anti-diagonal shares constant r+c (e.g. (0,2),(1,1),(2,0) all equal 2).</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">LC #51 DIAGONAL MATH · WHY 3 HASH SETS REPLACE O(N) BOARD SCANS WITH O(1)</text>
+
+        <rect x="14" y="34" width="308" height="108" rx="8" fill="var(--content)" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="168" y="53" text-anchor="middle" fill="var(--primary)" font-size="8.3" font-weight="700">MAIN DIAGONALS: r - c = CONST</text>
+        <text x="168" y="74" text-anchor="middle" fill="var(--foreground)" font-size="8.2" font-family="monospace"> 0   -1   -2   -3</text>
+        <text x="168" y="90" text-anchor="middle" fill="var(--foreground)" font-size="8.2" font-family="monospace">+1    0   -1   -2</text>
+        <text x="168" y="106" text-anchor="middle" fill="var(--foreground)" font-size="8.2" font-family="monospace">+2   +1    0   -1</text>
+        <text x="168" y="122" text-anchor="middle" fill="var(--foreground)" font-size="8.2" font-family="monospace">+3   +2   +1    0</text>
+
+        <rect x="338" y="34" width="308" height="108" rx="8" fill="var(--card)" stroke="var(--chart-2)" stroke-width="1.4" />
+        <text x="492" y="53" text-anchor="middle" fill="var(--chart-2)" font-size="8.3" font-weight="700">ANTI-DIAGONALS: r + c = CONST</text>
+        <text x="492" y="74" text-anchor="middle" fill="var(--foreground)" font-size="8.2" font-family="monospace"> 0    1    2    3</text>
+        <text x="492" y="90" text-anchor="middle" fill="var(--foreground)" font-size="8.2" font-family="monospace"> 1    2    3    4</text>
+        <text x="492" y="106" text-anchor="middle" fill="var(--foreground)" font-size="8.2" font-family="monospace"> 2    3    4    5</text>
+        <text x="492" y="122" text-anchor="middle" fill="var(--foreground)" font-size="8.2" font-family="monospace"> 3    4    5    6</text>
+      </svg>
+      <figcaption class="figure-caption">Figure 75.4 — Stepping down-right adds (+1, +1) keeping <code class="inline-code">r - c</code> invariant; stepping down-left adds (+1, -1) keeping <code class="inline-code">r + c</code> invariant!</figcaption>
+    </figure>
+
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 156" class="w-full h-auto" role="img" aria-labelledby="fig755-title fig755-desc">
+        <title id="fig755-title">Figure 75.5: Valid 4-Queens Board Placement (queens = [1, 3, 0, 2])</title>
+        <desc id="fig755-desc">4x4 board displaying valid solution queens=[1, 3, 0, 2] with Q at (0,1), (1,3), (2,0), (3,2) verifying all columns {1,3,0,2}, main diagonals {-1,-2,2,1}, and anti-diagonals {1,4,2,5} are strictly unique!</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">4-QUEENS SOLUTION · queens = [1, 3, 0, 2] — ALL 3 CONSTRAINT SETS DISJOINT!</text>
+
+        <!-- 4x4 Board Left -->
+        <rect x="28" y="34" width="144" height="108" rx="6" fill="var(--content)" stroke="var(--success)" stroke-width="1.4" />
+        <text x="100" y="56" text-anchor="middle" fill="var(--foreground)" font-size="9.5" font-family="monospace">.  <tspan fill="var(--success)" font-weight="700">Q</tspan>  .  .</text>
+        <text x="100" y="80" text-anchor="middle" fill="var(--foreground)" font-size="9.5" font-family="monospace">.  .  .  <tspan fill="var(--success)" font-weight="700">Q</tspan></text>
+        <text x="100" y="104" text-anchor="middle" fill="var(--foreground)" font-size="9.5" font-family="monospace"><tspan fill="var(--success)" font-weight="700">Q</tspan>  .  .  .</text>
+        <text x="100" y="128" text-anchor="middle" fill="var(--foreground)" font-size="9.5" font-family="monospace">.  .  <tspan fill="var(--success)" font-weight="700">Q</tspan>  .</text>
+
+        <!-- Proof Right -->
+        <rect x="196" y="34" width="450" height="108" rx="8" fill="var(--card)" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="212" y="56" fill="var(--primary)" font-size="8.3" font-weight="700">INVARIANT VERIFICATION FOR (0,1), (1,3), (2,0), (3,2):</text>
+        <text x="212" y="78" fill="var(--foreground)" font-size="8.1" font-family="monospace">cols  (c)   = {1, 3, 0, 2}      &rarr; 4 distinct values!</text>
+        <text x="212" y="98" fill="var(--foreground)" font-size="8.1" font-family="monospace">diag1 (r-c) = {-1, -2, +2, +1}  &rarr; 4 distinct values!</text>
+        <text x="212" y="118" fill="var(--success)" font-size="8.1" font-family="monospace" font-weight="700">diag2 (r+c) = {1, 4, 2, 5}      &rarr; 4 distinct values! VALID!</text>
+      </svg>
+      <figcaption class="figure-caption">Figure 75.5 — Bonus bitmask trick for LC #52 (N-Queens II): replacing the 3 Python sets with 3 integer bitmasks solves <code class="inline-code">N = 12</code> in under 15 milliseconds!</figcaption>
+    </figure>
+  </section>
+
+  <!-- RAPID RETENTION CHECK -->
+  <section class="space-y-4 pt-4 border-t border-[var(--border)] measure">
+    <h3 class="section-heading font-bold">4. 3-Minute Rapid Retention Check</h3>
+    <div class="space-y-3 text-sm text-[var(--muted-foreground)]">
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q1: Why must you rule out a Conditions Gap BEFORE diagnosing Skill vs. Will?</p>
+        <p>Because ambiguous product specs, broken tooling, missing access, or an acute personal crisis can make a strong engineer look like an underperformer—applying a punitive PIP to a systemic problem breaks team trust and misses the real root cause!</p>
+      </div>
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q2: How do your coaching interventions differ between a Skill Gap and a Will Gap?</p>
+        <p>Skill Gaps ("can't do yet" with coachable effort) receive 30–60 days of structured mentoring, pairing, mini-RFC scaffolding, and clear formative feedback; Will Gaps ("won't do" / defensiveness / cultural drag) receive immediate SBI clarity and fast escalation to a formal 30-day PIP or exit if behavior doesn't change!</p>
+      </div>
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q3: What three criteria distinguish a fair, ethical 30-day PIP from a punitive trap?</p>
+        <p>(1) Zero surprises (preceded by logged SBI feedback and informal coaching); (2) binary, observable deliverables reflecting normal 40-hour core expectations for their level (never an impossible workload); and (3) written weekly checkpoints plus real manager/mentor support.</p>
+      </div>
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q4: In LC #51 (N-Queens), what three O(1) hash sets eliminate scanning the board for queen attacks?</p>
+        <p>Column <code class="inline-code">c</code>, main diagonal <code class="inline-code">r - c</code> (constant along top-left &rarr; bottom-right diagonals), and anti-diagonal <code class="inline-code">r + c</code> (constant along top-right &rarr; bottom-left diagonals), placing exactly one queen per row!</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- FURTHER READING -->
+  <section class="space-y-3 pt-4 border-t border-[var(--border)] measure">
+    <h3 class="section-heading font-bold">Optional Further Reading</h3>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><a href="https://www.radicalcandor.com/" target="_blank" rel="noopener noreferrer" class="underline text-[var(--primary)]">Kim Scott · Radical Candor</a> — Essential playbook on defeating Ruinous Empathy with caring, direct, zero-surprise feedback.</li>
+      <li><a href="https://www.ccl.org/articles/leading-effectively-articles/closing-the-gap-between-intent-and-impact-sbii/" target="_blank" rel="noopener noreferrer" class="underline text-[var(--primary)]">Center for Creative Leadership · Situation-Behavior-Impact (SBI) Feedback Model</a> — Objective non-judgmental feedback language that disarms defensiveness.</li>
+      <li><a href="https://managerstools.com/" target="_blank" rel="noopener noreferrer" class="underline text-[var(--primary)]">Manager Tools · Coaching Plans &amp; Evidence-Based Performance Documentation</a> — Crisp operational guidance on writing measurable, fair performance milestones.</li>
+    </ul>
+  </section>
+
+  <label class="day-complete-box">
+    <input type="checkbox" class="day-done-check" data-day="75" />
+    <span class="day-done-body space-y-0.5">
+      <span class="day-done-title block font-semibold text-sm">Mark Day 75 Complete</span>
+      <span class="block text-xs text-[var(--muted-foreground)]">Completed Skill vs. Will vs. Conditions Matrix, SBI Escalation Ladder, Fair 30-Day PIPs &amp; LC #51 N-Queens — 75 of 90 Days Done!</span>
+    </span>
+  </label>
+</article>

@@ -16,7 +16,7 @@
 | **Part V** | Days 41–50 | Modern AI/ML Infrastructure Architectures & Graph Mastery | **Live** (`10/10`) |
 | **Part VI** | Days 51–60 | Brownfield Code Reviews, Concurrency & Intervals/Heaps | **Live** (`10/10`) |
 | **Part VII** | Days 61–70 | Production Debugging, API Craft & Dynamic Programming | **Live** (`10/10`) |
-| **Part VIII** | Days 71–80 | Flattened Org Leadership, ROI, Talent Density & Staff Alignment | **In Progress** (`4/10`) |
+| **Part VIII** | Days 71–80 | Flattened Org Leadership, ROI, Talent Density & Staff Alignment | **In Progress** (`5/10`) |
 | **Part IX** | Days 81–90 | Executive Stories, Hiring Loops, Negotiation & Full Mocks | Planned (`0/10`) |
 
 ---
@@ -132,7 +132,7 @@
 - [x] **Day 72:** Measuring Engineering Performance Without "Tokenmaxxing" (DX Core 4 × DORA 5 Dashboards & Executive Quarterly Business Reviews) — *Coding: LC #39 Combination Sum*
 - [x] **Day 73:** Business P&L, Headcount ROI & Annual Planning (Capacity Allocation: 60% Product / 20% Platform / 20% KTLO & Securing Eng Headcount) — *Coding: LC #79 Word Search*
 - [x] **Day 74:** Eliminating Hero-Engineer Silos & Bus-Factor=1 Risk (Succession Pairing, On-Call Rotation Equity & Architectural Ownership Maps) — *Coding: LC #131 Palindrome Partitioning*
-- [ ] **Day 75:** Skill vs. Will Underperformance, Coaching Turnarounds & The Fair, Evidence-Based 30-Day PIP / Exit Playbook — *Coding: LC #51 N-Queens*
+- [x] **Day 75:** Skill vs. Will Underperformance, Coaching Turnarounds & The Fair, Evidence-Based 30-Day PIP / Exit Playbook — *Coding: LC #51 N-Queens*
 - [ ] **Day 76:** Partnering With & Unblocking Staff/Principal Engineers (Breaking Architectural Deadlocks, Escalation Hygiene & Shared Credit) — *Coding: LC #53 Maximum Subarray & LC #55 Jump Game*
 - [ ] **Day 77:** Stakeholder Management & Pushing Back on Executive Scope Creep (Data-Backed Trade-Off Menus Instead of Saying "No") — *Coding: LC #45 Jump Game II & LC #134 Gas Station*
 - [ ] **Day 78:** Cross-Org Influence Without Authority, Post-Acquisition Integrations & Navigating Reorgs With Psychological Safety — *Coding: LC #846 Hand of Straights*
