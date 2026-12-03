@@ -1,0 +1,429 @@
+<article id="day-47" tabindex="-1" data-part="5" data-nav="Day 47 · AI #7: Guardrails & PII Redaction Proxy" data-time="~60 min (80/20)" class="space-y-10">
+  <header class="space-y-3 measure">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 47 of 90 · Part V: AI/ML Infrastructure &amp; Graphs · ~48 min reading + ~12 min coding</p>
+    <h2 class="day-heading font-bold">AI Blueprint #7: Enterprise Guardrails, PII Redaction Proxy &amp; Real-Time Content Safety Pipeline (Shadow Classifiers &amp; Latency Budgets)</h2>
+    <p class="text-[var(--muted-foreground)]">
+      Master regulated-enterprise AI security architecture (healthcare HIPAA, banking PCI/GDPR, and frontier trust &amp; safety): zero-leak reversible PII tokenization, cutting guardrail TTFT tax from 300 ms to &lt; 10 ms via parallel speculative racing, windowed streaming output safety buffers, shadow classifier rollouts, and Bellman-Ford Constrained Shortest Paths (LC #787).
+    </p>
+  </header>
+
+  <section class="nutshell-box measure space-y-2.5">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Never pay a sequential 300 ms guardrail latency tax:</strong> Running safety classifiers synchronously <em>before</em> starting LLM prefill cripples UX; instead, run deterministic regex/PII redaction synchronously (&lt; 6 ms), then <strong class="text-[var(--foreground)]">speculatively race</strong> the neural Prompt-Injection / Safety classifier in parallel with the Main LLM—buffering Byte #1 until the 35 ms classifier returns <code class="inline-code">ALLOW</code>!</li>
+      <li><strong class="text-[var(--foreground)]">Reversible Pseudonymization beats destructive <code class="inline-code">[REDACTED]</code> masks:</strong> Replacing names and emails with consistent per-request tokens (<code class="inline-code">&lt;PERSON_1&gt;</code>, <code class="inline-code">&lt;EMAIL_1&gt;</code>) stored in an ephemeral encrypted in-VPC map preserves 100% LLM reasoning accuracy while ensuring raw PII/PHI/PCI <em>never</em> crosses out to external LLM APIs!</li>
+      <li><strong class="text-[var(--foreground)]">Streaming output moderation requires a sliding lookahead buffer:</strong> Checking individual tokens misses toxic strings or leaked secrets split across subword boundaries; hold a tiny 24–40 token (~250 ms) sentence/clause buffer so a fast safety SLM can intercept and replace violations before bytes reach the browser!</li>
+      <li><strong class="text-[var(--foreground)]">Roll out every new safety classifier in Shadow Mode first:</strong> False-positive over-refusals destroy enterprise adoption (e.g., blocking a cybersecurity engineer asking about SQL injection!); measure Precision/Recall in dark shadow mode before enabling active blocking—and define explicit Fail-Closed (PII/HIPAA) vs. Fail-Open (low-risk tone) policies!</li>
+      <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Graph Mastery #7 — Constrained-Hop Shortest Paths via <strong class="text-[var(--foreground)]">Bellman-Ford</strong> (<em>Cheapest Flights Within K Stops</em>, LC #787) using round-isolated distance snapshots (<code class="inline-code">prev = dist[:]</code>).</li>
+    </ul>
+  </section>
+
+  <!-- SECTION 1 -->
+  <section class="measure space-y-4 text-[var(--muted-foreground)]">
+    <h3 class="section-heading font-bold text-[var(--foreground)]">1. Requirements, Threat Model &amp; Strict Guardrail Latency Budgets</h3>
+    <p>
+      "Design an Enterprise AI Safety &amp; PII Redaction Proxy" is the exact interview question asked by fintechs, healthcare platforms, Apple/Google Privacy teams, and frontier AI labs because every naive guardrail destroys either <strong class="text-[var(--foreground)]">latency (UX)</strong>, <strong class="text-[var(--foreground)]">utility (over-refusal)</strong>, or <strong class="text-[var(--foreground)]">security (bypassable regexes)</strong>. Frame the engineering problem cleanly across four concrete requirements:
+    </p>
+    <ul class="list-disc pl-5 space-y-1.5">
+      <li><strong class="text-[var(--foreground)]">Scale &amp; Latency SLA:</strong> Sit inline inside your Day 42 LLM Gateway at <strong>10,000 QPS peak</strong>. Hard UX budget: total added Time-to-First-Token (TTFT) overhead MUST remain <strong>&lt; 25 ms p99</strong> on safe prompts, while streaming output moderation adds strictly <strong>&lt; 250 ms</strong> lookahead buffering without jitter!</li>
+      <li><strong class="text-[var(--foreground)]">Zero-Leak Compliance Boundary (HIPAA / PCI / GDPR):</strong> Raw SSNs, Credit Card PANs (Luhn-verified), API Keys/JWTs (high-entropy secret scanning), patient MRNs, and personal emails/names must be intercepted and tokenized <strong>inside the customer's private VPC</strong> before a single prompt byte leaves for an external LLM provider!</li>
+      <li><strong class="text-[var(--foreground)]">Four-Class Threat Coverage:</strong> (1) <em>Outbound Data Exfiltration</em> (accidental employee paste of customer CSVs or AWS keys); (2) <em>Prompt Injection &amp; Jailbreaks</em> (direct user attacks + indirect injections hidden inside retrieved RAG PDFs/HTML); (3) <em>Harmful / Policy-Violating Outputs</em> (CSAM, self-harm, cyber-offense, hate, competitor/legal-liability hallucinations); and (4) <em>Unicode / Encoding Evasion</em> (Base64 payloads, zero-width spaces, Cyrillic homoglyphs designed to blind naive regex filters!).</li>
+      <li><strong class="text-[var(--foreground)]">Explicit Failure Posture Policy:</strong> Never leave Fail-Open vs. Fail-Closed ambiguous! <strong class="text-[var(--foreground)]">PII/Secret Redaction</strong> MUST be strictly <strong>Fail-Closed</strong> (if the redactor crashes, reject HTTP 503—never leak raw patient data to third-party APIs!); meanwhile, non-regulatory brand-tone classifiers can gracefully degrade to <strong>Fail-Open + Async Shadow Alert</strong> if overloaded!</li>
+    </ul>
+  </section>
+
+  <!-- Figure 47.1: End-to-End Enterprise AI Guardrails & Reversible PII Redaction Proxy -->
+  <figure class="book-figure">
+    <svg viewBox="0 0 660 250" class="w-full h-auto" role="img" aria-labelledby="fig471-title fig471-desc">
+      <title id="fig471-title">Figure 47.1: End-to-End Enterprise Guardrails, Reversible PII Tokenization Proxy &amp; Streaming Output Moderation</title>
+      <desc id="fig471-desc">Inside Private VPC Boundary: User prompt passes through (1) Unicode Normalizer + Deterministic Checksum/Secret + Local ONNX NER Redactor replacing real PII with consistent request-scoped placeholders stored in KMS-encrypted ephemeral Valkey (TTL 300s). (2) Sanitized prompt launches Parallel Speculative Race: Main External LLM runs simultaneously with 35ms Prompt-Injection/Safety Classifier; if BLOCK, cancel LLM before Token #1 flushes! (3) Safe LLM SSE tokens flow through a 32-token Sliding Window Output Classifier checking toxicity/policy -> (4) Reversible Detokenizer restores exact placeholders inside VPC before delivering clean text to user + immutable audit log.</desc>
+
+      <defs>
+        <marker id="arr471" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--muted-foreground)" />
+        </marker>
+        <marker id="arr471p" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--primary)" />
+        </marker>
+      </defs>
+
+      <!-- VPC Security Boundary -->
+      <rect x="8" y="10" width="496" height="230" rx="9" fill="color-mix(in srgb, var(--primary) 4%, var(--card))" stroke="var(--primary)" stroke-width="1.3" stroke-dasharray="5 3" />
+      <text x="20" y="26" fill="var(--primary)" font-size="8.6" font-weight="700">PRIVATE ENTERPRISE VPC · ZERO RAW PII / PHI / SECRETS CROSS RIGHT BORDER!</text>
+
+      <!-- Step 1: Normalize + PII Redactor -->
+      <rect x="18" y="38" width="144" height="106" rx="7" fill="color-mix(in srgb, var(--error) 9%, var(--card))" stroke="var(--error)" stroke-width="1.5" />
+      <text x="90" y="57" text-anchor="middle" fill="var(--error)" font-size="9" font-weight="700">1. PII / Secret Proxy</text>
+      <text x="90" y="74" text-anchor="middle" fill="var(--foreground)" font-size="8">NFKC Unicode Clean</text>
+      <text x="90" y="89" text-anchor="middle" fill="var(--foreground)" font-size="8">Regex + Luhn + Entropy</text>
+      <text x="90" y="104" text-anchor="middle" fill="var(--foreground)" font-size="8">Fast ONNX NER (5ms)</text>
+      <text x="90" y="128" text-anchor="middle" fill="var(--error)" font-size="7.9" font-weight="700">Fail-Closed! (&lt;8 ms)</text>
+
+      <!-- Ephemeral Vault Map -->
+      <rect x="18" y="160" width="144" height="68" rx="7" fill="var(--content)" stroke="var(--warning)" stroke-width="1.3" />
+      <text x="90" y="179" text-anchor="middle" fill="var(--warning)" font-size="8.6" font-weight="700">Ephemeral Vault Map</text>
+      <text x="90" y="196" text-anchor="middle" fill="var(--foreground)" font-size="7.8" font-family="monospace">&lt;EMAIL_1&gt; &harr; a@x.io</text>
+      <text x="90" y="213" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.6">RAM / Valkey TTL=300s</text>
+
+      <!-- Step 2: Parallel Speculative Safety Classifier -->
+      <rect x="188" y="38" width="146" height="86" rx="7" fill="color-mix(in srgb, var(--warning) 10%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
+      <text x="261" y="57" text-anchor="middle" fill="var(--warning)" font-size="9" font-weight="700">2. Input Classifier</text>
+      <text x="261" y="74" text-anchor="middle" fill="var(--foreground)" font-size="8">DeBERTa / LlamaGuard</text>
+      <text x="261" y="89" text-anchor="middle" fill="var(--foreground)" font-size="8">Injection &amp; Policy (35ms)</text>
+      <text x="261" y="109" text-anchor="middle" fill="var(--success)" font-size="7.9" font-weight="700">Races LLM in Parallel!</text>
+
+      <!-- Step 3: Windowed Output Buffer + Detokenize -->
+      <rect x="188" y="140" width="302" height="88" rx="7" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+      <text x="339" y="159" text-anchor="middle" fill="var(--success)" font-size="9" font-weight="700">3. STREAMING OUTPUT GATE &amp; DETOKENIZER</text>
+      <text x="339" y="177" text-anchor="middle" fill="var(--foreground)" font-size="8.1">Hold 32-token sliding sentence window &rarr; Score safety SLM</text>
+      <text x="339" y="193" text-anchor="middle" fill="var(--foreground)" font-size="8.1">Safe? Restore <tspan font-family="monospace">&lt;EMAIL_1&gt; &rarr; a@x.io</tspan> &amp; flush SSE to client!</text>
+      <text x="339" y="213" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">Async Shadow Classifiers + Immutable Compliance Audit Log (Kafka)</text>
+
+      <!-- Step 2b: Hold Gate -->
+      <rect x="358" y="38" width="132" height="86" rx="7" fill="var(--content)" stroke="var(--primary)" stroke-width="1.4" />
+      <text x="424" y="57" text-anchor="middle" fill="var(--primary)" font-size="8.8" font-weight="700">Byte-1 Release Gate</text>
+      <text x="424" y="75" text-anchor="middle" fill="var(--foreground)" font-size="7.9">Wait for Classifier OK</text>
+      <text x="424" y="90" text-anchor="middle" fill="var(--error)" font-size="7.9" font-weight="700">BLOCK &rarr; Abort LLM!</text>
+      <text x="424" y="108" text-anchor="middle" fill="var(--success)" font-size="7.8">~0 ms net TTFT tax!</text>
+
+      <!-- External LLM Provider -->
+      <rect x="524" y="48" width="126" height="148" rx="8" fill="color-mix(in srgb, var(--chart-2) 10%, var(--card))" stroke="var(--chart-2)" stroke-width="1.5" />
+      <text x="587" y="72" text-anchor="middle" fill="var(--chart-2)" font-size="9.3" font-weight="700">External LLM</text>
+      <text x="587" y="92" text-anchor="middle" fill="var(--foreground)" font-size="8">Sees ONLY clean</text>
+      <text x="587" y="106" text-anchor="middle" fill="var(--foreground)" font-size="8">placeholders:</text>
+      <text x="587" y="124" text-anchor="middle" fill="var(--primary)" font-size="7.8" font-family="monospace">&lt;PERSON_1&gt;</text>
+      <text x="587" y="138" text-anchor="middle" fill="var(--primary)" font-size="7.8" font-family="monospace">&lt;EMAIL_1&gt;</text>
+      <text x="587" y="168" text-anchor="middle" fill="var(--success)" font-size="7.8" font-weight="700">Zero raw PII egress!</text>
+
+      <!-- Arrows -->
+      <line x1="162" y1="80" x2="187" y2="80" stroke="var(--primary)" stroke-width="1.5" marker-end="url(#arr471p)" />
+      <line x1="90" y1="144" x2="90" y2="159" stroke="var(--warning)" stroke-width="1.4" marker-end="url(#arr471)" />
+      <line x1="334" y1="80" x2="357" y2="80" stroke="var(--warning)" stroke-width="1.5" marker-end="url(#arr471)" />
+      <line x1="490" y1="80" x2="523" y2="80" stroke="var(--primary)" stroke-width="1.6" marker-end="url(#arr471p)" />
+      <line x1="523" y1="168" x2="491" y2="168" stroke="var(--success)" stroke-width="1.6" marker-end="url(#arr471)" />
+      <line x1="188" y1="194" x2="163" y2="194" stroke="var(--warning)" stroke-width="1.4" marker-end="url(#arr471)" />
+    </svg>
+    <figcaption><strong>Figure 47.1.</strong> Keeping PII tokenization and detokenization strictly inside the customer VPC guarantees regulatory compliance even when routing inference to external frontier model APIs.</figcaption>
+  </figure>
+
+  <!-- SECTION 2 -->
+  <section class="space-y-5">
+    <h3 class="section-heading font-bold">2. Parallel Speculative Guardrails, Reversible Tokenization &amp; Streaming Moderation</h3>
+    <div class="measure space-y-4 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">2.1 Eliminating Guardrail Latency Tax via Parallel Speculative Execution</h4>
+      <p>
+        In a naive guardrail chain, a prompt passes serially through PII NER (25 ms) &rarr; Prompt Injection Classifier (60 ms) &rarr; Topic/Policy Guard (90 ms) &rarr; Main LLM Prefill (450 ms) = <strong>625 ms TTFT</strong> (a sluggish +175 ms tax on 99.5% of completely benign requests!).
+      </p>
+      <p>
+        Exploit the exact timing asymmetry of LLMs with <strong class="text-[var(--foreground)]">Parallel Speculative Guardrail Racing</strong> (Figure 47.2): PII redaction MUST run synchronously upfront (~6 ms via Rust regex/checksums + quantized INT8 ONNX NER) because you can never transmit raw secrets to the external LLM. The instant PII is scrubbed, launch <strong class="text-[var(--foreground)]">both the Main LLM prefill AND your neural Input Safety Classifier concurrently</strong>! Because the safety classifier finishes in ~35–50 ms while the Main LLM takes ~400–600 ms to produce Token #1, the safety verdict arrives <strong>350 milliseconds BEFORE Token #1 even exists!</strong> If safe (~99.5% of traffic), Token #1 streams with <strong>literally 0 ms extra classifier latency</strong>; if unsafe (~0.5% of traffic), abort the upstream LLM request immediately (wasting negligible prefill compute on 0.5% of traffic—an easy FinOps win for 99.5% faster UX!).
+      </p>
+    </div>
+
+    <!-- Figure 47.2: Sequential Tax vs Parallel Speculative Race -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 186" class="w-full h-auto" role="img" aria-labelledby="fig472-title fig472-desc">
+        <title id="fig472-title">Figure 47.2: Sequential Guardrail Latency Tax vs. Parallel Speculative Classifier Racing</title>
+        <desc id="fig472-desc">Top strip (Sequential Anti-Pattern): PII Redact (8ms) -> Input Classifier (55ms) -> Policy Guard (80ms) -> LLM Prefill (450ms) = 593ms TTFT (+143ms penalty on every benign user!). Bottom strip (Parallel Speculative Race): PII Redact (8ms) -> Launch Main LLM Prefill (450ms) AND Safety/Policy Classifiers (80ms) simultaneously; classifiers finish 370ms BEFORE Token #1 arrives -> 458ms TTFT (+0ms classifier tax on 99.5% safe traffic; instant abort on 0.5% attacks!).</desc>
+
+        <!-- Sequential -->
+        <rect x="10" y="14" width="640" height="72" rx="8" fill="color-mix(in srgb, var(--error) 8%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
+        <text x="24" y="33" fill="var(--error)" font-size="9.2" font-weight="700">1. SEQUENTIAL GUARDRAILS · +143 ms TAX ON EVERY SAFE USER (593 ms TTFT)</text>
+        <rect x="24" y="44" width="38" height="28" rx="3" fill="var(--primary)" /><text x="43" y="62" text-anchor="middle" fill="var(--card)" font-size="7.5" font-weight="700">PII 8m</text>
+        <rect x="65" y="44" width="76" height="28" rx="3" fill="var(--warning)" /><text x="103" y="62" text-anchor="middle" fill="var(--card)" font-size="7.5" font-weight="700">Inj 55ms</text>
+        <rect x="144" y="44" width="96" height="28" rx="3" fill="var(--error)" /><text x="192" y="62" text-anchor="middle" fill="var(--card)" font-size="7.5" font-weight="700">Policy 80ms</text>
+        <rect x="243" y="44" width="368" height="28" rx="3" fill="var(--chart-2)" /><text x="427" y="62" text-anchor="middle" fill="var(--card)" font-size="8.2" font-weight="700">Main LLM Prefill (450 ms) &rarr; Token #1 at 593 ms!</text>
+
+        <!-- Parallel Speculative Race -->
+        <rect x="10" y="98" width="640" height="76" rx="8" fill="color-mix(in srgb, var(--success) 9%, var(--card))" stroke="var(--success)" stroke-width="1.6" />
+        <text x="24" y="117" fill="var(--success)" font-size="9.2" font-weight="700">2. PARALLEL SPECULATIVE RACE · 0 ms EXTRA CLASSIFIER TAX (458 ms TTFT)*</text>
+        <rect x="24" y="128" width="38" height="38" rx="3" fill="var(--primary)" /><text x="43" y="150" text-anchor="middle" fill="var(--card)" font-size="7.5" font-weight="700">PII 8m</text>
+
+        <rect x="66" y="127" width="368" height="19" rx="3" fill="var(--chart-2)" /><text x="250" y="140" text-anchor="middle" fill="var(--card)" font-size="7.8" font-weight="700">Main LLM Prefill (450 ms) &rarr; Byte #1 Released Immediately!</text>
+        <rect x="66" y="149" width="96" height="17" rx="3" fill="var(--success)" /><text x="114" y="161" text-anchor="middle" fill="var(--card)" font-size="7.4" font-weight="700">Inj + Policy (80ms)</text>
+        <text x="308" y="161" fill="var(--success)" font-size="7.8" font-weight="700">&larr; Verdict ready 370 ms early! If BLOCK &rarr; Abort LLM!</text>
+      </svg>
+      <figcaption><strong>Figure 47.2.</strong> Note the strict security boundary: NEVER run PII redaction speculatively in parallel with an external LLM—PII scrubbing runs synchronously in &lt; 8 ms before external egress, while safety/jailbreak classifiers race cleanly in parallel!</figcaption>
+    </figure>
+
+    <!-- Table 47.1 -->
+    <div tabindex="0" role="region" aria-labelledby="t471-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t471-cap">Table 47.1. Defense-in-Depth Layered Guardrail Stack (Speed vs. Nuance).</caption>
+        <thead>
+          <tr>
+            <th scope="col">Tier</th>
+            <th scope="col">Engine / Technology</th>
+            <th scope="col">p99 Latency</th>
+            <th scope="col">What It Catches Best</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Tier 1 · Deterministic</th>
+            <td data-label="Engine">NFKC Unicode Normalize + Rust Regex + Luhn / Shannon Entropy</td>
+            <td data-label="Latency"><strong>&lt; 2 ms</strong></td>
+            <td data-label="Catches">Credit cards, SSNs, AWS/GitHub/Stripe API keys, zero-width evasion</td>
+          </tr>
+          <tr>
+            <th scope="row">Tier 2 · Fast Local NER</th>
+            <td data-label="Engine">Quantized INT8 ONNX DeBERTa / GLiNER (in-VPC)</td>
+            <td data-label="Latency"><strong>5 – 25 ms</strong></td>
+            <td data-label="Catches">Person names, addresses, medical MRNs, direct prompt injection</td>
+          </tr>
+          <tr>
+            <th scope="row">Tier 3 · Safety SLM</th>
+            <td data-label="Engine">Llama Guard / ShieldGemma (2B–8B FP8 GPU)</td>
+            <td data-label="Latency"><strong>35 – 80 ms</strong></td>
+            <td data-label="Catches">Subtle jailbreaks, nuanced hate/self-harm, windowed output policy</td>
+          </tr>
+          <tr>
+            <th scope="row">Tier 4 · Async Shadow</th>
+            <td data-label="Engine">Frontier LLM-as-Judge on sampled traffic (Kafka)</td>
+            <td data-label="Latency">Async (1–10s)</td>
+            <td data-label="Catches">Novel zero-day jailbreak drift, false-positive tuning, compliance audit</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="measure space-y-4 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">2.2 Reversible Tokenization, Streaming Output Windows &amp; Anti-Evasion Defenses</h4>
+      <p>
+        Two subtle implementation flaws ruin real-world guardrail proxies:
+      </p>
+      <ul class="list-disc pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]">Reversible Entity-Preserving Tokenization (Figure 47.3):</strong> Replacing every PII span blindly with <code class="inline-code">[REDACTED]</code> destroys coreference: <em>"Compare [REDACTED]'s claim against [REDACTED]'s policy"</em> leaves the LLM unable to distinguish who is who! Instead, assign deterministic per-request numbered tokens (<code class="inline-code">&lt;PERSON_1&gt;</code>, <code class="inline-code">&lt;PERSON_2&gt;</code>, <code class="inline-code">&lt;EMAIL_1&gt;</code>) stored strictly in memory/KMS-encrypted Valkey (300s TTL). When the LLM replies <em>"Send the refund confirmation to &lt;EMAIL_1&gt;,"</em> your VPC proxy streams the detokenized string seamlessly back to the employee! Watch one critical edge case on streaming detokenization: if the token stream splits <code class="inline-code">"&lt;EMA"</code> and <code class="inline-code">"IL_1&gt;"</code> across two SSE chunks, hold any partial <code class="inline-code">"&lt;"</code> prefix in a tiny 16-byte carryover buffer until <code class="inline-code">"&gt;"</code> arrives!</li>
+        <li><strong class="text-[var(--foreground)]">Streaming Output Sliding Window &amp; Anti-Obfuscation (Figure 47.4):</strong> Before running ANY Tier 1–3 detector on input, apply <strong class="text-[var(--foreground)]">Canonical Pre-Normalization</strong>: strip invisible Unicode directional/zero-width characters (<code class="inline-code">\u200B</code>), normalize NFKC homoglyphs (mapping Cyrillic <code class="inline-code">а</code> to Latin <code class="inline-code">a</code>), and speculatively decode short Base64/Hex blobs so attackers cannot smuggle jailbreaks past classifiers! On output streams, accumulate a 32-token (or sentence-delimited) sliding lookahead buffer (~200–250 ms) scored asynchronously by your Safety SLM; if Chunk #4 triggers a violation, terminate the SSE stream immediately and emit a clean <code class="inline-code">event: safety_replace</code> signal replacing the unsafe partial reply on screen!</li>
+      </ul>
+    </div>
+
+    <!-- Figure 47.3: Destructive Redaction vs Reversible Entity Tokenization -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 176" class="w-full h-auto" role="img" aria-labelledby="fig473-title fig473-desc">
+        <title id="fig473-title">Figure 47.3: Destructive Redaction (Breaks Reasoning) vs. Reversible Per-Request Entity Tokenization</title>
+        <desc id="fig473-desc">Top compares Destructive Redaction: "Draft email from Alice (a@x.io) to Bob" -> "[REDACTED] ([REDACTED]) to [REDACTED]" -> LLM hallucinates confusion! Bottom shows Reversible Entity Tokenization: "Draft email from &lt;PERSON_1&gt; (&lt;EMAIL_1&gt;) to &lt;PERSON_2&gt;" -> External LLM reasons cleanly over distinct symbols -> VPC Proxy restores real Alice/Bob/email on output stream with zero raw PII leaving VPC.</desc>
+
+        <rect x="10" y="14" width="640" height="64" rx="7" fill="color-mix(in srgb, var(--error) 8%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
+        <text x="24" y="34" fill="var(--error)" font-size="9" font-weight="700">1. DESTRUCTIVE REDACTION (CORRUPTS ENTITY COREFERENCE!)</text>
+        <text x="24" y="56" fill="var(--foreground)" font-size="8.4" font-family="monospace">"Email [REDACTED] at [REDACTED] about [REDACTED]'s invoice" &rarr; LLM loses who is sender vs recipient!</text>
+
+        <rect x="10" y="90" width="640" height="74" rx="7" fill="color-mix(in srgb, var(--success) 9%, var(--card))" stroke="var(--success)" stroke-width="1.6" />
+        <text x="24" y="110" fill="var(--success)" font-size="9" font-weight="700">2. REVERSIBLE REQUEST-SCOPED TOKENIZATION (100% REASONING + 0% PII EGRESS)*</text>
+        <text x="24" y="131" fill="var(--primary)" font-size="8.4" font-family="monospace">To LLM:   "Email &lt;PERSON_2&gt; at &lt;EMAIL_2&gt; about &lt;PERSON_1&gt;'s invoice"</text>
+        <text x="24" y="150" fill="var(--success)" font-size="8.4" font-family="monospace">Detoken:  VPC stream buffer swaps &lt;PERSON_2&gt; &rarr; "Bob" cleanly (handles split "&lt;PER"+"SON_2&gt;" chunks!)</text>
+      </svg>
+      <figcaption><strong>Figure 47.3.</strong> Using randomized per-request entity numbers (never deterministic global hashes like <code class="inline-code">SHA256(email)</code>!) prevents an external adversary from running cross-request frequency correlation attacks.</figcaption>
+    </figure>
+
+    <!-- Figure 47.4: Windowed Streaming Output Safety Gate & Shadow Rollout -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 182" class="w-full h-auto" role="img" aria-labelledby="fig474-title fig474-desc">
+        <title id="fig474-title">Figure 47.4: Sliding-Window Streaming Output Safety Gate &amp; Shadow Classifier Promotion Ladder</title>
+        <desc id="fig474-desc">Left panel shows LLM token stream flowing into a 32-token sliding sentence lookahead buffer (~220ms). Safety SLM scores each completed clause with 8-token overlap so boundary-split violations cannot slip through; SAFE flushes to client, UNSAFE aborts stream and sends UI safety_replace frame. Right panel shows Shadow Classifier Promotion: deploy v2 classifier in dark shadow mode -> compare FP/FN against v1 -> verify &lt;0.2% over-refusal rate -> gradually shift 1% -> 10% -> 100%.</desc>
+
+        <rect x="10" y="14" width="340" height="154" rx="8" fill="color-mix(in srgb, var(--primary) 8%, var(--card))" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="180" y="34" text-anchor="middle" fill="var(--primary)" font-size="9.3" font-weight="700">1. SLIDING-WINDOW STREAMING OUTPUT GATE</text>
+
+        <rect x="24" y="48" width="96" height="44" rx="5" fill="var(--content)" stroke="var(--border)" />
+        <text x="72" y="67" text-anchor="middle" fill="var(--foreground)" font-size="8" font-weight="700">SSE Tokens</text>
+        <text x="72" y="81" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.5">1 tok / 18ms</text>
+
+        <rect x="136" y="48" width="106" height="44" rx="5" fill="color-mix(in srgb, var(--warning) 16%, var(--card))" stroke="var(--warning)" />
+        <text x="189" y="66" text-anchor="middle" fill="var(--warning)" font-size="8" font-weight="700">32-Tok Buffer</text>
+        <text x="189" y="80" text-anchor="middle" fill="var(--foreground)" font-size="7.5">+8 tok overlap!</text>
+
+        <rect x="258" y="48" width="80" height="44" rx="5" fill="color-mix(in srgb, var(--success) 16%, var(--card))" stroke="var(--success)" />
+        <text x="298" y="66" text-anchor="middle" fill="var(--success)" font-size="8" font-weight="700">Safety SLM</text>
+        <text x="298" y="80" text-anchor="middle" fill="var(--foreground)" font-size="7.5">ALLOW/KILL</text>
+
+        <line x1="120" y1="70" x2="135" y2="70" stroke="var(--primary)" stroke-width="1.5" />
+        <line x1="242" y1="70" x2="257" y2="70" stroke="var(--warning)" stroke-width="1.5" />
+
+        <text x="180" y="118" text-anchor="middle" fill="var(--foreground)" font-size="8">Overlap catches secrets split across chunk edges!</text>
+        <text x="180" y="136" text-anchor="middle" fill="var(--error)" font-size="8" font-weight="700">Violation &rarr; Abort upstream + emit safety_replace!</text>
+        <text x="180" y="154" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.7">Total lookahead lag: ~220ms (imperceptible in chat)</text>
+
+        <!-- Right: Shadow Rollout -->
+        <rect x="366" y="14" width="284" height="154" rx="8" fill="color-mix(in srgb, var(--chart-2) 8%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+        <text x="508" y="34" text-anchor="middle" fill="var(--chart-2)" font-size="9.3" font-weight="700">2. SHADOW CLASSIFIER PROMOTION</text>
+        <text x="380" y="58" fill="var(--foreground)" font-size="8.2">Step 1: Run Classifier v2 in <tspan font-weight="700" fill="var(--chart-2)">Dark Shadow Mode</tspan></text>
+        <text x="380" y="78" fill="var(--foreground)" font-size="8.2">Step 2: Log disagreements vs. v1 to ClickHouse</text>
+        <text x="380" y="98" fill="var(--foreground)" font-size="8.2">Step 3: Audit False-Positive (Over-Refusal) &lt; 0.2%</text>
+        <text x="380" y="118" fill="var(--foreground)" font-size="8.2">Step 4: Canary Block 1% &rarr; 10% &rarr; 100% + Kill-Switch</text>
+        <text x="508" y="148" text-anchor="middle" fill="var(--success)" font-size="8.2" font-weight="700">Prevents accidental mass-blocking benign work!</text>
+      </svg>
+      <figcaption><strong>Figure 47.4.</strong> Over-blocking legitimate customer requests causes teams to route around your gateway to shadow-IT personal API accounts—making False-Positive Rate (FPR) an equally vital P0 metric alongside Recall!</figcaption>
+    </figure>
+
+    <!-- Table 47.2 -->
+    <div tabindex="0" role="region" aria-labelledby="t472-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t472-cap">Table 47.2. Enterprise Guardrails Failure Modes, Attacks &amp; Compliance Policies.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Failure / Attack</th>
+            <th scope="col">Risk If Unmitigated</th>
+            <th scope="col">Production Defense</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">PII Service Outage</th>
+            <td data-label="Risk">Raw HIPAA/PCI data sent to external LLM!</td>
+            <td data-label="Defense"><strong>Strictly Fail-Closed</strong> (HTTP 503) + run local in-process fallback Rust regex/NER</td>
+          </tr>
+          <tr>
+            <th scope="row">Base64 / Homoglyph Evasion</th>
+            <td data-label="Risk">Attacker encodes jailbreak in Base64 or Cyrillic letters</td>
+            <td data-label="Defense">Canonical NFKC strip + speculative decode + evaluate decoded text in Safety SLM</td>
+          </tr>
+          <tr>
+            <th scope="row">Multi-Turn Crescendo Attack</th>
+            <td data-label="Risk">Each individual turn looks harmless, but 6 turns assemble exploit</td>
+            <td data-label="Defense">Score sliding window of last 4 conversation turns—not just the single latest user message!</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- Listing 47.1 -->
+    <div>
+      <p class="code-caption">Listing 47.1 · src/guardrails/speculative-proxy.ts — Reversible PII Proxy + Parallel Speculative Safety Race (TypeScript)</p>
+<pre class="book-code"><code class="language-typescript">export async function guardedLlmCall(
+  rawPrompt: string,
+  deps: { pii: PiiVaultRedactor; safety: SafetyClassifier; llm: LlmClient }
+) {
+  // 1. Canonical normalize + Synchronous Fail-Closed PII Tokenization (&lt;8ms inside VPC!)
+  const normalized = rawPrompt.normalize("NFKC").replace(/[\u200B-\u200D\uFEFF]/g, "");
+  const { scrubbedText, tokenMap } = await deps.pii.tokenizeFailClosed(normalized);
+
+  // 2. Speculative Parallel Race: launch Main LLM AND 35ms Safety Classifier simultaneously!
+  const abortCtrl = new AbortController();
+  const safetyPromise = deps.safety.classifyInput(scrubbedText);
+  const llmStreamPromise = deps.llm.openStream(scrubbedText, { signal: abortCtrl.signal });
+
+  // Gate Byte #1 behind Safety Verdict (finishes ~350ms before LLM TTFT -&gt; 0ms added tax!)
+  const verdict = await safetyPromise;
+  if (verdict.action === "BLOCK") {
+    abortCtrl.abort(); // Cancel speculative prefill immediately!
+    return { blocked: true as const, reason: verdict.category };
+  }
+
+  // 3. Stream output through 32-token lookahead safety check + reversible detokenization!
+  const stream = await llmStreamPromise;
+  return {
+    blocked: false as const,
+    chunks: detokenizeAndModerateStream(stream, tokenMap, deps.safety, abortCtrl),
+  };
+}</code></pre>
+    </div>
+  </section>
+
+  <!-- SECTION 3: 20% CODING BLOCK -->
+  <section class="space-y-5 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-2">
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~12 Minutes</p>
+      <h3 class="section-heading font-bold">3. Graph Mastery #7: Constrained-Hop Shortest Path (<code class="inline-code">Cheapest Flights Within K Stops</code> LC #787 — Bellman-Ford)</h3>
+      <p class="text-[var(--muted-foreground)]">
+        Yesterday's Dijkstra (LC #743) crushed unconstrained shortest paths—so interviewers immediately throw <strong class="text-[var(--foreground)]">LC #787 (Cheapest Flights Within K Stops)</strong> to test whether you spot the exact subtle trap: in a stop-constrained graph, a <em>cheaper</em> route to intermediate city <code class="inline-code">u</code> using 3 stops might violate the <code class="inline-code">K</code>-stop cap downstream, whereas a <em>slightly pricier</em> route reaching <code class="inline-code">u</code> in 1 stop succeeds! Marking <code class="inline-code">u</code> permanently visited on its cheapest arrival breaks plain Dijkstra!
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">Bellman-Ford</strong> solves <code class="inline-code">K</code> stops (at most <code class="inline-code">K + 1</code> flights/edges!) with stunning 10-line elegance: run strictly <code class="inline-code">K + 1</code> edge-relaxation rounds, and <strong class="text-[var(--foreground)]">snapshot <code class="inline-code">prev = dist.copy()</code> at the start of every round</strong>! Reading strictly from <code class="inline-code">prev[u]</code> while updating <code class="inline-code">dist[v]</code> guarantees Round <code class="inline-code">r</code> considers ONLY paths using at most <code class="inline-code">r</code> edges—preventing multi-edge cascading inside a single round! Time: <code class="inline-code">O(K &times; E)</code>, Space: <code class="inline-code">O(V)</code>—AND Bellman-Ford handles negative edge weights too!
+      </p>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 47.2 · Python — LC #787 Cheapest Flights Within K Stops (Bellman-Ford With Mandatory Round Snapshot · O(K &times; E))</p>
+<pre class="book-code"><code class="language-python">def find_cheapest_price(
+    n: int, flights: list[list[int]], src: int, dst: int, k: int
+) -&gt; int:
+    """
+    LC #787: At most `k` intermediate stops == at most `k + 1` edges!
+    CRITICAL INVARIANT: Clone `prev = dist[:]` each round so an edge updated in round `r`
+    cannot cascade into a second hop within the exact same round!
+    Time: O((k + 1) * E) | Space: O(n)
+    """
+    INF = float("inf")
+    dist = [INF] * n
+    dist[src] = 0
+
+    for _ in range(k + 1):
+        prev = dist[:]          # Mandatory round snapshot!
+        changed = False
+        for u, v, price in flights:
+            if prev[u] != INF and prev[u] + price &lt; dist[v]:
+                dist[v] = prev[u] + price
+                changed = True
+        if not changed:         # Early exit if converged before k + 1 rounds!
+            break
+
+    return -1 if dist[dst] == INF else int(dist[dst])</code></pre>
+    </div>
+
+    <!-- Figure 47.5: LC #787 Bellman-Ford Round Snapshot vs Cascade Bug -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 194" class="w-full h-auto" role="img" aria-labelledby="fig475-title fig475-desc">
+        <title id="fig475-title">Figure 47.5: LC #787 Bellman-Ford Round Snapshot Invariant (Why prev = dist[:] Prevents Multi-Hop Cascading)</title>
+        <desc id="fig475-desc">Left shows 3-city chain 0 -(100)-> 1 -(100)-> 2 plus direct flight 0 -(500)-> 2 with k=0 stops allowed (max 1 edge!). Without prev=dist[:], Round 1 relaxes 0->1 (100) and then IMMEDIATELY cascades 1->2 (200) illegally using 2 edges in 1 round! With prev=dist[:], Round 1 reads prev[1]=INF so 1->2 cannot fire until Round 2, returning exact valid cost 500 for k=0 (and 200 for k=1!).</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">LC #787 · BELLMAN-FORD ROUND SNAPSHOT (k = 0 STOPS &rArr; STRICTLY 1 EDGE!)</text>
+
+        <!-- Graph -->
+        <line x1="76" y1="90" x2="162" y2="58" stroke="var(--primary)" stroke-width="1.8" />
+        <line x1="184" y1="58" x2="262" y2="90" stroke="var(--primary)" stroke-width="1.8" />
+        <line x1="78" y1="100" x2="260" y2="100" stroke="var(--success)" stroke-width="2.2" />
+
+        <text x="116" y="64" fill="var(--primary)" font-size="8.8" font-weight="700" font-family="monospace">$100</text>
+        <text x="226" y="64" fill="var(--primary)" font-size="8.8" font-weight="700" font-family="monospace">$100</text>
+        <text x="172" y="118" text-anchor="middle" fill="var(--success)" font-size="9" font-weight="700" font-family="monospace">Direct $500</text>
+
+        <g font-family="monospace" text-anchor="middle" font-size="10.5" font-weight="700">
+          <circle cx="64" cy="96" r="14" fill="color-mix(in srgb, var(--primary) 22%, var(--card))" stroke="var(--primary)" stroke-width="1.8" /><text x="64" y="100" fill="var(--primary)">0</text>
+          <circle cx="172" cy="54" r="14" fill="var(--content)" stroke="var(--primary)" /><text x="172" y="58" fill="var(--foreground)">1</text>
+          <circle cx="274" cy="96" r="14" fill="color-mix(in srgb, var(--success) 20%, var(--card))" stroke="var(--success)" stroke-width="1.8" /><text x="274" y="100" fill="var(--success)">2</text>
+        </g>
+
+        <!-- Right Comparison Box -->
+        <rect x="312" y="34" width="336" height="148" rx="8" fill="var(--content)" stroke="var(--border)" />
+        <text x="480" y="54" text-anchor="middle" fill="var(--error)" font-size="9" font-weight="700">BUG (IN-PLACE dist WITHOUT SNAPSHOT)</text>
+        <text x="326" y="74" fill="var(--error)" font-size="8.2" font-family="monospace">Round 1: dist[1]=100 &rarr; reads dist[1] &rarr; dist[2]=200!</text>
+        <text x="326" y="90" fill="var(--muted-foreground)" font-size="7.9">ILLEGAL! Used 2 edges (1 stop) when k=0 allows 1 edge!</text>
+
+        <line x1="326" y1="103" x2="634" y2="103" stroke="var(--border)" />
+
+        <text x="480" y="121" text-anchor="middle" fill="var(--success)" font-size="9" font-weight="700">CORRECT (READ prev = dist[:], WRITE dist)</text>
+        <text x="326" y="141" fill="var(--success)" font-size="8.2" font-family="monospace">Round 1 (k=0): prev=[0,&infin;,&infin;] &rarr; dist=[0,100,500]*</text>
+        <text x="326" y="159" fill="var(--primary)" font-size="8.2" font-family="monospace">Round 2 (k=1): prev=[0,100,500] &rarr; dist=[0,100,200]*</text>
+        <text x="326" y="175" fill="var(--muted-foreground)" font-size="7.8">Bonus: Nth-round change detects negative-weight cycles!</text>
+      </svg>
+      <figcaption><strong>Figure 47.5.</strong> Always remember the golden Bellman-Ford bonus: running 1 extra <code class="inline-code">V</code>-th relaxation round detects negative-weight cycles in currency arbitrage or network routing graphs!</figcaption>
+    </figure>
+  </section>
+
+  <!-- SECTION 4: RAPID RETENTION CHECK -->
+  <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
+    <h3 class="section-heading font-bold">4. 3-Minute Rapid Retention Check</h3>
+    <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">How does Parallel Speculative Guardrail Racing cut classifier TTFT overhead to near 0 ms without compromising security?</strong> Run PII scrubbing synchronously (&lt; 8 ms) so zero raw PII leaves the VPC, then race the 35–80 ms Input Safety Classifier in parallel with the 450 ms Main LLM prefill, gating Byte #1 release on <code class="inline-code">ALLOW</code> and aborting immediately on <code class="inline-code">BLOCK</code>!</li>
+      <li><strong class="text-[var(--foreground)]">Why does reversible request-scoped tokenization (<code class="inline-code">&lt;PERSON_1&gt;</code>) outperform blind <code class="inline-code">[REDACTED]</code> scrubbing?</strong> Numbered placeholders preserve entity coreference so the LLM reasons accurately across multiple people/emails while real PII stays strictly inside an ephemeral encrypted VPC map!</li>
+      <li><strong class="text-[var(--foreground)]">Why must PII redaction fail-closed while deploying new neural safety classifiers in Shadow Mode first?</strong> Failing open on PII causes immediate regulatory/HIPAA data breaches, whereas deploying an uncalibrated safety classifier directly to active blocking risks high false-positive over-refusals driving employees to shadow-IT workarounds!</li>
+      <li><strong class="text-[var(--foreground)]">In LC #787 (Cheapest Flights Within K Stops), why must Bellman-Ford clone <code class="inline-code">prev = dist[:]</code> before each relaxation round?</strong> Reading strictly from <code class="inline-code">prev</code> prevents an edge relaxed earlier in round <code class="inline-code">r</code> from cascading into a second hop during the exact same round, preserving the strict <code class="inline-code">&le; K + 1</code> edge bound!</li>
+    </ol>
+  </section>
+
+  <section class="refs-box measure space-y-2 text-sm text-[var(--muted-foreground)]">
+    <h3 class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">Optional Further Reading</h3>
+    <ul class="list-disc pl-5 space-y-1">
+      <li><a href="https://microsoft.github.io/presidio/" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Microsoft Presidio — Open-Source PII Detection &amp; Reversible Anonymization Architecture</a> — Combining deterministic checksums, regexes, and NER recognizers in private VPCs.</li>
+      <li><a href="https://ai.meta.com/research/publications/llama-guard-llm-based-input-output-safeguard-for-human-ai-conversations/" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Meta AI — Llama Guard Input/Output Content Safety Taxonomy &amp; Safeguard Models</a> — Low-latency specialized safety SLMs for streaming enterprise moderation.</li>
+    </ul>
+  </section>
+
+  <label class="day-complete-box">
+    <input type="checkbox" class="day-done-check" data-day="47" />
+    <span class="day-done-body space-y-0.5">
+      <span class="day-done-title block font-semibold text-sm">Mark Day 47 Complete</span>
+      <span class="block text-xs text-[var(--muted-foreground)]">Completed AI Blueprint #7 (Reversible PII Proxy, Parallel Speculative Safety Race, Windowed Output Gate, Shadow Rollouts) &amp; LC #787 Bellman-Ford.</span>
+    </span>
+  </label>
+</article>
