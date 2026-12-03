@@ -1,0 +1,617 @@
+<article id="day-59" tabindex="-1" data-part="6" data-nav="Day 59 · Strangler Refactoring & Min Interval" data-time="~60 min (80/20)" class="space-y-10">
+  <header class="space-y-3 measure">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 59 of 90 · Part VI: Brownfield Reviews, Concurrency &amp; Intervals/Heaps · ~48 min reading + ~12 min coding</p>
+    <h2 class="day-heading font-bold">High-Leverage Refactoring &amp; Strangler Patterns in Code: Feature Flags, Scientist-Style Dual-Run Diffing &amp; Safe Deletion</h2>
+    <p class="text-[var(--muted-foreground)]">
+      Learn why Big-Bang rewrites destroy engineering careers and how Staff/EM leaders execute zero-downtime brownfield modernizations: seam carving, Branch by Abstraction, GitHub Scientist-style dark-launch dual-run diffing with side-effect isolation, progressive kill-switch feature flags, systematic dead-code deletion, and Offline Query + Min-Heap Lazy Deletion (LC #1851).
+    </p>
+  </header>
+
+  <section class="nutshell-box measure space-y-2.5">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Never run a Big-Bang rewrite on a moving revenue system:</strong> While your rewrite branch chases moving product requirements for six months, the legacy branch accumulates 400 bug fixes and undocumented edge cases—guaranteeing catastrophic cutover outages!</li>
+      <li><strong class="text-[var(--foreground)]">Use Branch by Abstraction + Strangler Seams:</strong> Extract a narrow typed interface over the legacy path first, ship both old and new implementations behind a single contract, and migrate callers incrementally on trunk without long-lived merge-hell branches!</li>
+      <li><strong class="text-[var(--foreground)]">Prove parity in production with Scientist-Style Dual-Run Diffing:</strong> Execute legacy (control) and new (candidate) on live sampled traffic, ALWAYS return control to the caller during dark launch, normalize nondeterministic fields, and alert on mismatches until mismatch rate hits <code class="inline-code">0.000%</code>!</li>
+      <li><strong class="text-[var(--foreground)]">A migration is NOT done until the flag AND legacy code are deleted:</strong> Schedule an explicit flag expiration date, automated dead-code telemetry, and a dedicated deletion sprint—otherwise temporary migration flags ossify into permanent 2<sup>N</sup> state explosions!</li>
+      <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Intervals &amp; Heaps Mastery #7 — Offline Query Sorting + Min-Heap Lazy Expiration (<em>Minimum Interval to Include Each Query</em>, LC #1851) in <code class="inline-code">O((N + Q) log N + Q log Q)</code>!</li>
+    </ul>
+  </section>
+
+  <!-- SECTION 1 -->
+  <section class="space-y-6">
+    <div class="measure space-y-4">
+      <h3 class="section-heading font-bold">1. Branch by Abstraction &amp; Seam Carving: Rebuilding Engines Mid-Flight</h3>
+      <p class="text-[var(--muted-foreground)]">
+        Every senior Engineering Manager eventually inherits a business-critical legacy subsystem—a 14-year-old monolith pricing engine, a brittle custom sync worker, or an untyped permissions module—where every engineer insists, <em>"Give us two quarters to rewrite this cleanly from scratch."</em> In Big Tech EM and Staff interviews (and real-world P&amp;L governance), approving a Big-Bang rewrite on an actively evolving production system is one of the fastest ways to earn a No-Hire or lose executive trust.
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        Why do Big-Bang rewrites fail with mathematical regularity? First, the legacy system's actual specification does not live in Confluence—it lives in ten years of tribal edge cases, quirk workarounds for enterprise customers, and regulatory hotfixes that nobody remembers until cutover day. Second, product demand never freezes for six months; features added to the old system must be re-implemented twice (the "Second-System Chase"). Third, switching 100% of production traffic onto an unverified codebase in a single deploy creates an all-or-nothing blast radius where rolling back after schema writes is frequently impossible.
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        The Staff-grade alternative is <strong class="text-[var(--foreground)]">Branch by Abstraction</strong> paired with the <strong class="text-[var(--foreground)]">Strangler Fig Pattern</strong> directly at the code level. Rather than creating a long-lived <code class="inline-code">git</code> branch that diverges from <code class="inline-code">main</code> for months, you keep every commit merging daily onto trunk through five strictly ordered phases:
+      </p>
+      <ol class="list-decimal pl-5 space-y-2 text-[var(--muted-foreground)]">
+        <li><strong class="text-[var(--foreground)]">Carve a Narrow Typed Seam:</strong> Introduce a clean adapter interface (e.g., <code class="inline-code">PricingEngine.quote(ctx, cart)</code>) directly in front of the tangled legacy callers. Refactor callers one PR at a time to depend solely on the interface, with zero behavior changes yet.</li>
+        <li><strong class="text-[var(--foreground)]">Wrap Legacy Behind the Seam:</strong> Implement <code class="inline-code">LegacyPricingAdapter</code> behind that interface so 100% of production traffic flows smoothly through the new boundary with characterization tests green.</li>
+        <li><strong class="text-[var(--foreground)]">Build the Candidate Implementation on Trunk:</strong> Build <code class="inline-code">ModernPricingEngine</code> cleanly against the exact same contract, shipping dark code behind a release flag in small daily PRs.</li>
+        <li><strong class="text-[var(--foreground)]">Shadow, Diff &amp; Progressive Cutover:</strong> Run both implementations side-by-side via a Scientist harness on live read traffic (or idempotent shadow writes), close every semantic mismatch down to zero, then ramp candidate authority <code class="inline-code">1% &rarr; 5% &rarr; 25% &rarr; 100%</code> with instant kill-switch rollback.</li>
+        <li><strong class="text-[var(--foreground)]">Bake, Verify Zero Legacy Hits &amp; Delete:</strong> Hold 100% cutover through one full business cycle (e.g., month-end billing close), verify legacy invocation counters equal zero for 14 consecutive days, then delete both the feature flag and the entire legacy implementation!</li>
+      </ol>
+    </div>
+
+    <!-- Figure 59.1: 5-Phase Code-Level Strangler & Branch by Abstraction Pipeline -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 218" class="w-full h-auto" role="img" aria-labelledby="fig591-title fig591-desc">
+        <title id="fig591-title">Figure 59.1: Branch by Abstraction — 5-Phase Trunk-Based Strangler Lifecycle</title>
+        <desc id="fig591-desc">Horizontal 5-stage refactoring pipeline showing Phase 1 Carve Seam Interface, Phase 2 Wrap Legacy behind Adapter, Phase 3 Dark-Launch Scientist Dual-Run Diffing, Phase 4 Progressive Flag Cutover (1% to 100% with kill-switch), and Phase 5 Mandatory Bake and Safe Deletion of Flag + Legacy Code.</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">BRANCH BY ABSTRACTION · ZERO-DOWNTIME TRUNK-BASED STRANGLER LIFECYCLE</text>
+
+        <!-- Phase 1 -->
+        <rect x="10" y="38" width="118" height="118" rx="8" fill="var(--content)" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="69" y="56" text-anchor="middle" fill="var(--primary)" font-size="8.6" font-weight="700">1. CARVE SEAM</text>
+        <text x="69" y="76" text-anchor="middle" fill="var(--foreground)" font-size="7.8">Extract narrow</text>
+        <text x="69" y="90" text-anchor="middle" fill="var(--foreground)" font-size="7.8">typed interface</text>
+        <text x="69" y="108" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.5">Move callers to</text>
+        <text x="69" y="121" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.5">contract (0 diff)</text>
+        <text x="69" y="146" text-anchor="middle" fill="var(--success)" font-size="7.4" font-weight="700">Risk: Minimal</text>
+
+        <text x="135" y="100" text-anchor="middle" fill="var(--primary)" font-size="11" font-weight="700">&rarr;</text>
+
+        <!-- Phase 2 -->
+        <rect x="142" y="38" width="118" height="118" rx="8" fill="var(--content)" stroke="var(--chart-2)" stroke-width="1.4" />
+        <text x="201" y="56" text-anchor="middle" fill="var(--chart-2)" font-size="8.6" font-weight="700">2. BUILD DARK</text>
+        <text x="201" y="76" text-anchor="middle" fill="var(--foreground)" font-size="7.8">Implement new</text>
+        <text x="201" y="90" text-anchor="middle" fill="var(--foreground)" font-size="7.8">candidate on main</text>
+        <text x="201" y="108" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.5">0% live routing</text>
+        <text x="201" y="121" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.5">Daily small PRs</text>
+        <text x="201" y="146" text-anchor="middle" fill="var(--success)" font-size="7.4" font-weight="700">No merge hell</text>
+
+        <text x="267" y="100" text-anchor="middle" fill="var(--primary)" font-size="11" font-weight="700">&rarr;</text>
+
+        <!-- Phase 3 -->
+        <rect x="274" y="38" width="122" height="118" rx="8" fill="color-mix(in srgb, var(--warning) 9%, var(--card))" stroke="var(--warning)" stroke-width="1.5" />
+        <text x="335" y="56" text-anchor="middle" fill="var(--warning)" font-size="8.6" font-weight="700">3. DUAL-RUN DIFF</text>
+        <text x="335" y="76" text-anchor="middle" fill="var(--foreground)" font-size="7.8">Scientist harness:</text>
+        <text x="335" y="90" text-anchor="middle" fill="var(--foreground)" font-size="7.8">Return Control!</text>
+        <text x="335" y="108" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.5">Log mismatch %</text>
+        <text x="335" y="121" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.5">&amp; p99 latency delta</text>
+        <text x="335" y="146" text-anchor="middle" fill="var(--warning)" font-size="7.4" font-weight="700">Gate: 0.000% diff</text>
+
+        <text x="403" y="100" text-anchor="middle" fill="var(--primary)" font-size="11" font-weight="700">&rarr;</text>
+
+        <!-- Phase 4 -->
+        <rect x="410" y="38" width="118" height="118" rx="8" fill="color-mix(in srgb, var(--success) 9%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="469" y="56" text-anchor="middle" fill="var(--success)" font-size="8.6" font-weight="700">4. RAMP CUTOVER</text>
+        <text x="469" y="76" text-anchor="middle" fill="var(--foreground)" font-size="7.8">Flag: 1 &rarr; 5 &rarr;</text>
+        <text x="469" y="90" text-anchor="middle" fill="var(--foreground)" font-size="7.8">25 &rarr; 100% cohorts</text>
+        <text x="469" y="108" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.5">Auto kill-switch</text>
+        <text x="469" y="121" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.5">on SLO breach</text>
+        <text x="469" y="146" text-anchor="middle" fill="var(--success)" font-size="7.4" font-weight="700">&lt;30s rollback</text>
+
+        <text x="535" y="100" text-anchor="middle" fill="var(--primary)" font-size="11" font-weight="700">&rarr;</text>
+
+        <!-- Phase 5 -->
+        <rect x="542" y="38" width="108" height="118" rx="8" fill="color-mix(in srgb, var(--chart-3) 9%, var(--card))" stroke="var(--chart-3)" stroke-width="1.5" />
+        <text x="596" y="56" text-anchor="middle" fill="var(--chart-3)" font-size="8.6" font-weight="700">5. DELETE ALL</text>
+        <text x="596" y="76" text-anchor="middle" fill="var(--foreground)" font-size="7.8">Bake 14d (0 hits)</text>
+        <text x="596" y="90" text-anchor="middle" fill="var(--foreground)" font-size="7.8">Remove flag +</text>
+        <text x="596" y="104" text-anchor="middle" fill="var(--foreground)" font-size="7.8">legacy module!</text>
+        <text x="596" y="124" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.5">Collapse adapter</text>
+        <text x="596" y="146" text-anchor="middle" fill="var(--chart-3)" font-size="7.4" font-weight="700">True Done!</text>
+
+        <!-- Bottom Golden Rule -->
+        <rect x="10" y="170" width="640" height="36" rx="7" fill="var(--card)" stroke="var(--border)" />
+        <text x="330" y="192" text-anchor="middle" fill="var(--foreground)" font-size="8.3" font-weight="600">EM Rule: Never report a migration "Done" at Phase 4! Unremoved flags and dual codepaths double maintenance cost forever.</text>
+      </svg>
+      <figcaption class="figure-caption">Figure 59.1 — Branch by Abstraction keeps every change merging safely onto trunk, proves semantic equivalence on live traffic before flipping authority, and treats Phase 5 deletion as the true Definition of Done.</figcaption>
+    </figure>
+
+    <div class="measure space-y-4">
+      <h4 class="subsection-heading font-semibold">1.1 Where to Carve Seams in Messy Brownfield Code</h4>
+      <p class="text-[var(--muted-foreground)]">
+        Carving a seam in a cleanly layered service is easy; carving one inside a 4,000-line controller tangled with global singletons, direct ORM calls, and implicit timezone reads is the actual craft. Follow Michael Feathers' <strong class="text-[var(--foreground)]">Object Seam &amp; Pure Core Extraction</strong> technique: first extract pure decision logic (tax calculations, permission rules, state transitions) out of I/O-heavy functions so inputs and outputs are plain immutable data structs. Never pass raw HTTP request objects, mutable database connections, or <code class="inline-code">Date.now()</code> directly into business logic—inject explicit snapshots (<code class="inline-code">clockNowMs</code>, <code class="inline-code">tenantPolicy</code>, <code class="inline-code">lineItems</code>).
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        Why does extracting a pure data seam pay compounding dividends? Once both legacy and candidate functions accept the exact same immutable input DTO and return the exact same immutable output DTO, you unlock two superpowers simultaneously: (1) deterministic snapshot replay tests where you can feed 100,000 anonymized production payloads into CI in two seconds, and (2) safe live dual-run diffing with zero risk of double-charging a customer or mutating database rows twice!
+      </p>
+    </div>
+  </section>
+
+  <!-- SECTION 2 -->
+  <section class="space-y-6 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-4">
+      <h3 class="section-heading font-bold">2. Scientist-Style Dual-Run Diffing, Safe Write Migrations &amp; Feature Flag Hygiene</h3>
+      <p class="text-[var(--muted-foreground)]">
+        Pioneered by GitHub's open-source <strong class="text-[var(--foreground)]">Scientist</strong> library during high-stakes permissions and merge-engine refactors, <strong class="text-[var(--foreground)]">dual-run diffing</strong> turns live production traffic into your ultimate automated test suite. On every eligible request (controlled by a dynamic sample percentage, starting at <code class="inline-code">1%</code> and scaling to <code class="inline-code">100%</code>), an experiment wrapper executes both <code class="inline-code">control()</code> (legacy) and <code class="inline-code">candidate()</code> (new), compares their outputs asynchronously or inline within a strict latency budget, emits structured telemetry on mismatches and latency deltas, and <strong class="text-[var(--foreground)]">unconditionally returns control's result</strong> (or raises control's exception) to the caller.
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        Engineers attempting dual-run experiments for the first time routinely stumble over five subtle production traps that Staff/EM reviewers look for immediately:
+      </p>
+      <ul class="list-disc pl-5 space-y-2 text-[var(--muted-foreground)]">
+        <li><strong class="text-[var(--foreground)]">Order Bias &amp; Cache Warmup Distortion:</strong> If you always run <code class="inline-code">control()</code> first and <code class="inline-code">candidate()</code> second, the candidate unfairly benefits from warmed CPU/Redis/OS page caches and looks artificially faster! Randomize execution order (50/50 coin flip) whenever both paths are strictly side-effect-free.</li>
+        <li><strong class="text-[var(--foreground)]">Uncaught Candidate Exceptions Breaking Live Traffic:</strong> A candidate bug must NEVER crash or degrade the user's response. Wrap candidate execution in an isolated <code class="inline-code">try/catch</code> with a hard timeout budget (e.g., <code class="inline-code">150 ms</code> via <code class="inline-code">AbortSignal</code>) and a circuit breaker that disables the experiment automatically if candidate errors or timeout rates exceed <code class="inline-code">1%</code>!</li>
+        <li><strong class="text-[var(--foreground)]">Shared Mutable Object Pollution:</strong> Passing the same mutable JavaScript object or Python dict to both control and candidate lets candidate mutate a nested array before control reads it (or vice versa), creating phantom Heisenbugs! Deep-clone or pass frozen snapshots to both arms.</li>
+        <li><strong class="text-[var(--foreground)]">Nondeterministic Diff Noise:</strong> Timestamps (<code class="inline-code">computedAt</code>), random UUIDs, floating-point representation jitter, or unsorted set iteration order generate thousands of false-positive mismatch alerts that blind on-call teams to real bugs. Always provide an explicit <code class="inline-code">clean(result)</code> normalizer and semantic <code class="inline-code">compare(a, b)</code> comparator!</li>
+        <li><strong class="text-[var(--foreground)]">Accidental Side Effects in Candidate:</strong> Calling a legacy function that emits analytics events, sends emails, increments Redis counters, or mutates DB rows inside a dark launch causes silent double-writes! Only dual-run pure calculations or read paths—for <strong class="text-[var(--foreground)]">stateful write migrations</strong>, use the Expand-Contract Dual-Write + Async Backfill + Shadow Read Verifier pattern (Day 20 &amp; Day 25) instead!</li>
+      </ul>
+    </div>
+
+    <!-- Figure 59.2: Scientist-Style Dual-Run Experiment Harness Architecture -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 228" class="w-full h-auto" role="img" aria-labelledby="fig592-title fig592-desc">
+        <title id="fig592-title">Figure 59.2: Scientist-Style Dual-Run Experiment Harness with Isolation Guardrails</title>
+        <desc id="fig592-desc">Architecture diagram showing an incoming request entering the Experiment Harness: a Sample Gate and Circuit Breaker decide whether to fork a cloned input into randomized Control (Legacy) and Candidate (New, wrapped in timeout + try/catch). Control ALWAYS returns to the caller; both outputs pass through a Normalizer + Semantic Comparator that logs sanitized mismatch diffs and latency histograms asynchronously.</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">SCIENTIST DUAL-RUN HARNESS · ISOLATED SHADOW VERIFICATION IN PRODUCTION</text>
+
+        <!-- Caller -->
+        <rect x="12" y="76" width="98" height="66" rx="8" fill="var(--content)" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="61" y="102" text-anchor="middle" fill="var(--primary)" font-size="8.6" font-weight="700">LIVE REQUEST</text>
+        <text x="61" y="118" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.6">Immutable</text>
+        <text x="61" y="130" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.6">Input DTO</text>
+
+        <text x="121" y="112" text-anchor="middle" fill="var(--primary)" font-size="12" font-weight="700">&rarr;</text>
+
+        <!-- Harness Container -->
+        <rect x="132" y="36" width="356" height="178" rx="9" fill="var(--card)" stroke="var(--border)" stroke-width="1.4" stroke-dasharray="4 3" />
+        <text x="310" y="53" text-anchor="middle" fill="var(--foreground)" font-size="8.6" font-weight="700">EXPERIMENT HARNESS (SAMPLE % + CIRCUIT BREAKER + RANDOM ORDER)</text>
+
+        <!-- Control Arm -->
+        <rect x="148" y="66" width="154" height="58" rx="7" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="225" y="84" text-anchor="middle" fill="var(--success)" font-size="8.5" font-weight="700">CONTROL (LEGACY)</text>
+        <text x="225" y="99" text-anchor="middle" fill="var(--foreground)" font-size="7.7">Authoritative result</text>
+        <text x="225" y="113" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.5">Cloned input · timed</text>
+
+        <!-- Candidate Arm -->
+        <rect x="148" y="138" width="154" height="64" rx="7" fill="color-mix(in srgb, var(--warning) 10%, var(--card))" stroke="var(--warning)" stroke-width="1.5" />
+        <text x="225" y="156" text-anchor="middle" fill="var(--warning)" font-size="8.5" font-weight="700">CANDIDATE (NEW)</text>
+        <text x="225" y="171" text-anchor="middle" fill="var(--foreground)" font-size="7.7">try/catch + 150ms cap</text>
+        <text x="225" y="185" text-anchor="middle" fill="var(--error)" font-size="7.5" font-weight="600">ZERO side effects!</text>
+        <text x="225" y="196" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.2">Errors swallowed &amp; counted</text>
+
+        <!-- Compare Box -->
+        <rect x="326" y="98" width="146" height="84" rx="7" fill="color-mix(in srgb, var(--chart-2) 9%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+        <text x="399" y="116" text-anchor="middle" fill="var(--chart-2)" font-size="8.4" font-weight="700">NORMALIZE &amp; DIFF</text>
+        <text x="399" y="132" text-anchor="middle" fill="var(--foreground)" font-size="7.6">1. Strip timestamps/IDs</text>
+        <text x="399" y="146" text-anchor="middle" fill="var(--foreground)" font-size="7.6">2. Sort canonical keys</text>
+        <text x="399" y="160" text-anchor="middle" fill="var(--foreground)" font-size="7.6">3. Redact PII before log</text>
+        <text x="399" y="174" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.3">Async publish (non-blocking)</text>
+
+        <!-- Connectors inside harness -->
+        <line x1="302" y1="95" x2="326" y2="128" stroke="var(--success)" stroke-width="1.3" />
+        <line x1="302" y1="168" x2="326" y2="152" stroke="var(--warning)" stroke-width="1.3" />
+
+        <!-- Right outputs -->
+        <rect x="506" y="54" width="142" height="58" rx="8" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="577" y="74" text-anchor="middle" fill="var(--success)" font-size="8.4" font-weight="700">RETURN CONTROL</text>
+        <text x="577" y="90" text-anchor="middle" fill="var(--foreground)" font-size="7.6">100% identical UX</text>
+        <text x="577" y="103" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.4">Zero user blast radius</text>
+
+        <rect x="506" y="136" width="142" height="72" rx="8" fill="var(--content)" stroke="var(--chart-3)" stroke-width="1.4" />
+        <text x="577" y="155" text-anchor="middle" fill="var(--chart-3)" font-size="8.4" font-weight="700">PARITY TELEMETRY</text>
+        <text x="577" y="171" text-anchor="middle" fill="var(--foreground)" font-size="7.5">mismatch_rate == 0.0%</text>
+        <text x="577" y="185" text-anchor="middle" fill="var(--foreground)" font-size="7.5">p99(cand) &le; p99(ctrl)</text>
+        <text x="577" y="199" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.3">Sampled diff traces</text>
+
+        <!-- Right arrows -->
+        <line x1="302" y1="80" x2="504" y2="80" stroke="var(--success)" stroke-width="1.6" />
+        <line x1="472" y1="162" x2="504" y2="162" stroke="var(--chart-3)" stroke-width="1.5" />
+      </svg>
+      <figcaption class="figure-caption">Figure 59.2 — Scientist dual-run diffing guarantees zero user impact while discovering hidden legacy edge cases across millions of real requests before a single user switches over.</figcaption>
+    </figure>
+
+    <!-- Table 59.1: Choosing the Right Refactoring Strategy -->
+    <div tabindex="0" role="region" aria-labelledby="tbl591-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="tbl591-cap" class="text-left text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)] pb-2">Table 59.1 · Brownfield Refactoring Pattern Selection Matrix</caption>
+        <thead>
+          <tr>
+            <th scope="col">Pattern</th>
+            <th scope="col">Best Used When</th>
+            <th scope="col">Data / Side-Effect Safety</th>
+            <th scope="col">Primary Failure Mode</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td data-label="Pattern"><strong>Pure Core Extraction</strong></td>
+            <td data-label="Best Used When">Tangled monolith controllers mixing SQL, HTTP, and business rules</td>
+            <td data-label="Data / Side-Effect Safety">No external I/O inside extracted core; 100% deterministic unit tests</td>
+            <td data-label="Primary Failure Mode">Leaking mutable request/DB handles into extracted helpers</td>
+          </tr>
+          <tr>
+            <td data-label="Pattern"><strong>Scientist Dual-Run Diffing</strong></td>
+            <td data-label="Best Used When">Replacing complex read/compute engines (pricing, search ranking, authz)</td>
+            <td data-label="Data / Side-Effect Safety">Strictly read-only / pure candidate; deep-cloned inputs + timeout cap</td>
+            <td data-label="Primary Failure Mode">Double latency if run serially on slow paths, or PII leaked in diff logs</td>
+          </tr>
+          <tr>
+            <td data-label="Pattern"><strong>Expand-Contract Dual-Write</strong></td>
+            <td data-label="Best Used When">Migrating database schemas, storage engines, or stateful ledgers</td>
+            <td data-label="Data / Side-Effect Safety">Outbox/CDC + idempotent backfill + continuous reconciliation auditor</td>
+            <td data-label="Primary Failure Mode">Split-brain writes without single source of truth during rollback</td>
+          </tr>
+          <tr>
+            <td data-label="Pattern"><strong>Edge Strangler Proxy</strong></td>
+            <td data-label="Best Used When">Decomposing an entire legacy service endpoint-by-endpoint over months</td>
+            <td data-label="Data / Side-Effect Safety">Route-level gateway rules + sticky tenant cohorts + automated canary rollback</td>
+            <td data-label="Primary Failure Mode">Shared database coupling leaves the "new" service chained to legacy schema</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="measure space-y-4">
+      <h4 class="subsection-heading font-semibold">2.1 Feature Flag Taxonomy, Kill-Switch Blast Radius &amp; Safe Deletion</h4>
+      <p class="text-[var(--muted-foreground)]">
+        Feature flags are indispensable for progressive delivery, yet undisciplined feature flagging is one of the top generators of catastrophic production outages (most infamously, Knight Capital's $440 million 45-minute collapse triggered by repurposing a dormant 8-year-old flag across unevenly deployed servers). As a Staff engineer or EM, enforce a strict <strong class="text-[var(--foreground)]">Four-Type Flag Taxonomy</strong> with distinct ownership and expiration rules:
+      </p>
+      <ul class="list-disc pl-5 space-y-2 text-[var(--muted-foreground)]">
+        <li><strong class="text-[var(--foreground)]">Release / Migration Flags (TTL: 14–45 days):</strong> Short-lived switches controlling Branch-by-Abstraction rollouts. Must declare an owner, an expiration date in metadata, and an automated lint/Jira reminder when expired!</li>
+        <li><strong class="text-[var(--foreground)]">Experiment / A-B Flags (TTL: 7–30 days):</strong> Statistical product experiments routed consistently by <code class="inline-code">hash(user_id + salt)</code>; deleted immediately once the winner ships.</li>
+        <li><strong class="text-[var(--foreground)]">Operational Kill-Switches (Permanent, Tested Quarterly):</strong> Coarse-grained circuit breakers that shed expensive non-critical load (e.g., disabling live AI summaries or third-party enrichment during traffic spikes). Keep the count tiny (&lt;15 per service) and test toggling them in Game Days!</li>
+        <li><strong class="text-[var(--foreground)]">Entitlement / Plan Flags (Permanent, Domain-Owned):</strong> Long-lived billing/tier capabilities managed in the authorization/entitlement store—never mixed with temporary deployment flags!</li>
+      </ul>
+      <p class="text-[var(--muted-foreground)]">
+        Never nest temporary release flags inside other temporary release flags! Three nested boolean flags create <code class="inline-code">2^3 = 8</code> distinct runtime code paths, of which CI usually tests only two (all-off and all-on), leaving six untested production combinations waiting to explode during an unrelated rollback. Equally vital: practice <strong class="text-[var(--foreground)]">Telemetry-Backed Safe Deletion</strong>. Before deleting any legacy endpoint, class, or code branch, wrap the legacy entry point with a lightweight counter metric (<code class="inline-code">legacy_path.invocations</code>) and a tombstone log warning. Once the counter stays strictly at zero across one complete business cycle (covering weekly batch jobs, monthly invoicing, and delayed webhook retries), delete the legacy code and flag in a dedicated, clean deletion PR that touches zero new features—making <code class="inline-code">git revert</code> trivial if an obscure quarterly cron surprises you!
+      </p>
+    </div>
+
+    <!-- Figure 59.3: Flag Debt Explosion vs Bounded Lifecycle -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 206" class="w-full h-auto" role="img" aria-labelledby="fig593-title fig593-desc">
+        <title id="fig593-title">Figure 59.3: Feature Flag Technical Debt — Unbounded Nesting vs TTL-Enforced Deletion Discipline</title>
+        <desc id="fig593-desc">Two-panel comparison: left panel shows unmanaged nested flags creating 2^N untested state combinations and dormant Knight-Capital-style landmines; right panel shows disciplined TTL-enforced flags with strict owner metadata, CI expiry gates, tombstone zero-hit counters, and clean deletion PRs.</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">FEATURE FLAG HYGIENE · PREVENTING 2^N STATE EXPLOSION &amp; ZOMBIE CODE</text>
+
+        <!-- Anti-pattern -->
+        <rect x="12" y="36" width="308" height="156" rx="8" fill="color-mix(in srgb, var(--error) 8%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
+        <text x="166" y="56" text-anchor="middle" fill="var(--error)" font-size="9" font-weight="700">ANTI-PATTERN: PERMANENT FLAG SOUP</text>
+        <text x="26" y="78" fill="var(--foreground)" font-size="8.1" font-family="monospace">if (flag_v2 &amp;&amp; !flag_legacy_tax) {</text>
+        <text x="26" y="94" fill="var(--foreground)" font-size="8.1" font-family="monospace">  if (flag_eu_round || flag_hotfix9) ...</text>
+        <text x="26" y="110" fill="var(--foreground)" font-size="8.1" font-family="monospace">}</text>
+        <text x="26" y="132" fill="var(--muted-foreground)" font-size="8.1">&bull; 4 nested flags = 16 states (CI tests only 2!)</text>
+        <text x="26" y="148" fill="var(--muted-foreground)" font-size="8.1">&bull; Reusing stale flag keys activates dead code</text>
+        <text x="26" y="164" fill="var(--muted-foreground)" font-size="8.1">&bull; Every PR must update BOTH legacy &amp; new paths</text>
+        <text x="26" y="180" fill="var(--error)" font-size="8.1" font-weight="700">Outcome: Rollback triggers untested landmine</text>
+
+        <!-- Staff Pattern -->
+        <rect x="340" y="36" width="308" height="156" rx="8" fill="color-mix(in srgb, var(--success) 8%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+        <text x="494" y="56" text-anchor="middle" fill="var(--success)" font-size="9" font-weight="700">STAFF DISCIPLINE: TTL + TOMBSTONE DELETION</text>
+        <text x="354" y="78" fill="var(--foreground)" font-size="8.1">1. Single decision point at Seam Adapter only</text>
+        <text x="354" y="96" fill="var(--foreground)" font-size="8.1">2. Mandatory metadata: owner + 30d TTL in CI</text>
+        <text x="354" y="114" fill="var(--foreground)" font-size="8.1">3. Never reuse a retired flag key (append-only)</text>
+        <text x="354" y="132" fill="var(--foreground)" font-size="8.1">4. Tombstone counter == 0 for 1 full biz cycle</text>
+        <text x="354" y="150" fill="var(--foreground)" font-size="8.1">5. Dedicated deletion-only PR (clean git revert)</text>
+        <text x="354" y="176" fill="var(--success)" font-size="8.1" font-weight="700">Outcome: Net negative LOC &amp; lower cognitive load</text>
+      </svg>
+      <figcaption class="figure-caption">Figure 59.3 — Feature flag discipline places routing decisions strictly at the Seam Adapter, enforces hard expiration TTLs in CI, and verifies zero tombstones before executing deletion-only PRs.</figcaption>
+    </figure>
+
+    <!-- Table 59.2: Feature Flag Governance Policy -->
+    <div tabindex="0" role="region" aria-labelledby="tbl592-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="tbl592-cap" class="text-left text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)] pb-2">Table 59.2 · Production Feature Flag Governance &amp; Safe Deletion Checklist</caption>
+        <thead>
+          <tr>
+            <th scope="col">Flag Category</th>
+            <th scope="col">Max TTL</th>
+            <th scope="col">Default Fail-Safe</th>
+            <th scope="col">Automated CI / Ops Guardrail</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td data-label="Flag Category"><strong>Release / Strangler</strong></td>
+            <td data-label="Max TTL">30–45 days</td>
+            <td data-label="Default Fail-Safe">Fallback to proven legacy path</td>
+            <td data-label="Automated CI / Ops Guardrail">CI warns at TTL, blocks new flags for owner at TTL + 14d</td>
+          </tr>
+          <tr>
+            <td data-label="Flag Category"><strong>Scientist Dark-Run</strong></td>
+            <td data-label="Max TTL">14–30 days</td>
+            <td data-label="Default Fail-Safe">Skip candidate; run control only</td>
+            <td data-label="Automated CI / Ops Guardrail">Auto-disable circuit breaker if cand errors &gt; 1% or p99 +30%</td>
+          </tr>
+          <tr>
+            <td data-label="Flag Category"><strong>Ops Kill-Switch</strong></td>
+            <td data-label="Max TTL">Permanent</td>
+            <td data-label="Default Fail-Safe">Graceful degradation (cached / off)</td>
+            <td data-label="Automated CI / Ops Guardrail">Quarterly Game Day toggle test + local cached config fallback</td>
+          </tr>
+          <tr>
+            <td data-label="Flag Category"><strong>Plan / Entitlement</strong></td>
+            <td data-label="Max TTL">Permanent</td>
+            <td data-label="Default Fail-Safe">Fail-closed (deny unpaid feature)</td>
+            <td data-label="Automated CI / Ops Guardrail">Stored in Billing/AuthZ service—never in release flag YAML</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- Listing 59.1: Production TypeScript Scientist Dual-Run Harness -->
+    <div>
+      <p class="code-caption">Listing 59.1 · TypeScript — Production Scientist Dual-Run Diffing Harness (Randomized Order, Deep Clone, Timeout Cap &amp; Circuit Breaker)</p>
+<pre class="book-code"><code class="language-typescript">export interface ExperimentOptions&lt;TIn, TOut, TClean&gt; {
+  name: string;
+  sampleRate: number;                           // 0.01 -&gt; 1.0 progressive shadow ramp
+  candidateTimeoutMs: number;                   // Hard latency ceiling for candidate arm
+  control: (input: TIn) =&gt; Promise&lt;TOut&gt;;
+  candidate: (input: TIn) =&gt; Promise&lt;TOut&gt;;
+  clean: (output: TOut) =&gt; TClean;              // Strip nondeterministic timestamps/IDs
+  isEqual: (a: TClean, b: TClean) =&gt; boolean;
+  onPublish: (report: DiffReport&lt;TClean&gt;) =&gt; void;
+}
+
+export async function runScientist&lt;TIn, TOut, TClean&gt;(
+  input: TIn,
+  opts: ExperimentOptions&lt;TIn, TOut, TClean&gt;,
+  breakerOpen: () =&gt; boolean
+): Promise&lt;TOut&gt; {
+  // Fast exit when unsampled or circuit breaker tripped on candidate instability
+  if (breakerOpen() || Math.random() &gt;= opts.sampleRate) {
+    return opts.control(input);
+  }
+
+  // Deep-clone inputs so neither arm can mutate shared state (zero Heisenbugs!)
+  const ctrlInput = structuredClone(input);
+  const candInput = structuredClone(input);
+  const candidateFirst = Math.random() &lt; 0.5;   // Eliminate cache-warmup order bias
+
+  const runCandidateSafe = async (): Promise&lt;{ ok: boolean; value?: TOut; err?: unknown; ms: number }&gt; =&gt; {
+    const t0 = performance.now();
+    try {
+      const val = await Promise.race([
+        opts.candidate(candInput),
+        new Promise&lt;never&gt;((_, rej) =&gt;
+          setTimeout(() =&gt; rej(new Error("candidate_timeout")), opts.candidateTimeoutMs)
+        ),
+      ]);
+      return { ok: true, value: val, ms: performance.now() - t0 };
+    } catch (err) {
+      return { ok: false, err, ms: performance.now() - t0 };
+    }
+  };
+
+  let ctrlVal: TOut;
+  let ctrlMs = 0;
+  let candRes: { ok: boolean; value?: TOut; err?: unknown; ms: number };
+
+  if (candidateFirst) {
+    candRes = await runCandidateSafe();
+    const t0 = performance.now();
+    ctrlVal = await opts.control(ctrlInput);    // Control errors propagate naturally!
+    ctrlMs = performance.now() - t0;
+  } else {
+    const t0 = performance.now();
+    ctrlVal = await opts.control(ctrlInput);
+    ctrlMs = performance.now() - t0;
+    candRes = await runCandidateSafe();
+  }
+
+  // Fire-and-forget comparison: NEVER block or throw into live request response
+  queueMicrotask(() =&gt; {
+    const cleanCtrl = opts.clean(ctrlVal);
+    const cleanCand = candRes.ok ? opts.clean(candRes.value as TOut) : undefined;
+    const matched = candRes.ok &amp;&amp; opts.isEqual(cleanCtrl, cleanCand as TClean);
+    opts.onPublish({
+      name: opts.name,
+      matched,
+      ctrlMs,
+      candMs: candRes.ms,
+      candError: candRes.ok ? undefined : String(candRes.err),
+      diffSample: matched ? undefined : { control: cleanCtrl, candidate: cleanCand },
+    });
+  });
+
+  return ctrlVal;                               // ALWAYS return authoritative control!
+}</code></pre>
+    </div>
+
+    <!-- Figure 59.4: Dual-Write Expand-Contract Cutover State Machine -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 190" class="w-full h-auto" role="img" aria-labelledby="fig594-title fig594-desc">
+        <title id="fig594-title">Figure 59.4: Stateful Write Migration — Expand-Contract With Single Source of Truth</title>
+        <desc id="fig594-desc">Timeline diagram for migrating stateful writes safely: Stage A Old DB is primary while async CDC/outbox populates New DB + Backfill runs; Stage B Shadow Read Diff verifies 0.000% row divergence; Stage C Atomic Authority Flip makes New DB primary with Reverse Sync back to Old DB for 14-day instant rollback safety; Stage D Drop Reverse Sync and decommission Old DB.</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">STATEFUL WRITE STRANGLER · WHY REVERSE SYNC UNLOCKS ZERO-DATA-LOSS ROLLBACK</text>
+
+        <!-- Stage A -->
+        <rect x="12" y="38" width="150" height="104" rx="8" fill="var(--content)" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="87" y="56" text-anchor="middle" fill="var(--primary)" font-size="8.4" font-weight="700">A. EXPAND + BACKFILL</text>
+        <text x="87" y="75" text-anchor="middle" fill="var(--foreground)" font-size="7.7">Write Primary: Old DB</text>
+        <text x="87" y="90" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.5">Outbox/CDC &rarr; New DB</text>
+        <text x="87" y="105" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.5">Idempotent backfill</text>
+        <text x="87" y="128" text-anchor="middle" fill="var(--primary)" font-size="7.3" font-weight="600">Reads: 100% Old DB</text>
+
+        <text x="169" y="92" text-anchor="middle" fill="var(--primary)" font-size="11" font-weight="700">&rarr;</text>
+
+        <!-- Stage B -->
+        <rect x="176" y="38" width="150" height="104" rx="8" fill="color-mix(in srgb, var(--warning) 9%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
+        <text x="251" y="56" text-anchor="middle" fill="var(--warning)" font-size="8.4" font-weight="700">B. SHADOW READ DIFF</text>
+        <text x="251" y="75" text-anchor="middle" fill="var(--foreground)" font-size="7.7">Write Primary: Old DB</text>
+        <text x="251" y="90" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.5">Scientist read diff +</text>
+        <text x="251" y="105" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.5">table checksum audit</text>
+        <text x="251" y="128" text-anchor="middle" fill="var(--warning)" font-size="7.3" font-weight="700">Gate: 0 row drift!</text>
+
+        <text x="333" y="92" text-anchor="middle" fill="var(--primary)" font-size="11" font-weight="700">&rarr;</text>
+
+        <!-- Stage C -->
+        <rect x="340" y="38" width="154" height="104" rx="8" fill="color-mix(in srgb, var(--success) 9%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="417" y="56" text-anchor="middle" fill="var(--success)" font-size="8.4" font-weight="700">C. FLIP + REVERSE SYNC</text>
+        <text x="417" y="75" text-anchor="middle" fill="var(--foreground)" font-size="7.7">Write Primary: New DB!</text>
+        <text x="417" y="90" text-anchor="middle" fill="var(--foreground)" font-size="7.5">Reverse CDC &rarr; Old DB</text>
+        <text x="417" y="105" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.5">Keeps Old DB hot for</text>
+        <text x="417" y="128" text-anchor="middle" fill="var(--success)" font-size="7.3" font-weight="700">safe rollback window!</text>
+
+        <text x="501" y="92" text-anchor="middle" fill="var(--primary)" font-size="11" font-weight="700">&rarr;</text>
+
+        <!-- Stage D -->
+        <rect x="508" y="38" width="140" height="104" rx="8" fill="color-mix(in srgb, var(--chart-3) 9%, var(--card))" stroke="var(--chart-3)" stroke-width="1.4" />
+        <text x="578" y="56" text-anchor="middle" fill="var(--chart-3)" font-size="8.4" font-weight="700">D. CONTRACT</text>
+        <text x="578" y="75" text-anchor="middle" fill="var(--foreground)" font-size="7.7">Stop reverse sync</text>
+        <text x="578" y="90" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.5">Archive snapshot</text>
+        <text x="578" y="105" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.5">Drop Old DB + code</text>
+        <text x="578" y="128" text-anchor="middle" fill="var(--chart-3)" font-size="7.3" font-weight="700">Zero dual-write debt</text>
+
+        <rect x="12" y="152" width="636" height="28" rx="6" fill="var(--card)" stroke="var(--border)" />
+        <text x="330" y="170" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">Key Staff Insight: NEVER write synchronously to two databases without an outbox/CDC anchor—one failure creates silent permanent divergence.</text>
+      </svg>
+      <figcaption class="figure-caption">Figure 59.4 — For stateful migrations, never run Scientist inline on writes; instead keep a single authoritative write store at every stage and use Reverse Sync after cutover to keep rollback lossless.</figcaption>
+    </figure>
+
+    <div class="measure space-y-4">
+      <h4 class="subsection-heading font-semibold">2.2 Communicating Refactoring ROI to Product &amp; Finance Executives</h4>
+      <p class="text-[var(--muted-foreground)]">
+        Technical debt proposals fail when framed as aesthetic perfectionism (<em>"This module is ugly and uses an old pattern"</em>). High-performing EMs anchor every strangler refactoring pitch directly to measurable business velocity, incident cost, or margin impact: <em>"Every pricing rule change currently touches 11 files, requires a 4-hour manual regression pass, and caused 3 Sev-2 billing incidents last half costing $180k in customer credits. Carving a typed seam and dual-running the extracted engine takes 3 engineer-weeks, requires zero product freeze, eliminates dual maintenance by Sprint 4, and cuts pricing release lead time from 6 days to 2 hours."</em> Always budget Phase 5 deletion explicitly in the roadmap so stakeholders see the full payback curve—not an open-ended cleanup wish list!
+      </p>
+    </div>
+  </section>
+
+  <!-- SECTION 3: 20% CODING BLOCK -->
+  <section class="space-y-5 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-2">
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~12 Minutes</p>
+      <h3 class="section-heading font-bold">3. Intervals &amp; Heaps Mastery #7: Offline Query Sweep + Lazy Min-Heap (<code class="inline-code">LC #1851</code>)</h3>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">LC #1851 (Minimum Interval to Include Each Query)</strong> is a premier Hard interval-plus-heap interview question that synthesizes everything from Part VI! Given <code class="inline-code">intervals[i] = [left, right]</code> (size = <code class="inline-code">right - left + 1</code>) and an array of <code class="inline-code">queries</code>, return for each query <code class="inline-code">q</code> the <strong class="text-[var(--foreground)]">size of the smallest interval covering <code class="inline-code">q</code></strong> (<code class="inline-code">left &le; q &le; right</code>), or <code class="inline-code">-1</code> if none covers it.
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        Brute force checks every interval for every query in <code class="inline-code">O(N * Q)</code>—far too slow at <code class="inline-code">10^5</code>! The breakthrough insight is <strong class="text-[var(--foreground)]">Offline Query Sorting + Monotonic Sweep + Lazy Min-Heap Expiration</strong>:
+      </p>
+      <ol class="list-decimal pl-5 space-y-1.5 text-[var(--muted-foreground)]">
+        <li>Sort <code class="inline-code">intervals</code> ascending by start time <code class="inline-code">left</code>, and sort queries ascending (preserving original indices or mapping answers by query value).</li>
+        <li>Sweep each query <code class="inline-code">q</code> from left to right: advance pointer <code class="inline-code">i</code> pushing every interval with <code class="inline-code">left &le; q</code> into a <strong class="text-[var(--foreground)]">Min-Heap keyed by <code class="inline-code">(size, right)</code></strong>.</li>
+        <li>Lazily pop expired intervals from the top of the heap while <code class="inline-code">heap[0][1] &lt; q</code>! Because queries only increase, an expired interval can never cover any future query either!</li>
+        <li>The surviving heap top <code class="inline-code">heap[0][0]</code> is guaranteed to be the smallest valid interval covering <code class="inline-code">q</code>! Every interval is pushed once and popped at most once &rarr; <code class="inline-code">O((N + Q) log N + Q log Q)</code>!</li>
+      </ol>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 59.2 · Python — LC #1851 Minimum Interval to Include Each Query (Offline Sort + Lazy Min-Heap · O((N+Q) log N + Q log Q))</p>
+<pre class="book-code"><code class="language-python">import heapq
+
+
+def min_interval(intervals: list[list[int]], queries: list[int]) -&gt; list[int]:
+    """
+    LC #1851: Offline Query Sweep + Min-Heap with Lazy Expiration.
+    Heap entries: (interval_size, right_endpoint).
+    Because queries are processed in sorted order:
+      - Intervals with left &lt;= q enter the heap ONCE.
+      - Expired intervals at the heap top (right &lt; q) are popped ONCE and discarded forever.
+    Time: O(N log N + Q log Q) | Space: O(N + Q)
+    """
+    intervals.sort()                           # Sort intervals by start `left`
+    min_heap: list[tuple[int, int]] = []       # (size, right)
+    answers: dict[int, int] = {}
+    i, n = 0, len(intervals)
+
+    for q in sorted(set(queries)):
+        # 1. Push every interval that has started at or before query `q`
+        while i &lt; n and intervals[i][0] &lt;= q:
+            left, right = intervals[i]
+            heapq.heappush(min_heap, (right - left + 1, right))
+            i += 1
+
+        # 2. Lazily evict expired top intervals whose `right &lt; q`
+        while min_heap and min_heap[0][1] &lt; q:
+            heapq.heappop(min_heap)
+
+        # 3. Heap top is the shortest interval covering `q` (or -1 if empty)
+        answers[q] = min_heap[0][0] if min_heap else -1
+
+    return [answers[q] for q in queries]</code></pre>
+    </div>
+
+    <!-- Figure 59.5: LC #1851 Offline Sweep & Lazy Min-Heap Trace -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 190" class="w-full h-auto" role="img" aria-labelledby="fig595-title fig595-desc">
+        <title id="fig595-title">Figure 59.5: LC #1851 Offline Query Sweep &amp; Lazy Min-Heap Expiration Trace</title>
+        <desc id="fig595-desc">Visual trace of intervals [1,4] size 4, [2,4] size 3, [3,6] size 4, [4,4] size 1 with sorted queries q=2, 3, 4, 5. At q=2 heap holds (3,4),(4,4) returning 3. At q=4 push (1,4) returning 1. At q=5 lazily pop expired (1,4), (3,4), (4,4) leaving (4,6) returning 4.</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">LC #1851 · OFFLINE SORT + LAZY MIN-HEAP TRACE (SIZE, RIGHT)</text>
+
+        <!-- Timeline Left -->
+        <rect x="12" y="36" width="290" height="140" rx="8" fill="var(--content)" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="157" y="54" text-anchor="middle" fill="var(--primary)" font-size="8.7" font-weight="700">SORTED INTERVALS ON NUMBER LINE</text>
+
+        <!-- Axis -->
+        <line x1="34" y1="146" x2="282" y2="146" stroke="var(--border)" stroke-width="1.4" />
+        <text x="48" y="162" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">1</text>
+        <text x="92" y="162" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">2</text>
+        <text x="136" y="162" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">3</text>
+        <text x="180" y="162" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">4</text>
+        <text x="224" y="162" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">5</text>
+        <text x="268" y="162" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">6</text>
+
+        <!-- Interval bars -->
+        <rect x="48" y="66" width="132" height="14" rx="4" fill="color-mix(in srgb, var(--primary) 28%, var(--card))" stroke="var(--primary)" />
+        <text x="114" y="76" text-anchor="middle" fill="var(--foreground)" font-size="7.4">[1,4] sz=4</text>
+
+        <rect x="92" y="86" width="88" height="14" rx="4" fill="color-mix(in srgb, var(--chart-2) 28%, var(--card))" stroke="var(--chart-2)" />
+        <text x="136" y="96" text-anchor="middle" fill="var(--foreground)" font-size="7.4">[2,4] sz=3</text>
+
+        <rect x="136" y="106" width="132" height="14" rx="4" fill="color-mix(in srgb, var(--warning) 28%, var(--card))" stroke="var(--warning)" />
+        <text x="202" y="116" text-anchor="middle" fill="var(--foreground)" font-size="7.4">[3,6] sz=4</text>
+
+        <rect x="172" y="126" width="22" height="14" rx="4" fill="color-mix(in srgb, var(--success) 32%, var(--card))" stroke="var(--success)" />
+        <text x="224" y="136" fill="var(--success)" font-size="7.4" font-weight="700">[4,4] sz=1</text>
+
+        <!-- Heap Evolution Right -->
+        <rect x="318" y="36" width="330" height="140" rx="8" fill="var(--card)" stroke="var(--chart-2)" stroke-width="1.4" />
+        <text x="483" y="54" text-anchor="middle" fill="var(--chart-2)" font-size="8.7" font-weight="700">MIN-HEAP EVOLUTION ACROSS SORTED QUERIES</text>
+
+        <text x="332" y="76" fill="var(--foreground)" font-size="8" font-family="monospace">q=2: push (4,4),(3,4) &rarr; top=(3,4) &rarr; ans=3</text>
+        <text x="332" y="96" fill="var(--foreground)" font-size="8" font-family="monospace">q=3: push (4,6)       &rarr; top=(3,4) &rarr; ans=3</text>
+        <text x="332" y="116" fill="var(--success)" font-size="8" font-family="monospace" font-weight="700">q=4: push (1,4)       &rarr; top=(1,4) &rarr; ans=1</text>
+        <text x="332" y="136" fill="var(--error)" font-size="8" font-family="monospace">q=5: pop right&lt;5: (1,4),(3,4),(4,4)!</text>
+        <text x="332" y="156" fill="var(--warning)" font-size="8" font-family="monospace" font-weight="700">     survivor top=(4,6) &rarr; ans=4 (O(log N))</text>
+      </svg>
+      <figcaption class="figure-caption">Figure 59.5 — Why lazy deletion works: expired intervals buried below the heap top cannot affect the minimum answer and are evicted in amortized O(log N) only if they ever rise to the root!</figcaption>
+    </figure>
+  </section>
+
+  <!-- RAPID RETENTION CHECK -->
+  <section class="space-y-4 pt-4 border-t border-[var(--border)] measure">
+    <h3 class="section-heading font-bold">4. 3-Minute Rapid Retention Check</h3>
+    <div class="space-y-3 text-sm text-[var(--muted-foreground)]">
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q1: Why is Branch by Abstraction strictly safer than a long-lived rewrite branch?</p>
+        <p>Branch by Abstraction merges small daily PRs onto trunk behind a narrow typed seam, eliminating multi-month merge conflicts, preventing the "Second-System Chase" against moving product requirements, and enabling live shadow verification before switching 1% of traffic.</p>
+      </div>
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q2: Name three mandatory guardrails inside a Scientist-style dual-run harness.</p>
+        <p>(1) Always return <code class="inline-code">control()</code> to the caller and swallow candidate exceptions/timeouts behind a circuit breaker; (2) deep-clone inputs and randomize arm execution order to avoid mutation pollution and cache-warmup bias; (3) ensure the candidate executes zero external side effects and redact PII before logging normalized diffs.</p>
+      </div>
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q3: Why is a migration NOT finished when the feature flag reaches 100%, and how do you safely delete legacy code?</p>
+        <p>Unremoved migration flags create permanent 2<sup>N</sup> untested branch combinations and double maintenance costs. Bake 100% cutover through a full business cycle with tombstone invocation counters verified strictly at zero, then ship a dedicated deletion-only PR removing both the flag and legacy implementation.</p>
+      </div>
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q4: In LC #1851, why don't we need to immediately remove expired intervals sitting deep inside the Min-Heap?</p>
+        <p>We only care about the smallest valid interval at the root! Any expired interval (<code class="inline-code">right &lt; q</code>) sitting deeper in the heap has size larger than the current root, so it can never be returned—and if it ever surfaces to the root on a later query, the <code class="inline-code">while heap[0][1] &lt; q</code> loop evicts it immediately in amortized <code class="inline-code">O(log N)</code>!</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- FURTHER READING -->
+  <section class="space-y-3 pt-4 border-t border-[var(--border)] measure">
+    <h3 class="section-heading font-bold">Optional Further Reading</h3>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><a href="https://martinfowler.com/bliki/BranchByAbstraction.html" target="_blank" rel="noopener noreferrer" class="underline text-[var(--primary)]">Martin Fowler · Branch by Abstraction</a> — The foundational pattern for incremental trunk-based replacements without freezing delivery.</li>
+      <li><a href="https://github.com/github/scientist" target="_blank" rel="noopener noreferrer" class="underline text-[var(--primary)]">GitHub Engineering · Scientist Library &amp; Refactoring Critical Paths</a> — Canonical reference for dual-run dark-launch experiments, normalizers, and mismatch publishing.</li>
+      <li><a href="https://martinfowler.com/articles/feature-toggles.html" target="_blank" rel="noopener noreferrer" class="underline text-[var(--primary)]">Pete Hodgson / Martin Fowler · Feature Toggles (Feature Flags)</a> — Authoritative taxonomy separating release, experiment, ops, and permission toggles.</li>
+    </ul>
+  </section>
+
+  <footer class="pt-6 border-t border-[var(--border)] flex items-center justify-between">
+    <label class="completion-check">
+      <input type="checkbox" data-day="59" />
+      <span>Mark Day 59 Complete</span>
+    </label>
+    <span class="text-xs text-[var(--muted-foreground)]">Next: Day 60 · Part VI Synthesis &amp; LC #218 Skyline Problem</span>
+  </footer>
+</article>
