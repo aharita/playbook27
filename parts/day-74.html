@@ -1,0 +1,364 @@
+<article id="day-74" tabindex="-1" data-part="8" data-nav="Day 74 · Eliminating Hero Silos & LC #131" data-time="~60 min (80/20)" class="space-y-10">
+  <header class="space-y-3 measure">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 74 of 90 · Part VIII: Flattened Org Leadership, Business ROI, Talent Density &amp; Staff Alignment · ~48 min reading + ~12 min coding</p>
+    <h2 class="day-heading font-bold">Eliminating Hero-Engineer Silos &amp; Bus-Factor=1 Risk: Succession Pairing, On-Call Rotation Equity &amp; Architectural Ownership Maps</h2>
+    <p class="text-[var(--muted-foreground)]">
+      Dismantle single-point-of-failure hero culture without alienating your strongest senior engineers: running the 2-Week PTO Stress Test, aligning L6+ promotion rubrics with Force Multiplication instead of solo firefighting, executing Shadow &rarr; Reverse-Shadow succession transfers, enforcing humane on-call equity, and String Partition Backtracking (LC #131 Palindrome Partitioning).
+    </p>
+  </header>
+
+  <section class="nutshell-box measure space-y-2.5">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Hero culture is a disguised operational outage waiting for a calendar date:</strong> A Bus-Factor=1 superstar who fixes every Sev-1 solo at 2 AM feels indispensable—yet blocks team growth, burns themselves out, and puts millions in ARR at risk the moment they take PTO or leave!</li>
+      <li><strong class="text-[var(--foreground)]">Stop rewarding firefighting—tie L6/Staff promotions explicitly to Force Multiplication:</strong> Heroes persist because organizations praise rescues louder than prevention! Make <em>"creating 2+ independent owners for every system you built"</em> an explicit prerequisite for Staff/Senior advancement!</li>
+      <li><strong class="text-[var(--foreground)]">Transfer tacit knowledge via Shadow &rarr; Reverse-Shadow &rarr; Solo (NOT dry wiki dumps!):</strong> Static Confluence docs rot in 30 days; putting the successor on the keyboard while the expert coaches hands-off (Reverse-Shadowing) transfers real debugging reflexes in 4 weeks!</li>
+      <li><strong class="text-[var(--foreground)]">Enforce Service Ownership Maps &amp; Humane On-Call Equity:</strong> Cap pager fatigue strictly (&le;2 off-hours pages/week; freeze features if exceeded!), keep rotations &ge;6 engineers deep, pair shadow shifts, and honor recovery time after overnight Sev-1s!</li>
+      <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Backtracking Mastery #4 — String Partitioning With Precomputed 2D Palindrome Lookup (<em>Palindrome Partitioning</em>, LC #131)!</li>
+    </ul>
+  </section>
+
+  <!-- SECTION 1 -->
+  <section class="space-y-6">
+    <div class="measure space-y-4">
+      <h3 class="section-heading font-bold">1. Diagnosing Hero-Engineer Silos &amp; The 2-Week PTO Stress Test</h3>
+      <p class="text-[var(--muted-foreground)]">
+        Every high-growth engineering organization eventually creates a <strong class="text-[var(--foreground)]">Hero-Engineer Silo</strong> (immortalized as "Brent" in <em>The Phoenix Project</em>). One extraordinarily capable veteran built the payment pipeline, core sync engine, or Kubernetes deploy stack three years ago. Whenever a cryptic bug hits production or a hard enterprise deadline looms, leadership reflexively pings the Hero because <em>"they can fix it in 20 minutes while anyone else would take two days."</em>
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        Understand why this trap is so sticky—and why you must handle it with both <strong class="text-[var(--foreground)]">high empathy and firm structural discipline</strong>: most heroes are NOT maliciously hoarding territory! They are usually trapped by three rational incentives: (1) <strong class="text-[var(--foreground)]">Speed pressure</strong> (management rewards fast heroic rescues today rather than 2 weeks of teaching), (2) <strong class="text-[var(--foreground)]">Identity &amp; safety</strong> (being the sole expert feels like job security), and (3) <strong class="text-[var(--foreground)]">Craft perfectionism</strong> (watching someone struggle on a PR feels slower than just grabbing the keyboard).
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        Yet left unaddressed, Bus-Factor=1 silos quietly poison the entire organization: the Hero grows exhausted and resentful because they can never truly unplug on vacation; mid-level engineers stagnate because they only get handed safe peripheral CRUD tickets and eventually quit for real ownership elsewhere; and one unexpected medical leave or recruiter offer triggers a 6-month roadmap collapse!
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        Audit your org objectively in your first 30 days using three quantitative diagnostics:
+      </p>
+      <ol class="list-decimal pl-5 space-y-1.5 text-[var(--muted-foreground)]">
+        <li><strong class="text-[var(--foreground)]">Git &amp; Review Concentration Heatmap:</strong> Flag any Tier-0/1 service or critical directory where a single engineer authors or approves &gt;60% of merged PRs over the last 90 days.</li>
+        <li><strong class="text-[var(--foreground)]">PagerDuty Escalation Concentration:</strong> Identify every alert where the primary on-call immediately escalates to the exact same veteran because only they know the hidden restart script or database quirk.</li>
+        <li><strong class="text-[var(--foreground)]">The 2-Week Unplugged PTO Stress Test:</strong> Schedule every senior domain owner for a genuinely unplugged 10–14 day vacation (no Slack, no laptop!) AFTER running a structured 4-week handoff. Every gap that surfaces during those two weeks exposes real undocumented tribal knowledge you can fix immediately!</li>
+      </ol>
+    </div>
+
+    <!-- Figure 74.1: The Hero Silo Death Spiral vs Force-Multiplication Flywheel -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 202" class="w-full h-auto" role="img" aria-labelledby="fig741-title fig741-desc">
+        <title id="fig741-title">Figure 74.1: Dismantling the Hero-Engineer Silo — From Single-Point Bottleneck to Force Multiplication</title>
+        <desc id="fig741-desc">Two contrasting loops: Left shows Hero Silo Cycle (Urgent issue -> Hero fixes solo -> Executive praises rescue -> Peers never learn -> Hero burns out &amp; Bus-Factor=1 persists); Right shows Force-Multiplication Flywheel (Reverse-Shadow pairing + Ownership Map + L6 promotion tied to multiplier impact -> 3 autonomous owners + Hero freed for high-leverage greenfield strategy).</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">HERO CULTURE VS. FORCE MULTIPLICATION · CHANGING WHAT THE ORG REWARDS</text>
+
+        <!-- Left: Hero Trap -->
+        <rect x="12" y="34" width="308" height="154" rx="8" fill="color-mix(in srgb, var(--error) 8%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
+        <text x="166" y="53" text-anchor="middle" fill="var(--error)" font-size="8.4" font-weight="700">THE HERO SILO TRAP (BUS FACTOR = 1)</text>
+        <text x="26" y="75" fill="var(--foreground)" font-size="7.7">1. Urgent Sev-1 or deadline hits &rarr; ping Hero</text>
+        <text x="26" y="93" fill="var(--foreground)" font-size="7.7">2. Hero fixes solo at 2 AM &rarr; praised in All-Hands!</text>
+        <text x="26" y="111" fill="var(--foreground)" font-size="7.7">3. Rest of team gets only trivial CRUD tickets</text>
+        <text x="26" y="129" fill="var(--muted-foreground)" font-size="7.6">4. Hero can't take PTO; ambitious peers quit</text>
+        <text x="26" y="154" fill="var(--error)" font-size="7.7" font-weight="700">Endgame: Catastrophic attrition cliff &amp; stalled scale!</text>
+
+        <!-- Right: Multiplier Flywheel -->
+        <rect x="340" y="34" width="308" height="154" rx="8" fill="color-mix(in srgb, var(--success) 8%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="494" y="53" text-anchor="middle" fill="var(--success)" font-size="8.4" font-weight="700">FORCE-MULTIPLIER FLYWHEEL (BUS FACTOR &ge; 3)</text>
+        <text x="354" y="75" fill="var(--foreground)" font-size="7.7">1. Reframe promo bar: Staff = multiplying others!</text>
+        <text x="354" y="93" fill="var(--foreground)" font-size="7.7">2. Pair Hero &rarr; Reverse-Shadow &rarr; New Owner</text>
+        <text x="354" y="111" fill="var(--foreground)" font-size="7.7">3. Free Hero to lead next greenfield L6/L7 bet!</text>
+        <text x="354" y="129" fill="var(--muted-foreground)" font-size="7.6">4. Verify with 2-week unplugged PTO stress test</text>
+        <text x="354" y="154" fill="var(--success)" font-size="7.7" font-weight="700">Endgame: Higher talent density + resilient 24/7 ops!</text>
+      </svg>
+      <figcaption class="figure-caption">Figure 74.1 — The key emotional unlock when coaching a Hero: never frame succession as "taking their baby away"—frame it as freeing them from repetitive maintenance so they can own the highest-impact next-generation architecture!</figcaption>
+    </figure>
+  </section>
+
+  <!-- SECTION 2 -->
+  <section class="space-y-6 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-4">
+      <h3 class="section-heading font-bold">2. The 6-Week Reverse-Shadow Playbook, Ownership Maps &amp; On-Call Equity</h3>
+      <p class="text-[var(--muted-foreground)]">
+        Asking a veteran engineer to <em>"write down everything you know in Confluence"</em> almost always fails: writing documentation in a vacuum feels tedious, misses tacit debugging intuition, and goes stale within six weeks! Instead, transfer deep architectural ownership through <strong class="text-[var(--foreground)]">structured hands-on Reverse-Shadowing</strong> paired with living ownership artifacts:
+      </p>
+      <ol class="list-decimal pl-5 space-y-2 text-[var(--muted-foreground)]">
+        <li><strong class="text-[var(--foreground)]">Weeks 1–2 (Active Shadowing + Architecture Walkthrough):</strong> The Hero records a 45-minute live whiteboard walkthrough of the subsystem (data flows, failure modes, dangerous sharp edges) and pairs on 2 real production PRs while the successor updates the living <code class="inline-code">RUNBOOK.md</code> with every undocumented command they encounter!</li>
+        <li><strong class="text-[var(--foreground)]">Weeks 3–4 (Reverse-Shadowing — The Magic Step!):</strong> Flip the seats! The successor now sits on the keyboard, authors the RFC, ships the feature/migration, runs the canary rollout, and leads on-call triage—while the Hero sits strictly hands-off in the passenger seat asking Socratic questions (<em>"What metric will tell us if this rollback worked?"</em>) and only stepping in if customer safety is threatened!</li>
+        <li><strong class="text-[var(--foreground)]">Weeks 5–6 (Solo Ownership + Unplugged Vacation Test):</strong> Add the successor to GitHub <code class="inline-code">CODEOWNERS</code> and primary PagerDuty rotation; send the Hero onto a new high-visibility architectural initiative (or a true unplugged vacation!), proving the Bus Factor jumped from 1 to &ge;3!</li>
+      </ol>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">Building Fair, Burnout-Proof On-Call Rotations:</strong> Nothing breeds resentment faster inside a 14-person org than an unfair on-call system where three veterans take all the hard pages while other engineers dodge rotation entirely! Enforce four non-negotiable <strong class="text-[var(--foreground)]">On-Call Equity Standards</strong>:
+      </p>
+      <ul class="list-disc pl-5 space-y-1.5 text-[var(--muted-foreground)]">
+        <li><strong class="text-[var(--foreground)]">Minimum Rotation Depth (&ge;6–8 Engineers):</strong> Any rotation under 5 people burns out within two quarters; merge adjacent microservices into a unified domain rotation (with strong runbooks) so nobody carries the pager more than once every 6–8 weeks!</li>
+        <li><strong class="text-[var(--foreground)]">Hard Pager Noise Ceiling (&le;2 Off-Hours Pages/Week):</strong> Track weekly off-hours interrupt count on your engineering QBR! If any service breaches 2 overnight pages in a week, automatically allocate next sprint's 20% hardening budget to eliminate the root cause or delete the non-actionable alert!</li>
+        <li><strong class="text-[var(--foreground)]">Universal Participation + Shadow Onboarding:</strong> Every full-time IC (including Staff engineers!) participates equitably once ramped via 2 shadow shifts—because engineers who feel the 3 AM pager pain write dramatically cleaner timeouts, metrics, and defensive code!</li>
+        <li><strong class="text-[var(--foreground)]">Protected Recovery Policy:</strong> If an engineer loses sleep fighting a 2 AM–5 AM Sev-1, explicitly tell them to log off at noon or take the following day off—modeling humane sustainability from the top!</li>
+      </ul>
+    </div>
+
+    <!-- Figure 74.2: 6-Week Shadow -> Reverse-Shadow -> Solo Timeline -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 176" class="w-full h-auto" role="img" aria-labelledby="fig742-title fig742-desc">
+        <title id="fig742-title">Figure 74.2: The 6-Week Reverse-Shadow Succession Playbook (Bus Factor 1 &rarr; 3)</title>
+        <desc id="fig742-desc">Three 2-week milestones: Weeks 1-2 Active Shadow (Hero drives, successor writes living runbook), Weeks 3-4 Reverse-Shadow (Successor drives keyboard, deploys &amp; triages while Hero coaches hands-off), Weeks 5-6 Solo Mastery + CODEOWNERS &amp; 2-Week Unplugged PTO Verification.</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">6-WEEK KNOWLEDGE TRANSFER · WHY REVERSE-SHADOWING BEATS CONFLUENCE WIKIS 10 TO 1</text>
+
+        <rect x="12" y="38" width="196" height="122" rx="8" fill="var(--content)" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="110" y="57" text-anchor="middle" fill="var(--primary)" font-size="8.3" font-weight="700">WKS 1–2 · SHADOW</text>
+        <text x="24" y="78" fill="var(--foreground)" font-size="7.5">&bull; Hero records 45m arch tour</text>
+        <text x="24" y="94" fill="var(--foreground)" font-size="7.5">&bull; Pair on 2 real bugfixes</text>
+        <text x="24" y="110" fill="var(--foreground)" font-size="7.5">&bull; Learner updates RUNBOOK.md</text>
+        <text x="24" y="142" fill="var(--primary)" font-size="7.4" font-weight="700">Driver: Hero | Copilot: Learner</text>
+
+        <text x="219" y="102" text-anchor="middle" fill="var(--primary)" font-size="12" font-weight="700">&rarr;</text>
+
+        <rect x="231" y="38" width="198" height="122" rx="8" fill="color-mix(in srgb, var(--warning) 9%, var(--card))" stroke="var(--warning)" stroke-width="1.5" />
+        <text x="330" y="57" text-anchor="middle" fill="var(--warning)" font-size="8.3" font-weight="700">WKS 3–4 · REVERSE-SHADOW</text>
+        <text x="243" y="78" fill="var(--foreground)" font-size="7.5">&bull; Learner writes RFC &amp; PRs</text>
+        <text x="243" y="94" fill="var(--foreground)" font-size="7.5">&bull; Learner runs prod rollout</text>
+        <text x="243" y="110" fill="var(--foreground)" font-size="7.5">&bull; Hero hands-off coaching only!</text>
+        <text x="243" y="142" fill="var(--warning)" font-size="7.4" font-weight="700">Driver: Learner | Coach: Hero</text>
+
+        <text x="440" y="102" text-anchor="middle" fill="var(--success)" font-size="12" font-weight="700">&rarr;</text>
+
+        <rect x="452" y="38" width="196" height="122" rx="8" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="550" y="57" text-anchor="middle" fill="var(--success)" font-size="8.3" font-weight="700">WKS 5–6 · SOLO + PTO TEST</text>
+        <text x="464" y="78" fill="var(--foreground)" font-size="7.5">&bull; Added to CODEOWNERS</text>
+        <text x="464" y="94" fill="var(--foreground)" font-size="7.5">&bull; Primary on-call rotation</text>
+        <text x="464" y="110" fill="var(--foreground)" font-size="7.5">&bull; Hero unplugs / moves to L7!</text>
+        <text x="464" y="142" fill="var(--success)" font-size="7.4" font-weight="700">Verified Bus Factor &ge; 3!</text>
+      </svg>
+      <figcaption class="figure-caption">Figure 74.2 — Reverse-Shadowing exposes every implicit shortcut and hidden assumption immediately because the learner actually drives the terminal while the expert watches!</figcaption>
+    </figure>
+
+    <!-- Table 74.1: Architectural Service Ownership Map -->
+    <div tabindex="0" role="region" aria-labelledby="tbl741-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="tbl741-cap" class="text-left text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)] pb-2">Table 74.1 · Living Architectural Ownership Map (Audited Quarterly by EM &amp; TLs)</caption>
+        <thead>
+          <tr>
+            <th scope="col">Critical Domain / Service</th>
+            <th scope="col">Tier</th>
+            <th scope="col">Active Owners (Target &ge;3)</th>
+            <th scope="col">Bus Factor Status</th>
+            <th scope="col">Action Plan</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td data-label="Critical Domain / Service"><strong>Checkout &amp; Ledger API</strong></td>
+            <td data-label="Tier">Tier-0</td>
+            <td data-label="Active Owners (Target &ge;3)">Alex, Priya, Sam</td>
+            <td data-label="Bus Factor Status">Healthy (BF = 3)</td>
+            <td data-label="Action Plan">Rotate quarterly Game Day lead</td>
+          </tr>
+          <tr>
+            <td data-label="Critical Domain / Service"><strong>Legacy Billing Worker</strong></td>
+            <td data-label="Tier">Tier-0</td>
+            <td data-label="Active Owners (Target &ge;3)">Jordan (ONLY!)</td>
+            <td data-label="Bus Factor Status"><strong>CRITICAL (BF = 1!)</strong></td>
+            <td data-label="Action Plan">6-week Reverse-Shadow with Maya + Leo immediately!</td>
+          </tr>
+          <tr>
+            <td data-label="Critical Domain / Service"><strong>AI Eval &amp; Routing Gateway</strong></td>
+            <td data-label="Tier">Tier-1</td>
+            <td data-label="Active Owners (Target &ge;3)">Elena, Marcus</td>
+            <td data-label="Bus Factor Status">Watch (BF = 2)</td>
+            <td data-label="Action Plan">Assign next feature PR to Dev as 3rd co-owner</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- Listing 74.1: CODEOWNERS + Ownership Policy -->
+    <div>
+      <p class="code-caption">Listing 74.1 · .github/CODEOWNERS — Codifying Shared Team Ownership &amp; Eliminating Single-Person Review Bottlenecks</p>
+<pre class="book-code"><code class="language-markdown"># NEVER assign critical paths to a single username (@jordan)!
+# Always map Tier-0/1 modules to balanced GitHub Teams (&ge;3 active reviewers) with round-robin routing!
+/services/checkout/          @org/pod-commerce-core
+/services/billing-worker/    @org/pod-billing-owners    # Expanded from 1 hero -&gt; 3 owners via Reverse-Shadow!
+/infra/terraform/            @org/platform-infra
+/docs/runbooks/              @org/eng-oncall-leads</code></pre>
+    </div>
+
+    <!-- Table 74.2: On-Call Health Guardrails -->
+    <div tabindex="0" role="region" aria-labelledby="tbl742-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="tbl742-cap" class="text-left text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)] pb-2">Table 74.2 · Humane &amp; High-Accountability On-Call Equity Standards</caption>
+        <thead>
+          <tr>
+            <th scope="col">On-Call Dimension</th>
+            <th scope="col">Healthy Target</th>
+            <th scope="col">Trigger for Automatic EM Intervention</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td data-label="On-Call Dimension"><strong>Off-Hours Paging Volume</strong></td>
+            <td data-label="Healthy Target">&le; 2 actionable pages / 7-day shift</td>
+            <td data-label="Trigger for Automatic EM Intervention">&gt; 3 pages/wk &rarr; pause lower-priority features &amp; fix noisy alert root cause</td>
+          </tr>
+          <tr>
+            <td data-label="On-Call Dimension"><strong>Rotation Depth</strong></td>
+            <td data-label="Healthy Target">6–8 trained engineers per rotation</td>
+            <td data-label="Trigger for Automatic EM Intervention">&lt; 5 engineers &rarr; merge adjacent domain rotations or shadow-onboard</td>
+          </tr>
+          <tr>
+            <td data-label="On-Call Dimension"><strong>Overnight Sev-1 Recovery</strong></td>
+            <td data-label="Healthy Target">Automatic next-day recovery time off</td>
+            <td data-label="Trigger for Automatic EM Intervention">Never allow heroic "worked 3 AM then 9 AM standup" martyrdom!</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- SECTION 3: 20% CODING BLOCK -->
+  <section class="space-y-5 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-2">
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · Backtracking Mastery #4 · ~12 Minutes</p>
+      <h3 class="section-heading font-bold">3. String Partition Backtracking + 2D Palindrome Cache (<code class="inline-code">LC #131 Palindrome Partitioning</code>)</h3>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">LC #131 (Palindrome Partitioning)</strong> is a classic Meta and Amazon Medium combining <strong class="text-[var(--foreground)]">Backtracking + 2D DP</strong>! Given string <code class="inline-code">s</code>, return ALL possible partitions of <code class="inline-code">s</code> such that every substring in the partition is a palindrome (e.g., <code class="inline-code">"aab" &rarr; [["a","a","b"], ["aa","b"]]</code>).
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        At index <code class="inline-code">start</code>, try every cut endpoint <code class="inline-code">end</code> from <code class="inline-code">start</code> to <code class="inline-code">n - 1</code>: whenever <code class="inline-code">s[start..end]</code> is a palindrome, <strong class="text-[var(--foreground)]">Choose</strong> that slice, <strong class="text-[var(--foreground)]">Explore</strong> recursively from <code class="inline-code">end + 1</code>, and <strong class="text-[var(--foreground)]">Unchoose</strong> (<code class="inline-code">path.pop()</code>)! To avoid repeatedly checking palindromes in <code class="inline-code">O(N)</code> inside the exponential search, precompute a 2D boolean table <code class="inline-code">is_pal[l][r]</code> once upfront in <code class="inline-code">O(N^2)</code> so every branch checks palindromicity in <strong class="text-[var(--foreground)]">strict <code class="inline-code">O(1)</code></strong>!
+      </p>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 74.2 · Python — LC #131 Palindrome Partitioning (Precomputed O(1) Palindrome Table + Clean Backtracking)</p>
+<pre class="book-code"><code class="language-python">def partition(s: str) -&gt; list[list[str]]:
+    """
+    LC #131: Return all palindrome partitions of `s`.
+    Optimization: Precompute 2D `is_pal[l][r]` table in O(N^2) so every
+    backtracking cut checks palindromicity in O(1)!
+    Time: O(N * 2^N) worst case (all identical chars, e.g. "aaaa") | Space: O(N^2)
+    """
+    n = len(s)
+    is_pal = [[False] * n for _ in range(n)]
+    # Fill backwards by left index `l` so inner substring `is_pal[l+1][r-1]` is ready!
+    for l in range(n - 1, -1, -1):
+        for r in range(l, n):
+            if s[l] == s[r] and (r - l &lt;= 2 or is_pal[l + 1][r - 1]):
+                is_pal[l][r] = True
+
+    res: list[list[str]] = []
+    path: list[str] = []
+
+    def backtrack(start: int) -&gt; None:
+        if start == n:
+            res.append(path[:])
+            return
+        for end in range(start, n):
+            if is_pal[start][end]:          # O(1) lookup!
+                path.append(s[start : end + 1])
+                backtrack(end + 1)
+                path.pop()
+
+    backtrack(0)
+    return res</code></pre>
+    </div>
+
+    <!-- Figure 74.3, 74.4 & 74.5: PTO Stress Test Checklist + LC #131 Partition Tree + 2D Precompute Table -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 144" class="w-full h-auto" role="img" aria-labelledby="fig743-title fig743-desc">
+        <title id="fig743-title">Figure 74.3: The 2-Week Unplugged PTO Stress Test — 3 Objective Signals of True Resilience</title>
+        <desc id="fig743-desc">Three validation cards: (1) Zero Slack/DM pings to the vacationing expert, (2) Normal PR merge lead time and production deploy cadence maintained on their service, (3) Any incident resolved cleanly using living runbooks without escalation.</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">THE ULTIMATE BUS-FACTOR AUDIT · 2-WEEK UNPLUGGED PTO STRESS TEST</text>
+
+        <rect x="12" y="34" width="204" height="96" rx="8" fill="var(--content)" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="114" y="54" text-anchor="middle" fill="var(--primary)" font-size="8.2" font-weight="700">1. ZERO HERO PINGS</text>
+        <text x="114" y="76" text-anchor="middle" fill="var(--foreground)" font-size="7.5">Laptop stays closed for 14d</text>
+        <text x="114" y="93" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.3">Any question that arises logs</text>
+        <text x="114" y="108" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.3">a doc/tooling gap immediately!</text>
+
+        <rect x="228" y="34" width="204" height="96" rx="8" fill="var(--content)" stroke="var(--chart-2)" stroke-width="1.4" />
+        <text x="330" y="54" text-anchor="middle" fill="var(--chart-2)" font-size="8.2" font-weight="700">2. STEADY DEPLOY FLOW</text>
+        <text x="330" y="76" text-anchor="middle" fill="var(--foreground)" font-size="7.5">Co-owners review &amp; ship PRs</text>
+        <text x="330" y="93" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.3">No "wait until Jordan returns"</text>
+        <text x="330" y="108" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.3">bottlenecks in the sprint!</text>
+
+        <rect x="444" y="34" width="204" height="96" rx="8" fill="color-mix(in srgb, var(--success) 9%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="546" y="54" text-anchor="middle" fill="var(--success)" font-size="8.2" font-weight="700">3. SELF-SUFFICIENT OPS</text>
+        <text x="546" y="76" text-anchor="middle" fill="var(--foreground)" font-size="7.5">Runbooks &amp; IAM JIT work!</text>
+        <text x="546" y="93" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.3">Hero returns truly rested</text>
+        <text x="546" y="108" text-anchor="middle" fill="var(--success)" font-size="7.3" font-weight="700">&amp; peers gain real confidence!</text>
+      </svg>
+      <figcaption class="figure-caption">Figure 74.3 — A senior engineer who can take two completely unplugged weeks off without the team slowing down is operating at true Staff/Principal leverage!</figcaption>
+    </figure>
+
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 156" class="w-full h-auto" role="img" aria-labelledby="fig744-title fig744-desc">
+        <title id="fig744-title">Figure 74.4: LC #131 Backtracking Cut Tree on s = "aab"</title>
+        <desc id="fig744-desc">Partition tree from start=0 ("aab"): left branch cuts "a" -> cuts "a" -> cuts "b" yielding ["a","a","b"] (while "ab" is pruned as non-palindrome!); middle branch cuts "aa" -> cuts "b" yielding ["aa","b"]; right branch "aab" is pruned immediately!</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">LC #131 CUT TREE · s = "aab" &rarr; [["a","a","b"], ["aa","b"]]</text>
+
+        <rect x="14" y="34" width="632" height="108" rx="8" fill="var(--content)" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="28" y="56" fill="var(--foreground)" font-size="8.2" font-family="monospace">start=0 ("aab"):</text>
+        <text x="28" y="75" fill="var(--success)" font-size="8.2" font-family="monospace" font-weight="700">  cut "a"  (pal!) &rarr; start=1 ("ab") &rarr; cut "a" &rarr; start=2 ("b") &rarr; SAVE ["a", "a", "b"]!</text>
+        <text x="28" y="94" fill="var(--error)" font-size="8.2" font-family="monospace">                                  &rarr; cut "ab" (NOT pal &rarr; PRUNE!)</text>
+        <text x="28" y="113" fill="var(--success)" font-size="8.2" font-family="monospace" font-weight="700">  cut "aa" (pal!) &rarr; start=2 ("b")  &rarr; cut "b" &rarr; start=3 (end) &rarr; SAVE ["aa", "b"]!</text>
+        <text x="28" y="132" fill="var(--error)" font-size="8.2" font-family="monospace">  cut "aab" (NOT pal &rarr; PRUNE!)</text>
+      </svg>
+      <figcaption class="figure-caption">Figure 74.4 — Notice why worst-case output is <code class="inline-code">2^(N-1)</code> partitions: between <code class="inline-code">N</code> identical letters (e.g. <code class="inline-code">"aaaa"</code>), each of the <code class="inline-code">N - 1</code> interior gaps can either cut or stay joined!</figcaption>
+    </figure>
+
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 136" class="w-full h-auto" role="img" aria-labelledby="fig745-title fig745-desc">
+        <title id="fig745-title">Figure 74.5: Precomputing is_pal[l][r] in O(N^2) — Why Outer Loop Sweeps l Backward</title>
+        <desc id="fig745-desc">Formula card explaining that is_pal[l][r] reads is_pal[l+1][r-1] (one row BELOW and one column LEFT), so looping l from n-1 down to 0 guarantees the inner substring is already evaluated before it is queried.</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">DP + BACKTRACKING SYNERGY · O(1) PALINDROME CHECKS VIA BACKWARD-ROW PRECOMPUTE</text>
+
+        <rect x="14" y="34" width="632" height="88" rx="8" fill="var(--card)" stroke="var(--chart-2)" stroke-width="1.4" />
+        <text x="330" y="58" text-anchor="middle" fill="var(--chart-2)" font-size="8.4" font-family="monospace" font-weight="700">is_pal[l][r] = (s[l] == s[r]) and (r - l &lt;= 2 or is_pal[l + 1][r - 1])</text>
+        <text x="330" y="82" text-anchor="middle" fill="var(--foreground)" font-size="7.9">Why `l` loops descending (<code class="inline-code">n-1 .. 0</code>): row `l+1` MUST exist before computing row `l`!</text>
+        <text x="330" y="102" text-anchor="middle" fill="var(--success)" font-size="7.8" font-weight="700">Bonus: This exact same 2D table also solves LC #132 (Palindrome Partitioning II — Min Cuts) in O(N^2)!</text>
+      </svg>
+      <figcaption class="figure-caption">Figure 74.5 — Combining Day 62's palindrome DP with Day 71's backtracking cuts repeated string-reversal scans down to single O(1) array lookups.</figcaption>
+    </figure>
+  </section>
+
+  <!-- RAPID RETENTION CHECK -->
+  <section class="space-y-4 pt-4 border-t border-[var(--border)] measure">
+    <h3 class="section-heading font-bold">4. 3-Minute Rapid Retention Check</h3>
+    <div class="space-y-3 text-sm text-[var(--muted-foreground)]">
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q1: How do you motivate a brilliant Hero-Engineer to actively share ownership instead of feeling threatened?</p>
+        <p>Reframe succession as Force Multiplication and career acceleration: explicitly tie L6/Staff promotion criteria to creating 2+ autonomous owners, and pair the handoff with freeing them from repetitive KTLO to lead the org's next high-visibility greenfield architecture!</p>
+      </div>
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q2: Why does Reverse-Shadowing transfer domain knowledge dramatically better than asking a Hero to write Confluence docs?</p>
+        <p>Static wikis omit tacit debugging reflexes and rot in weeks; Reverse-Shadowing puts the successor on the keyboard to ship real PRs, rollouts, and incident triages while the veteran coaches hands-off—surfacing every hidden assumption in real time!</p>
+      </div>
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q3: Name three concrete guardrails of an equitable, burnout-proof on-call rotation.</p>
+        <p>(1) Minimum 6–8 trained engineers per rotation; (2) hard pager noise ceiling (&le;2 off-hours pages/week, pausing features to fix noisy alerts if exceeded); (3) universal participation (including Staff ICs) paired with explicit next-day recovery time after overnight Sev-1s.</p>
+      </div>
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q4: In LC #131 (Palindrome Partitioning), why does precomputing <code class="inline-code">is_pal[l][r]</code> iterate <code class="inline-code">l</code> backward from <code class="inline-code">n - 1</code> down to <code class="inline-code">0</code>?</p>
+        <p>Because checking <code class="inline-code">is_pal[l][r]</code> reads the inner substring <code class="inline-code">is_pal[l + 1][r - 1]</code> from row <code class="inline-code">l + 1</code>—so iterating <code class="inline-code">l</code> descending guarantees row <code class="inline-code">l + 1</code> is already populated!</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- FURTHER READING -->
+  <section class="space-y-3 pt-4 border-t border-[var(--border)] measure">
+    <h3 class="section-heading font-bold">Optional Further Reading</h3>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><a href="https://sre.google/sre-book/being-on-call/" target="_blank" rel="noopener noreferrer" class="underline text-[var(--primary)]">Google SRE Book · Being On-Call &amp; Operational Load Limits</a> — Quantitative page-budget ceilings and sustainable rotation ratios.</li>
+      <li><a href="https://staffeng.com/" target="_blank" rel="noopener noreferrer" class="underline text-[var(--primary)]">Will Larson · StaffEng (Force Multiplication &amp; Avoiding Hero Traps)</a> — Concrete career framing for transitioning senior ICs from solo rescuers to org multipliers.</li>
+      <li><a href="https://itrevolution.com/product/the-phoenix-project/" target="_blank" rel="noopener noreferrer" class="underline text-[var(--primary)]">Gene Kim et al. · The Phoenix Project ("The Brent Bottleneck")</a> — Classic parable illustrating why protecting and replicating your #1 constraint unlocks whole-company throughput.</li>
+    </ul>
+  </section>
+
+  <label class="day-complete-box">
+    <input type="checkbox" class="day-done-check" data-day="74" />
+    <span class="day-done-body space-y-0.5">
+      <span class="day-done-title block font-semibold text-sm">Mark Day 74 Complete</span>
+      <span class="block text-xs text-[var(--muted-foreground)]">Completed Hero Silo Dismantling, Reverse-Shadow Succession, On-Call Equity, Ownership Maps &amp; LC #131 Palindrome Partitioning.</span>
+    </span>
+  </label>
+</article>
