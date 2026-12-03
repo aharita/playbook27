@@ -1,0 +1,437 @@
+<article id="day-68" tabindex="-1" data-part="7" data-nav="Day 68 · Core Web Vitals, Offline PWA & Stock DP" data-time="~60 min (80/20)" class="space-y-10">
+  <header class="space-y-3 measure">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 68 of 90 · Part VII: Production Debugging, API Craft, Testing &amp; Dynamic Programming · ~48 min reading + ~12 min coding</p>
+    <h2 class="day-heading font-bold">High-Performance Frontend &amp; Offline PWA Architecture: Core Web Vitals (INP/LCP), SQLite WASM + OPFS, Optimistic UI &amp; Conflict UX</h2>
+    <p class="text-[var(--muted-foreground)]">
+      Design browser applications that feel as instantaneous as native software even on congested cellular links or inside subterranean dead zones: passing Core Web Vitals (INP &le; 200 ms, LCP &le; 2.5 s, CLS &le; 0.1), running SQLite WASM + OPFS inside dedicated Web Workers, bulletproof Service Worker outbox sync, honest conflict resolution UX, and State-Machine DP (LC #309).
+    </p>
+  </header>
+
+  <section class="nutshell-box measure space-y-2.5">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Win INP (&le; 200 ms at p75) by treating the Main Thread as sacred UI paint real estate:</strong> Never run heavy JSON parsing, fuzzy search, crypto, or SQL on the main thread! Yield long handlers with <code class="inline-code">scheduler.yield()</code>, defer non-urgent renders, and push storage/sync into a dedicated <strong>Web Worker</strong>!</li>
+      <li><strong class="text-[var(--foreground)]">SQLite WASM + OPFS is the 2026–2027 gold standard for complex offline PWAs:</strong> Running SQLite inside a Web Worker over <code class="inline-code">FileSystemSyncAccessHandle</code> (OPFS) unlocks real SQL indexes, transactions, and sub-millisecond reads with zero main-thread jank (falling back cleanly to IndexedDB when needed)!</li>
+      <li><strong class="text-[var(--foreground)]">Pair Optimistic UI with a Persistent FIFO Outbox &amp; Idempotency Keys:</strong> Write user edits locally in 0 ms, enqueue a durable mutation record tagged with client UUIDv7 + <code class="inline-code">base_version</code>, and drain idempotently in order once connectivity returns!</li>
+      <li><strong class="text-[var(--foreground)]">Never hide sync conflicts behind silent "last write wins" data loss:</strong> Surface clear pending/synced/conflict badges, auto-merge disjoint fields safely, and present a crisp side-by-side resolver whenever two offline editors modify the same critical field!</li>
+      <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Dynamic Programming #7 — Explicit Finite State-Machine DP (<em>Best Time to Buy and Sell Stock With Cooldown</em>, LC #309) in <code class="inline-code">O(N)</code> time and <code class="inline-code">O(1)</code> space!</li>
+    </ul>
+  </section>
+
+  <!-- SECTION 1 -->
+  <section class="space-y-6">
+    <div class="measure space-y-4">
+      <h3 class="section-heading font-bold">1. Core Web Vitals Engineering: Mastering LCP, CLS &amp; Sub-200ms INP</h3>
+      <p class="text-[var(--muted-foreground)]">
+        In modern product-focused Big Tech interviews (Meta Product Architecture, Google Web Platform, Airbnb, Shopify, Linear-style apps), frontend performance is evaluated with the same rigor as backend tail latency. Google's <strong class="text-[var(--foreground)]">Core Web Vitals</strong>—measured on real user devices at the <strong class="text-[var(--foreground)]">75th percentile (p75)</strong> via CrUX/RUM telemetry, NOT your M4 MacBook Pro on gigabit fiber—govern both user conversion and search ranking:
+      </p>
+      <ul class="list-disc pl-5 space-y-2 text-[var(--muted-foreground)]">
+        <li><strong class="text-[var(--foreground)]">LCP (Largest Contentful Paint &le; 2.5 s):</strong> How fast the hero content actually paints. Optimize all four LCP sub-parts: (1) low server TTFB via CDN/SSR streaming, (2) zero resource discovery delay—render the hero <code class="inline-code">&lt;img&gt;</code> in initial HTML (never fetched via client-side JS chain!) with <code class="inline-code">fetchpriority="high"</code> and NEVER <code class="inline-code">loading="lazy"</code> on above-the-fold media!, (3) fast AVIF/WebP delivery with responsive <code class="inline-code">srcset</code>, and (4) eliminate render-blocking JS bundles!</li>
+        <li><strong class="text-[var(--foreground)]">INP (Interaction to Next Paint &le; 200 ms):</strong> Replaced FID because users care about EVERY click, filter toggle, and keystroke throughout the entire session—not just the first tap! INP equals <strong class="text-[var(--foreground)]">Input Delay</strong> (waiting for main thread to finish another Long Task &gt;50 ms) + <strong class="inline-code">Processing Duration</strong> (running your JS event handler) + <strong class="text-[var(--foreground)]">Presentation Delay</strong> (browser layout/style recalculation/paint). Fixes: keep DOM node counts lean (&lt;1,500 active nodes via list virtualization), isolate non-urgent state updates inside <code class="inline-code">startTransition</code>, break up long loops with <code class="inline-code">await scheduler.yield()</code>, and move local database queries + sync serialization completely off the main thread into a Web Worker!</li>
+        <li><strong class="text-[var(--foreground)]">CLS (Cumulative Layout Shift &le; 0.1):</strong> Eliminated permanently by declaring explicit <code class="inline-code">width</code>/<code class="inline-code">height</code> or CSS <code class="inline-code">aspect-ratio</code> on every image, ad, and skeleton container, using <code class="inline-code">font-display: swap</code> with metric-matched fallback fonts, and animating ONLY GPU-composited properties (<code class="inline-code">transform</code> and <code class="inline-code">opacity</code>—never <code class="inline-code">top</code>/<code class="inline-code">height</code>!).</li>
+      </ul>
+    </div>
+
+    <!-- Figure 68.1: INP 200ms Anatomy & Off-Main-Thread Budget -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 198" class="w-full h-auto" role="img" aria-labelledby="fig681-title fig681-desc">
+        <title id="fig681-title">Figure 68.1: Anatomy of Interaction to Next Paint (INP &le; 200ms) — Main-Thread Stall vs. Worker Architecture</title>
+        <desc id="fig681-desc">Two-track browser timeline comparing a sluggish 480ms INP (blocked by a 210ms background sync task + 180ms synchronous React tree re-render + 90ms forced layout thrash) against a crisp 42ms INP where SQLite WASM + sync run inside a Web Worker and React renders an optimistic update immediately.</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">INP &le; 200ms ANATOMY · INPUT DELAY + PROCESSING + PRESENTATION DELAY</text>
+
+        <!-- Bad Track -->
+        <rect x="12" y="34" width="636" height="68" rx="8" fill="color-mix(in srgb, var(--error) 8%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
+        <text x="24" y="50" fill="var(--error)" font-size="8.2" font-weight="700">FAILING INP (480ms): SYNC JSON/DB ON MAIN THREAD</text>
+        <rect x="24" y="58" width="180" height="28" rx="4" fill="color-mix(in srgb, var(--error) 30%, var(--card))" stroke="var(--error)" />
+        <text x="114" y="76" text-anchor="middle" fill="var(--foreground)" font-size="7.5">Input Delay: 210ms (sync task)</text>
+        <rect x="208" y="58" width="192" height="28" rx="4" fill="color-mix(in srgb, var(--warning) 30%, var(--card))" stroke="var(--warning)" />
+        <text x="304" y="76" text-anchor="middle" fill="var(--foreground)" font-size="7.5">Handler + Full Render: 180ms</text>
+        <rect x="404" y="58" width="124" height="28" rx="4" fill="color-mix(in srgb, var(--chart-3) 30%, var(--card))" stroke="var(--chart-3)" />
+        <text x="466" y="76" text-anchor="middle" fill="var(--foreground)" font-size="7.5">Layout Thrash: 90ms</text>
+        <text x="588" y="76" text-anchor="middle" fill="var(--error)" font-size="8.4" font-weight="700">480ms JANK!</text>
+
+        <!-- Good Track -->
+        <rect x="12" y="114" width="636" height="72" rx="8" fill="color-mix(in srgb, var(--success) 8%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="24" y="130" fill="var(--success)" font-size="8.2" font-weight="700">PASSING INP (38ms): OPTIMISTIC MAIN THREAD + SQLITE WASM WORKER</text>
+        <rect x="24" y="138" width="46" height="26" rx="4" fill="color-mix(in srgb, var(--primary) 24%, var(--card))" stroke="var(--primary)" />
+        <text x="47" y="155" text-anchor="middle" fill="var(--foreground)" font-size="7.2">8ms</text>
+        <rect x="74" y="138" width="76" height="26" rx="4" fill="color-mix(in srgb, var(--success) 24%, var(--card))" stroke="var(--success)" />
+        <text x="112" y="155" text-anchor="middle" fill="var(--foreground)" font-size="7.2">18ms Optimistic</text>
+        <rect x="154" y="138" width="52" height="26" rx="4" fill="color-mix(in srgb, var(--chart-2) 24%, var(--card))" stroke="var(--chart-2)" />
+        <text x="180" y="155" text-anchor="middle" fill="var(--foreground)" font-size="7.2">12ms Paint</text>
+        <rect x="228" y="138" width="276" height="26" rx="4" fill="var(--content)" stroke="var(--border)" stroke-dasharray="3 2" />
+        <text x="366" y="155" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.4">Web Worker: SQLite OPFS write + Outbox HTTP Sync (0ms UI block!)</text>
+        <text x="576" y="155" text-anchor="middle" fill="var(--success)" font-size="8.4" font-weight="700">38ms NATIVE FEEL!</text>
+      </svg>
+      <figcaption class="figure-caption">Figure 68.1 — Decoupling optimistic UI state updates from local SQLite WASM disk persistence and background network sync keeps p75 INP comfortably below 50 ms even on mid-tier Android phones.</figcaption>
+    </figure>
+  </section>
+
+  <!-- SECTION 2 -->
+  <section class="space-y-6 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-4">
+      <h3 class="section-heading font-bold">2. Local-First Offline PWA Architecture: SQLite WASM + OPFS, Outbox Sync &amp; Conflict UX</h3>
+      <p class="text-[var(--muted-foreground)]">
+        Building an offline-capable PWA for field operations, healthcare, logistics, or enterprise productivity (like Linear or Figma) demands shifting from a fragile <em>"fetch-and-spin"</em> thin client to a <strong class="text-[var(--foreground)]">Local-First Architecture</strong> where the browser holds an authoritative local replica, renders instantaneously from disk, and syncs deltas asynchronously in the background.
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">1. Storage Engine — SQLite WASM + OPFS vs. IndexedDB:</strong> For simple key-value caching, IndexedDB (via Dexie/idb) works well—remembering to request <code class="inline-code">navigator.storage.persist()</code> so iOS Safari/Chrome don't silently evict offline data under storage pressure! For rich relational queries (filtering 50,000 work orders by status, date, and full-text search offline), <strong class="text-[var(--foreground)]">SQLite compiled to WebAssembly (WASM) backed by OPFS (Origin Private File System)</strong> inside a dedicated Web Worker is a massive leap forward: <code class="inline-code">FileSystemSyncAccessHandle</code> writes directly to private origin disk blocks at near-native C speed, supports full SQL transactions and FTS5 full-text indexes, and survives browser restarts cleanly! (Tip: use a <code class="inline-code">SharedWorker</code> or <code class="inline-code">navigator.locks</code> Web Locks API leader election so multiple open browser tabs share ONE SQLite writer cleanly without OPFS file-lock collisions!)
+      </p>
+      <p class="text-[var(--foreground)]">
+        <strong class="text-[var(--foreground)]">2. Service Worker Caching Without Bricking Deploys:</strong> Use Workbox / Service Workers to precache the hashed static App Shell (<code class="inline-code">app.a8f31c.js</code>, CSS, fonts) using <strong class="text-[var(--foreground)]">Cache-First</strong>, serve HTML navigation via <strong class="text-[var(--foreground)]">Network-First with Offline App-Shell Fallback</strong>, and keep API mutations strictly in your durable SQLite/IndexedDB <strong class="text-[var(--foreground)]">Outbox Queue</strong>—never cache POST mutations blindly in HTTP caches! Avoid calling <code class="inline-code">skipWaiting()</code> mid-session if lazy-loaded JS chunks changed hashes; instead display a non-intrusive <em>"Update ready — Reload"</em> toast so users never hit <code class="inline-code">ChunkLoadError</code>!
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">3. Optimistic UI &amp; Honest Conflict Indicators:</strong> When a user edits a record offline, write the mutation immediately into BOTH the local replica table AND an append-only <code class="inline-code">sync_outbox</code> table carrying <code class="inline-code">(mutation_id, entity_id, field_patch, base_version, created_at)</code>. Display a crisp subtle status indicator (<code class="inline-code">Saved locally · Syncing</code> &rarr; <code class="inline-code">Synced</code>). When the sync worker sends the batch to the server, the server checks optimistic concurrency (<code class="inline-code">base_version == current_version</code>):
+      </p>
+      <ul class="list-disc pl-5 space-y-1.5 text-[var(--muted-foreground)]">
+        <li><strong class="text-[var(--foreground)]">Disjoint Field Changes (Auto-Merge):</strong> User A updated <code class="inline-code">notes</code> while User B updated <code class="inline-code">priority</code> &rarr; server merges field-level patches cleanly and returns the new version!</li>
+        <li><strong class="text-[var(--foreground)]">Same-Field Conflict (Honest Conflict UX):</strong> Both users edited <code class="inline-code">dosage</code> or <code class="inline-code">invoice_status</code> while offline &rarr; server returns <code class="inline-code">409 Conflict</code> containing the authoritative server snapshot AND conflicting field keys. NEVER silently discard the user's offline work! Flag the item with an unmistakable <strong class="text-[var(--foreground)]">Conflict Badge</strong> (icon + text, not color alone!) opening a side-by-side picker (<em>Keep Mine / Accept Server / Merge Manually</em>)!</li>
+      </ul>
+    </div>
+
+    <!-- Figure 68.2: Local-First SQLite WASM + OPFS + Outbox Sync Architecture -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 214" class="w-full h-auto" role="img" aria-labelledby="fig682-title fig682-desc">
+        <title id="fig682-title">Figure 68.2: Local-First Offline PWA Architecture — Main Thread UI, Web Worker SQLite+OPFS &amp; Outbox Sync</title>
+        <desc id="fig682-desc">Layered architecture showing Main Thread React UI communicating via async RPC/Comlink to a Web Worker coordinated by Web Locks API. Inside the Worker, SQLite WASM persists local replica tables and a FIFO sync_outbox to OPFS disk; the Background Sync Engine drains batches with Idempotency-Key + base_version to the Cloud API, routing 409 conflicts back to an explicit UI Conflict Drawer.</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">LOCAL-FIRST PWA STACK · 0ms UI READS/WRITES + DURABLE BACKGROUND SYNC</text>
+
+        <!-- Main Thread -->
+        <rect x="12" y="36" width="186" height="162" rx="8" fill="color-mix(in srgb, var(--primary) 9%, var(--card))" stroke="var(--primary)" stroke-width="1.5" />
+        <text x="105" y="54" text-anchor="middle" fill="var(--primary)" font-size="8.3" font-weight="700">MAIN THREAD (INP &lt; 50ms)</text>
+        <text x="105" y="76" text-anchor="middle" fill="var(--foreground)" font-size="7.7">Optimistic UI State</text>
+        <text x="105" y="92" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.4">Sync Badges: Pending /</text>
+        <text x="105" y="106" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.4">Synced / Conflict Drawer</text>
+        <rect x="26" y="122" width="158" height="32" rx="5" fill="var(--card)" stroke="var(--border)" />
+        <text x="105" y="142" text-anchor="middle" fill="var(--foreground)" font-size="7.4">Service Worker: App Shell</text>
+        <text x="105" y="182" text-anchor="middle" fill="var(--primary)" font-size="7.3" font-weight="700">Async RPC / Comlink &rarr;</text>
+
+        <text x="208" y="116" text-anchor="middle" fill="var(--primary)" font-size="12" font-weight="700">&harr;</text>
+
+        <!-- Web Worker + SQLite WASM -->
+        <rect x="220" y="36" width="224" height="162" rx="8" fill="color-mix(in srgb, var(--chart-2) 10%, var(--card))" stroke="var(--chart-2)" stroke-width="1.5" />
+        <text x="332" y="54" text-anchor="middle" fill="var(--chart-2)" font-size="8.3" font-weight="700">WEB WORKER (WEB LOCKS LEADER)</text>
+        <rect x="234" y="64" width="196" height="44" rx="6" fill="var(--card)" stroke="var(--primary)" />
+        <text x="332" y="81" text-anchor="middle" fill="var(--foreground)" font-size="7.8" font-weight="700">SQLite WASM + OPFS Disk</text>
+        <text x="332" y="97" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.3">Local Replica Tables + FTS5</text>
+
+        <rect x="234" y="116" width="196" height="44" rx="6" fill="var(--card)" stroke="var(--warning)" />
+        <text x="332" y="133" text-anchor="middle" fill="var(--warning)" font-size="7.8" font-weight="700">Persistent sync_outbox Table</text>
+        <text x="332" y="149" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.3">(uuidv7, patch, base_version)</text>
+
+        <text x="332" y="182" text-anchor="middle" fill="var(--success)" font-size="7.3" font-weight="700">Zero UI blocking · Multi-tab safe!</text>
+
+        <text x="454" y="116" text-anchor="middle" fill="var(--success)" font-size="12" font-weight="700">&harr;</text>
+
+        <!-- Cloud Sync Engine -->
+        <rect x="466" y="36" width="182" height="162" rx="8" fill="color-mix(in srgb, var(--success) 9%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="557" y="54" text-anchor="middle" fill="var(--success)" font-size="8.3" font-weight="700">CLOUD SYNC API</text>
+        <text x="557" y="76" text-anchor="middle" fill="var(--foreground)" font-size="7.6">1. Check Idempotency-Key</text>
+        <text x="557" y="94" text-anchor="middle" fill="var(--foreground)" font-size="7.6">2. Verify base_version</text>
+        <text x="557" y="112" text-anchor="middle" fill="var(--success)" font-size="7.5" font-weight="700">Clean / Disjoint &rarr; 200 OK</text>
+        <text x="557" y="130" text-anchor="middle" fill="var(--error)" font-size="7.5" font-weight="700">Same-Field Edit &rarr; 409!</text>
+        <text x="557" y="156" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.4">Pull delta stream since</text>
+        <text x="557" y="170" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.4">last_server_cursor</text>
+      </svg>
+      <figcaption class="figure-caption">Figure 68.2 — Coordinating multiple tabs via the Web Locks API (<code class="inline-code">navigator.locks.request</code>) prevents OPFS single-writer lock conflicts while keeping every tab reactive in real time via <code class="inline-code">BroadcastChannel</code>.</figcaption>
+    </figure>
+
+    <!-- Table 68.1: Client Storage & Caching Strategy Matrix -->
+    <div tabindex="0" role="region" aria-labelledby="tbl681-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="tbl681-cap" class="text-left text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)] pb-2">Table 68.1 · Browser Local Storage Engines Comparison (2026–2027)</caption>
+        <thead>
+          <tr>
+            <th scope="col">Storage Engine</th>
+            <th scope="col">Throughput &amp; Query Power</th>
+            <th scope="col">Main-Thread Safe?</th>
+            <th scope="col">Best Use Case</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td data-label="Storage Engine"><strong><code class="inline-code">localStorage</code></strong></td>
+            <td data-label="Throughput &amp; Query Power">~5 MB string KV only</td>
+            <td data-label="Main-Thread Safe?"><strong>No (synchronous blocking!)</strong></td>
+            <td data-label="Best Use Case">Tiny UI prefs (theme, sidebar state) — NEVER store datasets!</td>
+          </tr>
+          <tr>
+            <td data-label="Storage Engine"><strong>IndexedDB</strong></td>
+            <td data-label="Throughput &amp; Query Power">Hundreds of MB–GB; key-range scans</td>
+            <td data-label="Main-Thread Safe?">Async (still serializes structured clones)</td>
+            <td data-label="Best Use Case">Simple document caches, blobs, fallback when OPFS unavailable</td>
+          </tr>
+          <tr>
+            <td data-label="Storage Engine"><strong>SQLite WASM + OPFS</strong></td>
+            <td data-label="Throughput &amp; Query Power">GBs; full SQL joins, B-tree indexes, FTS5</td>
+            <td data-label="Main-Thread Safe?"><strong>Yes (Worker-only sync disk I/O!)</strong></td>
+            <td data-label="Best Use Case">Local-first PWAs, offline field apps, instant search &amp; outbox</td>
+          </tr>
+          <tr>
+            <td data-label="Storage Engine"><strong>Cache Storage API</strong></td>
+            <td data-label="Throughput &amp; Query Power">HTTP Request/Response immutable blobs</td>
+            <td data-label="Main-Thread Safe?">Yes (Service Worker / Worker)</td>
+            <td data-label="Best Use Case">Hashed JS/CSS/font App Shell &amp; static offline images</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- Listing 68.1: Local-First Optimistic Outbox + Multi-Tab Web Lock Sync Worker -->
+    <div>
+      <p class="code-caption">Listing 68.1 · TypeScript — Multi-Tab Safe Offline Outbox Drain (Web Locks Leader + Idempotent Versioned Sync)</p>
+<pre class="book-code"><code class="language-typescript">export interface OutboxMutation {
+  mutationId: string;           // Client UUIDv7 used directly as HTTP Idempotency-Key!
+  entityId: string;
+  baseVersion: number;          // Optimistic concurrency guard checked by server
+  patch: Record&lt;string, unknown&gt;;
+}
+
+// Acquire a non-blocking exclusive Web Lock so ONLY ONE browser tab drains the outbox!
+export async function drainOutboxSafely(db: LocalSqliteProxy, notifyTabs: BroadcastChannel): Promise&lt;void&gt; {
+  await navigator.locks.request("pwa_outbox_sync_leader", { ifAvailable: true }, async (lock) =&gt; {
+    if (!lock || !navigator.onLine) return;
+
+    const batch: OutboxMutation[] = await db.query(
+      "SELECT * FROM sync_outbox WHERE state = 'PENDING' ORDER BY created_at ASC LIMIT 20"
+    );
+
+    for (const mut of batch) {
+      const res = await fetch(`/api/v1/tasks/${mut.entityId}`, {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": mut.mutationId,
+        },
+        body: JSON.stringify({ baseVersion: mut.baseVersion, patch: mut.patch }),
+      });
+
+      if (res.ok) {
+        const updated = await res.json();
+        await db.markSynced(mut.mutationId, updated.version);
+        notifyTabs.postMessage({ type: "SYNCED", entityId: mut.entityId });
+      } else if (res.status === 409) {
+        // NEVER silently drop user offline edits: surface explicit conflict snapshot to UI!
+        const serverSnapshot = await res.json();
+        await db.markConflict(mut.mutationId, serverSnapshot);
+        notifyTabs.postMessage({ type: "CONFLICT", entityId: mut.entityId });
+      } else {
+        break;                  // Transient 5xx/network drop -&gt; stop FIFO batch &amp; backoff!
+      }
+    }
+  });
+}</code></pre>
+    </div>
+
+    <!-- Table 68.2: Conflict Resolution Strategy Matrix -->
+    <div tabindex="0" role="region" aria-labelledby="tbl682-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="tbl682-cap" class="text-left text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)] pb-2">Table 68.2 · Offline Conflict Resolution UX &amp; Consistency Patterns</caption>
+        <thead>
+          <tr>
+            <th scope="col">Conflict Pattern</th>
+            <th scope="col">How It Works</th>
+            <th scope="col">When Safe vs. Dangerous</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td data-label="Conflict Pattern"><strong>Field-Level Patch Merge</strong></td>
+            <td data-label="How It Works">Send ONLY dirty fields + <code class="inline-code">base_version</code>; auto-merge non-overlapping fields</td>
+            <td data-label="When Safe vs. Dangerous">Safe for independent attributes; eliminates ~85% of false whole-row conflicts!</td>
+          </tr>
+          <tr>
+            <td data-label="Conflict Pattern"><strong>CRDTs (Yjs / Automerge)</strong></td>
+            <td data-label="How It Works">Mathematically convergent lattice merges for collaborative text/canvas</td>
+            <td data-label="When Safe vs. Dangerous">Ideal for docs/whiteboards; overkill (and dangerous!) for inventory/money ledgers</td>
+          </tr>
+          <tr>
+            <td data-label="Conflict Pattern"><strong>Explicit Conflict Drawer</strong></td>
+            <td data-label="How It Works">Server rejects colliding field with <code class="inline-code">409</code>; UI shows local vs. server diff</td>
+            <td data-label="When Safe vs. Dangerous"><strong>Mandatory</strong> for medical, financial, compliance, or high-stakes field forms!</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- Figure 68.3: Core Web Vitals Checklist Summary -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 154" class="w-full h-auto" role="img" aria-labelledby="fig683-title fig683-desc">
+        <title id="fig683-title">Figure 68.3: Core Web Vitals 2026–2027 Production Thresholds &amp; Top Levers (p75 RUM)</title>
+        <desc id="fig683-desc">Three target cards showing LCP &le; 2.5s (SSR HTML, fetchpriority=high, no lazy hero), INP &le; 200ms (Web Worker offload, scheduler.yield, virtualized DOM), and CLS &le; 0.1 (explicit aspect-ratio boxes, swap fallback fonts, transform-only animations).</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">CORE WEB VITALS (p75 FIELD RUM) · THREE HARD PERFORMANCE BUDGETS</text>
+
+        <rect x="12" y="34" width="204" height="106" rx="8" fill="var(--content)" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="114" y="54" text-anchor="middle" fill="var(--primary)" font-size="9" font-weight="700">LCP &le; 2.5 s</text>
+        <text x="24" y="76" fill="var(--foreground)" font-size="7.6">&bull; Hero img in SSR HTML</text>
+        <text x="24" y="92" fill="var(--foreground)" font-size="7.6">&bull; fetchpriority="high"</text>
+        <text x="24" y="108" fill="var(--foreground)" font-size="7.6">&bull; Never lazy-load hero!</text>
+        <text x="24" y="126" fill="var(--muted-foreground)" font-size="7.3">Metric: Loading Speed</text>
+
+        <rect x="228" y="34" width="204" height="106" rx="8" fill="color-mix(in srgb, var(--success) 9%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="330" y="54" text-anchor="middle" fill="var(--success)" font-size="9" font-weight="700">INP &le; 200 ms</text>
+        <text x="240" y="76" fill="var(--foreground)" font-size="7.6">&bull; Offload DB to Web Worker</text>
+        <text x="240" y="92" fill="var(--foreground)" font-size="7.6">&bull; scheduler.yield() / transitions</text>
+        <text x="240" y="108" fill="var(--foreground)" font-size="7.6">&bull; Virtualize long lists (&lt;1.5k DOM)</text>
+        <text x="240" y="126" fill="var(--success)" font-size="7.3" font-weight="700">Metric: Interaction Feel!</text>
+
+        <rect x="444" y="34" width="204" height="106" rx="8" fill="var(--content)" stroke="var(--chart-2)" stroke-width="1.4" />
+        <text x="546" y="54" text-anchor="middle" fill="var(--chart-2)" font-size="9" font-weight="700">CLS &le; 0.10</text>
+        <text x="456" y="76" fill="var(--foreground)" font-size="7.6">&bull; Explicit width/aspect-ratio</text>
+        <text x="456" y="92" fill="var(--foreground)" font-size="7.6">&bull; Size-adjusted fallback fonts</text>
+        <text x="456" y="108" fill="var(--foreground)" font-size="7.6">&bull; Animate transform/opacity only</text>
+        <text x="456" y="126" fill="var(--muted-foreground)" font-size="7.3">Metric: Visual Stability</text>
+      </svg>
+      <figcaption class="figure-caption">Figure 68.3 — Always monitor Core Web Vitals from real-user field telemetry (RUM / CrUX) segmented by low-end mobile devices—synthetic desktop Lighthouse scores hide real INP disasters!</figcaption>
+    </figure>
+  </section>
+
+  <!-- SECTION 3: 20% CODING BLOCK -->
+  <section class="space-y-5 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-2">
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · Dynamic Programming #7 · ~12 Minutes</p>
+      <h3 class="section-heading font-bold">3. Finite State-Machine DP (<code class="inline-code">LC #309 Stock With Cooldown</code>)</h3>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">LC #309 (Best Time to Buy and Sell Stock With Cooldown)</strong> introduces one of the cleanest, most versatile patterns in all of Dynamic Programming: <strong class="text-[var(--foreground)]">State-Machine DP</strong>! You may complete unlimited stock transactions (holding at most 1 share), EXCEPT after selling on day <code class="inline-code">i</code> you MUST wait one cooldown day before buying again.
+      </p>
+      <p class="text-[var(--foreground)]">
+        At the close of any day, you can be in EXACTLY ONE of <strong class="text-[var(--foreground)]">three mutually exclusive states</strong>—just draw the 3-node directed transition diagram and read the DP equations straight off the incoming arrows!
+      </p>
+      <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+        <li><strong class="text-[var(--foreground)]"><code class="inline-code">held</code> (Own 1 share):</strong> Either kept yesterday's share (<code class="inline-code">held</code>) OR bought today coming from <code class="inline-code">rest</code> (<code class="inline-code">rest - price</code>). Note: you CANNOT enter <code class="inline-code">held</code> directly from <code class="inline-code">sold</code>!</li>
+        <li><strong class="text-[var(--foreground)]"><code class="inline-code">sold</code> (Just sold today &rarr; enters mandatory cooldown tomorrow):</strong> Must have held yesterday and sold today: <code class="inline-code">held + price</code>!</li>
+        <li><strong class="text-[var(--foreground)]"><code class="inline-code">rest</code> (No share, free to buy tomorrow):</strong> Either stayed resting (<code class="inline-code">rest</code>) OR finished cooldown from yesterday's sale (<code class="inline-code">sold</code>)!</li>
+      </ul>
+      <p class="text-[var(--muted-foreground)]">
+        Because every day depends ONLY on the three scalars from yesterday, update all three simultaneously via Python tuple assignment in <strong class="text-[var(--foreground)]"><code class="inline-code">O(N)</code> time and <code class="inline-code">O(1)</code> space</strong>, and return <code class="inline-code">max(sold, rest)</code>!
+      </p>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 68.2 · Python — LC #309 Best Time to Buy &amp; Sell Stock With Cooldown (3-State Machine DP · O(N) / O(1))</p>
+<pre class="book-code"><code class="language-python">def max_profit_with_cooldown(prices: list[int]) -&gt; int:
+    """
+    LC #309: 3-State Finite State-Machine DP.
+    States at end of day:
+      - held: max profit currently holding 1 share
+      - sold: max profit having JUST sold today (cooldown next day!)
+      - rest: max profit holding 0 shares &amp; eligible to buy
+    Time: O(N) | Space: O(1)
+    """
+    held = float("-inf")            # Impossible to hold a share before Day 0!
+    sold = 0                        # Just-sold state
+    rest = 0                        # Cooldown-complete / idle state
+
+    for price in prices:
+        prev_held, prev_sold, prev_rest = held, sold, rest
+        held = max(prev_held, prev_rest - price)   # Keep share OR buy from rest!
+        sold = prev_held + price                   # Sell held share today!
+        rest = max(prev_rest, prev_sold)           # Stay idle OR exit cooldown!
+
+    return max(sold, rest)          # Never optimal to finish still holding a share</code></pre>
+    </div>
+
+    <!-- Figure 68.4 & 68.5: 3-State Machine Diagram + Trace on [1, 2, 3, 0, 2] -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 170" class="w-full h-auto" role="img" aria-labelledby="fig684-title fig684-desc">
+        <title id="fig684-title">Figure 68.4: LC #309 3-State Finite State Machine — Incoming Arrows Equal DP Transitions</title>
+        <desc id="fig684-desc">Three state nodes (REST, HELD, SOLD) with labeled directed arrows: REST loops to REST (wait) and points to HELD (-price, buy); HELD loops to HELD (hold) and points to SOLD (+price, sell); SOLD points strictly to REST (mandatory cooldown) with NO direct edge back to HELD.</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">LC #309 STATE MACHINE · DRAW THE ARROWS FIRST, THEN READ THE RECURRENCE!</text>
+
+        <!-- REST -->
+        <rect x="24" y="54" width="146" height="72" rx="10" fill="color-mix(in srgb, var(--primary) 11%, var(--card))" stroke="var(--primary)" stroke-width="1.6" />
+        <text x="97" y="78" text-anchor="middle" fill="var(--primary)" font-size="9.2" font-weight="700">REST (Free)</text>
+        <text x="97" y="96" text-anchor="middle" fill="var(--foreground)" font-size="7.5">init = 0</text>
+        <text x="97" y="112" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.3">self-loop: wait (+0)</text>
+
+        <!-- Arrow REST -> HELD -->
+        <line x1="170" y1="80" x2="254" y2="80" stroke="var(--warning)" stroke-width="1.8" />
+        <text x="212" y="72" text-anchor="middle" fill="var(--warning)" font-size="7.8" font-weight="700">BUY (-price) &rarr;</text>
+
+        <!-- HELD -->
+        <rect x="256" y="54" width="146" height="72" rx="10" fill="color-mix(in srgb, var(--warning) 11%, var(--card))" stroke="var(--warning)" stroke-width="1.6" />
+        <text x="329" y="78" text-anchor="middle" fill="var(--warning)" font-size="9.2" font-weight="700">HELD (1 Share)</text>
+        <text x="329" y="96" text-anchor="middle" fill="var(--foreground)" font-size="7.5">init = -inf</text>
+        <text x="329" y="112" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.3">self-loop: hold (+0)</text>
+
+        <!-- Arrow HELD -> SOLD -->
+        <line x1="402" y1="80" x2="486" y2="80" stroke="var(--success)" stroke-width="1.8" />
+        <text x="444" y="72" text-anchor="middle" fill="var(--success)" font-size="7.8" font-weight="700">SELL (+price) &rarr;</text>
+
+        <!-- SOLD -->
+        <rect x="488" y="54" width="148" height="72" rx="10" fill="color-mix(in srgb, var(--success) 11%, var(--card))" stroke="var(--success)" stroke-width="1.6" />
+        <text x="562" y="78" text-anchor="middle" fill="var(--success)" font-size="9.2" font-weight="700">SOLD (Cooldown)</text>
+        <text x="562" y="96" text-anchor="middle" fill="var(--foreground)" font-size="7.5">init = 0</text>
+        <text x="562" y="112" text-anchor="middle" fill="var(--error)" font-size="7.3" font-weight="700">Cannot buy directly!</text>
+
+        <!-- Return arrow SOLD -> REST underneath -->
+        <path d="M 562 126 L 562 150 L 97 150 L 97 128" fill="none" stroke="var(--chart-2)" stroke-width="1.6" stroke-dasharray="4 3" />
+        <text x="330" y="145" text-anchor="middle" fill="var(--chart-2)" font-size="7.8" font-weight="700">&larr; MANDATORY 1-DAY COOLDOWN (+0) BACK TO REST &larr;</text>
+      </svg>
+      <figcaption class="figure-caption">Figure 68.4 — Notice how the entire stock-trading family (LC #121, #122, #123, #188, #309, #714 with fee) collapses effortlessly once you sketch the state-transition graph!</figcaption>
+    </figure>
+
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 156" class="w-full h-auto" role="img" aria-labelledby="fig685-title fig685-desc">
+        <title id="fig685-title">Figure 68.5: LC #309 Day-by-Day Trace on prices = [1, 2, 3, 0, 2]</title>
+        <desc id="fig685-desc">Step-by-step state table for prices [1, 2, 3, 0, 2]: Day 0 (p=1) held=-1, sold=0, rest=0; Day 1 (p=2) held=-1, sold=1, rest=0; Day 2 (p=3) held=-1, sold=2, rest=1; Day 3 (p=0) held=1 (buy at 0 from rest=1!), sold=-1, rest=2; Day 4 (p=2) held=1, sold=3, rest=2 -> max(3, 2) = 3!</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">LC #309 TRACE · prices = [1, 2, 3, 0, 2] &rarr; BUY@1, SELL@2, COOLDOWN@3, BUY@0, SELL@2 = 3!</text>
+
+        <rect x="14" y="34" width="632" height="108" rx="8" fill="var(--content)" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="28" y="54" fill="var(--primary)" font-size="8.2" font-family="monospace" font-weight="700">Day | Price |   held   |   sold   |   rest   | Action Highlight</text>
+        <text x="28" y="72" fill="var(--foreground)" font-size="8.1" font-family="monospace"> 0  |   1   |   -1     |    0     |    0     | Buy at 1 (0 - 1 = -1)</text>
+        <text x="28" y="88" fill="var(--foreground)" font-size="8.1" font-family="monospace"> 1  |   2   |   -1     |    1     |    0     | Sell at 2 (profit +1)</text>
+        <text x="28" y="104" fill="var(--foreground)" font-size="8.1" font-family="monospace"> 2  |   3   |   -1     |    2     |    1     | Rest exits Day 1's cooldown (rest=1)</text>
+        <text x="28" y="120" fill="var(--warning)" font-size="8.1" font-family="monospace"> 3  |   0   |   +1     |   -1     |    2     | Buy at 0 using rest=1 &rarr; held = 1 - 0!</text>
+        <text x="28" y="136" fill="var(--success)" font-size="8.1" font-family="monospace" font-weight="700"> 4  |   2   |   +1     |   +3!    |    2     | Sell at 2 &rarr; max(sold=3, rest=2) = 3!</text>
+      </svg>
+      <figcaption class="figure-caption">Figure 68.5 — Look closely at Day 3: selling early at Day 1 (+1) let us clear cooldown on Day 2 and re-buy at price 0 on Day 3 for total profit 3—beating greedy holding until Day 2 (+2)!</figcaption>
+    </figure>
+  </section>
+
+  <!-- RAPID RETENTION CHECK -->
+  <section class="space-y-4 pt-4 border-t border-[var(--border)] measure">
+    <h3 class="section-heading font-bold">4. 3-Minute Rapid Retention Check</h3>
+    <div class="space-y-3 text-sm text-[var(--muted-foreground)]">
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q1: What are the three components of INP (&le; 200 ms), and why did moving SQLite WASM + OPFS into a Web Worker fix INP dramatically?</p>
+        <p>INP = Input Delay + Processing Duration + Presentation Delay. Running SQL queries, disk I/O, and JSON sync inside a dedicated Web Worker eliminates main-thread Long Tasks (&gt;50 ms), letting the browser process clicks and paint optimistic UI frames in under 50 ms!</p>
+      </div>
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q2: Why do multi-tab local-first PWAs using SQLite WASM + OPFS use the Web Locks API (<code class="inline-code">navigator.locks</code>)?</p>
+        <p>OPFS <code class="inline-code">FileSystemSyncAccessHandle</code> grants exclusive write access to one worker at a time; Web Locks elects a single leader tab to serialize SQLite writes and outbox draining while broadcasting updates to sibling tabs via <code class="inline-code">BroadcastChannel</code>.</p>
+      </div>
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q3: How should a field-operations offline app handle a <code class="inline-code">409 Conflict</code> when syncing an offline edit?</p>
+        <p>Auto-merge disjoint fields safely on the server when possible, but whenever two editors modified the SAME high-stakes field offline, NEVER silently overwrite user data—mark the mutation in a visible Conflict state and open a side-by-side resolver showing local vs. server values!</p>
+      </div>
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q4: In LC #309 (Stock With Cooldown), why MUST <code class="inline-code">held</code> initialize to <code class="inline-code">-inf</code> instead of <code class="inline-code">0</code>?</p>
+        <p>Before Day 0 you cannot hold a share without having paid for it! Initializing <code class="inline-code">held = 0</code> would falsely allow "selling a free share" on Day 0 for <code class="inline-code">+prices[0]</code> phantom profit!</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- FURTHER READING -->
+  <section class="space-y-3 pt-4 border-t border-[var(--border)] measure">
+    <h3 class="section-heading font-bold">Optional Further Reading</h3>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><a href="https://web.dev/articles/optimize-inp" target="_blank" rel="noopener noreferrer" class="underline text-[var(--primary)]">web.dev (Google Chrome) · Optimize Interaction to Next Paint (INP)</a> — Definitive engineering playbook for yielding long tasks, reducing DOM size, and winning sub-200ms INP.</li>
+      <li><a href="https://sqlite.org/wasm/doc/trunk/persistence.md" target="_blank" rel="noopener noreferrer" class="underline text-[var(--primary)]">SQLite Official Docs · WebAssembly &amp; OPFS Persistence</a> — Technical reference for <code class="inline-code">FileSystemSyncAccessHandle</code>, worker architecture, and multi-tab concurrency.</li>
+      <li><a href="https://www.inkandswitch.com/local-first/" target="_blank" rel="noopener noreferrer" class="underline text-[var(--primary)]">Ink &amp; Switch · Local-First Software Principles</a> — Foundational architecture paper on instant local reactivity, offline durability, and conflict resolution.</li>
+    </ul>
+  </section>
+
+  <label class="day-complete-box">
+    <input type="checkbox" class="day-done-check" data-day="68" />
+    <span class="day-done-body space-y-0.5">
+      <span class="day-done-title block font-semibold text-sm">Mark Day 68 Complete</span>
+      <span class="block text-xs text-[var(--muted-foreground)]">Completed Core Web Vitals (INP/LCP/CLS), SQLite WASM + OPFS, Optimistic Outbox Sync, Conflict UX &amp; LC #309 Stock DP.</span>
+    </span>
+  </label>
+</article>
