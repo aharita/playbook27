@@ -17,7 +17,7 @@
 | **Part VI** | Days 51–60 | Brownfield Code Reviews, Concurrency & Intervals/Heaps | **Live** (`10/10`) |
 | **Part VII** | Days 61–70 | Production Debugging, API Craft & Dynamic Programming | **Live** (`10/10`) |
 | **Part VIII** | Days 71–80 | Flattened Org Leadership, ROI, Talent Density & Staff Alignment | **Live** (`10/10`) |
-| **Part IX** | Days 81–90 | Executive Stories, Hiring Loops, Negotiation & Full Mocks | **In Progress** (`2/10`) |
+| **Part IX** | Days 81–90 | Executive Stories, Hiring Loops, Negotiation & Full Mocks | **In Progress** (`3/10`) |
 
 ---
 
@@ -145,7 +145,7 @@
 
 - [x] **Day 81:** Story Bank Part 1 — 4 S-C-A-R-R Stories (Ambiguity & Architecture, Delivering Under Tight Deadlines, High-Severity Incident & Scale) — *Coding: Timed Drill #1 (Arrays + Sliding Window)*
 - [x] **Day 82:** Story Bank Part 2 — 4 S-C-A-R-R Stories (Conflict & Pushback, Coaching/PIP Turnaround, Hiring/Raising the Bar & Org Transformation) — *Coding: Timed Drill #2 (Binary Search + Monotonic Stack)*
-- [ ] **Day 83:** Story Bank Part 3 — 4 S-C-A-R-R Stories (Failure & Ownership, FinOps/ROI Win, AI Adoption Governance & Legacy Sunsetting) Mapped to Amazon 16 LPs / Google / Meta — *Coding: Timed Drill #3 (Trees + Graphs)*
+- [x] **Day 83:** Story Bank Part 3 — 4 S-C-A-R-R Stories (Failure & Ownership, FinOps/ROI Win, AI Adoption Governance & Legacy Sunsetting) Mapped to Amazon 16 LPs / Google / Meta — *Coding: Timed Drill #3 (Trees + Graphs)*
 - [ ] **Day 84:** Designing AI-Era Hiring Loops, Calibration Rubrics, Work-Sample Assessments & Closing Senior/Staff Talent — *Coding: Timed Drill #4 (Heaps + Intervals)*
 - [ ] **Day 85:** Dual-Track Positioning (Keeping M1/M2 EM & L6/L7 Staff IC Doors Open), Executive Resume Architecture & Portfolio Framing — *Coding: Timed Drill #5 (Stateful Design + Concurrency)*
 - [ ] **Day 86:** Compensation Mechanics & Multi-Offer Negotiation (Base, RSU Refreshers, Sign-On Bridges, Down-Leveling Defense & Leveling Signals) — *Coding: Timed Drill #6 (1D/2D DP)*
