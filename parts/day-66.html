@@ -1,0 +1,446 @@
+<article id="day-66" tabindex="-1" data-part="7" data-nav="Day 66 · Chaos Game Days, AZ Evac & 2D DP" data-time="~60 min (80/20)" class="space-y-10">
+  <header class="space-y-3 measure">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 66 of 90 · Part VII: Production Debugging, API Craft, Testing &amp; Dynamic Programming · ~48 min reading + ~12 min coding</p>
+    <h2 class="day-heading font-bold">Chaos Engineering &amp; Fault Injection Game Days: Brownout Latency, Dependency Blackholes, AZ Evacuations &amp; Automated Verification</h2>
+    <p class="text-[var(--muted-foreground)]">
+      Learn why untested failover plans are pure fiction and how Staff SREs and Engineering Managers run zero-drama quarterly Game Days: scientific steady-state hypotheses, brownout latency vs. hard-crash fault injection (Chaos Mesh, AWS FIS, Envoy), statically stable AZ evacuations, continuous verification, and 2D Dynamic Programming (LC #62 Unique Paths &amp; LC #1143 LCS).
+    </p>
+  </header>
+
+  <section class="nutshell-box measure space-y-2.5">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Chaos Engineering is controlled science, NOT randomly killing servers:</strong> Always anchor on a Business Steady-State SLO, state a falsifiable hypothesis, bound blast radius to a canary or synthetic slice, and wire an automated Abort Trigger before injecting a single packet drop!</li>
+      <li><strong class="text-[var(--foreground)]">Brownouts (3-second hangs) are 10x deadlier than clean 500 crashes:</strong> A fast TCP RST immediately trips fallbacks, whereas an injected 3,000 ms delay exhausts thread pools, PgBouncer slots, and upstream queues—making latency injection your #1 highest-yield fault experiment!</li>
+      <li><strong class="text-[var(--foreground)]">Practice Static Stability for Single-AZ Evacuations:</strong> Never rely on cloud autoscalers or control-plane APIs spinning up fresh nodes during a regional gray failure! Pre-provision N+1 zonal headroom (e.g., 50% capacity per AZ across 3 AZs) and rehearse Zonal Shift quarterly!</li>
+      <li><strong class="text-[var(--foreground)]">Graduate from manual Game Days to Continuous Verification:</strong> Inject faults continuously on synthetic canary traffic via service-mesh headers (e.g., Envoy fault injection) so a future refactor never silently breaks your circuit breaker!</li>
+      <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> 2D Dynamic Programming #1 — Grid Counting (<em>Unique Paths</em>, LC #62) &amp; Two-Sequence Alignment (<em>Longest Common Subsequence</em>, LC #1143) with space-compressed rows!</li>
+    </ul>
+  </section>
+
+  <!-- SECTION 1 -->
+  <section class="space-y-6">
+    <div class="measure space-y-4">
+      <h3 class="section-heading font-bold">1. The Scientific Chaos Loop: Why Untested Fallbacks Fail at 3 AM</h3>
+      <p class="text-[var(--muted-foreground)]">
+        Every architecture review deck proudly displays circuit breakers, multi-AZ databases, Redis fallbacks, and degraded-mode banners. Yet when a real cloud availability zone suffers 14% packet loss at 3:00 AM on Black Friday, 70% of those untested resilience mechanisms fail catastrophically: the fallback code throws a <code class="inline-code">NullPointerException</code> because nobody ran it in 14 months; the database failover updates Route 53 DNS, but JVM/Go connection pools cache the old dead IP forever; or the non-critical "Recommended Products" widget lacks a hard timeout and drags down the entire revenue-generating checkout page!
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">Chaos Engineering</strong>—pioneered at Netflix and standardized across AWS, Google DiRT (Disaster Recovery Testing), and modern Kubernetes platforms—exists to surface those hidden weaknesses calmly at 2:00 PM on a Tuesday while the whole team is awake and caffeinated! Never confuse Chaos Engineering with reckless production sabotage. Every Staff-level experiment obeys <strong class="text-[var(--foreground)]">five strict scientific guardrails</strong>:
+      </p>
+      <ol class="list-decimal pl-5 space-y-2 text-[var(--muted-foreground)]">
+        <li><strong class="text-[var(--foreground)]">Verify Observability First (Prerequisite Gate):</strong> Never inject chaos into a blind system! If dashboards, distributed traces, and SLO alerts cannot clearly distinguish normal operation from degradation, fix telemetry before running any fault drill.</li>
+        <li><strong class="text-[var(--foreground)]">Define Business Steady-State Metrics:</strong> Measure customer outcomes—orders completed per minute, checkout success rate &ge; 99.9%, p99 latency &lt; 250 ms—not vanity infrastructure gauges like CPU%.</li>
+        <li><strong class="text-[var(--foreground)]">Write an Explicit Falsifiable Hypothesis:</strong> Example: <em>"When we blackhole 100% of egress from <code class="inline-code">checkout-api</code> to <code class="inline-code">loyalty-points-svc</code> for 5 minutes, checkout success stays &ge; 99.9%, p99 increases by &lt; 40 ms, and <code class="inline-code">loyalty_fallback_total</code> increments cleanly while queuing points async!"</em></li>
+        <li><strong class="text-[var(--foreground)]">Minimize Blast Radius &amp; Wire Automatic Stop-Conditions:</strong> Start in staging, advance to synthetic canary requests carrying a dedicated header (e.g., <code class="inline-code">x-chaos-probe: true</code>), then expand to 1% &rarr; 5% &rarr; 1 AZ. Attach an automated CloudWatch/Prometheus <strong class="text-[var(--foreground)]">Abort Alarm</strong> that halts fault injection within 15 seconds if real customer error rate exceeds 0.5%!</li>
+        <li><strong class="text-[var(--foreground)]">Close Every Discovered Gap With a Regression Guard:</strong> Every surprised failure during a Game Day becomes a prioritized engineering ticket AND an automated pre-prod fault test so the vulnerability stays dead permanently!</li>
+      </ol>
+    </div>
+
+    <!-- Figure 66.1: Scientific Chaos Loop with Automatic Abort Gate -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 202" class="w-full h-auto" role="img" aria-labelledby="fig661-title fig661-desc">
+        <title id="fig661-title">Figure 66.1: The 5-Stage Scientific Chaos Engineering Loop With Automated Stop-Conditions</title>
+        <desc id="fig661-desc">Horizontal 5-step resilience experiment flow: 1 Steady-State SLO Baseline -> 2 Falsifiable Hypothesis -> 3 Scoped Fault Injection (Synthetic / 1% / 1 AZ) watched by an Automated Abort Stop-Condition -> 4 Observe Behavior vs Hypothesis -> 5 Fix Hidden Coupling &amp; Automate into Continuous Verification.</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">SCIENTIFIC CHAOS LOOP · CONTAINED BLAST RADIUS + AUTOMATED STOP-CONDITIONS</text>
+
+        <rect x="10" y="38" width="118" height="104" rx="8" fill="var(--content)" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="69" y="56" text-anchor="middle" fill="var(--primary)" font-size="8.2" font-weight="700">1. STEADY STATE</text>
+        <text x="69" y="75" text-anchor="middle" fill="var(--foreground)" font-size="7.5">Business SLO:</text>
+        <text x="69" y="90" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.3">Checkout &ge;99.9%</text>
+        <text x="69" y="105" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.3">p99 &lt; 250ms</text>
+        <text x="69" y="128" text-anchor="middle" fill="var(--primary)" font-size="7.2" font-weight="700">Telemetry Ready</text>
+
+        <text x="135" y="92" text-anchor="middle" fill="var(--primary)" font-size="11" font-weight="700">&rarr;</text>
+
+        <rect x="142" y="38" width="118" height="104" rx="8" fill="var(--content)" stroke="var(--chart-2)" stroke-width="1.4" />
+        <text x="201" y="56" text-anchor="middle" fill="var(--chart-2)" font-size="8.2" font-weight="700">2. HYPOTHESIS</text>
+        <text x="201" y="75" text-anchor="middle" fill="var(--foreground)" font-size="7.5">Predict exact</text>
+        <text x="201" y="90" text-anchor="middle" fill="var(--foreground)" font-size="7.5">fallback &amp; alert</text>
+        <text x="201" y="105" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.3">behavior BEFORE</text>
+        <text x="201" y="128" text-anchor="middle" fill="var(--chart-2)" font-size="7.2" font-weight="700">running drill!</text>
+
+        <text x="267" y="92" text-anchor="middle" fill="var(--primary)" font-size="11" font-weight="700">&rarr;</text>
+
+        <rect x="274" y="38" width="124" height="104" rx="8" fill="color-mix(in srgb, var(--warning) 10%, var(--card))" stroke="var(--warning)" stroke-width="1.5" />
+        <text x="336" y="56" text-anchor="middle" fill="var(--warning)" font-size="8.2" font-weight="700">3. INJECT FAULT</text>
+        <text x="336" y="75" text-anchor="middle" fill="var(--foreground)" font-size="7.5">Chaos Mesh / FIS</text>
+        <text x="336" y="90" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.3">3s delay, blackhole,</text>
+        <text x="336" y="105" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.3">or 1-AZ Zonal Shift</text>
+        <text x="336" y="128" text-anchor="middle" fill="var(--error)" font-size="7.2" font-weight="700">Auto-Abort Armed!</text>
+
+        <text x="405" y="92" text-anchor="middle" fill="var(--primary)" font-size="11" font-weight="700">&rarr;</text>
+
+        <rect x="412" y="38" width="114" height="104" rx="8" fill="var(--content)" stroke="var(--chart-3)" stroke-width="1.4" />
+        <text x="469" y="56" text-anchor="middle" fill="var(--chart-3)" font-size="8.2" font-weight="700">4. VERIFY</text>
+        <text x="469" y="75" text-anchor="middle" fill="var(--foreground)" font-size="7.5">Did fallback fire?</text>
+        <text x="469" y="90" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.3">Did alerts page?</text>
+        <text x="469" y="105" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.3">Any hidden leak?</text>
+        <text x="469" y="128" text-anchor="middle" fill="var(--chart-3)" font-size="7.2" font-weight="700">Log Surprises!</text>
+
+        <text x="533" y="92" text-anchor="middle" fill="var(--primary)" font-size="11" font-weight="700">&rarr;</text>
+
+        <rect x="540" y="38" width="110" height="104" rx="8" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="595" y="56" text-anchor="middle" fill="var(--success)" font-size="8.2" font-weight="700">5. HARDEN</text>
+        <text x="595" y="75" text-anchor="middle" fill="var(--foreground)" font-size="7.5">Patch timeouts,</text>
+        <text x="595" y="90" text-anchor="middle" fill="var(--foreground)" font-size="7.5">pools &amp; runbooks</text>
+        <text x="595" y="105" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.3">Add automated</text>
+        <text x="595" y="128" text-anchor="middle" fill="var(--success)" font-size="7.2" font-weight="700">CI Fault Check!</text>
+
+        <rect x="10" y="156" width="640" height="32" rx="6" fill="color-mix(in srgb, var(--error) 8%, var(--card))" stroke="var(--error)" />
+        <text x="330" y="176" text-anchor="middle" fill="var(--error)" font-size="8" font-weight="700">AUTOMATIC STOP-CONDITION: If live 5xx &gt; 0.5% for 30s OR p99 &gt; 2x SLO, FIS/Chaos Mesh halts &amp; rolls back instantly!</text>
+      </svg>
+      <figcaption class="figure-caption">Figure 66.1 — Automated Stop-Conditions turn Chaos Engineering from a terrifying gamble into a boring, repeatable, executive-approved operational discipline.</figcaption>
+    </figure>
+  </section>
+
+  <!-- SECTION 2 -->
+  <section class="space-y-6 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-4">
+      <h3 class="section-heading font-bold">2. Brownouts, Statically Stable AZ Evacuations &amp; Running High-Value Game Days</h3>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">1. Why Latency Injection &amp; Packet Blackholes Beat Pod Kills:</strong> Many teams stop at randomly terminating Kubernetes pods ("Chaos Monkey") and declare victory. In modern Kubernetes, killing a pod cleanly sends <code class="inline-code">SIGTERM</code> and removes the pod from Endpoints cleanly—a very gentle failure! Real cloud disasters are <strong class="text-[var(--foreground)]">gray failures (brownouts)</strong>: a downstream network switch drops 20% of TCP packets, or a partner API hangs silently for 30 seconds without closing the socket! Injecting <code class="inline-code">2,500 ms</code> network delay or <code class="inline-code">100%</code> packet blackhole (no TCP RST!) via <strong class="text-[var(--foreground)]">Chaos Mesh</strong> (<code class="inline-code">NetworkChaos</code>), <strong class="inline-code">LitmusChaos</strong>, or <strong class="inline-code">Envoy Fault Injection</strong> immediately exposes missing client timeouts, leaky connection pools, and unguarded bulkheads!
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">2. Static Stability &amp; Availability Zone (AZ) Evacuation:</strong> Imagine a 3-AZ service (<code class="inline-code">us-east-1a, 1b, 1c</code>) running at 75% CPU across all three zones. When <code class="inline-code">1c</code> suffers a gray failure and you drain it via AWS Route 53 ARC <strong class="text-[var(--foreground)]">Zonal Shift</strong>, surviving zones <code class="inline-code">1a</code> and <code class="inline-code">1b</code> instantly absorb 100% of traffic—jumping to <code class="inline-code">75% * 1.5 = 112.5%</code> CPU and collapsing BEFORE your Kubernetes Cluster Autoscaler can even launch new EC2 instances (which may itself be impaired during an AZ event!).
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        Amazon's gold-standard answer is <strong class="text-[var(--foreground)]">Static Stability</strong>: provision Tier-0 multi-AZ services so that <code class="inline-code">N - 1</code> surviving AZs can absorb 100% of peak load IMMEDIATELY with zero control-plane scaling calls (for 3 AZs, keep peak normal utilization &le; 60% per AZ—meaning just 50% headroom buffer absorbs a complete AZ loss effortlessly!). Equally critical: disable cross-AZ chatty routing where possible (enable Kubernetes Topology Aware Routing / zone-local read replicas) so a gray failure in <code class="inline-code">AZ-c</code> does not poison healthy pods in <code class="inline-code">AZ-a</code> and <code class="inline-code">AZ-b</code>!
+      </p>
+    </div>
+
+    <!-- Figure 66.2: Statically Stable 3-AZ Evacuation -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 198" class="w-full h-auto" role="img" aria-labelledby="fig662-title fig662-desc">
+        <title id="fig662-title">Figure 66.2: Statically Stable 3-AZ Architecture Absorbing Zonal Evacuation Without Control-Plane Scaling</title>
+        <desc id="fig662-desc">Three-AZ diagram before and during an AZ-c gray failure: each of AZ-a, AZ-b, AZ-c normally runs at 55% peak capacity (1/3 load each). When Zonal Shift evacuates AZ-c, AZ-a and AZ-b absorb 50% load each jumping cleanly to 82.5% capacity with zero autoscaling dependency and zero customer outage!</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">STATIC STABILITY · SURVIVING A FULL AZ EVACUATION WITH ZERO AUTOSCALING CALLS</text>
+
+        <!-- AZ A -->
+        <rect x="14" y="38" width="194" height="110" rx="8" fill="color-mix(in srgb, var(--success) 9%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="111" y="57" text-anchor="middle" fill="var(--success)" font-size="8.4" font-weight="700">AZ-A (HEALTHY)</text>
+        <text x="111" y="79" text-anchor="middle" fill="var(--foreground)" font-size="7.8">Normal: 33% load (55% cap)</text>
+        <text x="111" y="99" text-anchor="middle" fill="var(--primary)" font-size="8" font-weight="700">After Evac: 50% load (82% cap)</text>
+        <text x="111" y="128" text-anchor="middle" fill="var(--success)" font-size="7.4" font-weight="700">Absorbs instantly! 0 scale wait</text>
+
+        <!-- AZ B -->
+        <rect x="233" y="38" width="194" height="110" rx="8" fill="color-mix(in srgb, var(--success) 9%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="330" y="57" text-anchor="middle" fill="var(--success)" font-size="8.4" font-weight="700">AZ-B (HEALTHY)</text>
+        <text x="330" y="79" text-anchor="middle" fill="var(--foreground)" font-size="7.8">Normal: 33% load (55% cap)</text>
+        <text x="330" y="99" text-anchor="middle" fill="var(--primary)" font-size="8" font-weight="700">After Evac: 50% load (82% cap)</text>
+        <text x="330" y="128" text-anchor="middle" fill="var(--success)" font-size="7.4" font-weight="700">Absorbs instantly! 0 scale wait</text>
+
+        <!-- AZ C Evacuated -->
+        <rect x="452" y="38" width="194" height="110" rx="8" fill="color-mix(in srgb, var(--error) 10%, var(--card))" stroke="var(--error)" stroke-width="1.5" stroke-dasharray="5 3" />
+        <text x="549" y="57" text-anchor="middle" fill="var(--error)" font-size="8.4" font-weight="700">AZ-C (GRAY FAILURE!)</text>
+        <text x="549" y="79" text-anchor="middle" fill="var(--error)" font-size="7.8">Packet loss / storage stall</text>
+        <text x="549" y="99" text-anchor="middle" fill="var(--foreground)" font-size="8" font-weight="700">Zonal Shift &rarr; 0% Traffic!</text>
+        <text x="549" y="128" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.4">Isolated in &lt;60s cleanly</text>
+
+        <rect x="14" y="160" width="632" height="28" rx="6" fill="var(--card)" stroke="var(--border)" />
+        <text x="330" y="178" text-anchor="middle" fill="var(--foreground)" font-size="7.9">Cost Efficiency Rule: 3 AZs require only +50% static headroom (vs +100% in 2 AZs) to survive a total zonal outage!</text>
+      </svg>
+      <figcaption class="figure-caption">Figure 66.2 — Running across 3 AZs instead of 2 cuts static-stability over-provisioning cost in half (+50% vs. +100%) while eliminating fragile reliance on cloud autoscalers during real outages.</figcaption>
+    </figure>
+
+    <!-- Table 66.1: Quarterly Game Day Catalog -->
+    <div tabindex="0" role="region" aria-labelledby="tbl661-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="tbl661-cap" class="text-left text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)] pb-2">Table 66.1 · High-Leverage Quarterly Chaos Game Day Catalog</caption>
+        <thead>
+          <tr>
+            <th scope="col">Game Day Drill</th>
+            <th scope="col">Fault Mechanism</th>
+            <th scope="col">Hidden Bugs Commonly Caught</th>
+            <th scope="col">Safe Blast Radius</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td data-label="Game Day Drill"><strong>Dependency Brownout</strong></td>
+            <td data-label="Fault Mechanism">Inject 3,000 ms latency / blackhole to Tier-2 dep</td>
+            <td data-label="Hidden Bugs Commonly Caught">Missing timeouts, shared thread pools, broken fallbacks</td>
+            <td data-label="Safe Blast Radius">Header-gated canary traffic &rarr; 5% prod</td>
+          </tr>
+          <tr>
+            <td data-label="Game Day Drill"><strong>Single-AZ Evacuation</strong></td>
+            <td data-label="Fault Mechanism">Route 53 ARC Zonal Shift / LB zone drain</td>
+            <td data-label="Hidden Bugs Commonly Caught">Under-provisioned static headroom, cross-AZ DB pinning</td>
+            <td data-label="Safe Blast Radius">1 AZ during business hours with instant revert</td>
+          </tr>
+          <tr>
+            <td data-label="Game Day Drill"><strong>Primary DB Failover</strong></td>
+            <td data-label="Fault Mechanism">Forced RDS/Aurora/Patroni primary promotion</td>
+            <td data-label="Hidden Bugs Commonly Caught">Stale JVM/Go DNS cache, non-idempotent write retries</td>
+            <td data-label="Safe Blast Radius">Staging first &rarr; low-traffic prod maintenance window</td>
+          </tr>
+          <tr>
+            <td data-label="Game Day Drill"><strong>Cache Cold-Flush</strong></td>
+            <td data-label="Fault Mechanism">Failover or flush one Redis shard / namespace</td>
+            <td data-label="Hidden Bugs Commonly Caught">Thundering-herd stampede saturating PgBouncer</td>
+            <td data-label="Safe Blast Radius">Single non-critical cache prefix / single tenant</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- Listing 66.1: Chaos Mesh Brownout NetworkChaos + Envoy Header-Scoped Continuous Verification -->
+    <div>
+      <p class="code-caption">Listing 66.1 · YAML — Chaos Mesh Brownout Latency Injection &amp; Envoy Header-Gated Continuous Fault Verification</p>
+<pre class="book-code"><code class="language-yaml"># 1. Chaos Mesh NetworkChaos: Inject 2,500ms Brownout Delay ONLY to loyalty-svc for 3 minutes!
+apiVersion: chaos-mesh.org/v1alpha1
+kind: NetworkChaos
+metadata:
+  name: loyalty-brownout-gameday
+  namespace: checkout-prod
+spec:
+  action: delay
+  mode: fixed-percent
+  value: "10"                                # Bound blast radius strictly to 10% of checkout pods!
+  selector:
+    labelSelectors:
+      app: checkout-api
+  direction: to
+  externalTargets:
+    - "loyalty-svc.internal"
+  delay:
+    latency: "2500ms"
+    jitter: "400ms"
+  duration: "3m"                             # Hard auto-expiration even if operator disconnects!
+
+# 2. Continuous Verification (Envoy VirtualService): Inject 503 ONLY on synthetic probe header!
+# Lets CI verify checkout fallback behavior EVERY hour in prod with 0.000% real user impact!
+# match: headers: { x-chaos-fault: { exact: "loyalty-503" } } -&gt; fault.abort: 503</code></pre>
+    </div>
+
+    <!-- Figure 66.3: Game Day Roles & Blameless Feedback Loop -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 156" class="w-full h-auto" role="img" aria-labelledby="fig663-title fig663-desc">
+        <title id="fig663-title">Figure 66.3: Running a 90-Minute Blameless EM Game Day (4 Explicit Roles)</title>
+        <desc id="fig663-desc">Four role cards for executing safe quarterly Game Days: Coordinator (runs timeline &amp; halt switch), Fault Operator (executes FIS/Chaos Mesh scripts), On-Call Responders (triage live dashboards &amp; runbooks blind or semi-blind), and Scribe (records timeline, surprises, and P1 remediation tickets).</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">GAME DAY CHOREOGRAPHY · 4 ROLES FOR HIGH-TRUST QUARTERLY RESILIENCE DRILLS</text>
+
+        <rect x="12" y="36" width="152" height="104" rx="8" fill="var(--content)" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="88" y="55" text-anchor="middle" fill="var(--primary)" font-size="8.2" font-weight="700">1. COORDINATOR (EM)</text>
+        <text x="88" y="75" text-anchor="middle" fill="var(--foreground)" font-size="7.5">Owns go/no-go gate</text>
+        <text x="88" y="91" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.4">Watches SLO burn</text>
+        <text x="88" y="107" text-anchor="middle" fill="var(--error)" font-size="7.4" font-weight="700">Big Red Abort Button</text>
+
+        <rect x="174" y="36" width="152" height="104" rx="8" fill="var(--content)" stroke="var(--warning)" stroke-width="1.4" />
+        <text x="250" y="55" text-anchor="middle" fill="var(--warning)" font-size="8.2" font-weight="700">2. FAULT OPERATOR</text>
+        <text x="250" y="75" text-anchor="middle" fill="var(--foreground)" font-size="7.5">Triggers Chaos Mesh</text>
+        <text x="250" y="91" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.4">or AWS FIS templates</text>
+        <text x="250" y="107" text-anchor="middle" fill="var(--warning)" font-size="7.4" font-weight="700">Instant Revert Script</text>
+
+        <rect x="336" y="36" width="152" height="104" rx="8" fill="var(--content)" stroke="var(--chart-2)" stroke-width="1.4" />
+        <text x="412" y="55" text-anchor="middle" fill="var(--chart-2)" font-size="8.2" font-weight="700">3. RESPONDERS</text>
+        <text x="412" y="75" text-anchor="middle" fill="var(--foreground)" font-size="7.5">Follow real runbooks</text>
+        <text x="412" y="91" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.4">Validate alerts fire</text>
+        <text x="412" y="107" text-anchor="middle" fill="var(--chart-2)" font-size="7.4" font-weight="700">Train junior on-call!</text>
+
+        <rect x="498" y="36" width="150" height="104" rx="8" fill="var(--content)" stroke="var(--success)" stroke-width="1.4" />
+        <text x="573" y="55" text-anchor="middle" fill="var(--success)" font-size="8.2" font-weight="700">4. SCRIBE</text>
+        <text x="573" y="75" text-anchor="middle" fill="var(--foreground)" font-size="7.5">Timestamps surprises</text>
+        <text x="573" y="91" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.4">Files P1 fix tickets</text>
+        <text x="573" y="107" text-anchor="middle" fill="var(--success)" font-size="7.4" font-weight="700">Shares blameless recap</text>
+      </svg>
+      <figcaption class="figure-caption">Figure 66.3 — Quarterly 90-minute Game Days double as the single highest-leverage on-call onboarding tool for new engineers, building muscle memory safely in daylight!</figcaption>
+    </figure>
+
+    <!-- Table 66.2: Chaos Engineering Maturity Ladder -->
+    <div tabindex="0" role="region" aria-labelledby="tbl662-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="tbl662-cap" class="text-left text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)] pb-2">Table 66.2 · Engineering Org Resilience &amp; Chaos Maturity Ladder</caption>
+        <thead>
+          <tr>
+            <th scope="col">Maturity Level</th>
+            <th scope="col">Practice</th>
+            <th scope="col">Operational Payoff</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td data-label="Maturity Level"><strong>Level 1 · Ad-Hoc Staging</strong></td>
+            <td data-label="Practice">Manual dependency timeouts &amp; DB failover drills in staging</td>
+            <td data-label="Operational Payoff">Catches missing client timeouts &amp; stale connection pools before launch</td>
+          </tr>
+          <tr>
+            <td data-label="Maturity Level"><strong>Level 2 · Quarterly Game Days</strong></td>
+            <td data-label="Practice">Scheduled 90-min prod canary / single-AZ drills with Abort Alarms</td>
+            <td data-label="Operational Payoff">Validates static stability, real alerts, and human on-call runbooks</td>
+          </tr>
+          <tr>
+            <td data-label="Maturity Level"><strong>Level 3 · Continuous Verification</strong></td>
+            <td data-label="Practice">Automated header-scoped fault probes running hourly in CI/prod</td>
+            <td data-label="Operational Payoff">Prevents silent resilience regressions permanently across every deploy</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- SECTION 3: 20% CODING BLOCK -->
+  <section class="space-y-5 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-2">
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · 2D Dynamic Programming #1 · ~12 Minutes</p>
+      <h3 class="section-heading font-bold">3. 2D Grid &amp; Two-Sequence DP (<code class="inline-code">LC #62 Unique Paths</code> &amp; <code class="inline-code">LC #1143 LCS</code>)</h3>
+      <p class="text-[var(--muted-foreground)]">
+        Transitioning from 1D DP to <strong class="text-[var(--foreground)]">2D DP</strong> unlocks both grid-path problems and string-alignment problems (which power <code class="inline-code">git diff</code>, bioinformatics, and spell-checkers!):
+      </p>
+      <ul class="list-disc pl-5 space-y-2 text-[var(--muted-foreground)]">
+        <li><strong class="text-[var(--foreground)]">LC #62 (Unique Paths — 2D Grid Compressed to 1D):</strong> Moving only right or down from <code class="inline-code">(0, 0)</code> to <code class="inline-code">(m-1, n-1)</code>: <code class="inline-code">dp[r][c] = dp[r-1][c] + dp[r][c-1]</code>. Because row <code class="inline-code">r</code> reads only the cell directly above (<code class="inline-code">row[c]</code> before overwrite!) and directly left (<code class="inline-code">row[c-1]</code> just updated!), a single 1D array <code class="inline-code">row = [1] * n</code> computes the exact answer via <code class="inline-code">row[c] += row[c - 1]</code> in <code class="inline-code">O(M * N)</code> time and <code class="inline-code">O(N)</code> space!</li>
+        <li><strong class="text-[var(--foreground)]">LC #1143 (Longest Common Subsequence — Canonical Two-String 2D DP):</strong> Define <code class="inline-code">dp[i][j]</code> = length of LCS between prefixes <code class="inline-code">text1[:i]</code> and <code class="inline-code">text2[:j]</code> (using 1-indexed padding <code class="inline-code">dp[0][*] = dp[*][0] = 0</code> to eliminate boundary checks!). Recurrence:
+          <br />&bull; If <code class="inline-code">text1[i - 1] == text2[j - 1]</code> (MATCH!): extend diagonal <code class="inline-code">dp[i][j] = dp[i - 1][j - 1] + 1</code>!
+          <br />&bull; Else (MISMATCH!): drop one char from either string <code class="inline-code">dp[i][j] = max(dp[i - 1][j], dp[i][j - 1])</code>!
+          <br />Compressing to two rows (<code class="inline-code">prev</code>, <code class="inline-code">curr</code>) over the shorter string yields <strong class="text-[var(--foreground)]"><code class="inline-code">O(M * N)</code> time and <code class="inline-code">O(min(M, N))</code> space</strong>!</li>
+      </ul>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 66.2 · Python — LC #62 Unique Paths (O(M*N)/O(N)) &amp; LC #1143 LCS (O(M*N)/O(min(M, N)))</p>
+<pre class="book-code"><code class="language-python">def unique_paths(m: int, n: int) -&gt; int:
+    """
+    LC #62: Grid DP compressed to a single rolling row.
+    row[c] (before update) == cell above; row[c-1] (after update) == cell left!
+    Time: O(M * N) | Space: O(min(M, N))
+    """
+    if m &lt; n:
+        m, n = n, m                       # Ensure `n` is the smaller dimension for min RAM
+    row = [1] * n
+    for _ in range(1, m):
+        for c in range(1, n):
+            row[c] += row[c - 1]
+    return row[-1]
+
+
+def longest_common_subsequence(text1: str, text2: str) -&gt; int:
+    """
+    LC #1143: Two-Sequence 2D DP with O(min(M, N)) rolling two-row space.
+    Match:    curr[j] = prev[j - 1] + 1
+    Mismatch: curr[j] = max(prev[j], curr[j - 1])
+    Time: O(M * N) | Space: O(min(M, N))
+    """
+    if len(text1) &lt; len(text2):
+        text1, text2 = text2, text1       # Keep `text2` shorter to minimize row memory!
+    n = len(text2)
+    prev = [0] * (n + 1)
+
+    for ch1 in text1:
+        curr = [0] * (n + 1)
+        for j, ch2 in enumerate(text2, start=1):
+            if ch1 == ch2:
+                curr[j] = prev[j - 1] + 1
+            else:
+                curr[j] = prev[j] if prev[j] &gt; curr[j - 1] else curr[j - 1]
+        prev = curr
+
+    return prev[n]</code></pre>
+    </div>
+
+    <!-- Figure 66.4 & 66.5: Unique Paths Grid + LCS 2D Table Visual -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 154" class="w-full h-auto" role="img" aria-labelledby="fig664-title fig664-desc">
+        <title id="fig664-title">Figure 66.4: LC #62 Unique Paths — 3x4 Grid &amp; In-Place 1D Rolling Row</title>
+        <desc id="fig664-desc">3x4 grid filled with path counts: row 0 = [1,1,1,1], row 1 = [1,2,3,4], row 2 = [1,3,6,10], highlighting how row[c] += row[c-1] updates in place from top and left neighbors in O(N) space.</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">LC #62 UNIQUE PATHS (3&times;4) · TOP + LEFT = IN-PLACE 1D ROW UPDATE</text>
+
+        <!-- Grid -->
+        <rect x="24" y="36" width="248" height="104" rx="8" fill="var(--content)" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="56" y="64" text-anchor="middle" fill="var(--muted-foreground)" font-size="10" font-family="monospace">1</text>
+        <text x="116" y="64" text-anchor="middle" fill="var(--muted-foreground)" font-size="10" font-family="monospace">1</text>
+        <text x="176" y="64" text-anchor="middle" fill="var(--muted-foreground)" font-size="10" font-family="monospace">1</text>
+        <text x="236" y="64" text-anchor="middle" fill="var(--muted-foreground)" font-size="10" font-family="monospace">1</text>
+
+        <text x="56" y="94" text-anchor="middle" fill="var(--muted-foreground)" font-size="10" font-family="monospace">1</text>
+        <text x="116" y="94" text-anchor="middle" fill="var(--foreground)" font-size="10" font-family="monospace">2</text>
+        <text x="176" y="94" text-anchor="middle" fill="var(--warning)" font-size="10" font-family="monospace" font-weight="700">3</text>
+        <text x="236" y="94" text-anchor="middle" fill="var(--foreground)" font-size="10" font-family="monospace">4</text>
+
+        <text x="56" y="124" text-anchor="middle" fill="var(--muted-foreground)" font-size="10" font-family="monospace">1</text>
+        <text x="116" y="124" text-anchor="middle" fill="var(--chart-2)" font-size="10" font-family="monospace" font-weight="700">3</text>
+        <text x="176" y="124" text-anchor="middle" fill="var(--primary)" font-size="10.5" font-family="monospace" font-weight="700">6</text>
+        <text x="236" y="124" text-anchor="middle" fill="var(--success)" font-size="11" font-family="monospace" font-weight="700">10!</text>
+
+        <!-- Explanation card -->
+        <rect x="294" y="36" width="352" height="104" rx="8" fill="var(--card)" stroke="var(--chart-2)" stroke-width="1.4" />
+        <text x="310" y="60" fill="var(--foreground)" font-size="8.2" font-weight="700">Why 1D in-place <code class="inline-code">row[c] += row[c-1]</code> works:</text>
+        <text x="310" y="82" fill="var(--warning)" font-size="8">&bull; Old row[c] (3) IS the cell directly ABOVE!</text>
+        <text x="310" y="100" fill="var(--chart-2)" font-size="8">&bull; Updated row[c-1] (3) IS the cell directly LEFT!</text>
+        <text x="310" y="122" fill="var(--success)" font-size="8" font-weight="700">&bull; Adding them yields 3 + 3 = 6 in O(min(M,N)) RAM!</text>
+      </svg>
+      <figcaption class="figure-caption">Figure 66.4 — Bonus math note: Unique Paths also equals the binomial coefficient C(m+n-2, m-1) in O(min(m, n)) time, though DP generalizes instantly when obstacles are added (LC #63)!</figcaption>
+    </figure>
+
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 164" class="w-full h-auto" role="img" aria-labelledby="fig665-title fig665-desc">
+        <title id="fig665-title">Figure 66.5: LC #1143 Longest Common Subsequence — Diagonal Match vs Max(Up, Left) Mismatch</title>
+        <desc id="fig665-desc">2D DP matrix for text1="abcde" and text2="ace" highlighting the three diagonal match transitions ('a' -> 1, 'c' -> 2, 'e' -> 3) that yield LCS length 3 ("ace") while mismatches propagate max(up, left).</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">LC #1143 LCS MATRIX · "abcde" vs "ace" (DIAGONAL = MATCH + 1)</text>
+
+        <!-- Matrix left -->
+        <rect x="14" y="34" width="318" height="118" rx="8" fill="var(--content)" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="173" y="54" text-anchor="middle" fill="var(--primary)" font-size="8.4" font-family="monospace" font-weight="700">    ""   a    c    e</text>
+        <text x="173" y="72" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.3" font-family="monospace">""  0    0    0    0</text>
+        <text x="173" y="88" text-anchor="middle" fill="var(--foreground)" font-size="8.3" font-family="monospace">a   0   <tspan fill="var(--success)" font-weight="700">[1]</tspan>   1    1</text>
+        <text x="173" y="104" text-anchor="middle" fill="var(--foreground)" font-size="8.3" font-family="monospace">b   0    1    1    1</text>
+        <text x="173" y="120" text-anchor="middle" fill="var(--foreground)" font-size="8.3" font-family="monospace">c   0    1   <tspan fill="var(--success)" font-weight="700">[2]</tspan>   2</text>
+        <text x="173" y="136" text-anchor="middle" fill="var(--foreground)" font-size="8.3" font-family="monospace">d/e 0    1    2   <tspan fill="var(--success)" font-weight="700">[3!]</tspan></text>
+
+        <!-- Recurrence card right -->
+        <rect x="348" y="34" width="300" height="118" rx="8" fill="var(--card)" stroke="var(--success)" stroke-width="1.4" />
+        <text x="498" y="55" text-anchor="middle" fill="var(--success)" font-size="8.5" font-weight="700">TWO-SEQUENCE RECURRENCE</text>
+        <text x="362" y="79" fill="var(--success)" font-size="8" font-family="monospace" font-weight="700">Match (ch1 == ch2):</text>
+        <text x="362" y="94" fill="var(--foreground)" font-size="8" font-family="monospace">  dp[i][j] = dp[i-1][j-1] + 1</text>
+        <text x="362" y="116" fill="var(--warning)" font-size="8" font-family="monospace" font-weight="700">Mismatch (ch1 != ch2):</text>
+        <text x="362" y="131" fill="var(--foreground)" font-size="8" font-family="monospace">  dp[i][j] = max(up, left)</text>
+      </svg>
+      <figcaption class="figure-caption">Figure 66.5 — Mastering this exact 2D matrix recurrence unlocks Edit Distance (Day 67), Shortest Common Supersequence, Distinct Subsequences, and Longest Palindromic Subsequence!</figcaption>
+    </figure>
+  </section>
+
+  <!-- RAPID RETENTION CHECK -->
+  <section class="space-y-4 pt-4 border-t border-[var(--border)] measure">
+    <h3 class="section-heading font-bold">4. 3-Minute Rapid Retention Check</h3>
+    <div class="space-y-3 text-sm text-[var(--muted-foreground)]">
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q1: Why is injecting a 2,500 ms brownout delay far more revealing than terminating a pod with SIGTERM?</p>
+        <p>Clean pod termination removes endpoints gracefully and fails fast; a 2,500 ms brownout holds upstream sockets, worker threads, and database connections hostage—exposing missing client timeouts, unbounded pools, and broken circuit breakers.</p>
+      </div>
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q2: What does "Static Stability" mean for a 3-AZ production service, and why is it cheaper than a 2-AZ setup?</p>
+        <p>Static Stability means surviving AZs can absorb 100% of peak traffic immediately WITHOUT calling any cloud autoscaler/control plane during an outage. Across 3 AZs, keeping normal peak utilization &le;60% requires only +50% spare capacity (versus +100% spare capacity in a 2-AZ layout!).</p>
+      </div>
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q3: How do you run continuous chaos verification in production without hurting a single real customer?</p>
+        <p>Use header-gated service-mesh fault injection (e.g., Envoy matching <code class="inline-code">x-chaos-fault: loyalty-503</code>) triggered ONLY by hourly synthetic canary probes, plus automated Stop-Condition abort alarms on any live canary drill.</p>
+      </div>
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q4: In LC #1143 (LCS), why must we keep TWO rows (<code class="inline-code">prev</code> and <code class="inline-code">curr</code>) or save the diagonal variable instead of blindly doing 1D in-place updates?</p>
+        <p>When <code class="inline-code">ch1 == ch2</code>, <code class="inline-code">dp[i][j]</code> depends on the upper-left diagonal <code class="inline-code">dp[i-1][j-1]</code>! Overwriting <code class="inline-code">dp[j-1]</code> in-place would clobber that diagonal value unless preserved in <code class="inline-code">prev</code> (or a scalar <code class="inline-code">prev_diag</code>).</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- FURTHER READING -->
+  <section class="space-y-3 pt-4 border-t border-[var(--border)] measure">
+    <h3 class="section-heading font-bold">Optional Further Reading</h3>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><a href="https://aws.amazon.com/builders-library/static-stability-using-availability-zones/" target="_blank" rel="noopener noreferrer" class="underline text-[var(--primary)]">Amazon Builders' Library · Static Stability Using Availability Zones</a> — Essential blueprint for surviving AZ gray failures without depending on impaired control planes.</li>
+      <li><a href="https://principlesofchaos.org/" target="_blank" rel="noopener noreferrer" class="underline text-[var(--primary)]">Principles of Chaos Engineering</a> — The canonical scientific discipline covering steady-state hypotheses and blast-radius containment.</li>
+      <li><a href="https://chaos-mesh.org/docs/" target="_blank" rel="noopener noreferrer" class="underline text-[var(--primary)]">Chaos Mesh Official Docs · Kubernetes Fault Injection</a> — Declarative NetworkChaos, StressChaos, and PodChaos templates with automatic TTL expiration.</li>
+    </ul>
+  </section>
+
+  <label class="day-complete-box">
+    <input type="checkbox" class="day-done-check" data-day="66" />
+    <span class="day-done-body space-y-0.5">
+      <span class="day-done-title block font-semibold text-sm">Mark Day 66 Complete</span>
+      <span class="block text-xs text-[var(--muted-foreground)]">Completed Chaos Game Days, Brownout Injection, Static Stability AZ Evacuations &amp; LC #62 / #1143 2D DP.</span>
+    </span>
+  </label>
+</article>
