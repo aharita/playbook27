@@ -1,7 +1,17 @@
-# Playbook27 — Complete 90-Day Curriculum Roadmap
+# Playbook27 — Complete 90-Day Curriculum Map
 
 **Live eBook:** https://aharita.github.io/playbook27/  
-**Daily Format:** ~1 hour/day (**80% deep reading + 20% inline coding**), ~2,000–2,700 pure prose words, 5 custom inline SVG visuals, 2–3 responsive trade-off tables, syntax-highlighted TypeScript/SQL/C++/Python listings, dry-run traces, 3-minute retention check, zero collapsible panels, zero external CDNs.
+**Edition Status:** Complete `90/90` chapters (`~185,209` pure prose words · `5,919` code lines · `450` custom inline SVGs) · Synced `2026-12-02`  
+**Realistic Pacing:** Typical chapters take **`~25–40 min`** active study (careful reading + 5 diagrams + coding block); deep anchor days take **`~45–65 min`**; full calibration mocks (Days 87–89) take **`~30–45 min`** to study or **`3–4 hours`** if run live under onsite timers.  
+**Market Pulse & Weekly Refresh:** See [MARKET_PULSE.md](./MARKET_PULSE.md) and [WEEKLY_REFRESH.md](./WEEKLY_REFRESH.md).
+
+---
+
+## Fast-Track Study Overlays (Don't Wait Until Day 71 If Interviewing Soon)
+
+- **Active EM Track (Offer-Deciders First):** Start with **Days 1, 2, 8, 51, 55, 71–78, 81–89** (people/leadership, live PR review, AI-enabled rounds, S-C-A-R-R stories, comp negotiation, and mocks), then cover core architecture (**Days 7, 11–16, 21–28, 31–38, 41–47**).
+- **Staff / Principal IC Track:** Start with **Days 1–9, 11–30, 31–50, 51–68, 81–89** (storage, consensus, internet/AI-scale blueprints, concurrency, production debugging, and negotiation).
+- **Linear 90-Day Mastery Track:** Follow Day 1 → Day 90 sequentially and finish with Day 90's Readiness Audit, 7-Day Cognitive Taper, and First-90-Day Launch Plan.
 
 ---
 
@@ -23,133 +33,133 @@
 
 ## Part I · AI-Native Engineering, Big Tech Ops & Strategy Foundations (Days 1–10)
 
-- [x] **Day 1:** The 2027 Π-Shaped Generalist & 10-Company Big Tech/AI Interview Loop Matrix — *Coding: LC #1 Two Sum & LC #49 Group Anagrams*
-- [x] **Day 2:** Specification-Driven Development (SDD), Fitness Functions & DX Core 4 × DORA 5 — *Coding: LC #347 Top K Frequent Elements*
-- [x] **Day 3:** Context Engineering, Prompt Caching & GPU KV-Cache Math — *Coding: LC #238 Product of Array Except Self & LC #560 Subarray Sum Equals K*
-- [x] **Day 4:** Sandboxed MCP Security, OAuth 2.1 Scopes & MicroVM Isolation — *Coding: LC #128 Longest Consecutive Sequence*
-- [x] **Day 5:** Production AI Evals, Error-Analysis Taxonomy, Online Drift & `pass^k` — *Coding: LC #3 Longest Substring Without Repeating Characters*
-- [x] **Day 6:** AI Tokenomics, 3-Tier Routing, Enterprise Cloud FinOps Audits & Spend Kill Switches — *Coding: LC #424 Longest Repeating Character Replacement*
-- [x] **Day 7:** Resilient Distributed Clients, Circuit Breakers, 3 AM SRE/SLOs, OTel & ICS Command — *Coding: LC #567 Permutation in String*
-- [x] **Day 8:** Google-Style EM Code Review, Meta 3-Panel AI Brownfield Coding & Org Review SLAs — *Coding: LC #76 Minimum Window Substring*
-- [x] **Day 9:** Red-Teaming AI Systems, Safe Rollout Ladders, Google/Amazon PRRs & Blameless Postmortems — *Coding: LC #15 3Sum*
-- [x] **Day 10:** Part I Synthesis: Executive RFCs, Amazon 6-Pagers, Legacy Sunsetting & EM Transferability — *Coding: LC #11 Container With Most Water*
+- [x] **[Day 1](https://aharita.github.io/playbook27/day-01.html):** The 2027 Engineering Shift, Π-Shaped Positioning & Modern Interview Loops — *Coding: LC #1 Two Sum & LC #49 Group Anagrams* `(~35 min (27m read · 8m code))`
+- [x] **[Day 2](https://aharita.github.io/playbook27/day-02.html):** Spec-Driven Development (SDD), Agent Governance & Machine-Verifiable Invariants — *Coding: LC #347 Top K Frequent Elements* `(~35 min (21m read · 14m code))`
+- [x] **[Day 3](https://aharita.github.io/playbook27/day-03.html):** Context Engineering, KV-Cache Prefix Economics & Defeating "Context Rot" — *Coding: LC #238 Product of Array Except Self & LC #560 Subarray Sum Equals K* `(~45 min (21m read · 24m code))`
+- [x] **[Day 4](https://aharita.github.io/playbook27/day-04.html):** Model Context Protocol (MCP), Indirect Prompt Injection & Least-Privilege Tool Jails — *Coding: LC #128 Longest Consecutive Sequence* `(~30 min (16m read · 14m code))`
+- [x] **[Day 5](https://aharita.github.io/playbook27/day-05.html):** Production AI Evals: Error-Analysis-First, Binary Judges & CI Merge Gates — *Coding: LC #3 Longest Substring Without Repeating Characters* `(~40 min (22m read · 18m code))`
+- [x] **[Day 6](https://aharita.github.io/playbook27/day-06.html):** AI Unit Economics, Tiered Model Routing & Enterprise Cloud FinOps Audits — *Coding: LC #424 Longest Repeating Character Replacement* `(~35 min (21m read · 14m code))`
+- [x] **[Day 7](https://aharita.github.io/playbook27/day-07.html):** Resilient Distributed Clients, Structured Outputs & 3 AM High-Scale SRE — *Coding: LC #567 Permutation in String* `(~40 min (19m read · 21m code))`
+- [x] **[Day 8](https://aharita.github.io/playbook27/day-08.html):** Google-Style EM Code Review, Meta 3-Panel AI Coding & Org Review SLAs — *Coding: LC #76 Minimum Window Substring* `(~45 min (24m read · 21m code))`
+- [x] **[Day 9](https://aharita.github.io/playbook27/day-09.html):** Red-Teaming AI Systems, Safe Rollout Ladders, PRRs & Blameless Postmortems — *Coding: LC #15 3Sum* `(~35 min (22m read · 13m code))`
+- [x] **[Day 10](https://aharita.github.io/playbook27/day-10.html):** Part I Synthesis: Executive RFCs, Amazon 6-Pagers, Legacy Sunsetting & EM Transferability — *Coding: LC #11 Container With Most Water* `(~30 min (22m read · 8m code))`
 
 ---
 
 ## Part II · Storage Engines, Replication, Sharding & Low-Level Systems (Days 11–20)
 
-- [x] **Day 11:** Storage Engines (B-Trees vs. LSM-Trees), Disaggregated S3 Storage, Postgres MVCC & Vector ANN (`pgvector` HNSW vs. `pgvectorscale` DiskANN) — *Coding: LC #42 Trapping Rain Water*
-- [x] **Day 12:** Low-Level Systems Fluency (NVIDIA/Apple/Google Bar): CPU Caches, False Sharing, Memory Layout, Lock-Free SPSC Rings & `io_uring` — *Coding: LC #33 Search in Rotated Sorted Array*
-- [x] **Day 13:** Single-Leader Replication, WAL vs. Logical CDC Streams, Replication Lag Anomalies & Split-Brain Fencing — *Coding: LC #153 Find Minimum in Rotated Sorted Array*
-- [x] **Day 14:** Multi-Leader & Offline-First Sync Engines (CRDTs vs. PowerSync/Electric) & Dynamo Quorums (`W + R > N`) — *Coding: LC #875 Koko Eating Bananas*
-- [x] **Day 15:** Elastic Sharding, Consistent Hashing With Bounded Loads, Online Resharding & Local vs. Global Secondary Indexes — *Coding: LC #74 Search a 2D Matrix*
-- [x] **Day 16:** Defeating Hot Keys & Cache Stampedes: Singleflight, XFetch, Jittered TTLs, Write Salting & Vitess `hot_row_protection` — *Coding: LC #981 Time Based Key-Value Store*
-- [x] **Day 17:** Hybrid Search at Scale: BM25 + Dense Vectors, Reciprocal Rank Fusion (RRF), Cross-Encoder Reranking & Pre-Filtered Tenant ACLs — *Coding: LC #4 Median of Two Sorted Arrays*
-- [x] **Day 18:** Multi-Region Active-Active Failover, AWS Cell-Based Architecture, Static Stability (Route 53 ARC) & Shuffle Sharding — *Coding: LC #239 Sliding Window Maximum*
-- [x] **Day 19:** Privacy by Design (Apple/EU Bar): GDPR Data Residency Silos, AES-256-GCM Envelope Encryption, Crypto-Shredding & Local Differential Privacy — *Coding: LC #739 Daily Temperatures*
-- [x] **Day 20:** Part II Synthesis: 5-Stage Evolution Ladder (1K → 1M+ QPS), 3-Minute Whiteboard Capacity Math & Monolith-to-Hyperscale Bridge — *Coding: LC #84 Largest Rectangle in Histogram*
+- [x] **[Day 11](https://aharita.github.io/playbook27/day-11.html):** Storage Engines (B-Trees vs. LSM-Trees), Disaggregated S3 Storage, Postgres MVCC & Vector ANN — *Coding: LC #42 Trapping Rain Water* `(~30 min (21m read · 9m code))`
+- [x] **[Day 12](https://aharita.github.io/playbook27/day-12.html):** Low-Level Systems Fluency: CPU Caches, False Sharing, Memory Layout, Lock-Free Rings & io_uring — *Coding: LC #33 Search in Rotated Sorted Array* `(~30 min (18m read · 12m code))`
+- [x] **[Day 13](https://aharita.github.io/playbook27/day-13.html):** Single-Leader Replication, WAL & Logical Streams, Lag Anomalies & Failover Hazards — *Coding: LC #153 Find Minimum in Rotated Sorted Array* `(~30 min (20m read · 10m code))`
+- [x] **[Day 14](https://aharita.github.io/playbook27/day-14.html):** Multi-Leader & Offline-First Sync (CRDTs vs. PowerSync/Electric) & Dynamo Quorums (W + R > N) — *Coding: LC #875 Koko Eating Bananas* `(~30 min (20m read · 10m code))`
+- [x] **[Day 15](https://aharita.github.io/playbook27/day-15.html):** Elastic Sharding, Consistent Hashing With Bounded Loads, Resharding & Secondary Indexes — *Coding: LC #74 Search a 2D Matrix* `(~35 min (21m read · 14m code))`
+- [x] **[Day 16](https://aharita.github.io/playbook27/day-16.html):** Defeating Hot Keys & Cache Stampedes: Write Salting, Singleflight, XFetch & Valkey/Vitess Patterns — *Coding: LC #981 Time Based Key-Value Store* `(~35 min (20m read · 15m code))`
+- [x] **[Day 17](https://aharita.github.io/playbook27/day-17.html):** Hybrid Search at Scale: BM25 + Dense Vectors, Reciprocal Rank Fusion (RRF) & Permissioned ACLs — *Coding: LC #4 Median of Two Sorted Arrays* `(~30 min (17m read · 13m code))`
+- [x] **[Day 18](https://aharita.github.io/playbook27/day-18.html):** Multi-Region Active-Active Failover, AWS Cell-Based Architecture & Blast-Radius Isolation — *Coding: LC #239 Sliding Window Maximum* `(~25 min (16m read · 9m code))`
+- [x] **[Day 19](https://aharita.github.io/playbook27/day-19.html):** Privacy by Design (Apple/EU Bar): GDPR Data Residency, Envelope Encryption & Crypto-Shredding — *Coding: LC #739 Daily Temperatures* `(~30 min (19m read · 11m code))`
+- [x] **[Day 20](https://aharita.github.io/playbook27/day-20.html):** Part II Synthesis: Scaling From Single-DB Monolith to a 100K+ QPS Global Data Platform — *Coding: LC #84 Largest Rectangle in Histogram* `(~25 min (17m read · 8m code))`
 
 ---
 
 ## Part III · Transactions, Consensus, Async Reliability & Stateful Design (Days 21–30)
 
-- [x] **Day 21:** ACID Isolation Levels Deep Dive: Read Committed, Snapshot Isolation (MVCC), Phantom Reads & Write Skew — *Coding: LC #146 LRU Cache*
-- [x] **Day 22:** Concurrency Control: Pessimistic Locks (`SELECT FOR UPDATE`), Optimistic Concurrency (CAS/Versions), Serializable SSI & Deadlock Prevention — *Coding: LC #460 LFU Cache*
-- [x] **Day 23:** Distributed Consensus (Raft & Paxos), Linearizability vs. Serializability, Leader Leases & Monotonic Fencing Tokens — *Coding: LC #1146 Snapshot Array*
-- [x] **Day 24:** Distributed Transactions: Two-Phase Commit (2PC) Coordinator Failures vs. Saga Orchestration & Compensating Actions — *Coding: LC #208 Implement Trie (Prefix Tree)*
-- [x] **Day 25:** Event-Driven Reliability: Transactional Outbox Pattern, Debezium CDC & Solving Dual-Write Corruption — *Coding: LC #211 Design Add and Search Words Data Structure*
-- [x] **Day 26:** Exactly-Once Semantics Myth: Atomic Idempotency Keys, Double-Entry Ledger Accounting & Webhook Deduplication — *Coding: LC #380 Insert Delete GetRandom O(1)*
-- [x] **Day 27:** Message Brokers & Stream Processing: Kafka Partition Ordering, Consumer Group Rebalancing, Backpressure & Poison-Pill DLQs — *Coding: LC #355 Design Twitter*
-- [x] **Day 28:** Distributed Rate Limiters: Token Bucket, Leaky Bucket, Sliding Window Log/Counter & Redis Lua Atomic Scripts — *Coding: LC #362 Design Hit Counter / Rate Limiter*
-- [x] **Day 29:** Distributed Unique ID Generators (Snowflake, UUIDv7, ULID), Clock Skew (NTP vs. TrueTime) & Latency Tail Budgets — *Coding: LC #155 Min Stack & LC #622 Design Circular Queue*
-- [x] **Day 30:** Part III Synthesis: Consistency & Async Reliability Decision Trees + 10 Hardest Consensus/Transaction Probes — *Coding: LC #295 Find Median from Data Stream*
+- [x] **[Day 21](https://aharita.github.io/playbook27/day-21.html):** ACID Isolation Levels Deep Dive: Read Committed, Snapshot Isolation (MVCC), Phantom Reads & Write Skew — *Coding: LC #146 LRU Cache* `(~45 min (20m read · 25m code))`
+- [x] **[Day 22](https://aharita.github.io/playbook27/day-22.html):** Concurrency Control: Pessimistic Locks, Optimistic CAS, Materializing Conflicts & Deadlock Prevention — *Coding: LC #460 LFU Cache* `(~60 min (23m read · 37m code))`
+- [x] **[Day 23](https://aharita.github.io/playbook27/day-23.html):** Distributed Consensus (Raft & Paxos), Linearizability vs. Serializability, Leader Leases & Fencing Tokens — *Coding: LC #1146 Snapshot Array* `(~50 min (29m read · 21m code))`
+- [x] **[Day 24](https://aharita.github.io/playbook27/day-24.html):** Distributed Transactions: Two-Phase Commit (2PC) Failure Modes vs. Saga Orchestration & Temporal — *Coding: LC #208 Implement Trie (Prefix Tree)* `(~65 min (29m read · 36m code))`
+- [x] **[Day 25](https://aharita.github.io/playbook27/day-25.html):** Event-Driven Reliability: The Transactional Outbox Pattern, Debezium CDC & Solving Dual-Write Corruption — *Coding: LC #211 Design Add and Search Words Data Structure* `(~45 min (18m read · 27m code))`
+- [x] **[Day 26](https://aharita.github.io/playbook27/day-26.html):** Exactly-Once Semantics Myth: Atomic Idempotency Keys, Double-Entry Ledgers & Webhook Deduplication — *Coding: LC #380 Insert Delete GetRandom O(1)* `(~40 min (20m read · 20m code))`
+- [x] **[Day 27](https://aharita.github.io/playbook27/day-27.html):** Message Brokers & Stream Processing: Kafka KRaft, KIP-848 Rebalancing, Backpressure & Poison-Pill DLQs — *Coding: LC #355 Design Twitter* `(~35 min (19m read · 16m code))`
+- [x] **[Day 28](https://aharita.github.io/playbook27/day-28.html):** Distributed Rate Limiters: Token Bucket, Sliding Window, GCRA & Atomic Redis Lua Scripts — *Coding: LC #362 Design Hit Counter / Rate Limiter* `(~30 min (19m read · 11m code))`
+- [x] **[Day 29](https://aharita.github.io/playbook27/day-29.html):** Distributed Unique IDs (Snowflake & UUIDv7), Clock Skew & Tail-Latency Budgets — *Coding: LC #155 Min Stack & LC #622 Design Circular Queue* `(~35 min (20m read · 15m code))`
+- [x] **[Day 30](https://aharita.github.io/playbook27/day-30.html):** Part III Synthesis: Consistency & Async Reliability Decision Trees + Stateful Design Capstone — *Coding: LC #295 Find Median from Data Stream* `(~25 min (17m read · 8m code))`
 
 ---
 
 ## Part IV · Classic Internet-Scale Architectures & Trees/BST Mastery (Days 31–40)
 
-- [x] **Day 31:** Blueprint #1 — High-Contention Flash-Sale & Ticket Booking Engine (Inventory Holds, Waiting Rooms, FinOps & 3 AM Ops) — *Coding: LC #226 Invert Binary Tree & LC #104 Max Depth*
-- [x] **Day 32:** Blueprint #2 — Global Social News Feed (Fan-Out-on-Write vs. Fan-Out-on-Read Hybrid for Celebrities + Ranking Cache) — *Coding: LC #543 Diameter of Binary Tree & LC #110 Balanced Tree*
-- [x] **Day 33:** Blueprint #3 — Distributed Job Scheduler & Durable Cron (Delay Queues, Lease Heartbeats, Zombie Reaper & Idempotency) — *Coding: LC #102 Binary Tree Level Order Traversal & LC #199 Right Side View*
-- [x] **Day 34:** Blueprint #4 — Multi-Region Payment Ledger & Settlement Engine (Double-Entry ACID, Stripe Idempotency, Reconciliation & PCI) — *Coding: LC #235 LCA of BST & LC #236 LCA of Binary Tree*
-- [x] **Day 35:** Blueprint #5 — Real-Time Analytics & Top-K Heavy Hitters (Count-Min Sketch, HyperLogLog, ClickHouse/Pinot Streaming) — *Coding: LC #98 Validate Binary Search Tree & LC #230 Kth Smallest in BST*
-- [x] **Day 36:** Blueprint #6 — Real-Time Collaborative Editing & Presence (WebSockets, Sticky Gateways, CRDT/OT Sync & Heartbeat Storms) — *Coding: LC #105 Construct Binary Tree from Preorder & Inorder*
-- [x] **Day 37:** Blueprint #7 — Global Notification & Push Fan-Out Platform (Priority Queues, Provider Rate Limits, Preference Checks & Deduplication) — *Coding: LC #124 Binary Tree Maximum Path Sum*
-- [x] **Day 38:** Blueprint #8 — Geospatial Dispatch & Proximity Matching (Geohash, Uber H3 Hexagons, PostGIS/Quadtrees & Moving-Object Updates) — *Coding: LC #297 Serialize and Deserialize Binary Tree*
-- [x] **Day 39:** Blueprint #9 — Global File Sync & Deduplicated Media Pipeline (Content-Addressable Chunks, Presigned S3 URLs, CDN & Delta Sync) — *Coding: LC #212 Word Search II (Trie + Backtracking)*
-- [x] **Day 40:** Part IV Synthesis: 45-Minute Big Tech System Design Pacing Rubric (Meta vs. Google vs. Amazon) & Tree Pattern Map — *Coding: LC #450 Delete Node in a BST*
+- [x] **[Day 31](https://aharita.github.io/playbook27/day-31.html):** Blueprint #1: High-Contention Flash-Sale & Ticket Booking Engine — *Coding: LC #226 Invert Binary Tree & LC #104 Max Depth* `(~30 min (20m read · 10m code))`
+- [x] **[Day 32](https://aharita.github.io/playbook27/day-32.html):** Blueprint #2: Global Social News Feed (Hybrid Fan-Out, Celebrity Pull & Two-Stage Ranking) — *Coding: LC #543 Diameter of Binary Tree & LC #110 Balanced Tree* `(~35 min (20m read · 15m code))`
+- [x] **[Day 33](https://aharita.github.io/playbook27/day-33.html):** Blueprint #3: Distributed Job Scheduler & Durable Cron (Delay Queues, Leases & Zombie Reapers) — *Coding: LC #102 Binary Tree Level Order Traversal & LC #199 Right Side View* `(~50 min (23m read · 27m code))`
+- [x] **[Day 34](https://aharita.github.io/playbook27/day-34.html):** Blueprint #4: Multi-Region Payment Ledger & Settlement Engine (Double-Entry ACID, Split-Plane Ledgers, Reconciliation & PCI) — *Coding: LC #235 LCA of BST & LC #236 LCA of Binary Tree* `(~50 min (25m read · 25m code))`
+- [x] **[Day 35](https://aharita.github.io/playbook27/day-35.html):** Blueprint #5: Real-Time Analytics & Top-K Heavy Hitters (Count-Min Sketch, HyperLogLog, ClickHouse/Pinot & Watermarks) — *Coding: LC #98 Validate Binary Search Tree & LC #230 Kth Smallest in BST* `(~35 min (23m read · 12m code))`
+- [x] **[Day 36](https://aharita.github.io/playbook27/day-36.html):** Blueprint #6: Real-Time Collaborative Editing & Presence (WebSockets, Sticky Gateways, CRDT/OT Sync & Heartbeat Storms) — *Coding: LC #105 Construct Binary Tree from Preorder & Inorder* `(~35 min (19m read · 16m code))`
+- [x] **[Day 37](https://aharita.github.io/playbook27/day-37.html):** Blueprint #7: Global Notification & Push Fan-Out Platform (Priority Lanes, Provider Rate Limits, Quiet Hours & Deduplication) — *Coding: LC #124 Binary Tree Maximum Path Sum* `(~35 min (22m read · 13m code))`
+- [x] **[Day 38](https://aharita.github.io/playbook27/day-38.html):** Blueprint #8: Geospatial Dispatch & Proximity Matching (Uber H3 Hexagons, Geohash, PostGIS & Moving-Object Updates) — *Coding: LC #297 Serialize and Deserialize Binary Tree* `(~35 min (20m read · 15m code))`
+- [x] **[Day 39](https://aharita.github.io/playbook27/day-39.html):** Blueprint #9: Global File Sync & Deduplicated Media Pipeline (Content-Addressable Chunks, Presigned S3 URLs, CDN & Delta Sync) — *Coding: LC #212 Word Search II (Trie + Backtracking)* `(~35 min (17m read · 18m code))`
+- [x] **[Day 40](https://aharita.github.io/playbook27/day-40.html):** Part IV Synthesis: The 45-Minute Big Tech System Design Pacing Rubric (Meta vs. Google vs. Amazon) & Complete Tree Pattern Map — *Coding: LC #450 Delete Node in a BST* `(~30 min (20m read · 10m code))`
 
 ---
 
 ## Part V · Modern AI/ML Infrastructure Architectures & Graph Mastery (Days 41–50)
 
-- [x] **Day 41:** AI Blueprint #1 — Enterprise Permissioned Hybrid RAG Platform (Ingestion Chunking, Incremental Indexing, ACL Sync & Citation Grounding) — *Coding: LC #200 Number of Islands & LC #695 Max Area of Island*
-- [x] **Day 42:** AI Blueprint #2 — Multi-Tenant LLM Gateway & Token Rate Limiter (Streaming SSE, Semantic Caching, Multi-Provider Failover & Chargeback) — *Coding: LC #133 Clone Graph & LC #994 Rotting Oranges*
-- [x] **Day 43:** AI Blueprint #3 — Durable Multi-Step AI Agent Orchestrator (Temporal/Step State Machines, Tool Sandboxes, Human-in-the-Loop & Checkpoints) — *Coding: LC #207 Course Schedule & LC #210 Course Schedule II (Kahn's Topo Sort)*
-- [x] **Day 44:** AI Blueprint #4 — GPU Inference Serving at Scale (vLLM PagedAttention, Continuous Batching, Prefix Sharing, Prefill/Decode Disaggregation) — *Coding: LC #417 Pacific Atlantic Water Flow*
-- [x] **Day 45:** AI Blueprint #5 — GPU Training Data Ingestion, Distributed Checkpointing & Cluster Reliability (NVIDIA/Frontier Lab Bar) — *Coding: LC #684 Redundant Connection & LC #323 Connected Components (Union-Find)*
-- [x] **Day 46:** AI Blueprint #6 — Real-Time Personalization, Two-Tower Retrieval & Feature Stores (Online/Offline Parity, Feast/Redis & Feedback Loops) — *Coding: LC #743 Network Delay Time (Dijkstra)*
-- [x] **Day 47:** AI Blueprint #7 — Enterprise Guardrails, PII Redaction Proxy & Real-Time Content Safety Pipeline (Shadow Classifiers, Latency Budgets) — *Coding: LC #787 Cheapest Flights Within K Stops (Bellman-Ford / Bounded BFS)*
-- [x] **Day 48:** AI Blueprint #8 — Multimodal Voice & Video Real-Time AI Streaming (WebRTC, VAD Turn-Taking, Speculative Tool Calls & Sub-500ms E2E) — *Coding: LC #1584 Min Cost to Connect All Points (Prim/Kruskal MST)*
-- [x] **Day 49:** AI Blueprint #9 — Continuous Model Evaluation, A/B Experimentation, Shadow Traffic & Fine-Tuning/Distillation ROI Pipeline — *Coding: LC #127 Word Ladder & LC #269 Alien Dictionary*
-- [x] **Day 50:** Part V Synthesis: AI Infrastructure Unit Economics, Latency Budgets & Complete Graph Algorithm Cheat Sheet — *Coding: LC #778 Swim in Rising Water (Dijkstra / Binary Search)*
+- [x] **[Day 41](https://aharita.github.io/playbook27/day-41.html):** AI Blueprint #1: Enterprise Permissioned Hybrid RAG Platform (Ingestion Chunking, Incremental Indexing, Zanzibar ACL Sync & Citation Grounding) — *Coding: LC #200 Number of Islands & LC #695 Max Area of Island* `(~35 min (17m read · 18m code))`
+- [x] **[Day 42](https://aharita.github.io/playbook27/day-42.html):** AI Blueprint #2: Multi-Tenant LLM Gateway & Token Rate Limiter (Streaming SSE, Semantic Caching, Multi-Provider Failover & Chargeback) — *Coding: LC #133 Clone Graph & LC #994 Rotting Oranges* `(~40 min (20m read · 20m code))`
+- [x] **[Day 43](https://aharita.github.io/playbook27/day-43.html):** AI Blueprint #3: Durable Multi-Step AI Agent Orchestrator (Temporal State Machines, Firecracker Sandboxes, HITL & Checkpoints) — *Coding: LC #207 Course Schedule & LC #210 Course Schedule II (Kahn's Topo Sort)* `(~35 min (20m read · 15m code))`
+- [x] **[Day 44](https://aharita.github.io/playbook27/day-44.html):** AI Blueprint #4: GPU Inference Serving at Scale (vLLM PagedAttention, SGLang RadixAttention, Continuous Batching & P/D Disaggregation) — *Coding: LC #417 Pacific Atlantic Water Flow* `(~30 min (18m read · 12m code))`
+- [x] **[Day 45](https://aharita.github.io/playbook27/day-45.html):** AI Blueprint #5: GPU Training Data Ingestion, Distributed Checkpointing & Cluster Reliability (NVIDIA / Frontier Lab Bar) — *Coding: LC #684 Redundant Connection & LC #323 Connected Components (Union-Find)* `(~30 min (17m read · 13m code))`
+- [x] **[Day 46](https://aharita.github.io/playbook27/day-46.html):** AI Blueprint #6: Real-Time Personalization, Two-Tower Retrieval & Feature Stores (Online/Offline Parity, Feast/Valkey & Feedback Loops) — *Coding: LC #743 Network Delay Time (Dijkstra)* `(~25 min (17m read · 8m code))`
+- [x] **[Day 47](https://aharita.github.io/playbook27/day-47.html):** AI Blueprint #7: Enterprise Guardrails, PII Redaction Proxy & Real-Time Content Safety Pipeline (Shadow Classifiers & Latency Budgets) — *Coding: LC #787 Cheapest Flights Within K Stops (Bellman-Ford / Bounded BFS)* `(~25 min (16m read · 9m code))`
+- [x] **[Day 48](https://aharita.github.io/playbook27/day-48.html):** AI Blueprint #8: Multimodal Voice & Video Real-Time AI Streaming (WebRTC, VAD Turn-Taking, Speculative Tool Calls & Sub-500ms E2E) — *Coding: LC #1584 Min Cost to Connect All Points (Prim/Kruskal MST)* `(~35 min (20m read · 15m code))`
+- [x] **[Day 49](https://aharita.github.io/playbook27/day-49.html):** AI Blueprint #9: Continuous Model Evaluation, A/B Experimentation, Shadow Traffic & Fine-Tuning/Distillation ROI Pipeline — *Coding: LC #127 Word Ladder & LC #269 Alien Dictionary* `(~35 min (18m read · 17m code))`
+- [x] **[Day 50](https://aharita.github.io/playbook27/day-50.html):** Part V Synthesis: AI Infrastructure Unit Economics, Latency Budgets & Complete Graph Algorithm Cheat Sheet — *Coding: LC #778 Swim in Rising Water (Dijkstra / Binary Search)* `(~25 min (17m read · 8m code))`
 
 ---
 
-## Part VI · Brownfield Coding, Deep Code Reviews, Concurrency & Heaps/Intervals (Days 51–60)
+## Part VI · Brownfield Code Reviews, Concurrency & Intervals/Heaps (Days 51–60)
 
-- [x] **Day 51:** Live Code Review Workshop #1 — Auditing a Distributed Cache & Session Invalidation PR (Stale Reads, Race Conditions & Memory Leaks) — *Coding: LC #56 Merge Intervals & LC #57 Insert Interval*
-- [x] **Day 52:** Live Code Review Workshop #2 — Auditing a Payment Webhook, Ledger & Outbox PR (Replay Attacks, Rounding, Non-Atomic Writes) — *Coding: LC #253 Meeting Rooms II & LC #435 Non-Overlapping Intervals*
-- [x] **Day 53:** Live Code Review Workshop #3 — Auditing an Auth, OAuth/JWT & Multi-Tenant GraphQL/REST API PR (BOLA, Mass Assignment, SSRF) — *Coding: LC #215 Kth Largest Element in an Array*
-- [x] **Day 54:** Concurrency Deep Dive #1 — Threads, Async Event Loops (Node/Python), Goroutines & Backpressure Worker Pools — *Coding: LC #621 Task Scheduler*
-- [x] **Day 55:** Concurrency Deep Dive #2 — Deadlocks, Livelocks, Priority Inversion, Reader-Writer Locks & Thread-Safe Rate Limiters — *Coding: LC #23 Merge K Sorted Lists*
-- [x] **Day 56:** Stripe-Style Practical Coding #1 — Multi-Stage Protocol/Header Parser, Currency Conversion & Deterministic State Machines — *Coding: LC #973 K Closest Points to Origin*
-- [x] **Day 57:** Stripe-Style Practical Coding #2 — Bug Squash in an Unfamiliar Multi-File Repo (Reproduce → Bisect → Minimal Fix → Regression Test) — *Coding: LC #767 Reorganize String*
-- [x] **Day 58:** Brownfield AI Pair-Programming Mastery — Multi-File Refactoring, Invariant Checking & Prompting Without Losing Architectural Control — *Coding: LC #502 IPO (Two-Heap Greedy)*
-- [x] **Day 59:** High-Leverage Refactoring & Strangler Patterns in Code — Feature Flags, Scientist-Style Dual-Run Diffing & Safe Deletion — *Coding: LC #1851 Minimum Interval to Include Each Query*
-- [x] **Day 60:** Part VI Synthesis: Senior EM Code Review Calibration Rubric & Heap/Interval Decision Matrix — *Coding: LC #218 The Skyline Problem*
-
----
-
-## Part VII · Production Debugging, API Craft, Testing & Dynamic Programming (Days 61–70)
-
-- [x] **Day 61:** Production Debugging Playbook #1 — Diagnosing CPU Spikes & Tail-Latency p99 Regression (Flamegraphs, Lock Contention & GC Pauses) — *Coding: LC #70 Climbing Stairs & LC #198 House Robber*
-- [x] **Day 62:** Production Debugging Playbook #2 — Hunting Memory Leaks, Heap Bloat & Connection-Pool Starvation (Node/JVM/Postgres/Redis) — *Coding: LC #213 House Robber II & LC #5 Longest Palindromic Substring*
-- [x] **Day 63:** Production Debugging Playbook #3 — Distributed Tracing Forensics (N+1 Fan-Out, Retry Storms, DNS Failures & Clock Drift) — *Coding: LC #322 Coin Change & LC #139 Word Break*
-- [x] **Day 64:** API Design & Backward Compatibility at Scale (REST vs. gRPC vs. GraphQL, Cursor Pagination, Idempotency & Breaking-Change Versioning) — *Coding: LC #300 Longest Increasing Subsequence*
-- [x] **Day 65:** Modern Testing Strategy & Contract Testing (Testing Trophy, Ephemeral DB Branches, Property-Based Fuzzing & Hermetic CI) — *Coding: LC #416 Partition Equal Subset Sum*
-- [x] **Day 66:** Chaos Engineering & Fault Injection Game Days (Latency Injection, Dependency Blackholes, AZ Evacuations & Automated Verification) — *Coding: LC #62 Unique Paths & LC #1143 Longest Common Subsequence*
-- [x] **Day 67:** Supply-Chain Security, SBOMs, Zero-Trust CI/CD & SOC 2/ISO Automation Without Slowing Velocity — *Coding: LC #72 Edit Distance*
-- [x] **Day 68:** High-Performance Frontend & Offline PWA Architecture (Core Web Vitals, IndexedDB/SQLite WASM, Optimistic UI & Conflict Indicators) — *Coding: LC #309 Best Time to Buy and Sell Stock With Cooldown*
-- [x] **Day 69:** Linked Lists & Pointer Hygiene Sprint (In-Place Reversal, Fast/Slow Cycle Detection & Deep Copy Random Pointers) — *Coding: LC #206, #141, #143 Reorder List & #138 Copy Random List*
-- [x] **Day 70:** Part VII Synthesis: The 3 AM War-Room Triage Tree & 1D/2D Dynamic Programming State-Transition Cheat Sheet — *Coding: LC #312 Burst Balloons / Interval DP*
+- [x] **[Day 51](https://aharita.github.io/playbook27/day-51.html):** Live Code Review Workshop #1: Auditing a Distributed Cache & Session Invalidation PR (Stale Reads, Races & Memory Leaks) — *Coding: LC #56 Merge Intervals & LC #57 Insert Interval* `(~30 min (18m read · 12m code))`
+- [x] **[Day 52](https://aharita.github.io/playbook27/day-52.html):** Live Code Review Workshop #2: Auditing a Payment Webhook, Ledger & Outbox PR (Replay Attacks, Rounding & Non-Atomic Writes) — *Coding: LC #253 Meeting Rooms II & LC #435 Non-Overlapping Intervals* `(~30 min (18m read · 12m code))`
+- [x] **[Day 53](https://aharita.github.io/playbook27/day-53.html):** Live Code Review Workshop #3: Auditing an Auth, OAuth/JWT & Multi-Tenant API PR (BOLA, Mass Assignment, SSRF & GraphQL DoS) — *Coding: LC #215 Kth Largest Element in an Array* `(~35 min (19m read · 16m code))`
+- [x] **[Day 54](https://aharita.github.io/playbook27/day-54.html):** Concurrency Deep Dive #1: Threads, Async Event Loops (Node/Python 3.14t), Goroutines & Backpressure Worker Pools — *Coding: LC #621 Task Scheduler* `(~30 min (18m read · 12m code))`
+- [x] **[Day 55](https://aharita.github.io/playbook27/day-55.html):** Concurrency Deep Dive #2: Deadlocks, Livelocks, Priority Inversion, Reader-Writer Locks & Thread-Safe Rate Limiters — *Coding: LC #23 Merge K Sorted Lists* `(~30 min (20m read · 10m code))`
+- [x] **[Day 56](https://aharita.github.io/playbook27/day-56.html):** Stripe-Style Practical Coding #1: Multi-Stage Protocol Parsers, FX Conversion Graphs & Deterministic State Machines — *Coding: LC #973 K Closest Points to Origin* `(~30 min (17m read · 13m code))`
+- [x] **[Day 57](https://aharita.github.io/playbook27/day-57.html):** Stripe-Style Practical Coding #2: Bug Squash in an Unfamiliar Multi-File Repo (Reproduce → Bisect → Minimal Fix → Regression Test) — *Coding: LC #767 Reorganize String* `(~30 min (20m read · 10m code))`
+- [x] **[Day 58](https://aharita.github.io/playbook27/day-58.html):** Brownfield AI Pair-Programming Mastery: Multi-File Refactoring, Invariant Checking & Prompting Without Losing Architectural Control — *Coding: LC #502 IPO (Two-Heap Greedy)* `(~25 min (17m read · 8m code))`
+- [x] **[Day 59](https://aharita.github.io/playbook27/day-59.html):** High-Leverage Refactoring & Strangler Patterns in Code: Feature Flags, Scientist-Style Dual-Run Diffing & Safe Deletion — *Coding: LC #1851 Minimum Interval to Include Each Query* `(~40 min (21m read · 19m code))`
+- [x] **[Day 60](https://aharita.github.io/playbook27/day-60.html):** Part VI Synthesis: The Senior EM Code Review Calibration Rubric & Complete Heap / Interval Decision Matrix — *Coding: LC #218 The Skyline Problem* `(~30 min (21m read · 9m code))`
 
 ---
 
-## Part VIII · Flattened Org Leadership, Business ROI, Talent Density & Staff Alignment (Days 71–80)
+## Part VII · Production Debugging, API Craft & Dynamic Programming (Days 61–70)
 
-- [x] **Day 71:** Operating Effectively at 12–15+ Direct Reports (Managing Through Tech Leads, Skip-Level Pulses & Async Cadences) — *Coding: LC #46 Permutations & LC #78 Subsets*
-- [x] **Day 72:** Measuring Engineering Performance Without "Tokenmaxxing" (DX Core 4 × DORA 5 Dashboards & Executive Quarterly Business Reviews) — *Coding: LC #39 Combination Sum*
-- [x] **Day 73:** Business P&L, Headcount ROI & Annual Planning (Capacity Allocation: 60% Product / 20% Platform / 20% KTLO & Securing Eng Headcount) — *Coding: LC #79 Word Search*
-- [x] **Day 74:** Eliminating Hero-Engineer Silos & Bus-Factor=1 Risk (Succession Pairing, On-Call Rotation Equity & Architectural Ownership Maps) — *Coding: LC #131 Palindrome Partitioning*
-- [x] **Day 75:** Skill vs. Will Underperformance, Coaching Turnarounds & The Fair, Evidence-Based 30-Day PIP / Exit Playbook — *Coding: LC #51 N-Queens*
-- [x] **Day 76:** Partnering With & Unblocking Staff/Principal Engineers (Breaking Architectural Deadlocks, Escalation Hygiene & Shared Credit) — *Coding: LC #53 Maximum Subarray & LC #55 Jump Game*
-- [x] **Day 77:** Stakeholder Management & Pushing Back on Executive Scope Creep (Data-Backed Trade-Off Menus Instead of Saying "No") — *Coding: LC #45 Jump Game II & LC #134 Gas Station*
-- [x] **Day 78:** Cross-Org Influence Without Authority, Post-Acquisition Integrations & Navigating Reorgs With Psychological Safety — *Coding: LC #846 Hand of Straights*
-- [x] **Day 79:** The First 100 Days Playbook (Microsoft/Big Tech Favorite: Listening Tour, Quick Operational Win, Strategy Co-Creation & Trust Building) — *Coding: LC #136, #191, #338 Bit Manipulation Essentials*
-- [x] **Day 80:** Part VIII Synthesis: Leadership Decision Matrices & Executive Anti-Patterns (Micromanagement vs. Abdication) — *Coding: LC #48 Rotate Image & LC #54 Spiral Matrix*
+- [x] **[Day 61](https://aharita.github.io/playbook27/day-61.html):** Production Debugging Playbook #1: Diagnosing CPU Spikes & Tail-Latency p99 Regressions (eBPF Flamegraphs, Lock Contention & GC Pauses) — *Coding: LC #70 Climbing Stairs & LC #198 House Robber* `(~30 min (22m read · 8m code))`
+- [x] **[Day 62](https://aharita.github.io/playbook27/day-62.html):** Production Debugging Playbook #2: Hunting Memory Leaks, Heap Bloat & Connection-Pool Starvation (Node / JVM / Postgres / Redis) — *Coding: LC #213 House Robber II & LC #5 Longest Palindromic Substring* `(~35 min (22m read · 13m code))`
+- [x] **[Day 63](https://aharita.github.io/playbook27/day-63.html):** Production Debugging Playbook #3: Distributed Tracing Forensics (N+1 Fan-Out, Retry Storms, Kubernetes DNS Stalls & Clock Drift) — *Coding: LC #322 Coin Change & LC #139 Word Break* `(~30 min (19m read · 11m code))`
+- [x] **[Day 64](https://aharita.github.io/playbook27/day-64.html):** API Design & Backward Compatibility at Scale: REST vs. gRPC vs. GraphQL, Keyset Cursors, Idempotency & Zero-Breakage Versioning — *Coding: LC #300 Longest Increasing Subsequence* `(~25 min (17m read · 8m code))`
+- [x] **[Day 65](https://aharita.github.io/playbook27/day-65.html):** Modern Testing Strategy & Contract Testing: The Testing Trophy, Ephemeral DB Branches, Pact, Property-Based Fuzzing & Hermetic CI — *Coding: LC #416 Partition Equal Subset Sum* `(~30 min (19m read · 11m code))`
+- [x] **[Day 66](https://aharita.github.io/playbook27/day-66.html):** Chaos Engineering & Fault Injection Game Days: Brownout Latency, Dependency Blackholes, AZ Evacuations & Automated Verification — *Coding: LC #62 Unique Paths & LC #1143 Longest Common Subsequence* `(~30 min (19m read · 11m code))`
+- [x] **[Day 67](https://aharita.github.io/playbook27/day-67.html):** Supply-Chain Security, SBOMs, Zero-Trust CI/CD & SOC 2 / ISO Automation Without Slowing Engineering Velocity — *Coding: LC #72 Edit Distance* `(~30 min (20m read · 10m code))`
+- [x] **[Day 68](https://aharita.github.io/playbook27/day-68.html):** High-Performance Frontend & Offline PWA Architecture: Core Web Vitals (INP/LCP), SQLite WASM + OPFS, Optimistic UI & Conflict UX — *Coding: LC #309 Best Time to Buy and Sell Stock With Cooldown* `(~30 min (19m read · 11m code))`
+- [x] **[Day 69](https://aharita.github.io/playbook27/day-69.html):** Linked Lists & Pointer Hygiene Sprint: Systems Invariants, Sentinel Nodes, Floyd Cycle Math & Zero-Bug In-Place Rewiring — *Coding: LC #206, #141, #143 Reorder List & #138 Copy Random List* `(~30 min (16m read · 14m code))`
+- [x] **[Day 70](https://aharita.github.io/playbook27/day-70.html):** Part VII Synthesis: The 3 AM War-Room Triage Tree & Complete 1D / 2D / Interval Dynamic Programming Cheat Sheet — *Coding: LC #312 Burst Balloons / Interval DP* `(~25 min (17m read · 8m code))`
 
 ---
 
-## Part IX · Executive Stories, Hiring Loops, Negotiation & Full Calibration Mocks (Days 81–90)
+## Part VIII · Flattened Org Leadership, ROI, Talent Density & Staff Alignment (Days 71–80)
 
-- [x] **Day 81:** Story Bank Part 1 — 4 S-C-A-R-R Stories (Ambiguity & Architecture, Delivering Under Tight Deadlines, High-Severity Incident & Scale) — *Coding: Timed Drill #1 (Arrays + Sliding Window)*
-- [x] **Day 82:** Story Bank Part 2 — 4 S-C-A-R-R Stories (Conflict & Pushback, Coaching/PIP Turnaround, Hiring/Raising the Bar & Org Transformation) — *Coding: Timed Drill #2 (Binary Search + Monotonic Stack)*
-- [x] **Day 83:** Story Bank Part 3 — 4 S-C-A-R-R Stories (Failure & Ownership, FinOps/ROI Win, AI Adoption Governance & Legacy Sunsetting) Mapped to Amazon 16 LPs / Google / Meta — *Coding: Timed Drill #3 (Trees + Graphs)*
-- [x] **Day 84:** Designing AI-Era Hiring Loops, Calibration Rubrics, Work-Sample Assessments & Closing Senior/Staff Talent — *Coding: Timed Drill #4 (Heaps + Intervals)*
-- [x] **Day 85:** Dual-Track Positioning (Keeping M1/M2 EM & L6/L7 Staff IC Doors Open), Executive Resume Architecture & Portfolio Framing — *Coding: Timed Drill #5 (Stateful Design + Concurrency)*
-- [x] **Day 86:** Compensation Mechanics & Multi-Offer Negotiation (Base, RSU Refreshers, Sign-On Bridges, Down-Leveling Defense & Leveling Signals) — *Coding: Timed Drill #6 (1D/2D DP)*
-- [x] **Day 87:** Full Simulated Calibration Mock #1 — **Meta M1/M2 & E6 Loop** (Split Coding + 3-Panel Brownfield + Product Architecture + Project Retro + People)
-- [x] **Day 88:** Full Simulated Calibration Mock #2 — **Google L6/L7 EM Loop** (Live EM PR Code Review + 90-Min Distributed/AI System Design + Cross-Org Strategy + G&L)
-- [x] **Day 89:** Full Simulated Calibration Mock #3 — **Amazon SDM / Anthropic / Stripe Loop** (Written 6-Pager + Cost/3 AM Ops Design + Practical Multi-File Bug Squash + Bar Raiser LPs)
-- [x] **Day 90:** Playbook27 Final Readiness Audit, 7-Day Pre-Onsite Taper Protocol & Post-Offer 90-Day Launch Checklist
+- [x] **[Day 71](https://aharita.github.io/playbook27/day-71.html):** Operating Effectively at 12–15+ Direct Reports: Managing Through Tech Leads, Tiered 1:1s, Skip-Level Pulses & Async Cadences — *Coding: LC #46 Permutations & LC #78 Subsets* `(~25 min (16m read · 9m code))`
+- [x] **[Day 72](https://aharita.github.io/playbook27/day-72.html):** Measuring Engineering Performance Without "Tokenmaxxing": DX Core 4 × DORA 5 Dashboards & Executive QBRs — *Coding: LC #39 Combination Sum* `(~25 min (17m read · 8m code))`
+- [x] **[Day 73](https://aharita.github.io/playbook27/day-73.html):** Business P&L, Headcount ROI & Annual Planning: 60 / 20 / 20 Capacity Allocation, Focus Factors & Securing Engineering Headcount — *Coding: LC #79 Word Search* `(~25 min (17m read · 8m code))`
+- [x] **[Day 74](https://aharita.github.io/playbook27/day-74.html):** Eliminating Hero-Engineer Silos & Bus-Factor=1 Risk: Succession Pairing, On-Call Rotation Equity & Architectural Ownership Maps — *Coding: LC #131 Palindrome Partitioning* `(~25 min (17m read · 8m code))`
+- [x] **[Day 75](https://aharita.github.io/playbook27/day-75.html):** Skill vs. Will Underperformance, Coaching Turnarounds & The Fair, Evidence-Based 30-Day PIP / Exit Playbook — *Coding: LC #51 N-Queens* `(~25 min (17m read · 8m code))`
+- [x] **[Day 76](https://aharita.github.io/playbook27/day-76.html):** Partnering With & Unblocking Staff / Principal Engineers: Breaking Architectural Deadlocks, Escalation Hygiene & Shared Credit — *Coding: LC #53 Maximum Subarray & LC #55 Jump Game* `(~25 min (17m read · 8m code))`
+- [x] **[Day 77](https://aharita.github.io/playbook27/day-77.html):** Stakeholder Management & Pushing Back on Executive Scope Creep: Data-Backed Trade-Off Menus Instead of Saying "No" — *Coding: LC #45 Jump Game II & LC #134 Gas Station* `(~25 min (17m read · 8m code))`
+- [x] **[Day 78](https://aharita.github.io/playbook27/day-78.html):** Cross-Org Influence Without Authority, Post-Acquisition Integrations & Navigating Reorgs With Psychological Safety — *Coding: LC #846 Hand of Straights* `(~25 min (17m read · 8m code))`
+- [x] **[Day 79](https://aharita.github.io/playbook27/day-79.html):** The First 100 Days Playbook: Listening Tour, Quick Operational Win, Strategy Co-Creation & Trust Building — *Coding: LC #136, #191, #338 Bit Manipulation Essentials* `(~25 min (17m read · 8m code))`
+- [x] **[Day 80](https://aharita.github.io/playbook27/day-80.html):** Part VIII Synthesis: Executive Leadership Decision Matrices, Task-Relevant Maturity & Avoiding Micromanagement vs. Abdication — *Coding: LC #48 Rotate Image & LC #54 Spiral Matrix* `(~25 min (17m read · 8m code))`
+
+---
+
+## Part IX · Executive Stories, Hiring Loops, Negotiation & Full Mocks (Days 81–90)
+
+- [x] **[Day 81](https://aharita.github.io/playbook27/day-81.html):** Executive Story Bank Part 1: Crafting 4 M1/M2 & L6/L7 S-C-A-R-R Stories (Ambiguity, Deadlines, Sev-1 Incident & 10x Scale) — *Coding: Timed Drill #1 (Arrays + Sliding Window)* `(~30 min (21m read · 9m code))`
+- [x] **[Day 82](https://aharita.github.io/playbook27/day-82.html):** Executive Story Bank Part 2: Crafting 4 People & Org S-C-A-R-R Stories (Conflict, Coaching/PIP, Raising the Bar & Org Transformation) — *Coding: Timed Drill #2 (Binary Search + Monotonic Stack)* `(~25 min (17m read · 8m code))`
+- [x] **[Day 83](https://aharita.github.io/playbook27/day-83.html):** Executive Story Bank Part 3: Final 4 Differentiator Stories (Real Failure, FinOps ROI, AI Governance & Sunsetting) + Complete 16-LP Matrix — *Coding: Timed Drill #3 (Trees + Graphs)* `(~25 min (16m read · 9m code))`
+- [x] **[Day 84](https://aharita.github.io/playbook27/day-84.html):** Designing AI-Era Hiring Loops, Calibration Rubrics, Work-Sample Assessments & Closing Senior / Staff Talent — *Coding: Timed Drill #4 (Heaps + Intervals)* `(~25 min (17m read · 8m code))`
+- [x] **[Day 85](https://aharita.github.io/playbook27/day-85.html):** Dual-Track Positioning (M1/M2 EM & L6/L7 Staff IC), Executive Resume Architecture & High-Signal Portfolio Framing — *Coding: Timed Drill #5 (Stateful Design + Concurrency)* `(~30 min (16m read · 14m code))`
+- [x] **[Day 86](https://aharita.github.io/playbook27/day-86.html):** Compensation Mechanics & Multi-Offer Negotiation — *Coding: Timed Drill #6 (1D/2D DP)* `(~40 min (24m read · 16m code))`
+- [x] **[Day 87](https://aharita.github.io/playbook27/day-87.html):** Full Simulated Calibration Mock #1 — Meta M1/M2 & E6 Loop `(~40 min guide · 3–4h live mock)`
+- [x] **[Day 88](https://aharita.github.io/playbook27/day-88.html):** Full Simulated Calibration Mock #2 — Google L6/L7 EM Loop `(~30 min guide · 3–4h live mock)`
+- [x] **[Day 89](https://aharita.github.io/playbook27/day-89.html):** Full Simulated Calibration Mock #3 — Amazon SDM / Anthropic / Stripe Loop `(~45 min guide · 3–4h live mock)`
+- [x] **[Day 90](https://aharita.github.io/playbook27/day-90.html):** Playbook27 Final Readiness Audit, 7-Day Taper & Post-Offer 90-Day Launch `(~35 min (21m read · 14m code))`
