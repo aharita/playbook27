@@ -1,0 +1,416 @@
+<article id="day-64" tabindex="-1" data-part="7" data-nav="Day 64 · API Design, Versioning & LC #300 LIS" data-time="~60 min (80/20)" class="space-y-10">
+  <header class="space-y-3 measure">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 64 of 90 · Part VII: Production Debugging, API Craft, Testing &amp; Dynamic Programming · ~48 min reading + ~12 min coding</p>
+    <h2 class="day-heading font-bold">API Design &amp; Backward Compatibility at Scale: REST vs. gRPC vs. GraphQL, Keyset Cursors, Idempotency &amp; Zero-Breakage Versioning</h2>
+    <p class="text-[var(--muted-foreground)]">
+      Master Staff-level API architecture that survives ten years of evolving clients without breaking mobile apps or enterprise integrations: protocol selection (REST/OpenAPI 3.1 vs. gRPC/Protobuf vs. GraphQL Federation), Opaque Keyset Cursor pagination over broken <code class="inline-code">OFFSET</code>, Stripe-grade idempotency + RFC 9457 error contracts, additive schema evolution, and Patience-Sorting LIS (LC #300).
+    </p>
+  </header>
+
+  <section class="nutshell-box measure space-y-2.5">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Pick protocols by boundary, never hype:</strong> Use <strong>REST + OpenAPI 3.1</strong> at public/partner edges (CDN caching, universal tooling), <strong>gRPC + Protobuf</strong> for high-QPS internal RPCs &amp; streaming, and <strong>GraphQL with Persisted Queries</strong> strictly as a client-facing BFF—never raw DB-to-client!</li>
+      <li><strong class="text-[var(--foreground)]">Kill <code class="inline-code">OFFSET</code> pagination on large live tables:</strong> <code class="inline-code">OFFSET 100000</code> forces Postgres to scan &amp; discard 100k rows and causes duplicate/skipped items whenever new rows insert! Use <strong>Opaque Keyset Cursors</strong> (<code class="inline-code">(created_at, id) &lt; ($1, $2)</code>) backed by a composite B-tree index for strict <code class="inline-code">O(log N)</code> reads!</li>
+      <li><strong class="text-[var(--foreground)]">Design every mutating endpoint around Idempotency + Payload Fingerprinting:</strong> Hash the canonical request body alongside <code class="inline-code">Idempotency-Key</code> so retries return the cached original response while accidental key reuse with a DIFFERENT amount fails loudly with <code class="inline-code">422</code>!</li>
+      <li><strong class="text-[var(--foreground)]">Treat breaking API changes as last-resort nuclear options:</strong> Practice additive-only evolution, Protobuf <code class="inline-code">reserved</code> field tags, Expand-Contract deprecation, and RFC 8594 <code class="inline-code">Deprecation</code> / <code class="inline-code">Sunset</code> headers tracked by per-caller telemetry!</li>
+      <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Dynamic Programming #4 — <em>Longest Increasing Subsequence</em> (LC #300), upgrading <code class="inline-code">O(N^2)</code> DP to <code class="inline-code">O(N log N)</code> Patience Sorting with <code class="inline-code">bisect_left</code>!</li>
+    </ul>
+  </section>
+
+  <!-- SECTION 1 -->
+  <section class="space-y-6">
+    <div class="measure space-y-4">
+      <h3 class="section-heading font-bold">1. Protocol Architecture, Opaque Keyset Pagination &amp; RFC 9457 Error Craft</h3>
+      <p class="text-[var(--muted-foreground)]">
+        Public and internal APIs are the longest-lived artifacts an engineering organization ever ships—database schemas and frameworks get swapped every four years, while public REST endpoints and mobile client contracts endure for a decade! In Big Tech Staff and EM design loops, interviewers evaluate whether you design APIs around <strong class="text-[var(--foreground)]">real-world network failure, evolving mobile binaries stuck on 2-year-old builds, and database index physics</strong>.
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">1. REST vs. gRPC vs. GraphQL — Boundary-Driven Selection:</strong> Avoid dogmatic debates; mature 2026–2027 platforms combine all three at the exact tier each excels in:
+      </p>
+      <ul class="list-disc pl-5 space-y-2 text-[var(--muted-foreground)]">
+        <li><strong class="text-[var(--foreground)]">REST + JSON + OpenAPI 3.1 (External &amp; Partner Edge):</strong> Universally debuggable via <code class="inline-code">curl</code>, natively cacheable at CDNs via <code class="inline-code">ETag</code> / <code class="inline-code">Cache-Control</code>, clean resource semantics, and standardized machine-readable error envelopes via <strong class="text-[var(--foreground)]">RFC 9457 (<code class="inline-code">application/problem+json</code>)</strong> (<code class="inline-code">type</code>, <code class="inline-code">title</code>, <code class="inline-code">status</code>, <code class="inline-code">detail</code>, <code class="inline-code">instance</code>, plus structured <code class="inline-code">errors[]</code>).</li>
+        <li><strong class="text-[var(--foreground)]">gRPC + Protocol Buffers (Internal Service Mesh &amp; High-QPS Core):</strong> Compact binary wire format (3–6x smaller &amp; faster to parse than JSON), HTTP/2 multiplexed bidirectional streaming, mandatory typed contracts (<code class="inline-code">.proto</code>), and first-class deadline propagation (<code class="inline-code">grpc-timeout</code>). Remember: browser-facing gRPC requires gRPC-Web or ConnectRPC bridges.</li>
+        <li><strong class="text-[var(--foreground)]">GraphQL Federation (Multi-Client Web/Mobile BFF Layer):</strong> Eliminates over-fetching on bandwidth-constrained mobile screens by letting UI teams compose data across multiple subgraphs in one round-trip. Mandatory production guardrails: disable arbitrary ad-hoc queries in prod via <strong class="text-[var(--foreground)]">Persisted Queries (allowlisted query hashes)</strong>, enforce query depth/cost caps, and wire <code class="inline-code">DataLoader</code> per request to kill N+1 fan-out!</li>
+      </ul>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">2. Why Keyset Cursor Pagination Crushes <code class="inline-code">OFFSET / LIMIT</code>:</strong> Suppose a merchant queries page 500 of their transactions ledger (<code class="inline-code">LIMIT 50 OFFSET 25000</code>). PostgreSQL must still walk and discard 25,000 index tuples before returning row 25,001—turning deep pagination into an <code class="inline-code">O(N)</code> CPU bomb! Worse, if three new transactions insert at the top of the table between page 1 and page 2, every subsequent row shifts down by three positions, causing the caller to receive <strong class="text-[var(--foreground)]">duplicate records</strong> (or silently skip records on deletes!).
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">The Staff Fix — Opaque Keyset Cursors:</strong> Order by a strictly unique deterministic tie-breaker pair like <code class="inline-code">(created_at DESC, id DESC)</code> backed by a matching composite B-tree index! Fetch <code class="inline-code">limit + 1</code> rows: if you receive <code class="inline-code">limit + 1</code> rows, set <code class="inline-code">has_more = true</code>, drop the extra sentinel row, and encode the last returned row's <code class="inline-code">(created_at, id)</code> inside an <strong class="inline-code">opaque Base64URL cursor token</strong> (optionally HMAC-signed so clients cannot tamper with or couple tightly to your internal SQL column names!). Now page 500 executes in the exact same <strong class="text-[var(--foreground)]"><code class="inline-code">0.6 ms</code> <code class="inline-code">O(log N)</code> index seek</strong> as page 1, with zero drift duplicates!
+      </p>
+    </div>
+
+    <!-- Figure 64.1: OFFSET Drift vs Opaque Keyset Cursor Seek -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 208" class="w-full h-auto" role="img" aria-labelledby="fig641-title fig641-desc">
+        <title id="fig641-title">Figure 64.1: OFFSET Pagination Drift &amp; O(N) Scan vs. Opaque Keyset Cursor O(log N) Seek</title>
+        <desc id="fig641-desc">Side-by-side comparison: Left shows OFFSET 50000 forcing a linear scan over 50k rows plus shifting rows causing duplicate items on concurrent inserts; Right shows Keyset Cursor seeking straight to (created_at, id) &lt; cursor in O(log N) B-tree seek with zero duplicates and stable has_more via limit+1 probe.</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">PAGINATION PHYSICS · WHY DEEP OFFSET BREAKS LATENCY &amp; CONSISTENCY</text>
+
+        <!-- Left: OFFSET -->
+        <rect x="12" y="34" width="310" height="160" rx="8" fill="color-mix(in srgb, var(--error) 8%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
+        <text x="167" y="52" text-anchor="middle" fill="var(--error)" font-size="8.5" font-weight="700">ANTI-PATTERN: OFFSET 50000 LIMIT 20</text>
+        <text x="24" y="74" fill="var(--foreground)" font-size="7.7" font-family="monospace">Page 1: [A, B, C]  (new X inserts at top!)</text>
+        <text x="24" y="92" fill="var(--foreground)" font-size="7.7" font-family="monospace">Live DB: [X, A, B, C, D, E]</text>
+        <text x="24" y="110" fill="var(--error)" font-size="7.7" font-family="monospace" font-weight="700">Page 2 (OFFSET 3): [C, D, E] &larr; DUPLICATE C!</text>
+        <text x="24" y="136" fill="var(--muted-foreground)" font-size="7.6">&bull; DB scans &amp; throws away 50,000 rows per page</text>
+        <text x="24" y="152" fill="var(--muted-foreground)" font-size="7.6">&bull; Deletes silently SKIP unseen rows!</text>
+        <text x="24" y="176" fill="var(--error)" font-size="7.6" font-weight="700">Complexity: O(OFFSET + LIMIT) &rarr; p99 explodes</text>
+
+        <!-- Right: Keyset Cursor -->
+        <rect x="338" y="34" width="310" height="160" rx="8" fill="color-mix(in srgb, var(--success) 8%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+        <text x="493" y="52" text-anchor="middle" fill="var(--success)" font-size="8.5" font-weight="700">STAFF PATTERN: OPAQUE KEYSET CURSOR</text>
+        <text x="350" y="74" fill="var(--foreground)" font-size="7.6" font-family="monospace">WHERE (created_at, id) &lt; ($ts, $id)</text>
+        <text x="350" y="90" fill="var(--foreground)" font-size="7.6" font-family="monospace">ORDER BY created_at DESC, id DESC</text>
+        <text x="350" y="106" fill="var(--foreground)" font-size="7.6" font-family="monospace">LIMIT 21  -- fetch N+1 for exact has_more!</text>
+        <text x="350" y="132" fill="var(--muted-foreground)" font-size="7.6">&bull; Direct composite B-tree seek (page 500 == page 1!)</text>
+        <text x="350" y="148" fill="var(--muted-foreground)" font-size="7.6">&bull; Opaque Base64URL cursor hides DB schema</text>
+        <text x="350" y="176" fill="var(--success)" font-size="7.6" font-weight="700">Complexity: O(log N + LIMIT) · Zero duplicates!</text>
+      </svg>
+      <figcaption class="figure-caption">Figure 64.1 — Always pair the timestamp with a unique tie-breaker ID in your composite index and keyset tuple; otherwise identical timestamps silently drop rows across page boundaries!</figcaption>
+    </figure>
+
+    <!-- Table 64.1: Protocol Selection Matrix -->
+    <div tabindex="0" role="region" aria-labelledby="tbl641-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="tbl641-cap" class="text-left text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)] pb-2">Table 64.1 · REST vs. gRPC vs. GraphQL Boundary Selection Matrix</caption>
+        <thead>
+          <tr>
+            <th scope="col">Protocol</th>
+            <th scope="col">Ideal Boundary</th>
+            <th scope="col">Contract &amp; Evolution Tooling</th>
+            <th scope="col">Key Production Trap</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td data-label="Protocol"><strong>REST + JSON</strong></td>
+            <td data-label="Ideal Boundary">Public APIs, webhooks, CDN-cacheable reads</td>
+            <td data-label="Contract &amp; Evolution Tooling">OpenAPI 3.1, Spectral lint, RFC 9457 errors</td>
+            <td data-label="Key Production Trap">Over-fetching on mobile; chatty multi-resource waterfalls</td>
+          </tr>
+          <tr>
+            <td data-label="Protocol"><strong>gRPC + Protobuf</strong></td>
+            <td data-label="Ideal Boundary">Internal microservices, streaming, polyglot RPC</td>
+            <td data-label="Contract &amp; Evolution Tooling"><code class="inline-code">buf breaking</code> CI check, wire field tags</td>
+            <td data-label="Key Production Trap">Reusing deleted tag numbers corrupts live binary decoding!</td>
+          </tr>
+          <tr>
+            <td data-label="Protocol"><strong>GraphQL Federation</strong></td>
+            <td data-label="Ideal Boundary">Web/iOS/Android BFF over complex domain graphs</td>
+            <td data-label="Contract &amp; Evolution Tooling">Schema registry checks, Persisted Queries</td>
+            <td data-label="Key Production Trap">Unbounded nested query DoS &amp; N+1 resolver storms</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- SECTION 2 -->
+  <section class="space-y-6 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-4">
+      <h3 class="section-heading font-bold">2. Stripe-Grade Idempotency, Zero-Breakage Evolution &amp; API Sunsetting</h3>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">1. Production Idempotency State Machine:</strong> Networks drop responses AFTER the server commits—leaving mobile clients and payment callers unsure whether a <code class="inline-code">POST /v1/charges</code> succeeded. Returning <code class="inline-code">Idempotency-Key</code> support requires far more than a naïve Redis <code class="inline-code">SETNX</code>! You must handle <strong class="text-[var(--foreground)]">four distinct outcomes</strong> atomically inside your primary database:
+      </p>
+      <ol class="list-decimal pl-5 space-y-1.5 text-[var(--muted-foreground)]">
+        <li><strong class="text-[var(--foreground)]">First Seen (New Key):</strong> Insert <code class="inline-code">(tenant_id, idempotency_key, request_sha256, status='IN_PROGRESS')</code> via unique constraint, execute the mutation inside the transaction (or atomic recovery checkpoint), save the final HTTP status + JSON body, and mark <code class="inline-code">COMPLETED</code>.</li>
+        <li><strong class="text-[var(--foreground)]">Exact Retry After Completion:</strong> Matching key AND matching <code class="inline-code">request_sha256</code> &rarr; immediately replay the stored HTTP status and response payload with zero side effects!</li>
+        <li><strong class="text-[var(--foreground)]">Concurrent In-Flight Race:</strong> Second request arrives while first is still <code class="inline-code">IN_PROGRESS</code> &rarr; return <code class="inline-code">409 Conflict</code> (with <code class="inline-code">Retry-After: 1</code>) rather than double-charging or deadlocking!</li>
+        <li><strong class="text-[var(--foreground)]">Parameter Mismatch Bug:</strong> Matching key with a DIFFERENT <code class="inline-code">request_sha256</code> (e.g., client bug reused yesterday's key for a $900 charge instead of $50!) &rarr; reject immediately with <code class="inline-code">422 Unprocessable Content</code>!</li>
+      </ol>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">2. Backward Compatibility &amp; Versioning Discipline:</strong> Every breaking change imposes an expensive upgrade tax across every partner and mobile client. Enforce automated <strong class="text-[var(--foreground)]">CI Breaking-Change Linters</strong> (<code class="inline-code">oasdiff</code> for OpenAPI, <code class="inline-code">buf breaking</code> for Protobuf, Apollo schema checks for GraphQL) that reject PRs doing ANY of the following: removing/renaming a response field, narrowing a request enum, tightening validation bounds, changing a field's JSON type (e.g., <code class="inline-code">int</code> to <code class="inline-code">string</code>), or reusing a deleted Protobuf tag number!
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        Instead, evolve schemas via <strong class="text-[var(--foreground)]">Additive Expand-Contract</strong>: add the new optional field alongside the old field, dual-populate both, emit RFC 8594 <code class="inline-code">Deprecation: true</code> and <code class="inline-code">Sunset: Wed, 01 Oct 2027 00:00:00 GMT</code> headers on legacy callers, track per-API-key adoption dashboards, and remove the old field only after active traffic reaches zero (or isolate legacy transformations cleanly inside edge version-pinning middleware like Stripe's dated API versions <code class="inline-code">2026-08-15</code>!).
+      </p>
+    </div>
+
+    <!-- Figure 64.2: Idempotency State Machine -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 198" class="w-full h-auto" role="img" aria-labelledby="fig642-title fig642-desc">
+        <title id="fig642-title">Figure 64.2: Stripe-Grade Idempotency Key State Machine &amp; Fingerprint Guard</title>
+        <desc id="fig642-desc">Decision flow for POST with Idempotency-Key + SHA256(body): New key inserts IN_PROGRESS and commits response to COMPLETED; Existing key checks SHA256 fingerprint (mismatch returns 422); Matching fingerprint checks status (IN_PROGRESS returns 409 Conflict retry-later; COMPLETED replays exact saved response).</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">IDEMPOTENCY ENGINE · 4-WAY ATOMIC REQUEST RESOLUTION</text>
+
+        <!-- Entry -->
+        <rect x="12" y="64" width="132" height="72" rx="8" fill="var(--content)" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="78" y="84" text-anchor="middle" fill="var(--primary)" font-size="8.3" font-weight="700">POST + KEY</text>
+        <text x="78" y="102" text-anchor="middle" fill="var(--foreground)" font-size="7.5">Compute</text>
+        <text x="78" y="116" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.4">sha256(body)</text>
+
+        <text x="155" y="104" text-anchor="middle" fill="var(--primary)" font-size="12" font-weight="700">&rarr;</text>
+
+        <!-- Lookup Gate -->
+        <rect x="166" y="42" width="150" height="116" rx="8" fill="var(--card)" stroke="var(--chart-2)" stroke-width="1.4" />
+        <text x="241" y="60" text-anchor="middle" fill="var(--chart-2)" font-size="8.2" font-weight="700">UNIQUE UPSERT GATE</text>
+        <text x="241" y="82" text-anchor="middle" fill="var(--foreground)" font-size="7.5">(tenant_id, key)</text>
+        <text x="241" y="102" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.3">1. New? &rarr; Insert</text>
+        <text x="241" y="118" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.3">2. Exists? Compare</text>
+        <text x="241" y="134" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.3">   hash + state!</text>
+
+        <!-- 4 Outcome Cards -->
+        <rect x="342" y="34" width="306" height="32" rx="6" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" />
+        <text x="354" y="54" fill="var(--success)" font-size="7.8" font-weight="700">NEW KEY:</text>
+        <text x="414" y="54" fill="var(--foreground)" font-size="7.7">Execute TX &rarr; save response &rarr; 201 Created</text>
+
+        <rect x="342" y="72" width="306" height="32" rx="6" fill="color-mix(in srgb, var(--primary) 10%, var(--card))" stroke="var(--primary)" />
+        <text x="354" y="92" fill="var(--primary)" font-size="7.8" font-weight="700">COMPLETED + SAME HASH:</text>
+        <text x="488" y="92" fill="var(--foreground)" font-size="7.7">Replay cached response!</text>
+
+        <rect x="342" y="110" width="306" height="32" rx="6" fill="color-mix(in srgb, var(--warning) 10%, var(--card))" stroke="var(--warning)" />
+        <text x="354" y="130" fill="var(--warning)" font-size="7.8" font-weight="700">IN_PROGRESS:</text>
+        <text x="434" y="130" fill="var(--foreground)" font-size="7.7">Return 409 Conflict + Retry-After: 1</text>
+
+        <rect x="342" y="148" width="306" height="32" rx="6" fill="color-mix(in srgb, var(--error) 10%, var(--card))" stroke="var(--error)" />
+        <text x="354" y="168" fill="var(--error)" font-size="7.8" font-weight="700">HASH MISMATCH:</text>
+        <text x="448" y="168" fill="var(--foreground)" font-size="7.7">Return 422 (key reused with new body!)</text>
+
+        <!-- Connectors -->
+        <line x1="316" y1="68" x2="342" y2="50" stroke="var(--success)" stroke-width="1.3" />
+        <line x1="316" y1="88" x2="342" y2="88" stroke="var(--primary)" stroke-width="1.3" />
+        <line x1="316" y1="112" x2="342" y2="126" stroke="var(--warning)" stroke-width="1.3" />
+        <line x1="316" y1="136" x2="342" y2="164" stroke="var(--error)" stroke-width="1.3" />
+      </svg>
+      <figcaption class="figure-caption">Figure 64.2 — Never forget the 422 payload-hash check or the 409 in-flight lock: without them, concurrent retries double-charge and buggy client key reuse silently returns stale receipts for new orders!</figcaption>
+    </figure>
+
+    <!-- Listing 64.1: Production Cursor + RFC 9457 + Protobuf Evolution -->
+    <div>
+      <p class="code-caption">Listing 64.1 · TypeScript + Protobuf — Opaque Keyset Cursor Response, RFC 9457 Error &amp; Safe Wire Evolution</p>
+<pre class="book-code"><code class="language-typescript">// 1. Opaque Keyset Cursor Helper (Zero DB Schema Leak, Strict O(log N) Seek)
+export interface PageResponse&lt;T&gt; {
+  data: T[];
+  has_more: boolean;
+  next_cursor: string | null;
+}
+
+export function encodeCursor(createdAtIso: string, id: string): string {
+  return Buffer.from(JSON.stringify({ t: createdAtIso, i: id }), "utf8").toString("base64url");
+}
+
+// 2. Standardized RFC 9457 Machine-Readable Error Envelope (application/problem+json)
+export function problemResponse(status: number, code: string, title: string, detail: string, traceId: string) {
+  return {
+    type: `https://api.example.com/errors/${code}`,
+    title,
+    status,
+    detail,
+    instance: `/traces/${traceId}`,
+    retryable: status === 409 || status === 429 || status &gt;= 500,
+  };
+}</code></pre>
+    </div>
+
+    <!-- Figure 64.3: Backward Compatibility & Additive Schema Evolution -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 178" class="w-full h-auto" role="img" aria-labelledby="fig643-title fig643-desc">
+        <title id="fig643-title">Figure 64.3: Zero-Breakage API Evolution — Additive Expand-Contract &amp; Protobuf Wire Safety</title>
+        <desc id="fig643-desc">Four-step API evolution timeline: Step 1 Add optional new field (never mutate/rename existing), Step 2 Dual-populate old and new fields + tolerate unknown fields in clients, Step 3 Emit RFC 8594 Deprecation/Sunset headers and monitor per-key telemetry, Step 4 Remove old field + mark Protobuf tag number reserved forever.</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">SAFE API EVOLUTION · HOW TO RETIRE FIELDS WITHOUT BREAKING 2-YEAR-OLD CLIENTS</text>
+
+        <rect x="12" y="38" width="148" height="118" rx="8" fill="var(--content)" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="86" y="56" text-anchor="middle" fill="var(--primary)" font-size="8.2" font-weight="700">1. ADDITIVE EXPAND</text>
+        <text x="86" y="76" text-anchor="middle" fill="var(--foreground)" font-size="7.6">Add `amount_minor`</text>
+        <text x="86" y="92" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.4">Keep `amount_cents`</text>
+        <text x="86" y="108" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.4">CI: oasdiff / buf</text>
+        <text x="86" y="140" text-anchor="middle" fill="var(--success)" font-size="7.4" font-weight="700">0 client breakage</text>
+
+        <text x="168" y="100" text-anchor="middle" fill="var(--primary)" font-size="11" font-weight="700">&rarr;</text>
+
+        <rect x="176" y="38" width="148" height="118" rx="8" fill="var(--content)" stroke="var(--chart-2)" stroke-width="1.4" />
+        <text x="250" y="56" text-anchor="middle" fill="var(--chart-2)" font-size="8.2" font-weight="700">2. DUAL POPULATE</text>
+        <text x="250" y="76" text-anchor="middle" fill="var(--foreground)" font-size="7.6">Accept EITHER on write</text>
+        <text x="250" y="92" text-anchor="middle" fill="var(--foreground)" font-size="7.6">Return BOTH on read</text>
+        <text x="250" y="108" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.4">Clients ignore unknown</text>
+        <text x="250" y="140" text-anchor="middle" fill="var(--chart-2)" font-size="7.4" font-weight="700">Rolling deploy safe</text>
+
+        <text x="332" y="100" text-anchor="middle" fill="var(--primary)" font-size="11" font-weight="700">&rarr;</text>
+
+        <rect x="340" y="38" width="148" height="118" rx="8" fill="color-mix(in srgb, var(--warning) 9%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
+        <text x="414" y="56" text-anchor="middle" fill="var(--warning)" font-size="8.2" font-weight="700">3. SUNSET HEADERS</text>
+        <text x="414" y="76" text-anchor="middle" fill="var(--foreground)" font-size="7.5">Deprecation: true</text>
+        <text x="414" y="92" text-anchor="middle" fill="var(--foreground)" font-size="7.5">Sunset: RFC-8594 date</text>
+        <text x="414" y="108" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.4">Track caller metrics</text>
+        <text x="414" y="140" text-anchor="middle" fill="var(--warning)" font-size="7.4" font-weight="700">Notify remaining keys</text>
+
+        <text x="496" y="100" text-anchor="middle" fill="var(--primary)" font-size="11" font-weight="700">&rarr;</text>
+
+        <rect x="504" y="38" width="144" height="118" rx="8" fill="color-mix(in srgb, var(--success) 9%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+        <text x="576" y="56" text-anchor="middle" fill="var(--success)" font-size="8.2" font-weight="700">4. RESERVE FOREVER</text>
+        <text x="576" y="76" text-anchor="middle" fill="var(--foreground)" font-size="7.5">Usage == 0 for 30d</text>
+        <text x="576" y="92" text-anchor="middle" fill="var(--foreground)" font-size="7.5">Proto: reserved 4;</text>
+        <text x="576" y="108" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.4">Never recycle tag #!</text>
+        <text x="576" y="140" text-anchor="middle" fill="var(--success)" font-size="7.4" font-weight="700">Clean Contract!</text>
+      </svg>
+      <figcaption class="figure-caption">Figure 64.3 — Deleting a Protobuf field without declaring <code class="inline-code">reserved &lt;tag&gt;;</code> is a silent time bomb: whoever reuses tag 4 next year corrupts every legacy client decoding wire bytes!</figcaption>
+    </figure>
+
+    <!-- Table 64.2: Breaking vs Non-Breaking API Changes -->
+    <div tabindex="0" role="region" aria-labelledby="tbl642-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="tbl642-cap" class="text-left text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)] pb-2">Table 64.2 · API Compatibility Classification (Enforced Automatically in CI)</caption>
+        <thead>
+          <tr>
+            <th scope="col">Change Type</th>
+            <th scope="col">Safe / Breaking?</th>
+            <th scope="col">Why / Client Impact</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td data-label="Change Type">Add optional request parameter with default</td>
+            <td data-label="Safe / Breaking?"><strong>Safe (Additive)</strong></td>
+            <td data-label="Why / Client Impact">Old callers omit it and preserve identical behavior</td>
+          </tr>
+          <tr>
+            <td data-label="Change Type">Add new response JSON/Proto field</td>
+            <td data-label="Safe / Breaking?"><strong>Safe (if tolerant reader)</strong></td>
+            <td data-label="Why / Client Impact">Document upfront that clients must ignore unknown fields</td>
+          </tr>
+          <tr>
+            <td data-label="Change Type">Add new enum value to a RESPONSE field</td>
+            <td data-label="Safe / Breaking?"><strong>Subtly Breaking!</strong></td>
+            <td data-label="Why / Client Impact">Strict Swift/Kotlin/Rust exhaustive enums crash unless clients handle <code class="inline-code">UNKNOWN</code>!</td>
+          </tr>
+          <tr>
+            <td data-label="Change Type">Change field type (<code class="inline-code">int</code> &rarr; <code class="inline-code">string</code>) or tighten limit</td>
+            <td data-label="Safe / Breaking?"><strong>Breaking!</strong></td>
+            <td data-label="Why / Client Impact">Fails deserializers and breaks existing valid client payloads immediately</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- SECTION 3: 20% CODING BLOCK -->
+  <section class="space-y-5 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-2">
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · Dynamic Programming #4 · ~12 Minutes</p>
+      <h3 class="section-heading font-bold">3. Longest Increasing Subsequence (<code class="inline-code">LC #300</code>): From <code class="inline-code">O(N^2)</code> DP to <code class="inline-code">O(N log N)</code> Patience Sorting</h3>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">LC #300 (Longest Increasing Subsequence — LIS)</strong> is a cornerstone Google and Meta DP classic because interviewers love watching you deliver the clean <code class="inline-code">O(N^2)</code> recurrence FIRST and then optimize it live to <strong class="text-[var(--foreground)]"><code class="inline-code">O(N log N)</code> via Binary Search (Patience Sorting)</strong>!
+      </p>
+      <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+        <li><strong class="text-[var(--foreground)]">Level 1 — Classic <code class="inline-code">O(N^2)</code> DP:</strong> Let <code class="inline-code">dp[i]</code> = length of longest strictly increasing subsequence ending AT index <code class="inline-code">i</code>. For every <code class="inline-code">j &lt; i</code> with <code class="inline-code">nums[j] &lt; nums[i]</code>, <code class="inline-code">dp[i] = max(dp[i], dp[j] + 1)</code>. Answer = <code class="inline-code">max(dp)</code>.</li>
+        <li><strong class="text-[var(--foreground)]">Level 2 — Optimal <code class="inline-code">O(N log N)</code> <code class="inline-code">tails</code> + <code class="inline-code">bisect_left</code>:</strong> Maintain an array <code class="inline-code">tails</code> where <code class="inline-code">tails[k]</code> stores the <strong class="text-[var(--foreground)]">smallest possible ending value</strong> of any strictly increasing subsequence of length <code class="inline-code">k + 1</code> seen so far! Why greedy? A smaller tail leaves maximum room for future elements to extend it! Because <code class="inline-code">tails</code> is guaranteed strictly sorted, for each <code class="inline-code">x in nums</code> we binary-search <code class="inline-code">idx = bisect_left(tails, x)</code>: if <code class="inline-code">idx == len(tails)</code> append <code class="inline-code">x</code> (new longest length!), otherwise overwrite <code class="inline-code">tails[idx] = x</code>! (Warning: <code class="inline-code">len(tails)</code> is ALWAYS the exact LIS length, though <code class="inline-code">tails</code>'s elements may come from different subsequences!)</li>
+      </ul>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 64.2 · Python — LC #300 Longest Increasing Subsequence (O(N log N) Patience Sorting + bisect_left)</p>
+<pre class="book-code"><code class="language-python">from bisect import bisect_left
+
+
+def length_of_lis(nums: list[int]) -&gt; int:
+    """
+    LC #300: Longest Strictly Increasing Subsequence via Patience Sorting.
+    Invariant: `tails[k]` = smallest possible tail value of any increasing
+    subsequence of length (k + 1). Always strictly sorted -&gt; O(log N) lookup!
+    Note: Use `bisect_left` for STRICTLY increasing (&lt;);
+          switch to `bisect_right` for non-decreasing (&lt;=)!
+    Time: O(N log N) | Space: O(N)
+    """
+    tails: list[int] = []
+    for x in nums:
+        idx = bisect_left(tails, x)     # First index where tails[idx] &gt;= x
+        if idx == len(tails):
+            tails.append(x)             # Extends longest subsequence so far!
+        else:
+            tails[idx] = x              # Lowers tail of length (idx + 1) greedily!
+    return len(tails)</code></pre>
+    </div>
+
+    <!-- Figure 64.4 & 64.5: LIS Tails Trace + Bisect Left vs Right -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 166" class="w-full h-auto" role="img" aria-labelledby="fig644-title fig644-desc">
+        <title id="fig644-title">Figure 64.4: LC #300 Patience Sorting Trace — Why Overwriting tails[idx] Preserves Exact Length</title>
+        <desc id="fig644-desc">Step-by-step trace of nums = [10, 9, 2, 5, 3, 7, 101, 18] evolving the sorted tails array: [10] -> [9] -> [2] -> [2,5] -> [2,3] -> [2,3,7] -> [2,3,7,101] -> [2,3,7,18], returning len(tails) = 4 in O(N log N) time.</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">LC #300 TRACE · nums = [10, 9, 2, 5, 3, 7, 101, 18] &rarr; tails EVOLUTION</text>
+
+        <rect x="14" y="34" width="632" height="118" rx="8" fill="var(--content)" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="28" y="56" fill="var(--foreground)" font-size="8.2" font-family="monospace">x=10  &rarr; append       &rarr; tails = [10]</text>
+        <text x="28" y="74" fill="var(--muted-foreground)" font-size="8.2" font-family="monospace">x=9,2 &rarr; replace [0]  &rarr; tails = [2]              (better start for future!)</text>
+        <text x="28" y="92" fill="var(--foreground)" font-size="8.2" font-family="monospace">x=5   &rarr; append       &rarr; tails = [2, 5]</text>
+        <text x="28" y="110" fill="var(--warning)" font-size="8.2" font-family="monospace">x=3   &rarr; replace [1]  &rarr; tails = [2, 3]           (tighter tail of len 2!)</text>
+        <text x="28" y="128" fill="var(--success)" font-size="8.2" font-family="monospace" font-weight="700">x=7,101,18 &rarr; append/replace &rarr; tails = [2, 3, 7, 18] &rArr; LIS len = 4!</text>
+      </svg>
+      <figcaption class="figure-caption">Figure 64.4 — Notice how replacing 5 with 3 lowers the threshold needed to reach length 3, yet never shrinks the length already achieved!</figcaption>
+    </figure>
+
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 144" class="w-full h-auto" role="img" aria-labelledby="fig645-title fig645-desc">
+        <title id="fig645-title">Figure 64.5: LIS Family Variants — Strict vs Non-Decreasing &amp; 2D Russian Doll Envelopes</title>
+        <desc id="fig645-desc">Three quick reference cards showing: (1) Strictly Increasing uses bisect_left, (2) Non-Decreasing (duplicates allowed) switches one line to bisect_right, and (3) 2D Russian Doll Envelopes (LC #354) sorts width ASC and height DESC before running 1D LIS on heights!</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">INTERVIEW FOLLOW-UP MATRIX · 3 LIS VARIANTS FROM ONE 8-LINE TEMPLATE</text>
+
+        <rect x="12" y="34" width="204" height="96" rx="8" fill="var(--card)" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="114" y="53" text-anchor="middle" fill="var(--primary)" font-size="8.3" font-weight="700">STRICTLY INCREASING (&lt;)</text>
+        <text x="114" y="74" text-anchor="middle" fill="var(--foreground)" font-size="8.1" font-family="monospace">bisect_left(tails, x)</text>
+        <text x="114" y="96" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.5">Equal value replaces itself;</text>
+        <text x="114" y="110" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.5">never extends length!</text>
+
+        <rect x="228" y="34" width="204" height="96" rx="8" fill="var(--card)" stroke="var(--chart-2)" stroke-width="1.4" />
+        <text x="330" y="53" text-anchor="middle" fill="var(--chart-2)" font-size="8.3" font-weight="700">NON-DECREASING (&le;)</text>
+        <text x="330" y="74" text-anchor="middle" fill="var(--foreground)" font-size="8.1" font-family="monospace">bisect_right(tails, x)</text>
+        <text x="330" y="96" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.5">Allows duplicate values to</text>
+        <text x="330" y="110" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.5">extend subsequence cleanly!</text>
+
+        <rect x="444" y="34" width="204" height="96" rx="8" fill="var(--card)" stroke="var(--success)" stroke-width="1.4" />
+        <text x="546" y="53" text-anchor="middle" fill="var(--success)" font-size="8.3" font-weight="700">2D ENVELOPES (LC #354)</text>
+        <text x="546" y="74" text-anchor="middle" fill="var(--foreground)" font-size="7.7" font-family="monospace">sort(key=lambda e:(e[0],-e[1]))</text>
+        <text x="546" y="96" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.5">Descending height blocks</text>
+        <text x="546" y="110" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.5">same-width chaining &rarr; LIS(h)!</text>
+      </svg>
+      <figcaption class="figure-caption">Figure 64.5 — Knowing the <code class="inline-code">bisect_left</code> vs <code class="inline-code">bisect_right</code> swap and the 2D sort trick (<code class="inline-code">(w, -h)</code>) turns LC #300 into an instant solve for three different Hard follow-ups!</figcaption>
+    </figure>
+  </section>
+
+  <!-- RAPID RETENTION CHECK -->
+  <section class="space-y-4 pt-4 border-t border-[var(--border)] measure">
+    <h3 class="section-heading font-bold">4. 3-Minute Rapid Retention Check</h3>
+    <div class="space-y-3 text-sm text-[var(--muted-foreground)]">
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q1: Give two technical reasons why Keyset Cursor Pagination beats <code class="inline-code">OFFSET / LIMIT</code> on live high-volume tables.</p>
+        <p>(1) Performance: <code class="inline-code">OFFSET 100000</code> scans and discards 100k rows (<code class="inline-code">O(N)</code>), whereas a composite keyset <code class="inline-code">(created_at, id) &lt; ($1, $2)</code> seeks directly in <code class="inline-code">O(log N)</code>; (2) Correctness: concurrent inserts/deletes shift offsets and produce duplicate or skipped items, whereas keyset anchors never drift!</p>
+      </div>
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q2: Why must an idempotency store record a SHA-256 fingerprint of the request body alongside the <code class="inline-code">Idempotency-Key</code>?</p>
+        <p>Without comparing payload hashes, a client bug that accidentally reuses an old <code class="inline-code">Idempotency-Key</code> for a brand-new order amount would silently receive yesterday's cached 201 receipt! Hashing the body catches key reuse bugs immediately with <code class="inline-code">422 Unprocessable Content</code>.</p>
+      </div>
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q3: Why is adding a new enum variant to an API response subtly breaking for mobile clients, and how do you retire a Protobuf field safely?</p>
+        <p>Strictly typed mobile SDKs (Swift/Kotlin/Rust) crash when deserializing unrecognized enum variants unless designed with an explicit <code class="inline-code">UNKNOWN</code> fallback. In Protobuf, after confirming zero traffic, delete the field AND declare <code class="inline-code">reserved &lt;tag_number&gt;;</code> permanently so no future developer corrupts wire decoding by recycling that tag!</p>
+      </div>
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q4: In LC #300 (<code class="inline-code">O(N log N)</code> LIS), does the <code class="inline-code">tails</code> array always contain a valid increasing subsequence?</p>
+        <p>No! Overwriting an earlier slot in <code class="inline-code">tails</code> with a smaller later number can place a later element before an earlier one—but <code class="inline-code">len(tails)</code> is ALWAYS mathematically guaranteed to equal the exact LIS length (and tracking predecessor pointers reconstructs an actual subsequence if requested!).</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- FURTHER READING -->
+  <section class="space-y-3 pt-4 border-t border-[var(--border)] measure">
+    <h3 class="section-heading font-bold">Optional Further Reading</h3>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><a href="https://google.aip.dev/" target="_blank" rel="noopener noreferrer" class="underline text-[var(--primary)]">Google API Improvement Proposals (AIPs)</a> — Gold-standard production specification for pagination, idempotency, versioning, and resource-oriented APIs.</li>
+      <li><a href="https://www.rfc-editor.org/rfc/rfc9457.html" target="_blank" rel="noopener noreferrer" class="underline text-[var(--primary)]">IETF RFC 9457 · Problem Details for HTTP APIs</a> — Canonical standard for machine-readable HTTP error contracts (<code class="inline-code">application/problem+json</code>).</li>
+      <li><a href="https://stripe.com/blog/api-versioning" target="_blank" rel="noopener noreferrer" class="underline text-[var(--primary)]">Stripe Engineering · APIs as Infrastructure: Future-Proofing Stripe With Versioning</a> — How dated compatibility gates keep decade-old integrations running effortlessly.</li>
+    </ul>
+  </section>
+
+  <label class="day-complete-box">
+    <input type="checkbox" class="day-done-check" data-day="64" />
+    <span class="day-done-body space-y-0.5">
+      <span class="day-done-title block font-semibold text-sm">Mark Day 64 Complete</span>
+      <span class="block text-xs text-[var(--muted-foreground)]">Completed API Protocol Selection, Opaque Keyset Cursors, Idempotency State Machines, Versioning &amp; LC #300 LIS.</span>
+    </span>
+  </label>
+</article>
