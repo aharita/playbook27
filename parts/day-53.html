@@ -1,0 +1,430 @@
+<article id="day-53" tabindex="-1" data-part="6" data-nav="Day 53 · PR Audit #3: Auth, BOLA, SSRF & GraphQL" data-time="~60 min (80/20)" class="space-y-10">
+  <header class="space-y-3 measure">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 53 of 90 · Part VI: Brownfield Reviews, Concurrency &amp; Intervals/Heaps · ~48 min reading + ~12 min coding</p>
+    <h2 class="day-heading font-bold">Live Code Review Workshop #3: Auditing an Auth, OAuth/JWT &amp; Multi-Tenant API PR (BOLA, Mass Assignment, SSRF &amp; GraphQL DoS)</h2>
+    <p class="text-[var(--muted-foreground)]">
+      Master the 2026 OWASP API Security Top 10 code-review bar across Big Tech &amp; B2B SaaS: spotting Broken Object Level Authorization (BOLA), JWT algorithm confusion, Mass Assignment privilege escalation, TOCTOU DNS-rebinding SSRF against cloud metadata, GraphQL batching DoS, and Kth Largest Selection (LC #215).
+    </p>
+  </header>
+
+  <section class="nutshell-box measure space-y-2.5">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">BOLA / IDOR (OWASP API1) is the #1 enterprise SaaS data breach:</strong> Checking <em>"Is the user logged in?"</em> is useless if <code class="inline-code">GET /invoices/:id</code> never scopes <code class="inline-code">WHERE id = $1 AND tenant_id = $auth.tenantId</code>; enforce tenant isolation structurally via Postgres Row-Level Security (RLS) or scoped repository wrappers!</li>
+      <li><strong class="text-[var(--foreground)]">Pin JWT signing algorithms &amp; verify all claims strictly:</strong> Never call <code class="inline-code">jwt.decode()</code> (skips signature check!) or omit <code class="inline-code">algorithms: ["RS256"]</code> (permits <code class="inline-code">alg: "none"</code> and RSA-public-key-as-HMAC confusion attacks!); enforce <code class="inline-code">iss</code>, <code class="inline-code">aud</code>, and <code class="inline-code">exp</code> on every request!</li>
+      <li><strong class="text-[var(--foreground)]">Never spread <code class="inline-code">...req.body</code> into ORM updates (Mass Assignment — API3):</strong> An attacker sending <code class="inline-code">{"displayName": "Sam", "role": "OWNER", "planCredits": 999999}</code> hijacks admin privileges unless you parse strictly through an explicit Zod/Pydantic allowlist DTO!</li>
+      <li><strong class="text-[var(--foreground)]">Defeat SSRF &amp; DNS Rebinding (API7) at socket connect time:</strong> Checking <code class="inline-code">dns.lookup()</code> before calling <code class="inline-code">fetch(userUrl)</code> still leaks AWS <code class="inline-code">169.254.169.254</code> if an attacker flips a TTL=0 DNS record between lookup and connect—pin resolved public IPs inside a custom HTTP Agent, disable redirects, and enforce AWS IMDSv2!</li>
+      <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Heaps &amp; Selection Mastery #1 — <em>Kth Largest Element in an Array</em> (LC #215) comparing streaming-optimal <code class="inline-code">O(N log K)</code> Size-K Min-Heap against duplicate-proof 3-Way Randomized Quickselect (<code class="inline-code">O(N)</code> avg!).</li>
+    </ul>
+  </section>
+
+  <!-- SECTION 1 -->
+  <section class="measure space-y-4 text-[var(--muted-foreground)]">
+    <h3 class="section-heading font-bold text-[var(--foreground)]">1. Workshop Exercise: Audit Flawed Multi-Tenant API PR #5304 (Spot All 8 Security Bugs!)</h3>
+    <p>
+      Security code reviews are non-negotiable for Staff ICs and Technical Engineering Managers because <strong class="text-[var(--foreground)]">automated linters and unit tests almost never catch logic-level authorization bugs like BOLA, Mass Assignment, or DNS-rebinding SSRF</strong>—every single happy-path test passes green while leaving your entire multi-tenant database open to a 3-line <code class="inline-code">curl</code> exploit!
+    </p>
+    <p>
+      Inspect <strong class="text-[var(--foreground)]">Listing 53.1</strong> line-by-line and catalog all <strong class="text-[var(--foreground)]">8 OWASP API Top-10 vulnerabilities</strong> before reading the detailed exploit &amp; remediation breakdown below.
+    </p>
+
+    <!-- Listing 53.1: Flawed Multi-Tenant API PR -->
+    <div>
+      <p class="code-caption">Listing 53.1 · PR #5304 (FLAWED!) — src/api/tenant-routes.ts — Spot All 8 Critical OWASP Security Vulnerabilities!</p>
+<pre class="book-code"><code class="language-typescript">// PR #5304: "Add JWT auth middleware, invoice export, profile edit &amp; avatar URL importer"
+import jwt from "jsonwebtoken";
+
+export function authMiddleware(req: Request, res: Response, next: NextFunction) {
+  const token = req.headers.authorization?.split(" ")[1];
+  if (!token) return res.status(401).send("Missing token");
+  // BUG 1 &amp; 2: Unpinned algorithm (allows alg:none / RS256-&gt;HS256 confusion!) &amp; missing iss/aud check!
+  req.user = jwt.verify(token, process.env.JWT_PUBLIC_KEY!) as AuthUser;
+  next();
+}
+
+export async function getInvoice(req: Request, res: Response, db: Db) {
+  // BUG 3 (BOLA / IDOR): Queries by raw invoice ID with ZERO tenant_id / ownership filter!
+  const inv = await db.queryOne("SELECT * FROM invoices WHERE id = $1", [req.params.id]);
+  if (!inv) return res.status(404).send("Not found");
+  // BUG 4 (Excessive Data Exposure): Serializes entire DB row including internal fraud/cost notes!
+  return res.json(inv);
+}
+
+export async function updateProfile(req: Request, res: Response, db: Db) {
+  // BUG 5 (Mass Assignment): Blindly spreads req.body -&gt; attacker sends { role: "SUPERADMIN" }!
+  const updated = await db.users.update({
+    where: { id: req.user.id },
+    data: { ...req.body },
+  });
+  return res.json(updated);
+}
+
+export async function importAvatarFromUrl(req: Request, res: Response, s3: S3) {
+  const { avatarUrl } = req.body;
+  // BUG 6 &amp; 7 (SSRF + Redirect/DNS Rebinding): Naive string check bypassed by http://169.254.169.254,
+  // 0x7f000001, 302 redirect from evil.com -&gt; AWS IMDS, or TTL=0 DNS rebinding!
+  if (avatarUrl.includes("localhost") || avatarUrl.includes("127.0.0.1")) {
+    return res.status(400).send("Forbidden URL");
+  }
+  const resp = await fetch(avatarUrl);                  // Follows 302 redirects + zero size cap (OOM DoS!)
+  const buf = Buffer.from(await resp.arrayBuffer());    // BUG 8: Unbounded download crashes pod RAM!
+  await s3.putObject(`avatars/${req.user.id}.png`, buf);
+  return res.json({ ok: true });
+}</code></pre>
+    </div>
+  </section>
+
+  <!-- SECTION 2 -->
+  <section class="space-y-5">
+    <h3 class="section-heading font-bold">2. Deep Security Dissection: BOLA, JWT Key Confusion, TOCTOU SSRF &amp; GraphQL DoS</h3>
+
+    <!-- Figure 53.1: Multi-Tenant API Attack Surface Map -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 198" class="w-full h-auto" role="img" aria-labelledby="fig531-title fig531-desc">
+        <title id="fig531-title">Figure 53.1: 2026 OWASP API Security Top-10 Multi-Tenant Attack Surface &amp; Structural Defenses</title>
+        <desc id="fig531-desc">Six color-coded vulnerability-to-defense cards covering API1 BOLA (fix via Postgres RLS + mandatory tenant_id context), API2 JWT Auth (fix via pinned RS256/EdDSA + iss/aud/exp), API3 Mass Assignment/BOPLA (fix via strict Zod DTO allowlist + response serializer), API4 Resource/GraphQL DoS (fix via depth/complexity caps + persisted queries), API7 SSRF (fix via socket IP pinning + egress proxy + IMDSv2), and OAuth 2.1 (PKCE + exact redirect_uri match).</desc>
+
+        <g font-size="7.9">
+          <rect x="10" y="12" width="208" height="82" rx="7" fill="color-mix(in srgb, var(--error) 9%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
+          <text x="114" y="31" text-anchor="middle" fill="var(--error)" font-size="8.7" font-weight="700">API1 · BOLA / IDOR (#1 Breach)</text>
+          <text x="114" y="48" text-anchor="middle" fill="var(--foreground)">Swap <tspan font-family="monospace">/inv/1042 &rarr; /inv/1043</tspan></text>
+          <text x="114" y="65" text-anchor="middle" fill="var(--success)" font-weight="700">Fix: Postgres RLS + mandatory</text>
+          <text x="114" y="79" text-anchor="middle" fill="var(--success)" font-weight="700">tenant_id in scoped repo!</text>
+
+          <rect x="226" y="12" width="208" height="82" rx="7" fill="color-mix(in srgb, var(--warning) 9%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
+          <text x="330" y="31" text-anchor="middle" fill="var(--warning)" font-size="8.7" font-weight="700">API2 · BROKEN JWT / OAUTH</text>
+          <text x="330" y="48" text-anchor="middle" fill="var(--foreground)">RS256 pubkey used as HS256 secret!</text>
+          <text x="330" y="65" text-anchor="middle" fill="var(--success)" font-weight="700">Fix: Pin algorithms:["RS256"]</text>
+          <text x="330" y="79" text-anchor="middle" fill="var(--success)" font-weight="700">+ strict iss, aud, exp &amp; PKCE!</text>
+
+          <rect x="442" y="12" width="208" height="82" rx="7" fill="color-mix(in srgb, var(--primary) 9%, var(--card))" stroke="var(--primary)" stroke-width="1.4" />
+          <text x="546" y="31" text-anchor="middle" fill="var(--primary)" font-size="8.7" font-weight="700">API3 · MASS ASSIGNMENT (BOPLA)</text>
+          <text x="546" y="48" text-anchor="middle" fill="var(--foreground)"><tspan font-family="monospace">...req.body</tspan> sets <tspan font-family="monospace">role:"ADMIN"</tspan></text>
+          <text x="546" y="65" text-anchor="middle" fill="var(--success)" font-weight="700">Fix: Explicit Zod/Pydantic DTO</text>
+          <text x="546" y="79" text-anchor="middle" fill="var(--success)" font-weight="700">+ response field projection!</text>
+
+          <rect x="10" y="106" width="208" height="82" rx="7" fill="color-mix(in srgb, var(--chart-2) 9%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+          <text x="114" y="125" text-anchor="middle" fill="var(--chart-2)" font-size="8.7" font-weight="700">API4 · GRAPHQL / BATCH DoS</text>
+          <text x="114" y="142" text-anchor="middle" fill="var(--foreground)">1 POST batches 500 alias logins!</text>
+          <text x="114" y="159" text-anchor="middle" fill="var(--success)" font-weight="700">Fix: Depth + Cost limit, disable</text>
+          <text x="114" y="173" text-anchor="middle" fill="var(--success)" font-weight="700">introspection, rate-limit ops!</text>
+
+          <rect x="226" y="106" width="208" height="82" rx="7" fill="color-mix(in srgb, var(--error) 9%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
+          <text x="330" y="125" text-anchor="middle" fill="var(--error)" font-size="8.7" font-weight="700">API7 · SSRF &amp; DNS REBINDING</text>
+          <text x="330" y="142" text-anchor="middle" fill="var(--foreground)">302 / TTL=0 hits <tspan font-family="monospace">169.254.169.254</tspan></text>
+          <text x="330" y="159" text-anchor="middle" fill="var(--success)" font-weight="700">Fix: Socket IP pin, no redirects,</text>
+          <text x="330" y="173" text-anchor="middle" fill="var(--success)" font-weight="700">egress proxy + AWS IMDSv2!</text>
+
+          <rect x="442" y="106" width="208" height="82" rx="7" fill="color-mix(in srgb, var(--success) 9%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+          <text x="546" y="125" text-anchor="middle" fill="var(--success)" font-size="8.7" font-weight="700">STRUCTURAL GUARDRAILS</text>
+          <text x="546" y="142" text-anchor="middle" fill="var(--foreground)">Don't rely on dev memory alone!</text>
+          <text x="546" y="159" text-anchor="middle" fill="var(--primary)" font-weight="700">Lint ban raw DB queries; add</text>
+          <text x="546" y="173" text-anchor="middle" fill="var(--primary)" font-weight="700">cross-tenant CI security tests!</text>
+        </g>
+      </svg>
+      <figcaption><strong>Figure 53.1.</strong> Staff and EM reviewers never stop at fixing one controller line—ask <em>"How do we make BOLA and Mass Assignment structurally impossible across all 200 endpoints?"</em> (Answer: Postgres RLS + typed tenant-scoped repositories + mandatory Zod DTO validation middleware!).</figcaption>
+    </figure>
+
+    <div class="measure space-y-4 text-[var(--muted-foreground)]">
+      <p>
+        Drill into the three most frequently missed advanced security exploits that impress Principal Security reviewers instantly:
+      </p>
+      <ul class="list-disc pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]">Exploit 1 — JWT Asymmetric-to-Symmetric Key Confusion (Figure 53.2):</strong> Suppose your auth service signs tokens with <code class="inline-code">RS256</code> (private key signs; public PEM certificate verifies). If PR #5304 calls <code class="inline-code">jwt.verify(token, PUBLIC_KEY)</code> without explicitly pinning <code class="inline-code">{ algorithms: ["RS256"] }</code>, an attacker downloads your public key (exposed intentionally at <code class="inline-code">/.well-known/jwks.json</code>!), crafts a forged header <code class="inline-code">{"alg": "HS256"}</code> with payload <code class="inline-code">{"role": "ADMIN"}</code>, and signs it symmetrically using your <em>public key bytes</em> as the HMAC secret! Older/misconfigured verifiers trust the attacker's <code class="inline-code">alg</code> header and verify the forged admin token as 100% valid! Fix: ALWAYS hardcode <code class="inline-code">algorithms: ["RS256"]</code> (or <code class="inline-code">EdDSA</code>), verify <code class="inline-code">issuer</code> and <code class="inline-code">audience</code> (blocking cross-service token replay!), and use short 10–15 minute access tokens + rotating HttpOnly refresh tokens!</li>
+        <li><strong class="text-[var(--foreground)]">Exploit 2 — SSRF Redirects &amp; TOCTOU DNS Rebinding (Figure 53.3):</strong> Checking <code class="inline-code">url.includes("localhost")</code> is trivially bypassed ten ways: IPv4 decimal (<code class="inline-code">http://2130706433</code>), IPv6 (<code class="inline-code">http://[::1]</code>), cloud metadata (<code class="inline-code">http://169.254.169.254/latest/meta-data/iam/security-credentials/</code>), HTTP <code class="inline-code">302 Found</code> redirect from <code class="inline-code">https://evil.com/pic.png</code> straight to <code class="inline-code">http://169.254.169.254/</code>, AND <strong class="text-[var(--foreground)]">DNS Rebinding</strong> (attacker's DNS returns public IP <code class="inline-code">93.184.216.34</code> with <code class="inline-code">TTL=0</code> during your pre-check <code class="inline-code">dns.lookup()</code>, then returns private <code class="inline-code">10.0.0.5</code> 2 ms later when <code class="inline-code">fetch()</code> opens the TCP socket!). Fix structurally: route all user-supplied outbound fetches through a dedicated isolated <strong class="inline-code">SSRF Egress Proxy</strong> (e.g., Smokescreen) that resolves DNS ONCE, blocks all RFC 1918 / loopback / link-local / IPv6-mapped IPv4 CIDRs, connects directly to that exact pinned IP with <code class="inline-code">redirect: "error"</code>, enforces a hard 5 MB streamed byte cap + 5s timeout, AND mandates AWS <strong class="inline-code">IMDSv2</strong> (requiring a PUT session token header that simple GET SSRF cannot send!).</li>
+        <li><strong class="text-[var(--foreground)]">Exploit 3 — GraphQL Nested Recursion &amp; Alias Batching DoS (Figure 53.4):</strong> GraphQL shifts query shape control to untrusted clients. One single HTTP POST can bypass IP rate limiters by stuffing <strong>500 aliased <code class="inline-code">login(pass: "...")</code> mutations</strong> into one JSON body, OR send a 12-level circular query (<code class="inline-code">org { members { projects { members { ... } } } }</code>) exploding into millions of SQL rows! Fix: disable production <code class="inline-code">__schema</code> introspection, enforce strict <strong>Max Depth (&le; 6)</strong> and <strong>Static Query Complexity Cost Budgeting</strong> (rejecting queries above cost 1,000 <em>before</em> executing a single resolver!), count batched operations individually against rate limits, use <strong class="inline-code">Persisted Queries (APQ allowlists)</strong> for first-party apps, and wrap every resolver in per-request <strong class="inline-code">DataLoader</strong> batching!</li>
+      </ul>
+    </div>
+
+    <!-- Figure 53.2: JWT Algorithm-Confusion Exploit vs Pinned Verification -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 176" class="w-full h-auto" role="img" aria-labelledby="fig532-title fig532-desc">
+        <title id="fig532-title">Figure 53.2: JWT RS256-to-HS256 Key-Confusion Attack vs. Strict Pinned Verification</title>
+        <desc id="fig532-desc">Top attack flow: Attacker fetches public RSA key from JWKS -> builds forged JWT with header {"alg":"HS256"} and payload {"role":"ADMIN"} -> signs using HMAC-SHA256(PUBLIC_KEY) -> vulnerable server reading attacker's alg header verifies successfully and grants ADMIN! Bottom fix: hardcode algorithms:["RS256"], verify iss/aud/exp, reject unknown alg headers immediately.</desc>
+
+        <rect x="10" y="14" width="640" height="70" rx="8" fill="color-mix(in srgb, var(--error) 8%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
+        <text x="24" y="34" fill="var(--error)" font-size="9.2" font-weight="700">JWT KEY-CONFUSION EXPLOIT (UNPINNED jwt.verify(tok, PUBLIC_KEY))</text>
+        <text x="24" y="55" fill="var(--foreground)" font-size="8.2" font-family="monospace">1. Grab public PEM from /.well-known/jwks.json &rarr; 2. Forge {"alg":"HS256","role":"ADMIN"}</text>
+        <text x="24" y="72" fill="var(--error)" font-size="8.2" font-weight="700">3. Sign with HMAC(PUBLIC_KEY) &rarr; Server obeys untrusted header alg &rarr; FULL ADMIN TAKEOVER!</text>
+
+        <rect x="10" y="96" width="640" height="68" rx="8" fill="color-mix(in srgb, var(--success) 9%, var(--card))" stroke="var(--success)" stroke-width="1.6" />
+        <text x="24" y="116" fill="var(--success)" font-size="9.2" font-weight="700">HARDENED VERIFICATION CONTRACT (ZERO TRUST IN TOKEN HEADER)*</text>
+        <text x="24" y="136" fill="var(--primary)" font-size="8.3" font-family="monospace" font-weight="700">jwt.verify(tok, pubKey, { algorithms: ["RS256"], issuer: "https://auth.app", audience: "api-v1" })</text>
+        <text x="24" y="153" fill="var(--muted-foreground)" font-size="8">Rejects alg:"none", blocks HS256 confusion, prevents cross-microservice token replay, enforces exp!</text>
+      </svg>
+      <figcaption><strong>Figure 53.2.</strong> Never inspect an unverified JWT header to choose which cryptographic algorithm to verify with—always pin one asymmetric algorithm (<code class="inline-code">RS256</code> or <code class="inline-code">EdDSA</code>) on the server!</figcaption>
+    </figure>
+
+    <!-- Figure 53.3: TOCTOU DNS Rebinding SSRF Attack & Socket IP Pinning Fix -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 182" class="w-full h-auto" role="img" aria-labelledby="fig533-title fig533-desc">
+        <title id="fig533-title">Figure 53.3: TOCTOU DNS Rebinding SSRF Attack Against AWS Metadata &amp; Socket-Level IP Pinning Defense</title>
+        <desc id="fig533-desc">Left panel (Vulnerable Pre-Check): App resolves evil.com -> receives safe public IP 93.184.216.34 (TTL=0) -> passes check! 2ms later fetch() resolves evil.com AGAIN -> attacker DNS flips to 169.254.169.254 -> steals AWS IAM credentials! Right panel (Hardened Egress Proxy): Resolve DNS ONCE inside custom dialer -> verify IP not in RFC1918/link-local/loopback -> connect straight to pinned IP, redirect:"error", 5MB stream cap + IMDSv2!</desc>
+
+        <rect x="10" y="14" width="312" height="154" rx="8" fill="color-mix(in srgb, var(--error) 8%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
+        <text x="166" y="34" text-anchor="middle" fill="var(--error)" font-size="9.2" font-weight="700">1. TOCTOU DNS REBINDING BYPASS</text>
+        <text x="24" y="56" fill="var(--foreground)" font-size="8.1">T=0ms: <tspan font-family="monospace">dns.lookup("evil.io")</tspan> &rarr; <tspan fill="var(--success)">93.184.216.34</tspan></text>
+        <text x="34" y="71" fill="var(--muted-foreground)" font-size="7.8">(Attacker sets DNS TTL = 0s! Check passes!)</text>
+        <text x="24" y="94" fill="var(--foreground)" font-size="8.1">T=2ms: <tspan font-family="monospace">fetch("http://evil.io")</tspan> re-resolves!</text>
+        <text x="24" y="112" fill="var(--error)" font-size="8.2" font-weight="700">&rarr; Attacker flips IP to 169.254.169.254!</text>
+        <text x="166" y="144" text-anchor="middle" fill="var(--error)" font-size="8">Also bypassed via 302 Redirect from evil.io!</text>
+
+        <rect x="338" y="14" width="312" height="154" rx="8" fill="color-mix(in srgb, var(--success) 9%, var(--card))" stroke="var(--success)" stroke-width="1.6" />
+        <text x="494" y="34" text-anchor="middle" fill="var(--success)" font-size="9.2" font-weight="700">2. PINNED SOCKET + EGRESS PROXY*</text>
+        <text x="352" y="57" fill="var(--foreground)" font-size="8.1">&bull; Resolve DNS ONCE inside custom TCP dialer</text>
+        <text x="352" y="75" fill="var(--foreground)" font-size="8.1">&bull; Block <tspan font-family="monospace">10/8, 127/8, 169.254/16, 172.16/12, ::1</tspan></text>
+        <text x="352" y="93" fill="var(--foreground)" font-size="8.1">&bull; Connect to exact verified IP + <tspan font-family="monospace">redirect:"error"</tspan></text>
+        <text x="352" y="111" fill="var(--foreground)" font-size="8.1">&bull; Stream max 5 MB + 5s timeout (no OOM!)</text>
+        <text x="494" y="144" text-anchor="middle" fill="var(--success)" font-size="8.2" font-weight="700">+ Enforce AWS IMDSv2 (Hop Limit = 1)!</text>
+      </svg>
+      <figcaption><strong>Figure 53.3.</strong> Even inside containerized Kubernetes clusters, always enforce IMDSv2 with hop-limit=1 AND route user URL imports through an isolated Smokescreen-style egress proxy with zero internal VPC routes!</figcaption>
+    </figure>
+
+    <!-- Figure 53.4: GraphQL Nested & Alias-Batching DoS Defenses -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 172" class="w-full h-auto" role="img" aria-labelledby="fig534-title fig534-desc">
+        <title id="fig534-title">Figure 53.4: GraphQL Depth, Complexity Cost, Alias-Batching &amp; DataLoader N+1 Defenses</title>
+        <desc id="fig534-desc">Left shows 1 malicious HTTP POST combining circular nesting (friends->friends->friends) and 500 batched login aliases bypassing naive HTTP rate-limiters. Right shows 4-layer GraphQL Shield: (1) Static Depth <= 6 + Complexity Cost Budget <= 1,000 before execution, (2) Per-Alias Operation Rate Limiting, (3) Persisted Query Allowlists + Disabled Prod Introspection, and (4) DataLoader N+1 SQL batching.</desc>
+
+        <rect x="10" y="14" width="286" height="144" rx="8" fill="color-mix(in srgb, var(--error) 8%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
+        <text x="153" y="34" text-anchor="middle" fill="var(--error)" font-size="9" font-weight="700">1 GRAPHQL POST = 100K SQL QUERIES!</text>
+        <text x="24" y="56" fill="var(--foreground)" font-size="7.9" font-family="monospace">query { a1:login(...) a2:login(...)</text>
+        <text x="24" y="71" fill="var(--foreground)" font-size="7.9" font-family="monospace">        ... a500:login(...) }</text>
+        <text x="24" y="94" fill="var(--error)" font-size="8">&bull; Bypasses 10 req/min HTTP rate limit!</text>
+        <text x="24" y="112" fill="var(--error)" font-size="8">&bull; Circular <tspan font-family="monospace">org&rarr;users&rarr;org</tspan> melts CPU</text>
+        <text x="24" y="130" fill="var(--muted-foreground)" font-size="7.8">&bull; Open <tspan font-family="monospace">__schema</tspan> exposes admin mutations</text>
+
+        <rect x="314" y="14" width="336" height="144" rx="8" fill="color-mix(in srgb, var(--success) 9%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="482" y="34" text-anchor="middle" fill="var(--success)" font-size="9" font-weight="700">4-LAYER PRODUCTION GRAPHQL SHIELD*</text>
+        <text x="330" y="57" fill="var(--foreground)" font-size="8.1">1. <tspan font-weight="700" fill="var(--primary)">Static AST Gate:</tspan> Reject <tspan font-family="monospace">depth &gt; 6</tspan> or <tspan font-family="monospace">cost &gt; 1,000</tspan></text>
+        <text x="330" y="77" fill="var(--foreground)" font-size="8.1">2. <tspan font-weight="700" fill="var(--primary)">Per-Alias Quota:</tspan> Deduct 1 token per aliased mutation!</text>
+        <text x="330" y="97" fill="var(--foreground)" font-size="8.1">3. <tspan font-weight="700" fill="var(--primary)">Persisted Queries:</tspan> Allowlist SHA-256 hashes + disable <tspan font-family="monospace">__schema</tspan></text>
+        <text x="330" y="117" fill="var(--foreground)" font-size="8.1">4. <tspan font-weight="700" fill="var(--primary)">DataLoader + Authz:</tspan> Batch SQL &amp; check tenant inside resolver!</text>
+        <text x="482" y="144" text-anchor="middle" fill="var(--success)" font-size="8" font-weight="700">Zero untrusted arbitrary queries in first-party prod apps!</text>
+      </svg>
+      <figcaption><strong>Figure 53.4.</strong> Remember: in GraphQL, authorization MUST run inside the domain/service layer called by every field resolver—never solely at the single <code class="inline-code">POST /graphql</code> HTTP route middleware!</figcaption>
+    </figure>
+
+    <!-- Table 53.1 -->
+    <div tabindex="0" role="region" aria-labelledby="t531-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t531-cap">Table 53.1. Complete Staff/EM Security Audit Matrix of PR #5304.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Bug # &amp; OWASP ID</th>
+            <th scope="col">Vulnerable Code Pattern</th>
+            <th scope="col">Exploit &amp; Severity</th>
+            <th scope="col">Hardened Fix</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">#1 &amp; #2 · API2</th>
+            <td data-label="Pattern">Unpinned <code class="inline-code">jwt.verify(tok, pubKey)</code></td>
+            <td data-label="Exploit"><strong>P0</strong> — HS256 pubkey confusion / cross-service token replay</td>
+            <td data-label="Fix">Pin <code class="inline-code">algorithms: ["RS256"]</code> + validate <code class="inline-code">iss, aud, exp</code></td>
+          </tr>
+          <tr>
+            <th scope="row">#3 · API1 (BOLA)</th>
+            <td data-label="Pattern"><code class="inline-code">WHERE id = $1</code> without <code class="inline-code">tenant_id</code></td>
+            <td data-label="Exploit"><strong>P0</strong> — Any user reads every customer's invoices!</td>
+            <td data-label="Fix">Enforce <code class="inline-code">AND tenant_id = $auth.tenantId</code> + Postgres RLS</td>
+          </tr>
+          <tr>
+            <th scope="row">#4 · API3 (BOPLA)</th>
+            <td data-label="Pattern"><code class="inline-code">SELECT *</code> + <code class="inline-code">res.json(inv)</code></td>
+            <td data-label="Exploit"><strong>P1</strong> — Leaks internal fraud scores, margin, PII notes</td>
+            <td data-label="Fix">Explicit column projection + typed response serializer DTO</td>
+          </tr>
+          <tr>
+            <th scope="row">#5 · API3 (Mass Assign)</th>
+            <td data-label="Pattern"><code class="inline-code">data: { ...req.body }</code></td>
+            <td data-label="Exploit"><strong>P0</strong> — Self-escalation to <code class="inline-code">role: "SUPERADMIN"</code>!</td>
+            <td data-label="Fix">Strict Zod allowlist picking strictly <code class="inline-code">{ displayName, bio }</code></td>
+          </tr>
+          <tr>
+            <th scope="row">#6, #7, #8 · API7/API4</th>
+            <td data-label="Pattern">Raw <code class="inline-code">fetch(avatarUrl)</code> + <code class="inline-code">arrayBuffer()</code></td>
+            <td data-label="Exploit"><strong>P0</strong> — AWS IMDS credential theft + 10 GB OOM DoS!</td>
+            <td data-label="Fix">Egress proxy / pinned IP dialer, <code class="inline-code">redirect:"error"</code>, 5 MB stream cap</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- Table 53.2 -->
+    <div tabindex="0" role="region" aria-labelledby="t532-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t532-cap">Table 53.2. Making Secure API Design Structural (EM / Staff Org-Wide Prevention).</caption>
+        <thead>
+          <tr>
+            <th scope="col">Vulnerability Class</th>
+            <th scope="col">Why Manual PR Reviews Alone Eventually Slip</th>
+            <th scope="col">Structural Platform Guardrail</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Multi-Tenant BOLA</th>
+            <td data-label="Why">1 missing <code class="inline-code">AND tenant_id</code> across 400 queries leaks data</td>
+            <td data-label="Guardrail">PostgreSQL Row-Level Security (<code class="inline-code">SET LOCAL app.tenant_id</code>) + negative CI cross-tenant tests!</td>
+          </tr>
+          <tr>
+            <th scope="row">Mass Assignment</th>
+            <td data-label="Why">Convenient ORM spread syntax sneaks in during tight sprints</td>
+            <td data-label="Guardrail">Typed Zod/OpenAPI request schemas stripping unknown fields globally (<code class="inline-code">.strict()</code>)</td>
+          </tr>
+          <tr>
+            <th scope="row">SSRF to Internal Cloud</th>
+            <td data-label="Why">Developers forget IPv6, redirects, or DNS rebinding</td>
+            <td data-label="Guardrail">Dedicated egress VPC proxy + network policy blocking app pods from <code class="inline-code">169.254.169.254</code> + IMDSv2</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="measure space-y-4 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">2.1 OAuth 2.1 Hygiene &amp; Automated Cross-Tenant Security Regression Tests</h4>
+      <p>
+        When reviewing any OAuth/OIDC login or third-party integration PR in 2026–2027, verify four strict <strong class="text-[var(--foreground)]">OAuth 2.1 invariants</strong>: (1) <strong class="text-[var(--foreground)]">Mandatory PKCE (<code class="inline-code">S256</code>)</strong> on <em>every</em> authorization-code client (including confidential server-side apps) to block authorization-code interception; (2) <strong class="text-[var(--foreground)]">Exact string-equality <code class="inline-code">redirect_uri</code> matching</strong> (zero wildcards like <code class="inline-code">https://*.app.com</code> that let open redirects steal auth codes!); (3) zero access tokens ever placed in URL query strings (which leak straight into CDN logs and <code class="inline-code">Referer</code> headers); and (4) single-use rotating refresh tokens with reuse detection that immediately revokes the entire token family if a stolen refresh token is replayed!
+      </p>
+      <p>
+        Finally, elevate your PR review from reactive bug-hunting to <strong class="text-[var(--foreground)]">permanent org-wide defense</strong> by requiring one automated <strong class="text-[var(--foreground)]">Negative Cross-Tenant Integration Test</strong> on every new endpoint: seed Tenant A and Tenant B in the test suite, authenticate as a low-privilege member of Tenant A, and explicitly assert <code class="inline-code">HTTP 404</code> on <code class="inline-code">GET /invoices/{tenantB_id}</code> (returning <code class="inline-code">404</code> rather than <code class="inline-code">403</code> so attackers cannot enumerate valid IDs!), AND assert that sending extra privileged JSON keys (<code class="inline-code">{"role": "SUPERADMIN"}</code>) is rejected with <code class="inline-code">HTTP 400</code>!
+      </p>
+    </div>
+  </section>
+
+  <!-- SECTION 3: 20% CODING BLOCK -->
+  <section class="space-y-5 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-2">
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~12 Minutes</p>
+      <h3 class="section-heading font-bold">3. Heaps &amp; Selection Mastery #1: <code class="inline-code">Kth Largest Element in an Array</code> (LC #215 — Size-K Min-Heap vs. 3-Way Quickselect)</h3>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">LC #215 (Kth Largest Element in an Array)</strong> is Meta's #1 Top-5 most-asked phone-screen problem—and interviewers LOVE probing both algorithms and their exact trade-offs:
+      </p>
+      <ul class="list-disc pl-5 space-y-1 text-sm text-[var(--muted-foreground)]">
+        <li><strong class="text-[var(--foreground)]">Approach 1 — Bounded Size-K Min-Heap (<code class="inline-code">O(N log K)</code> time, <code class="inline-code">O(K)</code> space):</strong> Maintain a Min-Heap holding strictly the <code class="inline-code">K</code> largest elements seen so far! Whenever <code class="inline-code">len(heap) &gt; K</code>, pop the smallest element—leaving the <code class="inline-code">K</code>-th largest sitting right at <code class="inline-code">heap[0]</code>! Unbeatable for <strong>unbounded streaming telemetry</strong> or when <code class="inline-code">K &lt;&lt; N</code>, with guaranteed worst-case <code class="inline-code">O(N log K)</code>!</li>
+        <li><strong class="text-[var(--foreground)]">Approach 2 — 3-Way Randomized Quickselect (<code class="inline-code">O(N)</code> avg time, <code class="inline-code">O(1)</code> space!):</strong> Pick a random pivot and partition into <em>three</em> regions (<code class="inline-code">&gt; pivot</code>, <code class="inline-code">== pivot</code>, <code class="inline-code">&lt; pivot</code> — Dutch National Flag!), then discard the irrelevant side! Why 3-way instead of standard 2-way Lomuto? Standard 2-way Quickselect degrades to quadratic <code class="inline-code">O(N<sup>2</sup>)</code> and TLEs on adversarial all-duplicate arrays like <code class="inline-code">[1, 1, 1, ..., 1]</code>—3-way partitioning finishes that exact test case in ONE single <code class="inline-code">O(N)</code> pass!</li>
+      </ul>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 53.2 · Python — LC #215 Kth Largest Element (Size-K Min-Heap + Duplicate-Proof 3-Way Randomized Quickselect)</p>
+<pre class="book-code"><code class="language-python">import heapq
+import random
+
+
+def find_kth_largest_heap(nums: list[int], k: int) -&gt; int:
+    """
+    Approach 1 (Streaming-safe &amp; predictable worst-case): Bounded Size-K Min-Heap.
+    Time: O(N log K) | Space: O(K)
+    """
+    min_heap: list[int] = []
+    for x in nums:
+        if len(min_heap) &lt; k:
+            heapq.heappush(min_heap, x)
+        elif x &gt; min_heap[0]:
+            heapq.heapreplace(min_heap, x)  # Faster single sift than push+pop!
+    return min_heap[0]
+
+
+def find_kth_largest_quickselect(nums: list[int], k: int) -&gt; int:
+    """
+    Approach 2 (Meta optimal O(N) avg): 3-Way Dutch-Flag Randomized Quickselect.
+    Partitions into [&gt; pivot | == pivot | &lt; pivot] -&gt; immune to all-duplicate O(N^2) TLE!
+    Time: O(N) expected | Space: O(1) iterative
+    """
+    lo, hi = 0, len(nums) - 1
+    target = k - 1                          # 0-indexed position in descending order
+
+    while lo &lt;= hi:
+        pivot = nums[random.randint(lo, hi)]
+        lt, i, gt = lo, lo, hi              # [lo..lt-1] &gt; pivot, [lt..gt] == pivot, [gt+1..hi] &lt; pivot
+        while i &lt;= gt:
+            if nums[i] &gt; pivot:
+                nums[lt], nums[i] = nums[i], nums[lt]
+                lt += 1
+                i += 1
+            elif nums[i] &lt; pivot:
+                nums[i], nums[gt] = nums[gt], nums[i]
+                gt -= 1
+            else:
+                i += 1
+
+        if target &lt; lt:
+            hi = lt - 1
+        elif target &gt; gt:
+            lo = gt + 1
+        else:
+            return pivot                    # Target falls straight inside == pivot band!
+    raise ValueError("k out of range")</code></pre>
+    </div>
+
+    <!-- Figure 53.5: Size-K Min-Heap vs 3-Way Quickselect Partition Visual -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 190" class="w-full h-auto" role="img" aria-labelledby="fig535-title fig535-desc">
+        <title id="fig535-title">Figure 53.5: LC #215 Size-K Min-Heap vs. 3-Way Dutch-Flag Quickselect (Duplicate-Proof O(N))</title>
+        <desc id="fig535-desc">Left shows Size-K Min-Heap for nums=[3,2,1,5,6,4], k=2: heap retains strictly top-2 [5, 6] with root heap[0]=5 = 2nd largest in O(N log K) and O(K) RAM. Right shows 3-Way Quickselect partitioning descending into three contiguous bands [&gt; pivot | == pivot | &lt; pivot]: if target index k-1 lands inside the == pivot band, return immediately — handling 100,000 duplicate elements in one O(N) sweep!</desc>
+
+        <!-- Left: Size-K Min-Heap -->
+        <rect x="10" y="12" width="302" height="166" rx="8" fill="var(--content)" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="161" y="31" text-anchor="middle" fill="var(--primary)" font-size="9.2" font-weight="700">1. SIZE-K MIN-HEAP · O(N log K) / O(K)</text>
+        <text x="161" y="52" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.2" font-family="monospace">nums=[3,2,1,5,6,4], k=2</text>
+
+        <text x="26" y="76" fill="var(--foreground)" font-size="8.2" font-family="monospace">push 3,2 &rarr; [2, 3]</text>
+        <text x="26" y="94" fill="var(--muted-foreground)" font-size="8.2" font-family="monospace">1 &le; 2    &rarr; skip</text>
+        <text x="26" y="112" fill="var(--primary)" font-size="8.2" font-family="monospace">5 &gt; 2    &rarr; replace &rarr; [3, 5]</text>
+        <text x="26" y="130" fill="var(--success)" font-size="8.2" font-weight="700" font-family="monospace">6 &gt; 3    &rarr; replace &rarr; [5, 6]*</text>
+        <text x="161" y="158" text-anchor="middle" fill="var(--success)" font-size="8.4" font-weight="700">heap[0] = 5! Best for streams / small K</text>
+
+        <!-- Right: 3-Way Quickselect -->
+        <rect x="328" y="12" width="322" height="166" rx="8" fill="var(--content)" stroke="var(--success)" stroke-width="1.5" />
+        <text x="489" y="31" text-anchor="middle" fill="var(--success)" font-size="9.2" font-weight="700">2. 3-WAY QUICKSELECT · O(N) AVG / O(1)</text>
+
+        <rect x="344" y="48" width="92" height="34" rx="4" fill="color-mix(in srgb, var(--primary) 18%, var(--card))" stroke="var(--primary)" />
+        <text x="390" y="69" text-anchor="middle" fill="var(--primary)" font-size="8.4" font-weight="700">&gt; pivot</text>
+
+        <rect x="440" y="48" width="98" height="34" rx="4" fill="color-mix(in srgb, var(--success) 22%, var(--card))" stroke="var(--success)" stroke-width="1.6" />
+        <text x="489" y="69" text-anchor="middle" fill="var(--success)" font-size="8.4" font-weight="700">== pivot</text>
+
+        <rect x="542" y="48" width="92" height="34" rx="4" fill="color-mix(in srgb, var(--warning) 16%, var(--card))" stroke="var(--warning)" />
+        <text x="588" y="69" text-anchor="middle" fill="var(--warning)" font-size="8.4" font-weight="700">&lt; pivot</text>
+
+        <text x="440" y="96" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8" font-family="monospace">lt</text>
+        <text x="538" y="96" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8" font-family="monospace">gt</text>
+
+        <text x="489" y="120" text-anchor="middle" fill="var(--foreground)" font-size="8.1">If <tspan font-family="monospace">lt &le; k-1 &le; gt</tspan> &rarr; return pivot immediately!</text>
+        <text x="489" y="140" text-anchor="middle" fill="var(--success)" font-size="8.2" font-weight="700">Crushes [1,1,1...1] duplicates in 1 pass!</text>
+        <text x="489" y="160" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">Expected work: N + N/2 + N/4 + ... = 2N = O(N)</text>
+      </svg>
+      <figcaption><strong>Figure 53.5.</strong> Always name BOTH trade-offs aloud on LC #215: Size-K Min-Heap when the input is an immutable stream or <code class="inline-code">K</code> is small; 3-Way Randomized Quickselect when in-place mutation is allowed and <code class="inline-code">K &approx; N/2</code>!</figcaption>
+    </figure>
+  </section>
+
+  <!-- SECTION 4: RAPID RETENTION CHECK -->
+  <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
+    <h3 class="section-heading font-bold">4. 3-Minute Rapid Retention Check</h3>
+    <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">How does the JWT RS256-to-HS256 algorithm-confusion exploit work, and what single option blocks it completely?</strong> An attacker downloads your public RSA key and signs a forged <code class="inline-code">alg:"HS256"</code> token using those public key bytes as an HMAC secret; pinning <code class="inline-code">algorithms: ["RS256"]</code> inside <code class="inline-code">jwt.verify()</code> blocks it completely!</li>
+      <li><strong class="text-[var(--foreground)]">Why is checking <code class="inline-code">dns.lookup(userUrl)</code> before calling <code class="inline-code">fetch(userUrl)</code> still vulnerable to SSRF?</strong> An attacker's DNS server returns a safe public IP with <code class="inline-code">TTL=0</code> for your check, then flips to <code class="inline-code">169.254.169.254</code> milliseconds later when <code class="inline-code">fetch()</code> connects (DNS Rebinding)—defeated only by socket-level IP pinning, disabling redirects, and AWS IMDSv2!</li>
+      <li><strong class="text-[var(--foreground)]">How do you defend a production GraphQL endpoint against alias-batching brute force and deeply nested DoS queries?</strong> Enforce static AST max-depth and complexity budgets before execution, rate-limit individual batched operations, disable production <code class="inline-code">__schema</code> introspection, and use Persisted Query allowlists for first-party apps!</li>
+      <li><strong class="text-[var(--foreground)]">Why does 3-Way Dutch-Flag Quickselect outperform standard 2-Way Quickselect on LC #215?</strong> Standard 2-way partitioning degrades to quadratic <code class="inline-code">O(N<sup>2</sup>)</code> on arrays with massive duplicate values, whereas 3-way partitioning collapses all equal elements into a middle band resolved in a single <code class="inline-code">O(N)</code> pass!</li>
+    </ol>
+  </section>
+
+  <section class="refs-box measure space-y-2 text-sm text-[var(--muted-foreground)]">
+    <h3 class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">Optional Further Reading</h3>
+    <ul class="list-disc pl-5 space-y-1">
+      <li><a href="https://owasp.org/API-Security/editions/2023/en/0x11-t10/" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">OWASP — API Security Top 10 (BOLA, Broken Auth, BOPLA, Unrestricted Resource Consumption &amp; SSRF)</a> — Authoritative enterprise security review baseline.</li>
+      <li><a href="https://github.com/stripe/smokescreen" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Stripe Engineering — Smokescreen Open-Source SSRF Egress Proxy</a> — Production socket-level CIDR filtering and DNS-rebinding immunity.</li>
+    </ul>
+  </section>
+
+  <label class="day-complete-box">
+    <input type="checkbox" class="day-done-check" data-day="53" />
+    <span class="day-done-body space-y-0.5">
+      <span class="day-done-title block font-semibold text-sm">Mark Day 53 Complete</span>
+      <span class="block text-xs text-[var(--muted-foreground)]">Completed Live PR Audit #3 (OWASP API Top 10: BOLA, JWT Key Confusion, Mass Assignment, DNS-Rebinding SSRF, GraphQL DoS) &amp; LC #215.</span>
+    </span>
+  </label>
+</article>
