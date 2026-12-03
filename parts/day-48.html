@@ -1,0 +1,489 @@
+<article id="day-48" tabindex="-1" data-part="5" data-nav="Day 48 · AI #8: Realtime Voice/Video AI (WebRTC)" data-time="~60 min (80/20)" class="space-y-10">
+  <header class="space-y-3 measure">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 48 of 90 · Part V: AI/ML Infrastructure &amp; Graphs · ~48 min reading + ~12 min coding</p>
+    <h2 class="day-heading font-bold">AI Blueprint #8: Multimodal Voice &amp; Video Real-Time AI Streaming (WebRTC, VAD Turn-Taking, Speculative Tool Calls &amp; Sub-500ms E2E)</h2>
+    <p class="text-[var(--muted-foreground)]">
+      Master OpenAI Realtime, Google Gemini Live, and LiveKit's signature 2026–2027 architecture round: engineering sub-500ms human-cadence voice loops over UDP WebRTC instead of TCP WebSockets, Cascaded Streaming vs. Native Speech-to-Speech trade-offs, semantic turn detection, instant barge-in cancellation, and Minimum Spanning Trees (LC #1584).
+    </p>
+  </header>
+
+  <section class="nutshell-box measure space-y-2.5">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Never stream real-time voice over TCP WebSockets on mobile networks:</strong> One dropped cellular packet triggers TCP Head-of-Line (HoL) retransmission stalls freezing audio for 300–1,000 ms; terminate clients at global edge <strong class="text-[var(--foreground)]">WebRTC UDP SFUs (LiveKit / Daily)</strong> using 20 ms Opus frames + client-side Acoustic Echo Cancellation (AEC)!</li>
+      <li><strong class="text-[var(--foreground)]">Sub-500 ms E2E latency requires aggressive stage pipelining:</strong> A naive wait-for-full-reply cascade burns 2,500+ ms; overlap streaming STT partials &rarr; fast semantic End-of-Turn (EOT) detector &rarr; sentence-streamed LLM tokens &rarr; chunked TTS first-audio-frame (~480 ms total!), OR adopt a <strong class="text-[var(--foreground)]">Native Speech-to-Speech</strong> model (~280–350 ms) when emotional prosody beats strict deterministic tool/audit control!</li>
+      <li><strong class="text-[var(--foreground)]">Turn-taking &amp; Barge-In make or break conversational realism:</strong> Pure silence-timer VAD chops users off mid-sentence during <em>"Um, let me think..."</em>; pair fast acoustic VAD with a tiny 15 ms semantic End-of-Turn model, and flush all downstream TTS queues within <strong>&lt; 80 ms</strong> the instant the user speaks over the bot!</li>
+      <li><strong class="text-[var(--foreground)]">Mask 1.5-second external tool calls without awkward silence:</strong> Emit an immediate natural filler cue (<em>"Let me check that order for you..."</em>) OR launch read-only speculative lookups on stable partial transcripts while keeping mutating actions strictly post-confirmation!</li>
+      <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Graph Mastery #8 — Minimum Spanning Tree (<em>Min Cost to Connect All Points</em>, LC #1584) using <strong class="text-[var(--foreground)]">O(N<sup>2</sup>) Space-O(N) Prim's Algorithm</strong> (beating Kruskal's O(N<sup>2</sup> log N) on dense complete graphs!).</li>
+    </ul>
+  </section>
+
+  <!-- SECTION 1 -->
+  <section class="measure space-y-4 text-[var(--muted-foreground)]">
+    <h3 class="section-heading font-bold text-[var(--foreground)]">1. Human Conversational Physics, Bandwidth Math &amp; Why WebSockets Fail Over Cellular</h3>
+    <p>
+      "Design a Real-Time Multimodal Voice &amp; Video AI Assistant (Customer Support Agent, Live Tutor, or Gemini Live / ChatGPT Voice)" tests a uniquely unforgiving constraint: <strong class="text-[var(--foreground)]">human conversation breaks down psychologically above 500–700 milliseconds of turn-response latency</strong>! Above 800 ms, humans assume the other party didn't hear them, start repeating themselves, collide directly with the delayed bot audio, and hang up in frustration. Anchor your design with crisp real-time media and latency math:
+    </p>
+    <ul class="list-disc pl-5 space-y-1.5">
+      <li><strong class="text-[var(--foreground)]">Scale &amp; Media Bandwidth Math:</strong> <strong>100,000 concurrently active voice/video AI sessions</strong> globally. Audio encoded in <strong>Opus 24 kHz mono</strong> uses just <strong>~32 Kbps (~4 KB/sec)</strong> packed into <strong>50 packets/sec (20 ms frames)</strong> &rarr; 100K streams = <strong>3.2 Gbps audio ingress</strong> (~5M tiny UDP packets/sec!). For live camera/screen-share vision, NEVER stream 30 FPS raw 1080p video into a Vision-Language Model (VLM)—sample strictly <strong>1–2 JPEG/WebP keyframes per second</strong> (adaptive motion-triggered up to 4 FPS only when screen content actually changes!), slashing vision token bills by <strong>15–30&times;</strong> while maintaining crisp visual context!</li>
+      <li><strong class="text-[var(--foreground)]">Why WebRTC UDP Beats WebSockets TCP at the Edge:</strong> On 4G/5G or crowded Wi-Fi with 2% packet loss, a single lost TCP segment blocks the kernel from delivering the next 15 audio frames until retransmission completes—creating robotic 600 ms stutters and cascading playback buffer bloat! <strong class="text-[var(--foreground)]">WebRTC over UDP (SRTP + Opus Forward Error Correction)</strong> simply conceals a missing 20 ms frame cleanly and keeps real-time audio flowing with sub-40 ms network jitter! Deploy stateless Media SFU Edge PoPs in 15+ regions so clients hop onto your private cloud backbone within &lt; 25 ms, carrying audio over stable fiber to regional GPU clusters!</li>
+      <li><strong class="text-[var(--foreground)]">The 500 ms Latency Budget (Every Millisecond Counts!):</strong>
+        Client mic + Opus frame + Edge WebRTC hop: <strong>45 ms</strong> &rarr;
+        Streaming STT finalization + Semantic EOT: <strong>120 ms</strong> &rarr;
+        LLM TTFT (cached prefix + fast Flash/Haiku/Mini or Tensor-Parallel FP8): <strong>180 ms</strong> &rarr;
+        First speakable clause buffered (5–8 words) + Streaming TTS Time-to-First-Audio-Byte: <strong>115 ms</strong> &rarr;
+        WebRTC return hop + jitter buffer: <strong>40 ms</strong> &rarr; <strong>Total End-to-End = 500 ms!</strong>
+      </li>
+    </ul>
+  </section>
+
+  <!-- Figure 48.1: End-to-End Sub-500ms Voice & Video AI Pipeline -->
+  <figure class="book-figure">
+    <svg viewBox="0 0 660 250" class="w-full h-auto" role="img" aria-labelledby="fig481-title fig481-desc">
+      <title id="fig481-title">Figure 48.1: End-to-End Sub-500ms Multimodal Voice &amp; Video Real-Time AI Streaming Architecture</title>
+      <desc id="fig481-desc">Browser/Mobile client captures 20ms Opus audio (with AEC echo cancellation) + 1 FPS adaptive video keyframes over UDP WebRTC to nearest Edge SFU PoP. Edge SFU routes over private fiber to regional Voice Agent Worker running Acoustic Silero VAD + Semantic Turn Detector + Barge-In Interruption Controller. Worker orchestrates either Cascaded Pipeline (Streaming STT -> Cached-Prefix LLM -> Clause-Streamed TTS) OR Native Speech-to-Speech Model, plus parallel Async Tool Execution with filler masking.</desc>
+
+      <defs>
+        <marker id="arr481" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--muted-foreground)" />
+        </marker>
+        <marker id="arr481p" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--primary)" />
+        </marker>
+      </defs>
+
+      <!-- Client -->
+      <rect x="10" y="28" width="114" height="132" rx="7" fill="var(--content)" stroke="var(--border)" stroke-width="1.4" />
+      <text x="67" y="49" text-anchor="middle" fill="var(--foreground)" font-size="9.3" font-weight="700">Client Device</text>
+      <text x="67" y="67" text-anchor="middle" fill="var(--primary)" font-size="8.1">Opus 20ms (32Kbps)</text>
+      <text x="67" y="83" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.9">1–2 FPS Keyframes</text>
+      <text x="67" y="99" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.9">Hardware AEC + NS</text>
+      <text x="67" y="116" text-anchor="middle" fill="var(--success)" font-size="7.9" font-weight="700">UDP WebRTC SRTP</text>
+      <text x="67" y="138" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.6">Zero TCP HoL stall</text>
+
+      <!-- Edge SFU -->
+      <rect x="148" y="28" width="116" height="132" rx="8" fill="color-mix(in srgb, var(--primary) 10%, var(--card))" stroke="var(--primary)" stroke-width="1.5" />
+      <text x="206" y="49" text-anchor="middle" fill="var(--primary)" font-size="9.3" font-weight="700">Edge SFU PoP</text>
+      <text x="206" y="67" text-anchor="middle" fill="var(--foreground)" font-size="8.1">LiveKit / Daily</text>
+      <text x="206" y="83" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.9">15+ Anycast PoPs</text>
+      <text x="206" y="99" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.9">&lt;25ms last-mile</text>
+      <text x="206" y="116" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.9">Opus FEC Repair</text>
+      <text x="206" y="138" text-anchor="middle" fill="var(--primary)" font-size="7.8" font-weight="700">Private Fiber Back</text>
+
+      <!-- Voice Session Controller -->
+      <rect x="290" y="14" width="166" height="162" rx="8" fill="color-mix(in srgb, var(--warning) 10%, var(--card))" stroke="var(--warning)" stroke-width="1.5" />
+      <text x="373" y="34" text-anchor="middle" fill="var(--warning)" font-size="9.3" font-weight="700">Session Controller</text>
+      <rect x="302" y="44" width="142" height="24" rx="4" fill="var(--content)" stroke="var(--border)" />
+      <text x="373" y="60" text-anchor="middle" fill="var(--foreground)" font-size="8">Silero VAD + Semantic EOT</text>
+      <rect x="302" y="74" width="142" height="24" rx="4" fill="color-mix(in srgb, var(--error) 14%, var(--card))" stroke="var(--error)" />
+      <text x="373" y="90" text-anchor="middle" fill="var(--error)" font-size="8" font-weight="700">Barge-In Cancel (&lt;80ms!)</text>
+      <rect x="302" y="104" width="142" height="24" rx="4" fill="var(--content)" stroke="var(--border)" />
+      <text x="373" y="120" text-anchor="middle" fill="var(--foreground)" font-size="8">Sentence Clause Splitter</text>
+      <rect x="302" y="134" width="142" height="28" rx="4" fill="var(--content)" stroke="var(--border)" />
+      <text x="373" y="151" text-anchor="middle" fill="var(--success)" font-size="7.9" font-weight="700">Async Tool + Filler Mask</text>
+
+      <!-- Right AI Pipeline Options -->
+      <rect x="484" y="14" width="166" height="76" rx="8" fill="color-mix(in srgb, var(--chart-2) 10%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+      <text x="567" y="33" text-anchor="middle" fill="var(--chart-2)" font-size="9" font-weight="700">MODE A · CASCADED (~480ms)</text>
+      <text x="567" y="50" text-anchor="middle" fill="var(--foreground)" font-size="8">Stream STT &rarr; LLM &rarr; Stream TTS</text>
+      <text x="567" y="66" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">Full transcript, PII &amp; tool audit</text>
+      <text x="567" y="80" text-anchor="middle" fill="var(--chart-2)" font-size="7.7" font-weight="700">Enterprise Support Default</text>
+
+      <rect x="484" y="100" width="166" height="76" rx="8" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+      <text x="567" y="119" text-anchor="middle" fill="var(--success)" font-size="9" font-weight="700">MODE B · NATIVE S2S (~300ms)</text>
+      <text x="567" y="136" text-anchor="middle" fill="var(--foreground)" font-size="8">Gemini Live / GPT-Realtime</text>
+      <text x="567" y="152" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">Direct audio tokens + emotion</text>
+      <text x="567" y="166" text-anchor="middle" fill="var(--success)" font-size="7.7" font-weight="700">Companion / Tutor Default</text>
+
+      <!-- Bottom Telemetry & Replay Strip -->
+      <rect x="10" y="194" width="640" height="44" rx="7" fill="var(--content)" stroke="var(--border)" />
+      <text x="330" y="212" text-anchor="middle" fill="var(--primary)" font-size="8.8" font-weight="700">VOICE OBSERVABILITY &amp; FINOPS · TRACK EXACT PER-STAGE WATERFALL EVERY TURN!</text>
+      <text x="330" y="228" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">Log <tspan font-family="monospace">vad_ms + stt_ms + llm_ttft_ms + tts_ttfb_ms + barge_in_rate</tspan> &rarr; Drop idle silent audio frames before GPU!</text>
+
+      <!-- Arrows -->
+      <line x1="124" y1="94" x2="147" y2="94" stroke="var(--primary)" stroke-width="1.6" marker-end="url(#arr481p)" />
+      <line x1="264" y1="94" x2="289" y2="94" stroke="var(--primary)" stroke-width="1.6" marker-end="url(#arr481p)" />
+      <line x1="456" y1="62" x2="483" y2="52" stroke="var(--chart-2)" stroke-width="1.5" marker-end="url(#arr481)" />
+      <line x1="456" y1="126" x2="483" y2="138" stroke="var(--success)" stroke-width="1.5" marker-end="url(#arr481)" />
+    </svg>
+    <figcaption><strong>Figure 48.1.</strong> Terminating WebRTC close to the user at Anycast Edge SFUs and carrying clean media streams over private fiber to regional GPU pools prevents public-internet packet loss from destroying conversational cadence.</figcaption>
+  </figure>
+
+  <!-- SECTION 2 -->
+  <section class="space-y-5">
+    <h3 class="section-heading font-bold">2. Pipeline Overlapping, Semantic Turn-Taking, Barge-In &amp; Tool Latency Masking</h3>
+    <div class="measure space-y-4 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">2.1 Breaking the 2.5-Second Wall: Clause-Level Overlapping vs. Native Speech-to-Speech</h4>
+      <p>
+        If a naive developer chains REST APIs sequentially—wait for user to finish (400 ms) &rarr; upload WAV to Whisper (500 ms) &rarr; wait for entire LLM paragraph (1,200 ms) &rarr; synthesize full MP3 in TTS (600 ms)—the user endures <strong>2.7 seconds of dead silence</strong> after every sentence!
+      </p>
+      <p>
+        Achieve natural ~480 ms turn-around inside a <strong class="text-[var(--foreground)]">Cascaded Streaming Pipeline</strong> by overlapping every single stage continuously (Figure 48.2): stream raw 20 ms audio frames live into a streaming ASR model (Deepgram Nova / Speechmatics / Whisper-Streaming) so the transcript is 95% complete the <em>moment</em> the user stops talking (~100 ms finalization!). Immediately stream LLM tokens into a <strong class="text-[var(--foreground)]">Clause/Punctuation Splitter</strong>—the very instant the first short speakable clause finishes (e.g., <em>"Sure thing—"</em> at ~180 ms TTFT + 40 ms), flush it over an already-warm persistent WebSocket to a streaming neural TTS engine (Cartesia / ElevenLabs Flash) emitting First-Audio-Byte in ~75 ms! While the user's ears hear Clause #1, the LLM and TTS are already streaming Clauses #2 and #3 behind it!
+      </p>
+      <p>
+        When should you pick <strong class="text-[var(--foreground)]">Native Multimodal Speech-to-Speech (S2S)</strong> (Gemini Live / OpenAI Realtime) instead of Cascaded? Native S2S skips intermediate text transcription completely—cutting latency down to <strong>~280–350 ms</strong> AND hearing laughter, sarcasm, sighs, and background urgency directly from audio tokens! However, regulated enterprises (banking, healthcare) still frequently choose Cascaded when they need deterministic VPC PII redaction (Day 47), strict word-for-word legal disclaimers, custom brand voice cloning, or cheaper swap-in LLMs!
+      </p>
+    </div>
+
+    <!-- Figure 48.2: Turn-Based 2.7s vs Pipelined 480ms vs Native S2S 300ms -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 186" class="w-full h-auto" role="img" aria-labelledby="fig482-title fig482-desc">
+        <title id="fig482-title">Figure 48.2: Latency Waterfall Comparison — Serial Turn-Based (2,700 ms) vs. Clause-Pipelined Cascade (480 ms) vs. Native S2S (300 ms)</title>
+        <desc id="fig482-desc">Three horizontal time waterfalls compared against the 500ms human natural-turn threshold line. Bar 1 (Serial Naive): VAD 400ms + Full STT 500ms + Full LLM 1200ms + Full TTS 600ms = 2,700ms (broken UX!). Bar 2 (Overlapped Streaming Cascade): Live STT + EOT 120ms + LLM TTFT 180ms + First Clause TTS 115ms + WebRTC 65ms = 480ms (natural cadence!). Bar 3 (Native S2S): Direct Audio Token In -> Native Audio Token Out = 300ms.</desc>
+
+        <!-- 500ms vertical SLA line -->
+        <line x1="234" y1="26" x2="234" y2="174" stroke="var(--success)" stroke-width="1.6" stroke-dasharray="4 3" />
+        <text x="234" y="18" text-anchor="middle" fill="var(--success)" font-size="8.6" font-weight="700">500 ms Human Cadence Threshold</text>
+
+        <!-- Row 1: Naive Serial -->
+        <text x="14" y="49" fill="var(--error)" font-size="8.6" font-weight="700">1. Serial REST</text>
+        <rect x="114" y="34" width="66" height="22" rx="3" fill="var(--muted-foreground)" /><text x="147" y="49" text-anchor="middle" fill="var(--card)" font-size="7.3">VAD 400</text>
+        <rect x="182" y="34" width="84" height="22" rx="3" fill="var(--primary)" /><text x="224" y="49" text-anchor="middle" fill="var(--card)" font-size="7.3">STT 500ms</text>
+        <rect x="268" y="34" width="210" height="22" rx="3" fill="var(--warning)" /><text x="373" y="49" text-anchor="middle" fill="var(--card)" font-size="7.6" font-weight="700">Wait Full LLM (1,200 ms!)</text>
+        <rect x="480" y="34" width="110" height="22" rx="3" fill="var(--error)" /><text x="535" y="49" text-anchor="middle" fill="var(--card)" font-size="7.4">TTS 600ms</text>
+        <text x="622" y="49" text-anchor="middle" fill="var(--error)" font-size="8.2" font-weight="700">2,700ms</text>
+
+        <!-- Row 2: Pipelined Streaming Cascade -->
+        <text x="14" y="99" fill="var(--primary)" font-size="8.6" font-weight="700">2. Pipelined*</text>
+        <rect x="114" y="80" width="38" height="22" rx="3" fill="var(--primary)" /><text x="133" y="95" text-anchor="middle" fill="var(--card)" font-size="7">EOT</text>
+        <rect x="154" y="80" width="44" height="22" rx="3" fill="var(--warning)" /><text x="176" y="95" text-anchor="middle" fill="var(--card)" font-size="7">TTFT</text>
+        <rect x="200" y="80" width="32" height="22" rx="3" fill="var(--success)" /><text x="216" y="95" text-anchor="middle" fill="var(--card)" font-size="6.8">TTS1</text>
+        <rect x="236" y="84" width="244" height="14" rx="3" fill="color-mix(in srgb, var(--success) 18%, var(--card))" stroke="var(--success)" />
+        <text x="358" y="94" text-anchor="middle" fill="var(--success)" font-size="7.5" font-weight="700">User Already Hearing Clause #1 while Clauses 2..N Stream!</text>
+        <text x="622" y="95" text-anchor="middle" fill="var(--success)" font-size="8.4" font-weight="700">~480ms</text>
+
+        <!-- Row 3: Native S2S -->
+        <text x="14" y="148" fill="var(--success)" font-size="8.6" font-weight="700">3. Native S2S*</text>
+        <rect x="114" y="132" width="76" height="22" rx="3" fill="var(--success)" /><text x="152" y="147" text-anchor="middle" fill="var(--card)" font-size="7.4" font-weight="700">Audio&rarr;Audio</text>
+        <rect x="194" y="136" width="210" height="14" rx="3" fill="color-mix(in srgb, var(--chart-2) 18%, var(--card))" stroke="var(--chart-2)" />
+        <text x="299" y="146" text-anchor="middle" fill="var(--chart-2)" font-size="7.5" font-weight="700">Direct Prosody &amp; Emotion (Zero Text Hop!)</text>
+        <text x="622" y="147" text-anchor="middle" fill="var(--success)" font-size="8.4" font-weight="700">~300ms</text>
+      </svg>
+      <figcaption><strong>Figure 48.2.</strong> Never measure only total completion time in voice AI—the single North-Star metric is <strong>Voice-to-Voice Latency (V2V)</strong>: milliseconds from the user's last spoken syllable to the first audible bot waveform reaching their speaker!</figcaption>
+    </figure>
+
+    <!-- Table 48.1 -->
+    <div tabindex="0" role="region" aria-labelledby="t481-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t481-cap">Table 48.1. Real-Time Voice Transport &amp; AI Pipeline Selection Matrix.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Architecture Choice</th>
+            <th scope="col">E2E Latency &amp; UX</th>
+            <th scope="col">Prosody &amp; Auditability</th>
+            <th scope="col">Best Production Fit</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">WebRTC (UDP) + Edge SFU</th>
+            <td data-label="Latency"><strong>40–60 ms</strong> round-trip; resilient to 2–5% packet loss</td>
+            <td data-label="Prosody">Built-in browser AEC, noise suppression, Opus FEC</td>
+            <td data-label="Fit">ALL browser, mobile &amp; browser-to-SIP voice agents</td>
+          </tr>
+          <tr>
+            <th scope="row">WebSocket (TCP)</th>
+            <td data-label="Latency">Prone to 400–1,000 ms HoL stalls on lossy cellular!</td>
+            <td data-label="Prosody">Simple server-to-server fiber transport only</td>
+            <td data-label="Fit">Backend SFU &rarr; Cloud AI API hops (never mobile last-mile!)</td>
+          </tr>
+          <tr>
+            <th scope="row">Cascaded Streaming (STT&rarr;LLM&rarr;TTS)</th>
+            <td data-label="Latency"><strong>450–650 ms</strong> V2V with clause pipelining</td>
+            <td data-label="Prosody">Lower emotion fidelity, <strong>100% deterministic PII &amp; guardrail control</strong></td>
+            <td data-label="Fit">Banking, healthcare, legal &amp; complex enterprise workflows</td>
+          </tr>
+          <tr>
+            <th scope="row">Native Speech-to-Speech (S2S)</th>
+            <td data-label="Latency"><strong>250–380 ms</strong> V2V human-native speed</td>
+            <td data-label="Prosody">Captures tone, laughter, interruptions natively; harder text guardrails</td>
+            <td data-label="Fit">Language tutors, consumer companions, real-time sales</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="measure space-y-4 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">2.2 Semantic End-of-Turn Detection, Instant Barge-In &amp; Speculative Tool Masking</h4>
+      <p>
+        Two UX engineering details separate uncanny-valley voice bots from genuinely magical conversational systems (Figures 48.3 &amp; 48.4):
+      </p>
+      <ul class="list-disc pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]">Acoustic VAD + Semantic End-of-Turn (EOT) + Instant Barge-In (Figure 48.3):</strong> A fixed 600 ms silence timer is always wrong—too slow after a crisp <em>"Yes!"</em> and too fast when a caller pauses mid-thought (<em>"My account number is four nine two..."</em>). Run a lightweight 15 ms <strong class="text-[var(--foreground)]">Semantic Turn-End Classifier</strong> (fine-tuned tiny transformer on streaming transcript + pitch drop) that predicts <code class="inline-code">P(user_finished)</code>: fire after just 200 ms of silence on complete thoughts (<em>"What's my balance?"</em>), and dynamically stretch patience to 1,200 ms when the last word ends in a dangling conjunction (<em>"because..."</em>)! Meanwhile, the instant Acoustic VAD detects sustained user speech (&gt; 150 ms) while the bot is talking (after client AEC strips out the bot's own speaker echo!), execute a <strong class="text-[var(--foreground)]">Hard Barge-In Reset</strong>: abort the LLM stream, cancel the TTS WebSocket, send a <code class="inline-code">FLUSH_AUDIO</code> control packet to clear the WebRTC playback buffer within <strong>&lt; 80 ms</strong>, AND truncate the bot's conversation history strictly to the <em>exact word the user actually heard</em> (not the unsaid remaining paragraph!) so LLM context stays truthful!</li>
+        <li><strong class="text-[var(--foreground)]">Tool-Call Latency Masking (Figure 48.4):</strong> What if the user asks <em>"Where is my package?"</em> and your legacy ERP shipping API takes 1,600 ms? Never leave 1.6 seconds of eerie silence! Either (1) instruct the model to emit a short pre-tool acknowledgment spoken via TTS immediately (<em>"Sure, pulling up your latest shipment now..."</em>) while the async tool RPC runs in parallel behind the audio playback, OR (2) for high-confidence read-only queries, trigger <strong class="text-[var(--foreground)]">Speculative Pre-Fetch</strong> on stable partial STT transcripts 300 ms before the user finishes speaking—caching the API result in RAM so the LLM reads it in 1 ms!</li>
+      </ul>
+    </div>
+
+    <!-- Figure 48.3: Turn-Taking & Barge-In Interruption State Machine -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 184" class="w-full h-auto" role="img" aria-labelledby="fig483-title fig483-desc">
+        <title id="fig483-title">Figure 48.3: Semantic Turn-Taking &amp; Sub-80ms Barge-In Interruption State Machine</title>
+        <desc id="fig483-desc">Four-state voice conversation FSM: LISTENING (Silero VAD + streaming STT) -> Semantic EOT Classifier checks P(done): if dangling phrase ("and um...") stretch timer to 1200ms; if complete thought trigger THINKING/STREAMING in 200ms -> SPEAKING (WebRTC audio out). If user interrupts during SPEAKING: BARGE-IN fires in under 80ms, aborting LLM+TTS, clearing playback buffer, and truncating assistant transcript strictly to last spoken timestamp before returning to LISTENING.</desc>
+
+        <rect x="10" y="34" width="136" height="106" rx="7" fill="color-mix(in srgb, var(--primary) 10%, var(--card))" stroke="var(--primary)" stroke-width="1.5" />
+        <text x="78" y="55" text-anchor="middle" fill="var(--primary)" font-size="9.2" font-weight="700">1. LISTENING</text>
+        <text x="78" y="75" text-anchor="middle" fill="var(--foreground)" font-size="8">Silero Acoustic VAD</text>
+        <text x="78" y="90" text-anchor="middle" fill="var(--foreground)" font-size="8">+ Live STT Partials</text>
+        <text x="78" y="114" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.7">AEC blocks bot echo</text>
+
+        <rect x="174" y="34" width="146" height="106" rx="7" fill="color-mix(in srgb, var(--warning) 10%, var(--card))" stroke="var(--warning)" stroke-width="1.5" />
+        <text x="247" y="55" text-anchor="middle" fill="var(--warning)" font-size="9.2" font-weight="700">2. SEMANTIC EOT</text>
+        <text x="247" y="74" text-anchor="middle" fill="var(--success)" font-size="8" font-weight="700">Complete? &rarr; 200ms</text>
+        <text x="247" y="90" text-anchor="middle" fill="var(--warning)" font-size="8">"Um, wait..." &rarr; 1.2s</text>
+        <text x="247" y="114" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.7">Zero mid-sentence chops</text>
+
+        <rect x="348" y="34" width="136" height="106" rx="7" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="416" y="55" text-anchor="middle" fill="var(--success)" font-size="9.2" font-weight="700">3. SPEAKING</text>
+        <text x="416" y="75" text-anchor="middle" fill="var(--foreground)" font-size="8">LLM Clause &rarr; TTS</text>
+        <text x="416" y="90" text-anchor="middle" fill="var(--foreground)" font-size="8">Track exact spoken</text>
+        <text x="416" y="105" text-anchor="middle" fill="var(--foreground)" font-size="8">audio timestamp!</text>
+        <text x="416" y="125" text-anchor="middle" fill="var(--success)" font-size="7.7">Opus UDP Playback</text>
+
+        <rect x="512" y="34" width="138" height="106" rx="7" fill="color-mix(in srgb, var(--error) 10%, var(--card))" stroke="var(--error)" stroke-width="1.5" />
+        <text x="581" y="55" text-anchor="middle" fill="var(--error)" font-size="9.2" font-weight="700">4. BARGE-IN!</text>
+        <text x="581" y="74" text-anchor="middle" fill="var(--foreground)" font-size="8">&bull; Abort LLM + TTS</text>
+        <text x="581" y="89" text-anchor="middle" fill="var(--foreground)" font-size="8">&bull; Flush Audio (&lt;80ms)</text>
+        <text x="581" y="104" text-anchor="middle" fill="var(--foreground)" font-size="8">&bull; Truncate unsaid text</text>
+        <text x="581" y="125" text-anchor="middle" fill="var(--error)" font-size="7.8" font-weight="700">Back to LISTENING!</text>
+
+        <line x1="146" y1="87" x2="173" y2="87" stroke="var(--primary)" stroke-width="1.6" />
+        <line x1="320" y1="87" x2="347" y2="87" stroke="var(--warning)" stroke-width="1.6" />
+        <line x1="484" y1="87" x2="511" y2="87" stroke="var(--error)" stroke-width="1.6" />
+        <path d="M 581 140 L 581 164 L 78 164 L 78 141" fill="none" stroke="var(--error)" stroke-width="1.4" stroke-dasharray="4 3" />
+      </svg>
+      <figcaption><strong>Figure 48.3.</strong> Truncating the assistant's context history at the exact audio playback cursor upon Barge-In stops the bizarre bug where the bot thinks it already told the user something that was cut off mid-sentence!</figcaption>
+    </figure>
+
+    <!-- Figure 48.4: Speculative Tool Pre-Fetch & Filler-Phrase Masking -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 172" class="w-full h-auto" role="img" aria-labelledby="fig484-title fig484-desc">
+        <title id="fig484-title">Figure 48.4: Masking Multi-Second Tool Latency With Natural Conversational Fillers &amp; Speculative Read Pre-Fetch</title>
+        <desc id="fig484-desc">Two-track parallel timeline during a 1,400ms Order Lookup API call: Audio Track plays natural spoken bridge ("Let me pull up your latest order...") over 1,100ms while Backend Track executes the CRM REST RPC concurrently in 1,400ms -> user perceives only 300ms pause instead of 1,400ms dead air! Read-only lookups can even fire speculatively on stable STT partials.</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10" font-weight="700">MASKING 1,400 ms EXTERNAL TOOL LATENCY &rarr; 300 ms PERCEIVED WAIT!</text>
+
+        <!-- Track 1: Audio UX -->
+        <text x="14" y="59" fill="var(--success)" font-size="8.6" font-weight="700">Audio to Ear:</text>
+        <rect x="114" y="42" width="268" height="26" rx="4" fill="color-mix(in srgb, var(--success) 18%, var(--card))" stroke="var(--success)" />
+        <text x="248" y="59" text-anchor="middle" fill="var(--success)" font-size="8.2" font-weight="700">"Pulling up your latest shipment..." (1,100ms)</text>
+        <rect x="386" y="42" width="54" height="26" rx="4" fill="var(--content)" stroke="var(--border)" stroke-dasharray="3 2" />
+        <text x="413" y="59" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.4">300ms</text>
+        <rect x="444" y="42" width="204" height="26" rx="4" fill="color-mix(in srgb, var(--primary) 18%, var(--card))" stroke="var(--primary)" />
+        <text x="546" y="59" text-anchor="middle" fill="var(--primary)" font-size="8.2" font-weight="700">"It arrives tomorrow by 5 PM!"</text>
+
+        <!-- Track 2: Backend Tool RPC -->
+        <text x="14" y="105" fill="var(--warning)" font-size="8.6" font-weight="700">Backend RPC:</text>
+        <rect x="114" y="88" width="326" height="26" rx="4" fill="color-mix(in srgb, var(--warning) 16%, var(--card))" stroke="var(--warning)" />
+        <text x="277" y="105" text-anchor="middle" fill="var(--warning)" font-size="8.2" font-weight="700">Async GET /erp/orders/latest (1,400 ms running in parallel!)</text>
+        <rect x="444" y="88" width="204" height="26" rx="4" fill="var(--content)" stroke="var(--border)" />
+        <text x="546" y="105" text-anchor="middle" fill="var(--foreground)" font-size="8">LLM synthesizes tool JSON &rarr; TTS</text>
+
+        <text x="330" y="148" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.2"><tspan fill="var(--error)" font-weight="700">Rule:</tspan> Speculate ONLY on idempotent read-only GET tools — NEVER speculatively execute POST/refunds before final turn lock!</text>
+      </svg>
+      <figcaption><strong>Figure 48.4.</strong> Overlapping spoken acknowledgment phrases with async backend API calls eliminates 80% of perceived dead air during enterprise CRM/database tool calls.</figcaption>
+    </figure>
+
+    <!-- Table 48.2 -->
+    <div tabindex="0" role="region" aria-labelledby="t482-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t482-cap">Table 48.2. Multimodal Voice AI 3 AM Failure Modes &amp; Production Safeguards.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Failure Mode</th>
+            <th scope="col">Symptom</th>
+            <th scope="col">Production Fix</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Self-Echo Barge-In Loop</th>
+            <td data-label="Symptom">Bot hears its own speaker output, interrupts itself endlessly!</td>
+            <td data-label="Fix">Enable WebRTC hardware AEC + server-side far-end reference ducking + 150 ms minimum speech duration filter</td>
+          </tr>
+          <tr>
+            <th scope="row">Idle Silence GPU Burn</th>
+            <td data-label="Symptom">Users leave voice session open silently for 20 min burning $0.10/min!</td>
+            <td data-label="Fix">Edge Silero VAD gates silence frames (send 0 tokens to GPU during silence) + 90s idle prompt &rarr; auto-disconnect!</td>
+          </tr>
+          <tr>
+            <th scope="row">TTS Stream Stall</th>
+            <td data-label="Symptom">Primary TTS vendor spikes to 900 ms TTFB ruining voice cadence</td>
+            <td data-label="Fix">Maintain warm standby WebSocket to secondary TTS provider; hedge switch automatically if TTFB &gt; 350 ms</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- Listing 48.1 -->
+    <div>
+      <p class="code-caption">Listing 48.1 · src/voice/turn-controller.ts — Real-Time Clause-Pipelined Voice Controller With Sub-80ms Barge-In Cancellation (TypeScript)</p>
+<pre class="book-code"><code class="language-typescript">export class VoiceTurnController {
+  private activeTurnAbort: AbortController | null = null;
+  private spokenChars = 0;
+
+  constructor(
+    private readonly llm: StreamingLlm,
+    private readonly tts: StreamingTts,
+    private readonly webrtcOut: AudioTrackSink
+  ) {}
+
+  /** Fires immediately when AEC-filtered VAD detects sustained user speech (&gt;150ms). */
+  onUserBargeIn() {
+    if (!this.activeTurnAbort) return;
+    this.activeTurnAbort.abort();        // Cancel in-flight LLM + TTS streams immediately
+    this.activeTurnAbort = null;
+    this.webrtcOut.flushPlaybackQueue(); // Clears client/SFU audio buffer within &lt;80ms!
+    // Truncate assistant turn in memory strictly to `this.spokenChars` heard by user!
+  }
+
+  async onTurnFinalized(transcript: string, history: ChatMessage[]) {
+    this.onUserBargeIn();                // Guarantee single active generation turn
+    const ctrl = new AbortController();
+    this.activeTurnAbort = ctrl;
+    this.spokenChars = 0;
+
+    let clauseBuf = "";
+    const tokenStream = this.llm.stream(history, transcript, { signal: ctrl.signal });
+
+    for await (const delta of tokenStream) {
+      if (ctrl.signal.aborted) break;
+      clauseBuf += delta;
+      // Flush as soon as first natural clause boundary completes (~5-12 words)!
+      if (/[.!?;:\n]\s*$/.test(clauseBuf) &amp;&amp; clauseBuf.length &gt;= 24) {
+        await this.speakClause(clauseBuf, ctrl.signal);
+        clauseBuf = "";
+      }
+    }
+    if (!ctrl.signal.aborted &amp;&amp; clauseBuf.trim()) {
+      await this.speakClause(clauseBuf, ctrl.signal);
+    }
+  }
+
+  private async speakClause(text: string, signal: AbortSignal) {
+    for await (const opusFrame of this.tts.synthesizeStream(text, { signal })) {
+      if (signal.aborted) return;
+      this.webrtcOut.pushOpusFrame(opusFrame);
+    }
+    this.spokenChars += text.length;
+  }
+}</code></pre>
+    </div>
+  </section>
+
+  <!-- SECTION 3: 20% CODING BLOCK -->
+  <section class="space-y-5 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-2">
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~12 Minutes</p>
+      <h3 class="section-heading font-bold">3. Graph Mastery #8: Minimum Spanning Tree (<code class="inline-code">Min Cost to Connect All Points</code> LC #1584 — Prim vs. Kruskal)</h3>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">LC #1584 (Min Cost to Connect All Points)</strong> asks for the minimum Manhattan-distance cable network linking all <code class="inline-code">N</code> 2D points into one connected graph—a textbook <strong class="text-[var(--foreground)]">Minimum Spanning Tree (MST)</strong>! Here is the exact algorithmic trade-off that earns Staff credit immediately:
+      </p>
+      <ul class="list-disc pl-5 space-y-1 text-sm text-[var(--muted-foreground)]">
+        <li><strong class="text-[var(--foreground)]">Why Kruskal's Is Suboptimal on Complete Graphs:</strong> Kruskal's (sort all edges + Day 45's <code class="inline-code">UnionFind</code>) shines on <em>sparse</em> graphs (<code class="inline-code">O(E log E)</code>). On a complete graph of <code class="inline-code">N = 1,000</code> points, there are <code class="inline-code">E = N(N-1)/2 &asymp; 500,000</code> edges—materializing and sorting half a million tuples burns <code class="inline-code">O(N<sup>2</sup> log N)</code> time and <code class="inline-code">O(N<sup>2</sup>)</code> RAM!</li>
+        <li><strong class="text-[var(--foreground)]">Optimal Dense Prim's (<code class="inline-code">O(N<sup>2</sup>)</code> Time, <code class="inline-code">O(N)</code> Space!):</strong> Maintain a single 1D array <code class="inline-code">min_dist[i]</code> storing the shortest edge connecting unvisited point <code class="inline-code">i</code> to the growing MST! Repeat <code class="inline-code">N</code> times: pick the unvisited node <code class="inline-code">u</code> with smallest <code class="inline-code">min_dist[u]</code>, add it to the MST, and relax <code class="inline-code">min_dist[v] = min(min_dist[v], manhattan(u, v))</code> for all remaining unvisited points! Zero edge list, zero heap overhead, blazing <code class="inline-code">O(N<sup>2</sup>)</code> time and <code class="inline-code">O(N)</code> RAM!</li>
+      </ul>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 48.2 · Python — LC #1584 Min Cost to Connect All Points (Optimal Dense Prim's MST · O(N<sup>2</sup>) Time, O(N) Space)</p>
+<pre class="book-code"><code class="language-python">def min_cost_connect_points(points: list[list[int]]) -&gt; int:
+    """
+    LC #1584: Dense Prim's Algorithm for a complete N-point graph.
+    Avoids materializing and sorting all N*(N-1)/2 edges (unlike Kruskal's O(N^2 log N))!
+    Time: O(N^2) | Space: O(N)
+    """
+    n = len(points)
+    in_mst = [False] * n
+    min_dist = [float("inf")] * n
+    min_dist[0] = 0
+    total_cost = 0
+
+    for _ in range(n):
+        # 1. Pick closest unvisited point to the current MST
+        u = -1
+        best = float("inf")
+        for i in range(n):
+            if not in_mst[i] and min_dist[i] &lt; best:
+                best = min_dist[i]
+                u = i
+
+        in_mst[u] = True
+        total_cost += int(best)
+        ux, uy = points[u]
+
+        # 2. Relax Manhattan distance to all remaining unvisited points in O(N)
+        for v in range(n):
+            if not in_mst[v]:
+                d = abs(ux - points[v][0]) + abs(uy - points[v][1])
+                if d &lt; min_dist[v]:
+                    min_dist[v] = d
+
+    return total_cost</code></pre>
+    </div>
+
+    <!-- Figure 48.5: Prim's Dense MST Growing Cut Visual -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 192" class="w-full h-auto" role="img" aria-labelledby="fig485-title fig485-desc">
+        <title id="fig485-title">Figure 48.5: LC #1584 Dense Prim's Minimum Spanning Tree Growing Cut vs. Kruskal Sparse Trade-Off</title>
+        <desc id="fig485-desc">Left shows 4 2D points A(0,0), B(2,2), C(3,10), D(5,2) connected greedily by shortest cut edges: A->B (cost 4), B->D (cost 3), B->C (cost 9) = Total MST cost 16. Right compares Prim's O(N^2)/O(N) dense array sweep (best when E ~ N^2) vs. Kruskal's O(E log E) Union-Find (best when graph is sparse with explicit edge list).</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">LC #1584 · PRIM'S MST CUT PROPERTY (DENSE O(N&sup2;) / O(N) SPACE)</text>
+
+        <!-- Left MST Graph -->
+        <line x1="62" y1="148" x2="136" y2="112" stroke="var(--success)" stroke-width="2.4" />
+        <line x1="136" y1="112" x2="232" y2="112" stroke="var(--success)" stroke-width="2.4" />
+        <line x1="136" y1="112" x2="164" y2="54" stroke="var(--success)" stroke-width="2.4" />
+        <line x1="62" y1="148" x2="232" y2="112" stroke="var(--border)" stroke-width="1.2" stroke-dasharray="3 3" />
+
+        <text x="92" y="122" fill="var(--success)" font-size="8.6" font-weight="700" font-family="monospace">4</text>
+        <text x="184" y="105" fill="var(--success)" font-size="8.6" font-weight="700" font-family="monospace">3</text>
+        <text x="136" y="78" fill="var(--success)" font-size="8.6" font-weight="700" font-family="monospace">9</text>
+        <text x="152" y="148" fill="var(--muted-foreground)" font-size="7.8" font-family="monospace">7 (skip)</text>
+
+        <g font-family="monospace" text-anchor="middle" font-size="9.5" font-weight="700">
+          <circle cx="62" cy="148" r="14" fill="color-mix(in srgb, var(--primary) 22%, var(--card))" stroke="var(--primary)" stroke-width="1.8" /><text x="62" y="152" fill="var(--primary)">A</text>
+          <circle cx="136" cy="112" r="14" fill="color-mix(in srgb, var(--success) 20%, var(--card))" stroke="var(--success)" stroke-width="1.8" /><text x="136" y="116" fill="var(--success)">B</text>
+          <circle cx="232" cy="112" r="14" fill="color-mix(in srgb, var(--success) 20%, var(--card))" stroke="var(--success)" /><text x="232" y="116" fill="var(--success)">D</text>
+          <circle cx="164" cy="54" r="14" fill="color-mix(in srgb, var(--success) 20%, var(--card))" stroke="var(--success)" /><text x="164" y="58" fill="var(--success)">C</text>
+        </g>
+
+        <!-- Right Comparison Box -->
+        <rect x="282" y="34" width="366" height="146" rx="8" fill="var(--content)" stroke="var(--border)" />
+        <text x="465" y="54" text-anchor="middle" fill="var(--primary)" font-size="9.3" font-weight="700">PRIM'S VS. KRUSKAL'S SELECTION RULE</text>
+        <text x="298" y="78" fill="var(--success)" font-size="8.4" font-weight="700">&bull; Dense / Complete Graph (E &asymp; V&sup2;, LC #1584):</text>
+        <text x="308" y="95" fill="var(--foreground)" font-size="8.2">Array-based Prim's = <tspan font-family="monospace" font-weight="700">O(V&sup2;)</tspan> time, <tspan font-family="monospace" font-weight="700">O(V)</tspan> space (ZERO edge sort!)</text>
+        <text x="298" y="120" fill="var(--chart-2)" font-size="8.4" font-weight="700">&bull; Sparse Graph With Edge List (E &lt;&lt; V&sup2;):</text>
+        <text x="308" y="137" fill="var(--foreground)" font-size="8.2">Kruskal's (Sort + Day 45 UnionFind) = <tspan font-family="monospace" font-weight="700">O(E log E)</tspan> time!</text>
+        <text x="465" y="164" text-anchor="middle" fill="var(--warning)" font-size="8">MST always picks strictly V - 1 edges totaling 4 + 3 + 9 = 16!</text>
+      </svg>
+      <figcaption><strong>Figure 48.5.</strong> Stating the exact dense-vs-sparse complexity trade-off (Prim's <code class="inline-code">O(N<sup>2</sup>)</code> array scan vs. Kruskal's <code class="inline-code">O(E log E)</code> Union-Find) immediately signals algorithmic maturity!</figcaption>
+    </figure>
+  </section>
+
+  <!-- SECTION 4: RAPID RETENTION CHECK -->
+  <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
+    <h3 class="section-heading font-bold">4. 3-Minute Rapid Retention Check</h3>
+    <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Why does WebRTC over UDP outperform WebSockets over TCP for real-time voice AI on mobile networks?</strong> TCP enforces strict in-order delivery so one dropped cellular packet triggers 300–1,000 ms Head-of-Line retransmission freezes, whereas WebRTC UDP uses Opus Forward Error Correction to maintain smooth sub-50 ms voice cadence!</li>
+      <li><strong class="text-[var(--foreground)]">How does a Cascaded Voice Pipeline cut latency from ~2,700 ms down to ~480 ms?</strong> By overlapping live streaming STT, a fast semantic End-of-Turn detector, and flushing the very first completed 6-word LLM clause directly into a warm streaming TTS socket so the user hears Clause #1 while Clauses #2–N still generate!</li>
+      <li><strong class="text-[var(--foreground)]">What three actions must happen within &lt; 80 ms during a user Barge-In interruption?</strong> Abort in-flight LLM &amp; TTS streams, flush the WebRTC audio playback queue, and truncate the bot's conversation memory strictly to the last word the user actually heard!</li>
+      <li><strong class="text-[var(--foreground)]">Why does array-based Prim's (<code class="inline-code">O(N<sup>2</sup>)</code> time, <code class="inline-code">O(N)</code> space) beat Kruskal's on LC #1584?</strong> Because all <code class="inline-code">N</code> 2D points form a complete graph of <code class="inline-code">N(N-1)/2</code> edges—Prim's scans a 1D <code class="inline-code">min_dist</code> array without ever allocating or sorting <code class="inline-code">O(N<sup>2</sup>)</code> edges!</li>
+    </ol>
+  </section>
+
+  <section class="refs-box measure space-y-2 text-sm text-[var(--muted-foreground)]">
+    <h3 class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">Optional Further Reading</h3>
+    <ul class="list-disc pl-5 space-y-1">
+      <li><a href="https://docs.livekit.io/agents/" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">LiveKit Agents Architecture — WebRTC Edge SFUs, Semantic Turn Detection &amp; Barge-In</a> — Open-source production stack for sub-500ms multimodal voice/video agents.</li>
+      <li><a href="https://webrtc.org/getting-started/overview" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">WebRTC Standards — ICE, DTLS, SRTP &amp; Opus Low-Latency Audio Transport</a> — Why UDP media transport and client AEC anchor real-time conversational AI.</li>
+    </ul>
+  </section>
+
+  <label class="day-complete-box">
+    <input type="checkbox" class="day-done-check" data-day="48" />
+    <span class="day-done-body space-y-0.5">
+      <span class="day-done-title block font-semibold text-sm">Mark Day 48 Complete</span>
+      <span class="block text-xs text-[var(--muted-foreground)]">Completed AI Blueprint #8 (WebRTC Sub-500ms Voice/Video AI, Semantic EOT, Barge-In, Speculative Tool Masking) &amp; LC #1584 Prim's MST.</span>
+    </span>
+  </label>
+</article>
