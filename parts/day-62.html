@@ -1,0 +1,514 @@
+<article id="day-62" tabindex="-1" data-part="7" data-nav="Day 62 · Memory Leaks, Pool Starvation & DP" data-time="~60 min (80/20)" class="space-y-10">
+  <header class="space-y-3 measure">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 62 of 90 · Part VII: Production Debugging, API Craft, Testing &amp; Dynamic Programming · ~48 min reading + ~12 min coding</p>
+    <h2 class="day-heading font-bold">Production Debugging Playbook #2: Hunting Memory Leaks, Heap Bloat &amp; Connection-Pool Starvation (Node / JVM / Postgres / Redis)</h2>
+    <p class="text-[var(--muted-foreground)]">
+      Master the cross-layer 3 AM cascade where memory leaks, PostgreSQL/PgBouncer pool exhaustion, and Redis cache eviction storms amplify each other into OOMKills: diagnosing RSS vs. V8 heap vs. native buffers, the Three-Snapshot Retainer Diff technique, killing zombie <code class="inline-code">idle in transaction</code> sessions, and solving LC #213 (House Robber II) + LC #5 (Longest Palindromic Substring).
+    </p>
+  </header>
+
+  <section class="nutshell-box measure space-y-2.5">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Never look only at container RSS—split Heap vs. Native/External Memory:</strong> A climbing sawtooth trough in V8 <code class="inline-code">heapUsed</code> (or JVM Old Gen / Go <code class="inline-code">inuse_space</code>) is a managed object leak; flat heap with rising RSS means native C++ buffers, unclosed TLS/DB sockets, or glibc arena fragmentation!</li>
+      <li><strong class="text-[var(--foreground)]">Pinpoint managed leaks with the Three-Snapshot Comparison Technique:</strong> Capture Baseline (S1) &rarr; Under Load (S2) &rarr; After Cool-Down (S3), diff objects allocated between S1 and S2 that STILL survive in S3, and trace their exact <strong>Retainers</strong> root path!</li>
+      <li><strong class="text-[var(--foreground)]">PgBouncer <code class="inline-code">cl_waiting</code> + Postgres <code class="inline-code">idle in transaction</code> = Instant Pool Starvation:</strong> Always enforce <code class="inline-code">statement_timeout</code>, <code class="inline-code">idle_in_transaction_session_timeout</code>, and fast client <code class="inline-code">connectionTimeoutMillis</code> so slow queries fail fast instead of piling up unbounded queued Promises in RAM!</li>
+      <li><strong class="text-[var(--foreground)]">Beware the Redis Eviction Cascade:</strong> Surging <code class="inline-code">evicted_keys</code> &rarr; DB fallback stampede &rarr; PgBouncer starvation &rarr; backlogged sockets/buffers &rarr; application OOMKill! Protect the DB with fallback circuit breakers and LFU eviction!</li>
+      <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Circular DP Reduction (<em>House Robber II</em>, LC #213) &amp; Palindrome Substring Center Expansion vs. Interval DP (<em>Longest Palindromic Substring</em>, LC #5)!</li>
+    </ul>
+  </section>
+
+  <!-- SECTION 1 -->
+  <section class="space-y-6">
+    <div class="measure space-y-4">
+      <h3 class="section-heading font-bold">1. Deconstructing Memory Growth: RSS, Managed Heap, Native Buffers &amp; Retainers</h3>
+      <p class="text-[var(--muted-foreground)]">
+        Containers rarely die from a single catastrophic allocation; they die from a slow, stealthy <strong class="text-[var(--foreground)]">rising-trough sawtooth</strong> over 18 hours until the Linux kernel's OOM Killer slams them with <code class="inline-code">Exit Code 137 (SIGKILL)</code>—wiping volatile diagnostic state right before anyone wakes up. The first mistake engineers make during a memory incident is staring exclusively at Kubernetes container <code class="inline-code">working_set_bytes</code> (RSS) without decomposing <em>which memory allocator</em> is leaking.
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        In any modern production runtime (Node.js V8, JVM, Go, Python), process memory breaks down into three distinct regions whose remediation paths are completely different:
+      </p>
+      <ol class="list-decimal pl-5 space-y-2 text-[var(--muted-foreground)]">
+        <li><strong class="text-[var(--foreground)]">Managed Heap (<code class="inline-code">heapUsed</code> / JVM Old Gen / Go <code class="inline-code">inuse_space</code>):</strong> Objects reachable from GC roots (globals, module singletons, active closures, timers, event emitters). The unmistakable signature of a managed leak is a <strong class="text-[var(--foreground)]">sawtooth graph whose post-GC floor rises monotonically</strong> every hour—GC runs aggressively, frees short-lived request garbage, yet leaves a growing permanent sediment behind.</li>
+        <li><strong class="text-[var(--foreground)]">Native / External Memory (<code class="inline-code">external</code>, <code class="inline-code">arrayBuffers</code>, JVM Off-Heap <code class="inline-code">DirectByteBuffer</code>, C-bindings):</strong> Memory allocated outside the garbage collector's main heap—such as uncompressed image buffers, streaming TLS/HTTP socket buffers, gRPC native channels, or PDF/WASM modules. Here, <code class="inline-code">heapUsed</code> looks completely flat and healthy at 180 MB while container RSS marches steadily toward the 2 GB cgroup ceiling and crashes!</li>
+        <li><strong class="text-[var(--foreground)]">Allocator Fragmentation &amp; Page Cache Accounting:</strong> Sometimes your process isn't leaking live objects at all—glibc <code class="inline-code">malloc</code> spawns per-thread memory arenas that hold freed pages without returning them promptly to the OS, or Kubernetes <code class="inline-code">memory.stat</code> counts inactive file cache if misread. Switching high-concurrency Node/Python/Rust services to <code class="inline-code">jemalloc</code> or <code class="inline-code">mimalloc</code> routinely trims RSS bloat by 25–40% overnight!</li>
+      </ol>
+    </div>
+
+    <!-- Figure 62.1: The Three-Snapshot Heap Diff & Retainer Chain -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 220" class="w-full h-auto" role="img" aria-labelledby="fig621-title fig621-desc">
+        <title id="fig621-title">Figure 62.1: The Three-Snapshot Memory Leak Isolation Technique &amp; Retainer Path</title>
+        <desc id="fig621-desc">Chart of rising-trough heap sawtooth with three capture points: Snapshot 1 at steady baseline, Snapshot 2 after 30 minutes of traffic, Snapshot 3 after idle GC. Below, a pipeline filters objects allocated between S1 and S2 that remain retained in S3, walking the DevTools/MAT Retainers tree directly to the leaking root (e.g., global EventEmitter or unbounded Map cache).</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">THREE-SNAPSHOT LEAK HUNT · ISOLATING SURVIVING OBJECTS IN 3 MINUTES</text>
+
+        <!-- Sawtooth chart -->
+        <rect x="14" y="34" width="356" height="172" rx="8" fill="var(--content)" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="192" y="52" text-anchor="middle" fill="var(--primary)" font-size="8.4" font-weight="700">RISING-TROUGH HEAP SAWTOOTH</text>
+
+        <!-- Axes -->
+        <line x1="36" y1="176" x2="352" y2="176" stroke="var(--border)" stroke-width="1.3" />
+        <line x1="36" y1="64" x2="36" y2="176" stroke="var(--border)" stroke-width="1.3" />
+
+        <!-- Rising baseline dashed line -->
+        <line x1="42" y1="162" x2="344" y2="108" stroke="var(--error)" stroke-width="1.3" stroke-dasharray="4 3" />
+        <text x="278" y="138" fill="var(--error)" font-size="7.4" font-weight="700">Rising GC Floor!</text>
+
+        <!-- Sawtooth curve -->
+        <polyline points="42,162 72,126 76,154 114,114 118,144 162,100 166,134 214,88 218,122 272,76 276,112 332,96 336,108" fill="none" stroke="var(--primary)" stroke-width="2" />
+
+        <!-- Snapshots S1, S2, S3 -->
+        <circle cx="76" cy="154" r="4.5" fill="var(--success)" />
+        <text x="76" y="192" text-anchor="middle" fill="var(--success)" font-size="7.7" font-weight="700">S1 (Warm)</text>
+
+        <circle cx="218" cy="122" r="4.5" fill="var(--warning)" />
+        <text x="218" y="192" text-anchor="middle" fill="var(--warning)" font-size="7.7" font-weight="700">S2 (+30m)</text>
+
+        <circle cx="336" cy="108" r="4.5" fill="var(--error)" />
+        <text x="336" y="192" text-anchor="middle" fill="var(--error)" font-size="7.7" font-weight="700">S3 (Idle GC)</text>
+
+        <!-- Right: Retainer Chain -->
+        <rect x="384" y="34" width="264" height="172" rx="8" fill="var(--card)" stroke="var(--warning)" stroke-width="1.4" />
+        <text x="516" y="52" text-anchor="middle" fill="var(--warning)" font-size="8.4" font-weight="700">FILTER: ALLOC IN (S1..S2) &amp; LIVE IN S3</text>
+
+        <rect x="398" y="64" width="236" height="28" rx="5" fill="color-mix(in srgb, var(--error) 10%, var(--card))" stroke="var(--error)" />
+        <text x="516" y="82" text-anchor="middle" fill="var(--foreground)" font-size="7.8" font-family="monospace">GC Root: global.sessionCache (Map)</text>
+
+        <text x="516" y="104" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">&darr; retains 48,200 entries (no TTL/LRU!)</text>
+
+        <rect x="398" y="112" width="236" height="28" rx="5" fill="color-mix(in srgb, var(--warning) 10%, var(--card))" stroke="var(--warning)" />
+        <text x="516" y="130" text-anchor="middle" fill="var(--foreground)" font-size="7.8" font-family="monospace">Closure context &rarr; req/res Buffer</text>
+
+        <text x="516" y="152" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">&darr; Retained Size: +640 MB Delta!</text>
+
+        <rect x="398" y="160" width="236" height="32" rx="5" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" />
+        <text x="516" y="179" text-anchor="middle" fill="var(--success)" font-size="7.7" font-weight="700">Fix: Bounded LRU + removeListener()</text>
+      </svg>
+      <figcaption class="figure-caption">Figure 62.1 — Taking only ONE snapshot produces noisy false leads; the Three-Snapshot diff isolates the exact objects allocated during traffic that refuse to be garbage-collected even after load stops.</figcaption>
+    </figure>
+
+    <div class="measure space-y-4">
+      <h4 class="subsection-heading font-semibold">1.1 The Five Most Common Production Memory Leaks in 2026–2027 Services</h4>
+      <p class="text-[var(--muted-foreground)]">
+        Across Node.js, Go, JVM, and Python backends, 90% of real memory leaks come from just five recurring patterns:
+      </p>
+      <ul class="list-disc pl-5 space-y-2 text-[var(--muted-foreground)]">
+        <li><strong class="text-[var(--foreground)]">Unbounded In-Process Caches &amp; Cardinality-Exploding Metrics Maps:</strong> A developer adds a quick <code class="inline-code">const cache = new Map()</code> (or a Prometheus metric label containing raw <code class="inline-code">user_id</code> / <code class="inline-code">request_path</code>!) with no max size or LRU eviction. Always use a bounded LRU cache with explicit max bytes/entries and strictly cap telemetry label cardinality!</li>
+        <li><strong class="text-[var(--foreground)]">Dangling Event Listeners &amp; Timers:</strong> Registering <code class="inline-code">emitter.on('update', handler)</code> per incoming WebSocket or HTTP request without calling <code class="inline-code">emitter.off(...)</code> on <code class="inline-code">close</code>/<code class="inline-code">abort</code> pins the entire request closure and socket buffer forever!</li>
+        <li><strong class="text-[var(--foreground)]">Unclosed Streams, HTTP Bodies &amp; Go Goroutine Leaks:</strong> Failing to drain and close an HTTP response body (<code class="inline-code">defer resp.Body.Close()</code> in Go or consuming <code class="inline-code">undici</code>/<code class="inline-code">fetch</code> streams in Node.js) leaks both TCP file descriptors and underlying read buffers!</li>
+        <li><strong class="text-[var(--foreground)]">Closure Capture of Oversized Parent Scopes:</strong> In JavaScript/V8, all nested closures inside the same outer function share ONE heap-allocated <code class="inline-code">Context</code> object—keeping a tiny callback alive silently retains a 10 MB parsed JSON payload declared in the sibling scope!</li>
+        <li><strong class="text-[var(--foreground)]">Unbounded In-Flight Request Queues During Downstream Stalls:</strong> When Postgres or an upstream API slows down, new requests keep arriving and piling up in memory as unresolved Promises, pending goroutines, or buffered request bodies—turning a downstream database latency issue into an immediate app-tier OOM crash!</li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- SECTION 2 -->
+  <section class="space-y-6 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-4">
+      <h3 class="section-heading font-bold">2. Connection-Pool Starvation &amp; The Redis-to-Postgres OOM Cascade</h3>
+      <p class="text-[var(--muted-foreground)]">
+        This brings us to the single most famous cross-layer outage pattern in Staff SRE interviews: <strong class="text-[var(--foreground)]">the Redis Eviction &rarr; PgBouncer Pool Starvation &rarr; Application Heap OOM Cascade</strong>! Every layer looks broken simultaneously on the monitoring wall, and fixing the wrong layer (like blindly scaling app pods from 20 to 80!) actually makes the outage 4x worse by multiplying database connection pressure!
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        Trace how the dominoes fall in production:
+      </p>
+      <ol class="list-decimal pl-5 space-y-2 text-[var(--muted-foreground)]">
+        <li><strong class="text-[var(--foreground)]">Domino 1 — Redis Memory Pressure &amp; Eviction Surge:</strong> Redis hits <code class="inline-code">maxmemory</code> and begins aggressively evicting hot keys (<code class="inline-code">evicted_keys</code> climbs in <code class="inline-code">INFO stats</code>). Cache hit ratio drops from 97% to 62%.</li>
+        <li><strong class="text-[var(--foreground)]">Domino 2 — Cache Miss Stampede Hits PostgreSQL / PgBouncer:</strong> Read traffic falling through to Postgres jumps 12x! Worse, if your app runs long transactions or makes an external HTTP call <em>inside</em> an open SQL transaction (<code class="inline-code">idle in transaction</code>!), server connections stay pinned for seconds instead of 2 milliseconds.</li>
+        <li><strong class="text-[var(--foreground)]">Domino 3 — PgBouncer Starvation (<code class="inline-code">cl_waiting</code> &amp; <code class="inline-code">maxwait</code> Spike):</strong> Every slot in <code class="inline-code">default_pool_size</code> is busy (<code class="inline-code">sv_active == max</code>). New queries queue inside PgBouncer (<code class="inline-code">cl_waiting</code> shoots into the hundreds) and inside each application's local <code class="inline-code">pg.Pool</code>!</li>
+        <li><strong class="text-[var(--foreground)]">Domino 4 — App Heap Bloat &amp; Cascading OOMKill:</strong> Because client pools lack a tight <code class="inline-code">connectionTimeoutMillis</code> (e.g., defaulting to wait forever!) and have no concurrency load-shedding, thousands of queued HTTP requests accumulate large JSON payloads and Promise chains inside V8/JVM RAM until pods OOMKill one by one—shifting even more load onto surviving pods!</li>
+      </ol>
+    </div>
+
+    <!-- Figure 62.2: The Cross-Layer Cascade (Redis -> PgBouncer -> App OOM) -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 212" class="w-full h-auto" role="img" aria-labelledby="fig622-title fig622-desc">
+        <title id="fig622-title">Figure 62.2: The 4-Domino Cross-Layer Production Cascade &amp; Where to Break the Chain</title>
+        <desc id="fig622-desc">Horizontal 4-stage cascade diagram: 1 Redis evicted_keys spike cuts hit rate -> 2 DB fallback stampede + idle-in-tx saturates PgBouncer (cl_waiting spike) -> 3 App request queues and Promise buffers bloat RAM -> 4 Pods OOMKill (Exit 137) increasing load on survivors. Bottom guardrail row marks exact circuit breakers at each boundary.</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">CROSS-LAYER CASCADE · WHY SCALING APP PODS MAKES DB POOL STARVATION WORSE!</text>
+
+        <!-- Domino 1 -->
+        <rect x="10" y="38" width="148" height="100" rx="8" fill="color-mix(in srgb, var(--warning) 10%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
+        <text x="84" y="56" text-anchor="middle" fill="var(--warning)" font-size="8.3" font-weight="700">1. REDIS EVICTION</text>
+        <text x="84" y="75" text-anchor="middle" fill="var(--foreground)" font-size="7.6">maxmemory hit!</text>
+        <text x="84" y="90" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.4">evicted_keys surges</text>
+        <text x="84" y="105" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.4">Hit rate 97% &rarr; 60%</text>
+        <text x="84" y="126" text-anchor="middle" fill="var(--warning)" font-size="7.3" font-weight="700">12x miss flood!</text>
+
+        <text x="166" y="92" text-anchor="middle" fill="var(--error)" font-size="12" font-weight="700">&rarr;</text>
+
+        <!-- Domino 2 -->
+        <rect x="174" y="38" width="150" height="100" rx="8" fill="color-mix(in srgb, var(--error) 9%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
+        <text x="249" y="56" text-anchor="middle" fill="var(--error)" font-size="8.3" font-weight="700">2. POOL STARVATION</text>
+        <text x="249" y="75" text-anchor="middle" fill="var(--foreground)" font-size="7.6">PgBouncer saturated</text>
+        <text x="249" y="90" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.4">cl_waiting = 420+</text>
+        <text x="249" y="105" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.4">idle in transaction</text>
+        <text x="249" y="126" text-anchor="middle" fill="var(--error)" font-size="7.3" font-weight="700">maxwait &gt; 8,000ms!</text>
+
+        <text x="332" y="92" text-anchor="middle" fill="var(--error)" font-size="12" font-weight="700">&rarr;</text>
+
+        <!-- Domino 3 -->
+        <rect x="340" y="38" width="148" height="100" rx="8" fill="color-mix(in srgb, var(--chart-3) 10%, var(--card))" stroke="var(--chart-3)" stroke-width="1.4" />
+        <text x="414" y="56" text-anchor="middle" fill="var(--chart-3)" font-size="8.3" font-weight="700">3. APP QUEUE BLOAT</text>
+        <text x="414" y="75" text-anchor="middle" fill="var(--foreground)" font-size="7.6">Unbounded Promises</text>
+        <text x="414" y="90" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.4">Socket/JSON buffers</text>
+        <text x="414" y="105" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.4">pile up in V8/JVM</text>
+        <text x="414" y="126" text-anchor="middle" fill="var(--chart-3)" font-size="7.3" font-weight="700">RAM &rarr; 100% limit</text>
+
+        <text x="496" y="92" text-anchor="middle" fill="var(--error)" font-size="12" font-weight="700">&rarr;</text>
+
+        <!-- Domino 4 -->
+        <rect x="504" y="38" width="146" height="100" rx="8" fill="color-mix(in srgb, var(--error) 14%, var(--card))" stroke="var(--error)" stroke-width="1.6" />
+        <text x="577" y="56" text-anchor="middle" fill="var(--error)" font-size="8.3" font-weight="700">4. OOMKILL SPIRAL</text>
+        <text x="577" y="75" text-anchor="middle" fill="var(--foreground)" font-size="7.6">SIGKILL (Exit 137)</text>
+        <text x="577" y="90" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.4">Survivors absorb</text>
+        <text x="577" y="105" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.4">dead pod's traffic!</text>
+        <text x="577" y="126" text-anchor="middle" fill="var(--error)" font-size="7.3" font-weight="700">Full Fleet Collapse</text>
+
+        <!-- Break-the-Chain Bar -->
+        <rect x="10" y="154" width="640" height="46" rx="7" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+        <text x="330" y="172" text-anchor="middle" fill="var(--success)" font-size="8.4" font-weight="700">BREAK THE CASCADE AT EVERY HOP:</text>
+        <text x="330" y="189" text-anchor="middle" fill="var(--foreground)" font-size="7.9">Singleflight cache fill + LFU &nbsp;|&nbsp; PgBouncer tx-pool + idle_in_tx timeout &nbsp;|&nbsp; 2s pool acquire timeout &rarr; 503 fast-fail!</text>
+      </svg>
+      <figcaption class="figure-caption">Figure 62.2 — Failing fast with HTTP 503 after a 2-second pool-acquire timeout protects application memory and prevents a single database hiccup from triggering fleet-wide OOMKills.</figcaption>
+    </figure>
+
+    <!-- Table 62.1: Memory & Pool Diagnostics Across Stack Layers -->
+    <div tabindex="0" role="region" aria-labelledby="tbl621-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="tbl621-cap" class="text-left text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)] pb-2">Table 62.1 · Cross-Layer Memory &amp; Pool Starvation Diagnostic Reference</caption>
+        <thead>
+          <tr>
+            <th scope="col">Layer</th>
+            <th scope="col">Smoking-Gun Command / Metric</th>
+            <th scope="col">Danger Signal</th>
+            <th scope="col">Permanent Architectural Fix</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td data-label="Layer"><strong>Node.js (V8)</strong></td>
+            <td data-label="Smoking-Gun Command / Metric"><code class="inline-code">v8.writeHeapSnapshot()</code> &amp; <code class="inline-code">process.memoryUsage()</code></td>
+            <td data-label="Danger Signal">Rising <code class="inline-code">heapUsed</code> floor OR flat heap + rising <code class="inline-code">external</code>/RSS</td>
+            <td data-label="Permanent Architectural Fix">Bounded LRU caches, cleanup listeners, abortable stream drains</td>
+          </tr>
+          <tr>
+            <td data-label="Layer"><strong>JVM / Go</strong></td>
+            <td data-label="Smoking-Gun Command / Metric">JFR/MAT Dominator Tree · Go <code class="inline-code">pprof /heap?inuse_space</code></td>
+            <td data-label="Danger Signal">Old Gen &gt;85% post-GC; Go goroutine count growing linearly</td>
+            <td data-label="Permanent Architectural Fix">Cancel leaked <code class="inline-code">context.Context</code>, cap worker pools, close bodies</td>
+          </tr>
+          <tr>
+            <td data-label="Layer"><strong>PgBouncer</strong></td>
+            <td data-label="Smoking-Gun Command / Metric"><code class="inline-code">SHOW POOLS;</code> on port 6432</td>
+            <td data-label="Danger Signal"><code class="inline-code">cl_waiting &gt; 0</code> and <code class="inline-code">maxwait &gt; 1s</code></td>
+            <td data-label="Permanent Architectural Fix">Use <code class="inline-code">pool_mode = transaction</code>; size DB connections to ~2–4x CPU cores</td>
+          </tr>
+          <tr>
+            <td data-label="Layer"><strong>PostgreSQL</strong></td>
+            <td data-label="Smoking-Gun Command / Metric"><code class="inline-code">pg_stat_activity</code> grouped by <code class="inline-code">state, wait_event</code></td>
+            <td data-label="Danger Signal">Many <code class="inline-code">idle in transaction</code> or <code class="inline-code">Lock:relation</code> waiters</td>
+            <td data-label="Permanent Architectural Fix">Set <code class="inline-code">idle_in_transaction_session_timeout = '10s'</code> &amp; <code class="inline-code">statement_timeout</code></td>
+          </tr>
+          <tr>
+            <td data-label="Layer"><strong>Redis</strong></td>
+            <td data-label="Smoking-Gun Command / Metric"><code class="inline-code">INFO memory</code> &amp; <code class="inline-code">INFO stats</code></td>
+            <td data-label="Danger Signal"><code class="inline-code">evicted_keys</code> climbing + <code class="inline-code">mem_fragmentation_ratio &gt; 1.5</code></td>
+            <td data-label="Permanent Architectural Fix">Right-size RAM, switch to <code class="inline-code">allkeys-lfu</code>, add singleflight + DB circuit breaker</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="measure space-y-4">
+      <h4 class="subsection-heading font-semibold">2.1 PostgreSQL + PgBouncer Transaction-Pooling Gotchas</h4>
+      <p class="text-[var(--muted-foreground)]">
+        Notice a counterintuitive PostgreSQL physics law every Staff engineer knows cold: <strong class="text-[var(--foreground)]">more Postgres backend connections actually REDUCE throughput!</strong> Because each PostgreSQL connection forks a dedicated OS process (~5–10 MB RAM + kernel context-switching + LWLock contention on the snapshot array), 800 active connections on a 16-core Postgres primary spend most of their CPU fighting over internal locks! That is why production fleets put <strong class="text-[var(--foreground)]">PgBouncer</strong> (or RDS Proxy / Supavisor) in front of Postgres in <code class="inline-code">pool_mode = transaction</code>—multiplexing 5,000 lightweight application client connections onto just 40–80 real PostgreSQL server connections!
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        However, <code class="inline-code">pool_mode = transaction</code> breaks three session-scoped Postgres features silently if you forget them: (1) <strong class="inline-code">Session <code class="inline-code">SET</code> variables</strong> (use <code class="inline-code">SET LOCAL</code> inside transactions instead!), (2) <strong class="inline-code">Session-level advisory locks</strong> (use <code class="inline-code">pg_advisory_xact_lock</code>!), and (3) <strong class="inline-code">Named prepared statements</strong> unless PgBouncer 1.21+ protocol-level prepared statement support (<code class="inline-code">max_prepared_statements &gt; 0</code>) is explicitly configured! Finally, ALWAYS set PostgreSQL's server-side safety fuses (<code class="inline-code">statement_timeout = '5s'</code>, <code class="inline-code">lock_timeout = '2s'</code>, <code class="inline-code">idle_in_transaction_session_timeout = '10s'</code>) so a buggy deploy or external HTTP stall inside a transaction can NEVER freeze your entire connection pool!
+      </p>
+    </div>
+
+    <!-- Listing 62.1: Hardened Node pg.Pool + Postgres Safety Fuses + Safe Production Heap Snapshot -->
+    <div>
+      <p class="code-caption">Listing 62.1 · SQL + TypeScript — Production PgBouncer Pool Hardening, Zombie-Session Forensics &amp; Safe On-Demand Heap Snapshot</p>
+<pre class="book-code"><code class="language-sql">-- 1. 3 AM PostgreSQL Forensics: Find pool hogs &amp; "idle in transaction" zombies in 2 seconds
+SELECT state, wait_event_type, wait_event, count(*) AS conns,
+       max(now() - xact_start) AS longest_tx
+FROM pg_stat_activity
+WHERE datname = current_database()
+GROUP BY 1, 2, 3
+ORDER BY conns DESC;
+
+-- 2. Mandatory Role-Level Safety Fuses (prevents one slow query or forgotten COMMIT from starving the pool!)
+ALTER ROLE app_writer SET statement_timeout = '5s';
+ALTER ROLE app_writer SET lock_timeout = '2s';
+ALTER ROLE app_writer SET idle_in_transaction_session_timeout = '10s';</code></pre>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 62.2 · TypeScript (Node.js) — Fail-Fast Pool Budget &amp; Admin-Only V8 Snapshot Trigger</p>
+<pre class="book-code"><code class="language-typescript">import { Pool } from "pg";
+import { writeHeapSnapshot } from "node:v8";
+
+// Fail fast instead of queuing unbounded Promises in V8 RAM!
+export const dbPool = new Pool({
+  connectionString: process.env.PGBOUNCER_URL,
+  max: 20,                        // Keep per-pod pool compact; let PgBouncer multiplex!
+  idleTimeoutMillis: 25_000,      // Close idle client sockets BEFORE PgBouncer drops them
+  connectionTimeoutMillis: 2_000, // Reject with 503 after 2s rather than OOM-ing the pod!
+  allowExitOnIdle: false,
+});
+
+// Capture snapshots ONLY on a drained/canary pod behind internal mTLS/admin auth!
+// Remember: writeHeapSnapshot() pauses V8 briefly (1–4s) and requires ~2x heap free disk/RAM.
+export function captureCanaryHeapSnapshot(): string {
+  const mem = process.memoryUsage();
+  console.info("memory_before_snapshot", {
+    rssMB: Math.round(mem.rss / 1e6),
+    heapUsedMB: Math.round(mem.heapUsed / 1e6),
+    externalMB: Math.round(mem.external / 1e6),
+  });
+  return writeHeapSnapshot(`/tmp/canary-heap-${Date.now()}.heapsnapshot`);
+}</code></pre>
+    </div>
+
+    <!-- Figure 62.3: PgBouncer Multiplexing Architecture & Sizing Formula -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 184" class="w-full h-auto" role="img" aria-labelledby="fig623-title fig623-desc">
+        <title id="fig623-title">Figure 62.3: PgBouncer Transaction-Mode Multiplexing vs Direct-to-Postgres Collapse</title>
+        <desc id="fig623-desc">Architecture diagram illustrating 100 App Pods each holding 20 lightweight connections (2,000 client sockets) funneled through PgBouncer in transaction pooling mode into just 48 active PostgreSQL backend processes on a 16-vCPU primary, preventing OS process bloat and lock thrash.</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">CONNECTION POOL PHYSICS · MULTIPLEX 2,000 CLIENT SOCKETS ONTO 48 DB CORES</text>
+
+        <!-- App Fleet -->
+        <rect x="12" y="38" width="166" height="128" rx="8" fill="var(--content)" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="95" y="57" text-anchor="middle" fill="var(--primary)" font-size="8.4" font-weight="700">APP FLEET (100 PODS)</text>
+        <text x="95" y="79" text-anchor="middle" fill="var(--foreground)" font-size="7.8">pg.Pool max = 20 / pod</text>
+        <text x="95" y="96" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.5">= 2,000 client sockets</text>
+        <text x="95" y="114" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.5">connTimeout = 2,000ms</text>
+        <text x="95" y="144" text-anchor="middle" fill="var(--success)" font-size="7.4" font-weight="700">Fast 503 backpressure</text>
+
+        <text x="192" y="106" text-anchor="middle" fill="var(--primary)" font-size="12" font-weight="700">&rarr;</text>
+
+        <!-- PgBouncer -->
+        <rect x="206" y="38" width="214" height="128" rx="8" fill="color-mix(in srgb, var(--chart-2) 10%, var(--card))" stroke="var(--chart-2)" stroke-width="1.5" />
+        <text x="313" y="57" text-anchor="middle" fill="var(--chart-2)" font-size="8.4" font-weight="700">PGBOUNCER (TX MODE)</text>
+        <text x="313" y="79" text-anchor="middle" fill="var(--foreground)" font-size="7.8">pool_mode = transaction</text>
+        <text x="313" y="96" text-anchor="middle" fill="var(--foreground)" font-size="7.8">default_pool_size = 48</text>
+        <text x="313" y="114" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.4">Watch: cl_waiting &amp; maxwait</text>
+        <text x="313" y="144" text-anchor="middle" fill="var(--warning)" font-size="7.4" font-weight="700">No session SET / adv locks!</text>
+
+        <text x="434" y="106" text-anchor="middle" fill="var(--primary)" font-size="12" font-weight="700">&rarr;</text>
+
+        <!-- PostgreSQL -->
+        <rect x="448" y="38" width="200" height="128" rx="8" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="548" y="57" text-anchor="middle" fill="var(--success)" font-size="8.4" font-weight="700">POSTGRESQL (16 vCPU)</text>
+        <text x="548" y="79" text-anchor="middle" fill="var(--foreground)" font-size="7.8">48 backend processes</text>
+        <text x="548" y="96" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.4">statement_timeout = 5s</text>
+        <text x="548" y="112" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.4">idle_in_tx_timeout = 10s</text>
+        <text x="548" y="144" text-anchor="middle" fill="var(--success)" font-size="7.4" font-weight="700">Peak TPS · Zero Lock Thrash!</text>
+      </svg>
+      <figcaption class="figure-caption">Figure 62.3 — Sizing backend Postgres connections to roughly 2x–4x primary vCPU count via PgBouncer transaction pooling maximizes throughput while preventing OS process RAM exhaustion.</figcaption>
+    </figure>
+
+    <!-- Table 62.2: Redis Eviction Policies Comparison -->
+    <div tabindex="0" role="region" aria-labelledby="tbl622-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="tbl622-cap" class="text-left text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)] pb-2">Table 62.2 · Redis <code class="inline-code">maxmemory-policy</code> Selection for Caching vs. Stateful Queues</caption>
+        <thead>
+          <tr>
+            <th scope="col">Policy</th>
+            <th scope="col">Behavior at <code class="inline-code">maxmemory</code></th>
+            <th scope="col">Best Workload</th>
+            <th scope="col">Critical Danger</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td data-label="Policy"><code class="inline-code">allkeys-lfu</code></td>
+            <td data-label="Behavior at maxmemory">Evicts least-frequently-used keys across all keys</td>
+            <td data-label="Best Workload">Skewed Zipfian read caches (hot items stay warm!)</td>
+            <td data-label="Critical Danger">Never mix Sidekiq/BullMQ jobs or sessions on the same Redis instance!</td>
+          </tr>
+          <tr>
+            <td data-label="Policy"><code class="inline-code">volatile-lru</code></td>
+            <td data-label="Behavior at maxmemory">Evicts LRU keys ONLY among keys with an explicit TTL</td>
+            <td data-label="Best Workload">Mixed cache (with TTL) + persistent config keys</td>
+            <td data-label="Critical Danger">Falls back to write errors if non-TTL keys consume 100% RAM</td>
+          </tr>
+          <tr>
+            <td data-label="Policy"><code class="inline-code">noeviction</code></td>
+            <td data-label="Behavior at maxmemory">Refuses new writes with <code class="inline-code">OOM</code> error; deletes nothing</td>
+            <td data-label="Best Workload">Job queues, rate-limit ledgers, distributed locks</td>
+            <td data-label="Critical Danger">Hard-stops writes when full—requires strict monitoring at 70% RAM</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- SECTION 3: 20% CODING BLOCK -->
+  <section class="space-y-5 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-2">
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · Dynamic Programming #2 · ~12 Minutes</p>
+      <h3 class="section-heading font-bold">3. Circular Reduction &amp; Palindromic Structure (<code class="inline-code">LC #213</code> &amp; <code class="inline-code">LC #5</code>)</h3>
+      <p class="text-[var(--muted-foreground)]">
+        Today's two classic Meta/Amazon/Google DP problems teach two essential structural reductions:
+      </p>
+      <ul class="list-disc pl-5 space-y-2 text-[var(--muted-foreground)]">
+        <li><strong class="text-[var(--foreground)]">LC #213 (House Robber II — Circular Array Reduction):</strong> Now house <code class="inline-code">0</code> and house <code class="inline-code">n - 1</code> are adjacent in a circle! You cannot rob both the first AND the last house. That means ANY valid circular robbery lies completely inside either <code class="inline-code">nums[0 : n-1]</code> (excluding the last house) OR <code class="inline-code">nums[1 : n]</code> (excluding the first house)! Simply run Day 61's linear <code class="inline-code">O(1)</code>-space helper on both slices and take <code class="inline-code">max(...)</code>—remembering the single-house base case <code class="inline-code">if len(nums) == 1: return nums[0]</code>!</li>
+        <li><strong class="text-[var(--foreground)]">LC #5 (Longest Palindromic Substring — Expand-Around-Center vs. 2D Interval DP):</strong> A string <code class="inline-code">s[l..r]</code> is a palindrome iff <code class="inline-code">s[l] == s[r]</code> AND the inner substring <code class="inline-code">s[l+1..r-1]</code> is also a palindrome! In 2D DP that takes <code class="inline-code">O(N^2)</code> time AND <code class="inline-code">O(N^2)</code> space. By flipping perspective and expanding outward from each of the <code class="inline-code">2N - 1</code> possible centers—odd-length centers <code class="inline-code">(i, i)</code> and even-length centers <code class="inline-code">(i, i + 1)</code>—you achieve the exact same <code class="inline-code">O(N^2)</code> time in crisp <strong class="text-[var(--foreground)]"><code class="inline-code">O(1)</code> extra space</strong>!</li>
+      </ul>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 62.3 · Python — LC #213 House Robber II (O(N)/O(1)) &amp; LC #5 Longest Palindromic Substring (O(N^2)/O(1))</p>
+<pre class="book-code"><code class="language-python">def rob_circular(nums: list[int]) -&gt; int:
+    """
+    LC #213: Circular House Robber via Two-Slice Linear Reduction.
+    Since index 0 and n-1 cannot BOTH be robbed, take the max of:
+      1) linear rob on nums[:-1]  (forbid last house)
+      2) linear rob on nums[1:]   (forbid first house)
+    Time: O(N) | Space: O(1)
+    """
+    if len(nums) == 1:
+        return nums[0]
+
+    def rob_range(lo: int, hi: int) -&gt; int:
+        prev2 = prev1 = 0
+        for i in range(lo, hi):
+            prev2, prev1 = prev1, max(prev1, prev2 + nums[i])
+        return prev1
+
+    return max(rob_range(0, len(nums) - 1), rob_range(1, len(nums)))
+
+
+def longest_palindrome(s: str) -&gt; str:
+    """
+    LC #5: Expand Around All (2N - 1) Odd &amp; Even Centers.
+    Equivalent to DP recurrence pal[l][r] = (s[l]==s[r] and pal[l+1][r-1])
+    but eliminates the O(N^2) table completely!
+    Time: O(N^2) | Space: O(1)
+    """
+    best_l = best_r = 0
+    n = len(s)
+
+    def expand(l: int, r: int) -&gt; tuple[int, int]:
+        while l &gt;= 0 and r &lt; n and s[l] == s[r]:
+            l -= 1
+            r += 1
+        return l + 1, r - 1                # Step back to last valid matching bounds
+
+    for i in range(n):
+        for l, r in (expand(i, i), expand(i, i + 1)):   # Odd center &amp; even center
+            if r - l &gt; best_r - best_l:
+                best_l, best_r = l, r
+
+    return s[best_l : best_r + 1]</code></pre>
+    </div>
+
+    <!-- Figure 62.4: LC #213 Circular Reduction Visual -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 156" class="w-full h-auto" role="img" aria-labelledby="fig624-title fig624-desc">
+        <title id="fig624-title">Figure 62.4: LC #213 House Robber II — Breaking the Circular Cycle Into Two Linear Subproblems</title>
+        <desc id="fig624-desc">Diagram showing circular houses [2, 3, 2] split into Case A excluding the last house ([2, 3] giving max 3) and Case B excluding the first house ([3, 2] giving max 3), returning max(3, 3) = 3 in O(N) time and O(1) space without slicing copies.</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">LC #213 · BREAKING CIRCULAR DEPENDENCY BY SPLITTING INTO TWO LINEAR RANGES</text>
+
+        <rect x="14" y="36" width="186" height="104" rx="8" fill="var(--content)" stroke="var(--error)" stroke-width="1.4" />
+        <text x="107" y="56" text-anchor="middle" fill="var(--error)" font-size="8.4" font-weight="700">CIRCULAR CONFLICT</text>
+        <text x="107" y="82" text-anchor="middle" fill="var(--foreground)" font-size="9" font-family="monospace">[2, 3, 2]</text>
+        <text x="107" y="104" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.5">Index 0 and Index n-1</text>
+        <text x="107" y="119" text-anchor="middle" fill="var(--error)" font-size="7.5" font-weight="700">are adjacent neighbors!</text>
+
+        <text x="218" y="92" text-anchor="middle" fill="var(--primary)" font-size="12" font-weight="700">&rarr;</text>
+
+        <rect x="234" y="36" width="194" height="48" rx="7" fill="color-mix(in srgb, var(--primary) 10%, var(--card))" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="331" y="55" text-anchor="middle" fill="var(--primary)" font-size="8.2" font-weight="700">CASE A: DROP LAST [0..n-2]</text>
+        <text x="331" y="72" text-anchor="middle" fill="var(--foreground)" font-size="8" font-family="monospace">rob([2, 3]) = 3</text>
+
+        <rect x="234" y="92" width="194" height="48" rx="7" fill="color-mix(in srgb, var(--chart-2) 10%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+        <text x="331" y="111" text-anchor="middle" fill="var(--chart-2)" font-size="8.2" font-weight="700">CASE B: DROP FIRST [1..n-1]</text>
+        <text x="331" y="128" text-anchor="middle" fill="var(--foreground)" font-size="8" font-family="monospace">rob([3, 2]) = 3</text>
+
+        <text x="444" y="92" text-anchor="middle" fill="var(--success)" font-size="12" font-weight="700">&rarr;</text>
+
+        <rect x="460" y="54" width="186" height="68" rx="8" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="553" y="77" text-anchor="middle" fill="var(--success)" font-size="8.6" font-weight="700">GLOBAL OPTIMUM</text>
+        <text x="553" y="98" text-anchor="middle" fill="var(--foreground)" font-size="9" font-family="monospace">max(A, B) = 3</text>
+        <text x="553" y="114" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.3">Guard len(nums)==1 first!</text>
+      </svg>
+      <figcaption class="figure-caption">Figure 62.4 — Whenever a 1D DP becomes circular, fixing the status of one boundary element (exclude first vs. exclude last) breaks the cycle cleanly into two ordinary linear DP passes.</figcaption>
+    </figure>
+
+    <!-- Figure 62.5: LC #5 Expand Around Center Visual -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 166" class="w-full h-auto" role="img" aria-labelledby="fig625-title fig625-desc">
+        <title id="fig625-title">Figure 62.5: LC #5 Longest Palindromic Substring — Odd vs. Even Center Expansion</title>
+        <desc id="fig625-desc">Trace on string "cbabd" showing odd expansion from center index 2 ('a') stepping outward to "bab" (length 3), alongside even-center example "cbbd" expanding from gap (1,2) matching "bb" (length 2), using O(1) extra space.</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">LC #5 · EXPAND AROUND ALL (2N - 1) CENTERS IN O(1) SPACE</text>
+
+        <!-- Odd Example -->
+        <rect x="14" y="34" width="308" height="118" rx="8" fill="var(--content)" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="168" y="52" text-anchor="middle" fill="var(--primary)" font-size="8.4" font-weight="700">ODD CENTER: expand(i, i) ON "cbabd"</text>
+        <text x="168" y="76" text-anchor="middle" fill="var(--foreground)" font-size="10" font-family="monospace">c &nbsp;[ b &nbsp;&larr; <tspan fill="var(--primary)" font-weight="700">a</tspan> &rarr; &nbsp;b ] &nbsp;d</text>
+        <text x="168" y="102" text-anchor="middle" fill="var(--success)" font-size="8" font-family="monospace">i=2: 'a'=='a' &rarr; 'b'=='b' &rarr; 'c'!='d' stop!</text>
+        <text x="168" y="126" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">Longest odd palindrome = "bab" (len 3)</text>
+
+        <!-- Even Example -->
+        <rect x="338" y="34" width="308" height="118" rx="8" fill="var(--card)" stroke="var(--chart-2)" stroke-width="1.4" />
+        <text x="492" y="52" text-anchor="middle" fill="var(--chart-2)" font-size="8.4" font-weight="700">EVEN CENTER: expand(i, i+1) ON "cbbd"</text>
+        <text x="492" y="76" text-anchor="middle" fill="var(--foreground)" font-size="10" font-family="monospace">c &nbsp;[ <tspan fill="var(--chart-2)" font-weight="700">b | b</tspan> ] &nbsp;d</text>
+        <text x="492" y="102" text-anchor="middle" fill="var(--success)" font-size="8" font-family="monospace">(1,2): 'b'=='b' &rarr; 'c'!='d' stop!</text>
+        <text x="492" y="126" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">Longest even palindrome = "bb" (len 2)</text>
+      </svg>
+      <figcaption class="figure-caption">Figure 62.5 — Testing BOTH (i, i) and (i, i + 1) at every index catches both odd and even palindromes in O(N^2) time without allocating an N×N boolean matrix!</figcaption>
+    </figure>
+  </section>
+
+  <!-- RAPID RETENTION CHECK -->
+  <section class="space-y-4 pt-4 border-t border-[var(--border)] measure">
+    <h3 class="section-heading font-bold">4. 3-Minute Rapid Retention Check</h3>
+    <div class="space-y-3 text-sm text-[var(--muted-foreground)]">
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q1: Your Node.js pod OOMKills at 2 GB RSS, yet V8 <code class="inline-code">heapUsed</code> never crossed 220 MB. Where is the leak?</p>
+        <p>Outside the V8 garbage-collected heap! Inspect <code class="inline-code">process.memoryUsage().external</code> and <code class="inline-code">arrayBuffers</code> for unclosed native buffers, undrained HTTP/TLS streams, C++ add-on allocations, or glibc malloc arena fragmentation (solvable via <code class="inline-code">jemalloc</code>).</p>
+      </div>
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q2: Why do we take THREE heap snapshots (S1, S2, S3) instead of just inspecting one large snapshot?</p>
+        <p>A single snapshot mixes normal startup caches and transient in-flight requests with true leaks. Comparing objects allocated between S1 and S2 that STILL survive in S3 after idle GC isolates the exact leaking objects and exposes their GC root in the Retainers view.</p>
+      </div>
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q3: Why can scaling application pods from 20 to 80 during a Postgres latency spike make the outage dramatically worse?</p>
+        <p>Multiplying pods multiplies database connections and concurrent queries hitting an already saturated Postgres primary, triggering PgBouncer <code class="inline-code">cl_waiting</code> starvation and OS lock thrash! Instead, enforce <code class="inline-code">pool_mode = transaction</code>, fast client <code class="inline-code">connectionTimeoutMillis</code>, and server-side <code class="inline-code">idle_in_transaction_session_timeout</code>.</p>
+      </div>
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q4: How does LC #213 (House Robber II) reduce a circular array back to Day 61's O(1)-space linear solution?</p>
+        <p>Because houses <code class="inline-code">0</code> and <code class="inline-code">n - 1</code> cannot both be robbed, the optimal answer MUST equal <code class="inline-code">max(rob(nums[0..n-2]), rob(nums[1..n-1]))</code>—with an explicit early return of <code class="inline-code">nums[0]</code> when <code class="inline-code">len(nums) == 1</code>!</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- FURTHER READING -->
+  <section class="space-y-3 pt-4 border-t border-[var(--border)] measure">
+    <h3 class="section-heading font-bold">Optional Further Reading</h3>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><a href="https://nodejs.org/en/learn/diagnostics/memory/using-heap-snapshot" target="_blank" rel="noopener noreferrer" class="underline text-[var(--primary)]">Node.js Official Diagnostics · Hunting Memory Leaks With Heap Snapshots</a> — Practical guide to <code class="inline-code">v8.writeHeapSnapshot()</code>, shallow vs. retained size, and retainer analysis.</li>
+      <li><a href="https://www.pgbouncer.org/features.html" target="_blank" rel="noopener noreferrer" class="underline text-[var(--primary)]">PgBouncer Official Documentation · Pooling Modes &amp; Admin Console</a> — Exact compatibility matrix for <code class="inline-code">transaction</code> pooling mode and <code class="inline-code">SHOW POOLS</code> telemetry.</li>
+      <li><a href="https://redis.io/docs/latest/operate/rs/databases/memory-performance/eviction-policy/" target="_blank" rel="noopener noreferrer" class="underline text-[var(--primary)]">Redis Documentation · Key Eviction &amp; Maxmemory Policies</a> — Detailed breakdown of LFU vs. LRU eviction behavior under memory pressure.</li>
+    </ul>
+  </section>
+
+  <label class="day-complete-box">
+    <input type="checkbox" class="day-done-check" data-day="62" />
+    <span class="day-done-body space-y-0.5">
+      <span class="day-done-title block font-semibold text-sm">Mark Day 62 Complete</span>
+      <span class="block text-xs text-[var(--muted-foreground)]">Completed Memory Leak Hunting, PgBouncer Pool Starvation, Redis Eviction Cascade &amp; LC #213 / #5.</span>
+    </span>
+  </label>
+</article>

@@ -15,7 +15,7 @@
 | **Part IV** | Days 31–40 | Classic Internet-Scale Architectures & Trees/BST Mastery | **Live** (`10/10`) |
 | **Part V** | Days 41–50 | Modern AI/ML Infrastructure Architectures & Graph Mastery | **Live** (`10/10`) |
 | **Part VI** | Days 51–60 | Brownfield Code Reviews, Concurrency & Intervals/Heaps | **Live** (`10/10`) |
-| **Part VII** | Days 61–70 | Production Debugging, API Craft & Dynamic Programming | **In Progress** (`1/10`) |
+| **Part VII** | Days 61–70 | Production Debugging, API Craft & Dynamic Programming | **In Progress** (`2/10`) |
 | **Part VIII** | Days 71–80 | Flattened Org Leadership, ROI, Talent Density & Staff Alignment | Planned (`0/10`) |
 | **Part IX** | Days 81–90 | Executive Stories, Hiring Loops, Negotiation & Full Mocks | Planned (`0/10`) |
 
@@ -114,7 +114,7 @@
 ## Part VII · Production Debugging, API Craft, Testing & Dynamic Programming (Days 61–70)
 
 - [x] **Day 61:** Production Debugging Playbook #1 — Diagnosing CPU Spikes & Tail-Latency p99 Regression (Flamegraphs, Lock Contention & GC Pauses) — *Coding: LC #70 Climbing Stairs & LC #198 House Robber*
-- [ ] **Day 62:** Production Debugging Playbook #2 — Hunting Memory Leaks, Heap Bloat & Connection-Pool Starvation (Node/JVM/Postgres/Redis) — *Coding: LC #213 House Robber II & LC #5 Longest Palindromic Substring*
+- [x] **Day 62:** Production Debugging Playbook #2 — Hunting Memory Leaks, Heap Bloat & Connection-Pool Starvation (Node/JVM/Postgres/Redis) — *Coding: LC #213 House Robber II & LC #5 Longest Palindromic Substring*
 - [ ] **Day 63:** Production Debugging Playbook #3 — Distributed Tracing Forensics (N+1 Fan-Out, Retry Storms, DNS Failures & Clock Drift) — *Coding: LC #322 Coin Change & LC #139 Word Break*
 - [ ] **Day 64:** API Design & Backward Compatibility at Scale (REST vs. gRPC vs. GraphQL, Cursor Pagination, Idempotency & Breaking-Change Versioning) — *Coding: LC #300 Longest Increasing Subsequence*
 - [ ] **Day 65:** Modern Testing Strategy & Contract Testing (Testing Trophy, Ephemeral DB Branches, Property-Based Fuzzing & Hermetic CI) — *Coding: LC #416 Partition Equal Subset Sum*
