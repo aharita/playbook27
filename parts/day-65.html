@@ -1,0 +1,426 @@
+<article id="day-65" tabindex="-1" data-part="7" data-nav="Day 65 · Testing Trophy, Pact & 0/1 Knapsack" data-time="~60 min (80/20)" class="space-y-10">
+  <header class="space-y-3 measure">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 65 of 90 · Part VII: Production Debugging, API Craft, Testing &amp; Dynamic Programming · ~48 min reading + ~12 min coding</p>
+    <h2 class="day-heading font-bold">Modern Testing Strategy &amp; Contract Testing: The Testing Trophy, Ephemeral DB Branches, Pact, Property-Based Fuzzing &amp; Hermetic CI</h2>
+    <p class="text-[var(--muted-foreground)]">
+      Design a high-confidence, sub-8-minute CI pipeline that catches real production regressions instead of testing your own mocks: the Testing Trophy, Testcontainers &amp; Copy-on-Write ephemeral database branches, Pact consumer-driven contracts replacing shared staging bottlenecks, Hypothesis/fast-check property fuzzing, defeating flake math, and 0/1 Knapsack DP (LC #416).
+    </p>
+  </header>
+
+  <section class="nutshell-box measure space-y-2.5">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Stop testing your own mocks—invest in the Testing Trophy:</strong> Heavy static typing + real-DB hermetic integration tests (Testcontainers / ephemeral Postgres branches) + pure-domain unit/property tests catch 10x more SQL, serialization, and boundary bugs than heavily mocked unit suites!</li>
+      <li><strong class="text-[var(--foreground)]">Kill shared staging bottlenecks with Consumer-Driven Contract Testing (Pact):</strong> Consumers generate deterministic contract files verified independently by Provider CI, enabling safe independent deploys via <code class="inline-code">pact-broker can-i-deploy</code> without spinning up 25 microservices!</li>
+      <li><strong class="text-[var(--foreground)]">Let Property-Based Fuzzing find edge cases humans never write:</strong> Tools like Python <code class="inline-code">Hypothesis</code> and TypeScript <code class="inline-code">fast-check</code> test algebraic invariants (round-trip, conservation of money, idempotency) across thousands of generated inputs and shrink failures to the smallest counterexample!</li>
+      <li><strong class="text-[var(--foreground)]">Enforce Zero-Tolerance Flake Quarantine:</strong> A single 1% flake rate across 50 CI suites destroys merge trust (<code class="inline-code">0.99^50 = 60%</code> pass rate)! Make CI 100% hermetic (frozen clocks, seeded RNG, isolated per-test schemas) and quarantine any flaky test within 24 hours!</li>
+      <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Dynamic Programming #5 — Canonical 0/1 Knapsack Subset Sum (<em>Partition Equal Subset Sum</em>, LC #416) with reverse-sweep 1D DP + Python Bitset optimization!</li>
+    </ul>
+  </section>
+
+  <!-- SECTION 1 -->
+  <section class="space-y-6">
+    <div class="measure space-y-4">
+      <h3 class="section-heading font-bold">1. The Testing Trophy, Hermetic Ephemeral DBs &amp; Flake Mathematics</h3>
+      <p class="text-[var(--muted-foreground)]">
+        Walk into ten struggling engineering organizations and you will observe the exact same two pathological testing extremes: either the <strong class="text-[var(--foreground)]">Ice-Cream Cone</strong> (hundreds of slow, flaky Selenium/Playwright browser tests running against a shared staging cluster that breaks every afternoon), or the <strong class="text-[var(--foreground)]">Over-Mocked Pyramid</strong> (92% unit-test line coverage where every SQL query, Redis command, and HTTP client is stubbed out—meaning a broken SQL column rename or missing Postgres unique constraint ships straight to production while CI stays 100% green!).
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        Modern Staff engineers and high-velocity Big Tech teams architect around Kent C. Dodds' <strong class="text-[var(--foreground)]">Testing Trophy</strong> adapted for distributed backends:
+      </p>
+      <ol class="list-decimal pl-5 space-y-2 text-[var(--muted-foreground)]">
+        <li><strong class="text-[var(--foreground)]">Base Layer — Static Analysis &amp; Contract Linters (0.5 s):</strong> Strict TypeScript / Rust / Go types, SQL typecheckers (<code class="inline-code">sqlc</code> / <code class="inline-code">sqlx</code>), OpenAPI/Protobuf breaking-change checks (<code class="inline-code">oasdiff</code>, <code class="inline-code">buf</code>), and Semgrep security rules eliminate entire defect classes before a single test executes.</li>
+        <li><strong class="text-[var(--foreground)]">Pure Domain Unit &amp; Property Tests (2 s):</strong> Zero-I/O business logic (pricing, state machines, parsers, authorization policies) verified with both concrete boundary examples AND property-based fuzzers.</li>
+        <li><strong class="text-[var(--foreground)]">Fat Middle — Real-Dependency Hermetic Integration Tests (2–4 min):</strong> The highest-ROI layer! Boot real PostgreSQL, Redis, and Kafka locally in CI via <strong class="text-[var(--foreground)]">Testcontainers</strong> or instant <strong class="inline-code">Copy-on-Write (CoW) ephemeral database branches</strong> (e.g., Neon branch-per-PR or Postgres <code class="inline-code">CREATE DATABASE test_123 TEMPLATE migrated_base</code> taking ~40 ms!). Execute real SQL queries, real migrations, real transaction rollbacks, and real HTTP middleware against ephemeral isolated schemas—mocking ONLY external third-party internet SaaS APIs (Stripe/Twilio) at the wire boundary!</li>
+        <li><strong class="text-[var(--foreground)]">Thin Crown — Surgical E2E Smoke Journeys (3–5 min):</strong> Just 5–12 ultra-high-value Playwright/synthetic journeys (Sign-up, Checkout, Refund, Tenant Isolation) validating full frontend-to-backend wiring without drowning CI in fragile UI selectors!</li>
+      </ol>
+    </div>
+
+    <!-- Figure 65.1: Testing Trophy vs Over-Mocked Pyramid & Ice Cream Cone -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 220" class="w-full h-auto" role="img" aria-labelledby="fig651-title fig651-desc">
+        <title id="fig651-title">Figure 65.1: Testing Trophy ROI vs. Over-Mocked Pyramid &amp; Flaky Ice-Cream Cone</title>
+        <desc id="fig651-desc">Visual comparison of the Testing Trophy (thin E2E top, widest real-DB hermetic integration + contract middle, crisp pure unit/property layer, broad static type/lint base) alongside why over-mocking misses SQL/schema bugs and why 1% test flake across 50 tests cuts green CI probability to 60%.</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">TESTING TROPHY · MAXIMIZING REAL PRODUCTION CONFIDENCE PER CI MINUTE</text>
+
+        <!-- Trophy stack left -->
+        <rect x="112" y="36" width="120" height="30" rx="6" fill="color-mix(in srgb, var(--chart-3) 14%, var(--card))" stroke="var(--chart-3)" stroke-width="1.4" />
+        <text x="172" y="55" text-anchor="middle" fill="var(--chart-3)" font-size="8" font-weight="700">E2E SMOKE (5–10)</text>
+
+        <rect x="26" y="72" width="292" height="52" rx="8" fill="color-mix(in srgb, var(--success) 13%, var(--card))" stroke="var(--success)" stroke-width="1.6" />
+        <text x="172" y="92" text-anchor="middle" fill="var(--success)" font-size="8.6" font-weight="700">HERMETIC INTEGRATION + PACT CONTRACTS</text>
+        <text x="172" y="110" text-anchor="middle" fill="var(--foreground)" font-size="7.6">Real Postgres/Redis (Testcontainers/CoW) · Highest ROI!</text>
+
+        <rect x="64" y="130" width="216" height="34" rx="6" fill="color-mix(in srgb, var(--primary) 11%, var(--card))" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="172" y="151" text-anchor="middle" fill="var(--primary)" font-size="8.1" font-weight="700">PURE UNIT + PROPERTY FUZZING</text>
+
+        <rect x="44" y="170" width="256" height="34" rx="6" fill="var(--content)" stroke="var(--chart-2)" stroke-width="1.4" />
+        <text x="172" y="191" text-anchor="middle" fill="var(--chart-2)" font-size="8.1" font-weight="700">STATIC TYPES, SQLC, OASDIFF, SEMGREP</text>
+
+        <!-- Right: Flake Math & Hermeticity Box -->
+        <rect x="342" y="36" width="306" height="168" rx="8" fill="var(--card)" stroke="var(--warning)" stroke-width="1.4" />
+        <text x="495" y="56" text-anchor="middle" fill="var(--warning)" font-size="8.5" font-weight="700">THE BRUTAL MATH OF FLAKY CI</text>
+        <text x="356" y="78" fill="var(--foreground)" font-size="8" font-family="monospace">1% flake x  50 tests &rarr; 0.99^50  = 60% green</text>
+        <text x="356" y="96" fill="var(--error)" font-size="8" font-family="monospace" font-weight="700">1% flake x 200 tests &rarr; 0.99^200 = 13% green!</text>
+        <text x="356" y="120" fill="var(--foreground)" font-size="7.9" font-weight="700">4 Laws of 100% Hermetic CI:</text>
+        <text x="356" y="136" fill="var(--muted-foreground)" font-size="7.6">1. Zero live internet calls or shared staging DBs</text>
+        <text x="356" y="151" fill="var(--muted-foreground)" font-size="7.6">2. Inject fake clock + deterministic RNG seeds</text>
+        <text x="356" y="166" fill="var(--muted-foreground)" font-size="7.6">3. Per-test DB schema/tx rollback (no order coupling)</text>
+        <text x="356" y="181" fill="var(--muted-foreground)" font-size="7.6">4. Auto-quarantine any flake within 24h (never ignore!)</text>
+      </svg>
+      <figcaption class="figure-caption">Figure 65.1 — Invest your testing budget in fast real-database hermetic integration tests and Pact contracts rather than brittle UI E2E suites or mock-heavy unit tests that validate fake behavior.</figcaption>
+    </figure>
+  </section>
+
+  <!-- SECTION 2 -->
+  <section class="space-y-6 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-4">
+      <h3 class="section-heading font-bold">2. Consumer-Driven Contract Testing (Pact) &amp; Property-Based Fuzzing</h3>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">1. Breaking the Microservice Integration Trap With Pact:</strong> Once an organization grows past eight microservices, maintaining a single shared end-to-end staging environment becomes a productivity graveyard: Team A deploys a half-baked branch to staging, breaking Team B, C, and D's release pipelines for six hours! Yet testing each service in isolation with hand-written HTTP mocks lets Provider B rename <code class="inline-code">total_cents</code> to <code class="inline-code">total_minor</code> and silently crash Consumer A in production!
+      </p>
+      <p class="text-[var(--foreground)]">
+        <strong class="text-[var(--foreground)]">Pact Consumer-Driven Contract Testing</strong> breaks this deadlock cleanly in four asynchronous CI steps without ever booting both services together:
+      </p>
+      <ol class="list-decimal pl-5 space-y-1.5 text-[var(--muted-foreground)]">
+        <li><strong class="text-[var(--foreground)]">Consumer Test Generates the Pact JSON:</strong> Checkout-UI (consumer) runs fast unit tests against a local Pact mock server describing ONLY the exact endpoints, request payloads, and response fields/types it actually depends on—generating a JSON contract file.</li>
+        <li><strong class="text-[var(--foreground)]">Publish Contract to Pact Broker:</strong> Consumer CI uploads the contract tagged with its git SHA and environment.</li>
+        <li><strong class="text-[var(--foreground)]">Provider Replays Every Consumer Contract in CI:</strong> Billing-API (provider) CI pulls all active consumer contracts from the Broker and replays them directly against its real HTTP handler (using local provider-state fixtures). If Billing removes or changes ANY field Checkout relies on, Billing's PR turns red in 12 seconds!</li>
+        <li><strong class="text-[var(--foreground)]">Matrix Deploy Gate (<code class="inline-code">can-i-deploy</code>):</strong> Before promoting any build to production, CI asks the Pact Broker: <em>"Is Billing SHA <code class="inline-code">9f2a1</code> verified against every Consumer version currently deployed in prod?"</em> Zero shared staging required!</li>
+      </ol>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">2. Property-Based Fuzzing (<code class="inline-code">Hypothesis</code> / <code class="inline-code">fast-check</code>):</strong> Humans writing example tests suffer from confirmation bias—we test <code class="inline-code">$10.00</code>, <code class="inline-code">USD</code>, and happy ASCII usernames, forgetting <code class="inline-code">0</code>, <code class="inline-code">-1</code>, <code class="inline-code">MAX_SAFE_INTEGER</code>, 3-way penny splits, Unicode RTL characters, or out-of-order webhook sequences! With property-based testing, you declare <strong class="text-[var(--foreground)]">universal domain invariants</strong>—such as <em>"For ANY non-negative gross amount and ANY list of positive split weights, <code class="inline-code">sum(allocate(gross, weights)) == gross</code> and every share differs from exact proportionality by at most 1 minor unit"</em>—and let the fuzzer throw 2,000 adversarial inputs at your code, automatically <strong class="text-[var(--foreground)]">shrinking</strong> any failure to the smallest reproducible counterexample (e.g., <code class="inline-code">gross=1, weights=[1, 1, 1]</code>)!
+      </p>
+    </div>
+
+    <!-- Figure 65.2: Pact Consumer-Driven Contract Testing Flow -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 198" class="w-full h-auto" role="img" aria-labelledby="fig652-title fig652-desc">
+        <title id="fig652-title">Figure 65.2: Pact Consumer-Driven Contract Testing Workflow &amp; can-i-deploy Gate</title>
+        <desc id="fig652-desc">Four-step workflow diagram: 1 Consumer CI tests against local Pact Mock generating JSON contract; 2 Publish contract to Pact Broker; 3 Provider CI pulls contract and replays real requests against Provider handler publishing verification matrix; 4 Release pipeline runs pact-broker can-i-deploy before promoting to production with zero shared staging dependency.</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">PACT CONTRACT TESTING · INDEPENDENT MICROSERVICE DEPLOYS WITHOUT SHARED STAGING</text>
+
+        <rect x="12" y="38" width="146" height="114" rx="8" fill="var(--content)" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="85" y="56" text-anchor="middle" fill="var(--primary)" font-size="8.2" font-weight="700">1. CONSUMER CI</text>
+        <text x="85" y="76" text-anchor="middle" fill="var(--foreground)" font-size="7.5">Runs vs Pact Mock</text>
+        <text x="85" y="92" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.4">Declares exact fields</text>
+        <text x="85" y="106" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.4">it actually consumes</text>
+        <text x="85" y="136" text-anchor="middle" fill="var(--primary)" font-size="7.4" font-weight="700">Emits pact.json</text>
+
+        <text x="167" y="98" text-anchor="middle" fill="var(--primary)" font-size="11" font-weight="700">&rarr;</text>
+
+        <rect x="176" y="38" width="146" height="114" rx="8" fill="color-mix(in srgb, var(--chart-2) 10%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+        <text x="249" y="56" text-anchor="middle" fill="var(--chart-2)" font-size="8.2" font-weight="700">2. PACT BROKER</text>
+        <text x="249" y="76" text-anchor="middle" fill="var(--foreground)" font-size="7.5">Versioned Contract</text>
+        <text x="249" y="92" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.4">Matrix by Git SHA</text>
+        <text x="249" y="106" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.4">+ deployed prod tags</text>
+        <text x="249" y="136" text-anchor="middle" fill="var(--chart-2)" font-size="7.4" font-weight="700">Triggers webhook</text>
+
+        <text x="331" y="98" text-anchor="middle" fill="var(--primary)" font-size="11" font-weight="700">&rarr;</text>
+
+        <rect x="340" y="38" width="148" height="114" rx="8" fill="color-mix(in srgb, var(--warning) 9%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
+        <text x="414" y="56" text-anchor="middle" fill="var(--warning)" font-size="8.2" font-weight="700">3. PROVIDER CI</text>
+        <text x="414" y="76" text-anchor="middle" fill="var(--foreground)" font-size="7.5">Replays pact.json</text>
+        <text x="414" y="92" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.4">against REAL server</text>
+        <text x="414" y="106" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.4">in 12 seconds!</text>
+        <text x="414" y="136" text-anchor="middle" fill="var(--warning)" font-size="7.4" font-weight="700">Publishes Pass/Fail</text>
+
+        <text x="497" y="98" text-anchor="middle" fill="var(--primary)" font-size="11" font-weight="700">&rarr;</text>
+
+        <rect x="506" y="38" width="142" height="114" rx="8" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="577" y="56" text-anchor="middle" fill="var(--success)" font-size="8.2" font-weight="700">4. CAN-I-DEPLOY</text>
+        <text x="577" y="76" text-anchor="middle" fill="var(--foreground)" font-size="7.5">Query matrix vs</text>
+        <text x="577" y="92" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.4">ALL prod consumers</text>
+        <text x="577" y="106" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.4">Green = Promote!</text>
+        <text x="577" y="136" text-anchor="middle" fill="var(--success)" font-size="7.4" font-weight="700">Zero broken prod!</text>
+
+        <rect x="12" y="162" width="636" height="26" rx="5" fill="var(--card)" stroke="var(--border)" />
+        <text x="330" y="179" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">Bonus: Pact uses type matchers (like("string"), integer()), NOT brittle exact values, so adding new provider fields never causes false failures!</text>
+      </svg>
+      <figcaption class="figure-caption">Figure 65.2 — Pact guarantees every deployed provider satisfies every deployed consumer's exact schema expectations in seconds, replacing slow, brittle multi-service staging environments.</figcaption>
+    </figure>
+
+    <!-- Table 65.1: Testing Layer Strategy Matrix -->
+    <div tabindex="0" role="region" aria-labelledby="tbl651-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="tbl651-cap" class="text-left text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)] pb-2">Table 65.1 · Modern Testing Trophy Layer Governance Matrix</caption>
+        <thead>
+          <tr>
+            <th scope="col">Test Layer</th>
+            <th scope="col">Target Speed</th>
+            <th scope="col">What It Catches Best</th>
+            <th scope="col">Anti-Pattern to Ban</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td data-label="Test Layer"><strong>Pure Unit &amp; Property Fuzz</strong></td>
+            <td data-label="Target Speed">&lt; 5 seconds</td>
+            <td data-label="What It Catches Best">Money rounding, parsers, state machines, edge math</td>
+            <td data-label="Anti-Pattern to Ban">Mocking internal private methods (breaks refactoring!)</td>
+          </tr>
+          <tr>
+            <td data-label="Test Layer"><strong>Hermetic Real-DB Integration</strong></td>
+            <td data-label="Target Speed">1–3 minutes</td>
+            <td data-label="What It Catches Best">SQL bugs, unique constraints, RLS/tenant leaks, tx locks</td>
+            <td data-label="Anti-Pattern to Ban">Sharing mutable DB rows across parallel test workers</td>
+          </tr>
+          <tr>
+            <td data-label="Test Layer"><strong>Pact Contract Tests</strong></td>
+            <td data-label="Target Speed">15–30 seconds</td>
+            <td data-label="What It Catches Best">Cross-service schema drift &amp; removed fields before deploy</td>
+            <td data-label="Anti-Pattern to Ban">Asserting exact dynamic values instead of structural matchers</td>
+          </tr>
+          <tr>
+            <td data-label="Test Layer"><strong>Playwright Critical E2E</strong></td>
+            <td data-label="Target Speed">3–5 minutes</td>
+            <td data-label="What It Catches Best">Auth cookies, CORS, bundle regressions, checkout flow</td>
+            <td data-label="Anti-Pattern to Ban">Testing 400 validation edge cases through headless Chrome!</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- Listing 65.1: Property-Based Fuzzing in Python (Hypothesis) + Fast Template DB Isolation -->
+    <div>
+      <p class="code-caption">Listing 65.1 · Python (Hypothesis) — Property-Based Fuzzing for Money Allocation Conservation &amp; Round-Trip Invariants</p>
+<pre class="book-code"><code class="language-python">from hypothesis import given, strategies as st
+
+
+def allocate_minor_units(gross: int, weights: list[int]) -&gt; list[int]:
+    """Largest-remainder proportional split preserving exact minor-unit conservation."""
+    total_w = sum(weights)
+    floors = [(gross * w) // total_w for w in weights]
+    rem = gross - sum(floors)
+    # Distribute leftover pennies to largest fractional remainders deterministically
+    order = sorted(range(len(weights)), key=lambda i: (gross * weights[i]) % total_w, reverse=True)
+    for i in order[:rem]:
+        floors[i] += 1
+    return floors
+
+
+@given(
+    gross=st.integers(min_value=0, max_value=10_000_000),
+    weights=st.lists(st.integers(min_value=1, max_value=10_000), min_size=1, max_size=25),
+)
+def test_allocation_conservation_invariant(gross: int, weights: list[int]) -&gt; None:
+    """Fuzzer tests 1,000+ adversarial splits &amp; shrinks any bug to the smallest counterexample!"""
+    shares = allocate_minor_units(gross, weights)
+    assert sum(shares) == gross                          # 1. Exact penny conservation!
+    assert all(s &gt;= 0 for s in shares)                   # 2. Never negative shares!
+    assert len(shares) == len(weights)                   # 3. Shape preservation!</code></pre>
+    </div>
+
+    <!-- Figure 65.3: Property-Based Testing Shrinking Loop -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 156" class="w-full h-auto" role="img" aria-labelledby="fig653-title fig653-desc">
+        <title id="fig653-title">Figure 65.3: How Property-Based Fuzzers Discover &amp; Shrink Counterexamples Automatically</title>
+        <desc id="fig653-desc">Three-step pipeline: Generator synthesizes 1,000+ edge inputs (0, negatives, huge primes, empty lists, Unicode) -> Invariant Checker detects a failure on gross=984127, weights=[17,3,991,4] -> Automatic Shrinker reduces the failing input deterministically to the minimal human-readable bug gross=1, weights=[1,1,1]!</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">PROPERTY-BASED FUZZING · FROM ADVERSARIAL GENERATION TO MINIMAL COUNTEREXAMPLE</text>
+
+        <rect x="14" y="38" width="194" height="102" rx="8" fill="var(--content)" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="111" y="56" text-anchor="middle" fill="var(--primary)" font-size="8.3" font-weight="700">1. ADVERSARIAL GENERATOR</text>
+        <text x="111" y="76" text-anchor="middle" fill="var(--foreground)" font-size="7.6">1,000+ random &amp; edge cases:</text>
+        <text x="111" y="92" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.4">0, 1, INT_MAX, duplicates,</text>
+        <text x="111" y="106" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.4">Unicode, empty arrays</text>
+        <text x="111" y="128" text-anchor="middle" fill="var(--primary)" font-size="7.3" font-weight="700">Seeded for CI replay!</text>
+
+        <text x="220" y="92" text-anchor="middle" fill="var(--primary)" font-size="12" font-weight="700">&rarr;</text>
+
+        <rect x="232" y="38" width="194" height="102" rx="8" fill="color-mix(in srgb, var(--error) 9%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
+        <text x="329" y="56" text-anchor="middle" fill="var(--error)" font-size="8.3" font-weight="700">2. INVARIANT VIOLATION</text>
+        <text x="329" y="76" text-anchor="middle" fill="var(--foreground)" font-size="7.5" font-family="monospace">gross=984127</text>
+        <text x="329" y="92" text-anchor="middle" fill="var(--foreground)" font-size="7.5" font-family="monospace">weights=[17,3,991,4]</text>
+        <text x="329" y="110" text-anchor="middle" fill="var(--error)" font-size="7.4" font-weight="700">sum(shares) != gross!</text>
+        <text x="329" y="128" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.3">Noisy failure input</text>
+
+        <text x="438" y="92" text-anchor="middle" fill="var(--success)" font-size="12" font-weight="700">&rarr;</text>
+
+        <rect x="450" y="38" width="196" height="102" rx="8" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="548" y="56" text-anchor="middle" fill="var(--success)" font-size="8.3" font-weight="700">3. AUTOMATIC SHRINKING</text>
+        <text x="548" y="78" text-anchor="middle" fill="var(--foreground)" font-size="7.9" font-family="monospace" font-weight="700">gross = 1</text>
+        <text x="548" y="96" text-anchor="middle" fill="var(--foreground)" font-size="7.9" font-family="monospace" font-weight="700">weights = [1, 1, 1]</text>
+        <text x="548" y="116" text-anchor="middle" fill="var(--success)" font-size="7.4" font-weight="700">Minimal 5-second fix!</text>
+        <text x="548" y="130" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.2">Saved to regression DB</text>
+      </svg>
+      <figcaption class="figure-caption">Figure 65.3 — Automatic counterexample shrinking is what makes Hypothesis and fast-check practical for production teams: instead of debugging a 40-element fuzz failure, you immediately get the minimal 2-byte repro!</figcaption>
+    </figure>
+
+    <!-- Table 65.2: Ephemeral DB Isolation Strategies -->
+    <div tabindex="0" role="region" aria-labelledby="tbl652-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="tbl652-cap" class="text-left text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)] pb-2">Table 65.2 · Fast Ephemeral Database Isolation Patterns for Parallel CI</caption>
+        <thead>
+          <tr>
+            <th scope="col">Isolation Technique</th>
+            <th scope="col">Per-Test Overhead</th>
+            <th scope="col">Handles Multi-TX / Commit?</th>
+            <th scope="col">Best Fit</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td data-label="Isolation Technique"><strong>Outer Transaction Rollback</strong></td>
+            <td data-label="Per-Test Overhead">~1–2 ms</td>
+            <td data-label="Handles Multi-TX / Commit?">No (breaks <code class="inline-code">COMMIT</code> / concurrent connections)</td>
+            <td data-label="Best Fit">Simple single-connection repository queries</td>
+          </tr>
+          <tr>
+            <td data-label="Isolation Technique"><strong>Postgres <code class="inline-code">TEMPLATE</code> DB Clone</strong></td>
+            <td data-label="Per-Test Overhead">~35–60 ms</td>
+            <td data-label="Handles Multi-TX / Commit?"><strong>Yes</strong> (full multi-connection concurrency!)</td>
+            <td data-label="Best Fit">Testcontainers CI testing locks, outbox &amp; workers</td>
+          </tr>
+          <tr>
+            <td data-label="Isolation Technique"><strong>Copy-on-Write Cloud Branch (Neon/ZFS)</strong></td>
+            <td data-label="Per-Test Overhead">~250 ms per PR</td>
+            <td data-label="Handles Multi-TX / Commit?"><strong>Yes</strong> (supports anonymized prod-like schema/data!)</td>
+            <td data-label="Best Fit">Preview environments &amp; migration dry-runs per PR</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- SECTION 3: 20% CODING BLOCK -->
+  <section class="space-y-5 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-2">
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · Dynamic Programming #5 · ~12 Minutes</p>
+      <h3 class="section-heading font-bold">3. Canonical 0/1 Knapsack Subset Sum (<code class="inline-code">LC #416 Partition Equal Subset Sum</code>)</h3>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">LC #416 (Partition Equal Subset Sum)</strong> is the archetypal <strong class="text-[var(--foreground)]">0/1 Knapsack</strong> interview question—contrast it directly with Day 63's Unbounded Knapsack (Coin Change)! Given positive integers <code class="inline-code">nums</code>, can you partition the array into two subsets with equal sum?
+      </p>
+      <ol class="list-decimal pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+        <li><strong class="text-[var(--foreground)]">Instant Parity Guard:</strong> If <code class="inline-code">total = sum(nums)</code> is odd, return <code class="inline-code">False</code> immediately! Otherwise the problem reduces to: <em>"Does ANY subset sum to <code class="inline-code">target = total // 2</code> where each number is used AT MOST ONCE?"</em></li>
+        <li><strong class="text-[var(--foreground)]">The Reverse-Sweep Law of 0/1 Knapsack:</strong> Define <code class="inline-code">dp[s] = True</code> iff subset sum <code class="inline-code">s</code> is reachable (<code class="inline-code">dp[0] = True</code>). For each <code class="inline-code">num in nums</code>, iterate <code class="inline-code">s</code> <strong class="text-[var(--foreground)]">BACKWARD from <code class="inline-code">target</code> down to <code class="inline-code">num</code></strong>! Why backward? So <code class="inline-code">dp[s - num]</code> reflects ONLY previous items—never letting the same element get added twice in the same pass!</li>
+        <li><strong class="text-[var(--foreground)]">Staff Bonus — O(N * target / 64) Bitset Shift:</strong> Represent the entire boolean <code class="inline-code">dp</code> array as a single Python big-int bitmask (<code class="inline-code">bits = 1</code> where bit <code class="inline-code">s</code> is 1 iff sum <code class="inline-code">s</code> is reachable!). Adding <code class="inline-code">num</code> shifts ALL reachable sums simultaneously in native C speed: <code class="inline-code">bits |= bits &lt;&lt; num</code>, then check <code class="inline-code">(bits &gt;&gt; target) &amp; 1</code>!</li>
+      </ol>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 65.2 · Python — LC #416 Partition Equal Subset Sum (Classic Reverse-Sweep 0/1 Knapsack + Bitset Bonus)</p>
+<pre class="book-code"><code class="language-python">def can_partition(nums: list[int]) -&gt; bool:
+    """
+    LC #416: Classic 0/1 Knapsack Subset Sum (Space-Optimized 1D Reverse Sweep).
+    CRITICAL: Reverse loop `range(target, num - 1, -1)` guarantees each item
+    is used AT MOST ONCE (unlike Coin Change's forward loop!).
+    Time: O(N * target) | Space: O(target)
+    """
+    total = sum(nums)
+    if total &amp; 1:                             # Odd sum can never split evenly!
+        return False
+    target = total // 2
+
+    dp = [False] * (target + 1)
+    dp[0] = True
+
+    for num in nums:
+        if num &gt; target:                      # Single element exceeds half-sum -&gt; impossible!
+            return False
+        for s in range(target, num - 1, -1):  # BACKWARD sweep = 0/1 (use once)!
+            if dp[s - num]:
+                dp[s] = True
+        if dp[target]:                        # Early exit as soon as target reached!
+            return True
+
+    return dp[target]
+
+
+def can_partition_bitset(nums: list[int]) -&gt; bool:
+    """Bitset optimization: bit `s` == 1 iff subset sum `s` is reachable (~50x faster in Python!)."""
+    total = sum(nums)
+    if total &amp; 1:
+        return False
+    target = total // 2
+    bits = 1                                  # Only sum 0 is initially reachable (bit 0 = 1)
+    for num in nums:
+        bits |= bits &lt;&lt; num                   # Shift all reachable sums by +num at C speed!
+        if (bits &gt;&gt; target) &amp; 1:
+            return True
+    return False</code></pre>
+    </div>
+
+    <!-- Figure 65.4 & 65.5: Forward vs Reverse Knapsack Rule + Bitset Trace -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 158" class="w-full h-auto" role="img" aria-labelledby="fig654-title fig654-desc">
+        <title id="fig654-title">Figure 65.4: The Golden Knapsack Loop Direction Rule — Backward (0/1) vs Forward (Unbounded)</title>
+        <desc id="fig654-desc">Side-by-side comparison showing why iterating backward (target down to num) prevents reusing an item in the same pass for 0/1 Knapsack (LC #416), whereas iterating forward (coin up to amount) intentionally allows reusing coins unlimited times for Unbounded Knapsack (LC #322).</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">GOLDEN KNAPSACK RULE · ONE LOOP DIRECTION FLIPS 0/1 VS. UNBOUNDED</text>
+
+        <rect x="14" y="34" width="308" height="110" rx="8" fill="color-mix(in srgb, var(--primary) 9%, var(--card))" stroke="var(--primary)" stroke-width="1.5" />
+        <text x="168" y="53" text-anchor="middle" fill="var(--primary)" font-size="8.4" font-weight="700">0/1 KNAPSACK (LC #416) &rarr; BACKWARD</text>
+        <text x="168" y="75" text-anchor="middle" fill="var(--foreground)" font-size="8" font-family="monospace">for s in range(target, num-1, -1):</text>
+        <text x="168" y="96" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.6">Reads dp[s - num] from PRIOR row only!</text>
+        <text x="168" y="114" text-anchor="middle" fill="var(--success)" font-size="7.6" font-weight="700">Each item used AT MOST ONCE!</text>
+
+        <rect x="338" y="34" width="308" height="110" rx="8" fill="color-mix(in srgb, var(--chart-2) 9%, var(--card))" stroke="var(--chart-2)" stroke-width="1.5" />
+        <text x="492" y="53" text-anchor="middle" fill="var(--chart-2)" font-size="8.4" font-weight="700">UNBOUNDED (LC #322) &rarr; FORWARD</text>
+        <text x="492" y="75" text-anchor="middle" fill="var(--foreground)" font-size="8" font-family="monospace">for a in range(coin, amount+1):</text>
+        <text x="492" y="96" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.6">Reads dp[a - coin] from CURRENT row!</text>
+        <text x="492" y="114" text-anchor="middle" fill="var(--chart-2)" font-size="7.6" font-weight="700">Each coin reusable UNLIMITED times!</text>
+      </svg>
+      <figcaption class="figure-caption">Figure 65.4 — Remembering this single loop-direction distinction prevents the #1 bug candidates write under interview pressure on space-optimized knapsack problems.</figcaption>
+    </figure>
+
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 156" class="w-full h-auto" role="img" aria-labelledby="fig655-title fig655-desc">
+        <title id="fig655-title">Figure 65.5: LC #416 Bitset Transition Trace on nums = [1, 5, 11, 5], target = 11</title>
+        <desc id="fig655-desc">Bitmask trace showing bits starting at {0}; after num=1 -> {0,1}; after num=5 -> {0,1,5,6}; after num=11 -> bit 11 turns ON immediately returning True in 3 CPU shift operations!</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">LC #416 BITSET TRACE · nums = [1, 5, 11, 5], TARGET = 11</text>
+
+        <rect x="14" y="34" width="632" height="108" rx="8" fill="var(--content)" stroke="var(--success)" stroke-width="1.4" />
+        <text x="28" y="56" fill="var(--foreground)" font-size="8.2" font-family="monospace">Init:   bits = 0b000000000001  &rarr; reachable sums = {0}</text>
+        <text x="28" y="76" fill="var(--foreground)" font-size="8.2" font-family="monospace">+num=1: bits |= bits &lt;&lt; 1     &rarr; reachable sums = {0, 1}</text>
+        <text x="28" y="96" fill="var(--foreground)" font-size="8.2" font-family="monospace">+num=5: bits |= bits &lt;&lt; 5     &rarr; reachable sums = {0, 1, 5, 6}</text>
+        <text x="28" y="118" fill="var(--success)" font-size="8.2" font-family="monospace" font-weight="700">+num=11: bit 11 is SET ({0,1,5,6,11,12,16,17}) &rarr; Return True in 3 shifts!</text>
+      </svg>
+      <figcaption class="figure-caption">Figure 65.5 — Mentioning the classic reverse-loop 0/1 Knapsack FIRST and then showing the 3-line bitset shift (<code class="inline-code">bits |= bits &lt;&lt; num</code>) is a guaranteed Staff-level polish signal!</figcaption>
+    </figure>
+  </section>
+
+  <!-- RAPID RETENTION CHECK -->
+  <section class="space-y-4 pt-4 border-t border-[var(--border)] measure">
+    <h3 class="section-heading font-bold">4. 3-Minute Rapid Retention Check</h3>
+    <div class="space-y-3 text-sm text-[var(--muted-foreground)]">
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q1: Why does the Testing Trophy invest more heavily in hermetic real-DB integration tests than heavily mocked unit tests?</p>
+        <p>Heavily mocked unit tests merely verify your assumptions about the mock—missing SQL schema mismatches, unique constraints, serialization bugs, and transaction locks. Hermetic integration tests against ephemeral real Postgres/Redis catch real production defects in seconds with zero coupling to private implementation details.</p>
+      </div>
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q2: How does Pact Consumer-Driven Contract Testing eliminate shared staging deployment deadlocks?</p>
+        <p>Consumers publish minimal contract JSONs to a Pact Broker describing only what they use; each Provider replays those contracts in its own isolated CI in seconds, and <code class="inline-code">can-i-deploy</code> gates releases mathematically against every version currently running in production.</p>
+      </div>
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q3: Why is even a "small" 1% per-test flake rate fatal in a 200-test CI suite?</p>
+        <p>Because independent flakes compound exponentially: <code class="inline-code">0.99^200 = 13.4%</code>! Nearly 87% of clean PRs fail spuriously, training engineers to smash "Re-run CI" blindly and ignore real failures—requiring strict hermeticity and 24-hour flake quarantine.</p>
+      </div>
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q4: In LC #416 (Partition Equal Subset Sum), what bug occurs if you iterate <code class="inline-code">s</code> FORWARD instead of BACKWARD?</p>
+        <p>Iterating forward turns 0/1 Knapsack into Unbounded Knapsack—letting a single element (like <code class="inline-code">num = 2</code>) be added repeatedly (<code class="inline-code">2, 4, 6, 8...</code>) in the same pass and falsely returning <code class="inline-code">True</code> for impossible inputs like <code class="inline-code">[2, 6]</code>!</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- FURTHER READING -->
+  <section class="space-y-3 pt-4 border-t border-[var(--border)] measure">
+    <h3 class="section-heading font-bold">Optional Further Reading</h3>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><a href="https://docs.pact.io/" target="_blank" rel="noopener noreferrer" class="underline text-[var(--primary)]">Pact Official Documentation · Consumer-Driven Contract Testing &amp; can-i-deploy</a> — Complete workflow for replacing flaky microservice staging suites.</li>
+      <li><a href="https://hypothesis.readthedocs.io/en/latest/" target="_blank" rel="noopener noreferrer" class="underline text-[var(--primary)]">Hypothesis Documentation · Property-Based Testing in Python</a> — Definitive guide to strategies, invariants, and stateful model fuzzing.</li>
+      <li><a href="https://testcontainers.com/" target="_blank" rel="noopener noreferrer" class="underline text-[var(--primary)]">Testcontainers · Hermetic Real-Dependency Integration Testing</a> — Spinning up real Postgres, Redis, and Kafka containers inside fast CI runs.</li>
+    </ul>
+  </section>
+
+  <label class="day-complete-box">
+    <input type="checkbox" class="day-done-check" data-day="65" />
+    <span class="day-done-body space-y-0.5">
+      <span class="day-done-title block font-semibold text-sm">Mark Day 65 Complete</span>
+      <span class="block text-xs text-[var(--muted-foreground)]">Completed Testing Trophy, Pact Contract Testing, Ephemeral DBs, Property Fuzzing &amp; LC #416 0/1 Knapsack.</span>
+    </span>
+  </label>
+</article>
