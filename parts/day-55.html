@@ -1,0 +1,384 @@
+<article id="day-55" tabindex="-1" data-part="6" data-nav="Day 55 · Concurrency #2: Deadlocks, Locks & K-Merge" data-time="~60 min (80/20)" class="space-y-10">
+  <header class="space-y-3 measure">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 55 of 90 · Part VI: Brownfield Reviews, Concurrency &amp; Intervals/Heaps · ~48 min reading + ~12 min coding</p>
+    <h2 class="day-heading font-bold">Concurrency Deep Dive #2: Deadlocks, Livelocks, Priority Inversion, Reader-Writer Locks &amp; Thread-Safe Rate Limiters</h2>
+    <p class="text-[var(--muted-foreground)]">
+      Master Apple, Google, NVIDIA, and Uber's classic multi-threaded concurrency coding &amp; debugging round: breaking Coffman's deadlock conditions, distinguishing livelock and Mars-Pathfinder priority inversion, eliminating RWLock writer starvation via sharded striped locks, coding a monotonic thread-safe token bucket, and K-Way Merging (LC #23).
+    </p>
+  </header>
+
+  <section class="nutshell-box measure space-y-2.5">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Deadlocks require all four Coffman conditions simultaneously:</strong> Mutual Exclusion, Hold-and-Wait, No Preemption, and Circular Wait—break <strong class="text-[var(--foreground)]">Circular Wait</strong> via strict deterministic lock ordering (<code class="inline-code">if a.id &lt; b.id: lock(a), lock(b)</code>) and AB-BA deadlocks become mathematically impossible!</li>
+      <li><strong class="text-[var(--foreground)]">Know all four distinct concurrency pathologies cold:</strong> <strong class="text-[var(--foreground)]">Deadlock</strong> (threads frozen forever at 0% CPU), <strong class="text-[var(--foreground)]">Livelock</strong> (threads spinning at 100% CPU endlessly yielding/retrying in lockstep—fix with randomized jitter!), <strong class="text-[var(--foreground)]">Starvation</strong> (reader-heavy RWLock locks out writers indefinitely), and <strong class="text-[var(--foreground)]">Priority Inversion</strong> (medium-priority CPU work preempts a low-priority mutex holder blocking a high-priority realtime thread—fix with <em>Priority Inheritance</em>!).</li>
+      <li><strong class="text-[var(--foreground)]">Sharded Striped Locks crush single-mutex bottlenecks:</strong> Protecting a 1M-key in-memory rate limiter or cache behind ONE global <code class="inline-code">Mutex</code> serializes a 64-core server down to 1 core; partition state across 64–256 independent striped locks (padded to avoid Day 12 false sharing!) for near-linear multi-core throughput!</li>
+      <li><strong class="text-[var(--foreground)]">Never use wall-clock time inside a rate limiter or lock lease:</strong> NTP adjustments jump <code class="inline-code">time.time()</code> / <code class="inline-code">Date.now()</code> backward, producing negative elapsed time and frozen token buckets; ALWAYS use <code class="inline-code">time.monotonic()</code> / <code class="inline-code">performance.now()</code>!</li>
+      <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Heaps Mastery #3 — <em>Merge K Sorted Lists</em> (LC #23) in optimal <code class="inline-code">O(N log K)</code> time using a size-K Min-Heap with deterministic tie-breaking (the exact engine behind LSM-tree SSTable compaction and distributed feed K-way merge!).</li>
+    </ul>
+  </section>
+
+  <!-- SECTION 1 -->
+  <section class="measure space-y-4 text-[var(--muted-foreground)]">
+    <h3 class="section-heading font-bold text-[var(--foreground)]">1. Deadlocks, Livelocks, Starvation &amp; Priority Inversion (The Four Pathologies)</h3>
+    <p>
+      In systems-heavy interviews (Google, Apple, NVIDIA, Uber, Databricks), interviewers routinely ask you to implement a thread-safe data structure (a bounded blocking queue, a concurrent rate limiter, or a thread-safe LRU cache) and immediately stress-test your design against four classic failure modes. Confusing a livelock with a deadlock—or failing to recognize writer starvation in a naive <code class="inline-code">RWLock</code>—quickly signals theoretical knowledge rather than battle-hardened production systems fluency.
+    </p>
+    <p>
+      Start with <strong class="text-[var(--foreground)]">Coffman's Four Deadlock Conditions</strong> (Figure 55.1): a deadlock occurs if and only if ALL four hold simultaneously: (1) <em>Mutual Exclusion</em> (only one thread owns the resource), (2) <em>Hold-and-Wait</em> (holding Lock A while blocking for Lock B), (3) <em>No Preemption</em> (the OS cannot yank Lock A away forcefully), and (4) <em>Circular Wait</em> (Thread 1 holds A waiting for B; Thread 2 holds B waiting for A). Because breaking Mutual Exclusion is impossible for mutable shared balances, production systems break <strong class="text-[var(--foreground)]">Circular Wait</strong> via strict <strong class="text-[var(--foreground)]">Global Lock Ordering</strong> (sort every lock pointer or integer <code class="inline-code">account_id</code> ascending before acquiring!), OR break <em>Hold-and-Wait</em> via non-blocking <code class="inline-code">try_lock()</code> with randomized backoff—which leads directly to the next subtle trap!
+    </p>
+    <p>
+      If two threads both call <code class="inline-code">try_lock(B)</code>, fail simultaneously, release Lock A, sleep for the <em>exact same fixed 5 ms</em>, and retry together forever, your service hits <strong class="text-[var(--foreground)]">Livelock</strong>: CPU pegs at 100%, logs flood with retries, yet zero work completes (like two polite people stepping left-right-left-right in a narrow hallway!). Fix livelock immediately with <strong class="text-[var(--foreground)]">randomized exponential backoff jitter</strong>! Finally, remember the legendary Mars Pathfinder bug—<strong class="text-[var(--foreground)]">Priority Inversion</strong> (Figure 55.2): a Low-Priority background telemetry thread acquires a shared Mutex, gets preempted by Medium-Priority CPU threads, and leaves a High-Priority realtime watchdog thread blocked indefinitely until the watchdog reboots the entire spacecraft! Operating systems and realtime runtimes solve this via <strong class="text-[var(--foreground)]">Priority Inheritance</strong>: while Low holds a lock needed by High, the scheduler temporarily boosts Low's priority up to High so Medium cannot preempt it!
+    </p>
+  </section>
+
+  <!-- Figure 55.1: Coffman's 4 Conditions & Deterministic Lock Ordering -->
+  <figure class="book-figure">
+    <svg viewBox="0 0 660 184" class="w-full h-auto" role="img" aria-labelledby="fig551-title fig551-desc">
+      <title id="fig551-title">Figure 55.1: Breaking AB-BA Circular Wait Deadlocks via Strict Global Lock Ordering</title>
+      <desc id="fig551-desc">Left panel shows Classic AB-BA Deadlock: transfer(Acct_1, Acct_2) acquires Lock 1 then waits on Lock 2, while concurrent transfer(Acct_2, Acct_1) acquires Lock 2 then waits on Lock 1 -> permanent 0% CPU freeze! Right panel shows Global Lock Ordering: both calls sort IDs ascending (min(1,2)=1 FIRST, max(1,2)=2 SECOND) -> Thread 2 queues cleanly behind Lock 1 with zero cycle possible!</desc>
+
+      <!-- Left: AB-BA Deadlock -->
+      <rect x="10" y="14" width="310" height="156" rx="8" fill="color-mix(in srgb, var(--error) 8%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
+      <text x="165" y="34" text-anchor="middle" fill="var(--error)" font-size="9.3" font-weight="700">1. AB-BA CIRCULAR WAIT DEADLOCK</text>
+
+      <rect x="26" y="48" width="110" height="32" rx="5" fill="var(--content)" stroke="var(--primary)" /><text x="81" y="68" text-anchor="middle" fill="var(--primary)" font-size="8.4" font-weight="700">Thread 1 (1&rarr;2)</text>
+      <rect x="194" y="48" width="110" height="32" rx="5" fill="var(--content)" stroke="var(--warning)" /><text x="249" y="68" text-anchor="middle" fill="var(--warning)" font-size="8.4" font-weight="700">Thread 2 (2&rarr;1)</text>
+      <rect x="26" y="108" width="110" height="28" rx="5" fill="color-mix(in srgb, var(--error) 16%, var(--card))" stroke="var(--error)" /><text x="81" y="126" text-anchor="middle" fill="var(--error)" font-size="8.2" font-weight="700">Lock(Acct 1)</text>
+      <rect x="194" y="108" width="110" height="28" rx="5" fill="color-mix(in srgb, var(--error) 16%, var(--card))" stroke="var(--error)" /><text x="249" y="126" text-anchor="middle" fill="var(--error)" font-size="8.2" font-weight="700">Lock(Acct 2)</text>
+
+      <line x1="81" y1="80" x2="81" y2="107" stroke="var(--primary)" stroke-width="1.6" />
+      <line x1="249" y1="80" x2="249" y2="107" stroke="var(--warning)" stroke-width="1.6" />
+      <line x1="136" y1="68" x2="193" y2="116" stroke="var(--error)" stroke-width="1.6" stroke-dasharray="3 2" />
+      <line x1="194" y1="68" x2="137" y2="116" stroke="var(--error)" stroke-width="1.6" stroke-dasharray="3 2" />
+      <text x="165" y="156" text-anchor="middle" fill="var(--error)" font-size="8">Both threads sleep forever at 0% CPU!</text>
+
+      <!-- Right: Global Lock Ordering -->
+      <rect x="338" y="14" width="312" height="156" rx="8" fill="color-mix(in srgb, var(--success) 9%, var(--card))" stroke="var(--success)" stroke-width="1.6" />
+      <text x="494" y="34" text-anchor="middle" fill="var(--success)" font-size="9.3" font-weight="700">2. GLOBAL ASCENDING LOCK ORDER*</text>
+      <text x="494" y="60" text-anchor="middle" fill="var(--primary)" font-size="8.4" font-family="monospace" font-weight="700">first, second = sorted([a, b], key=id)</text>
+      <text x="494" y="84" text-anchor="middle" fill="var(--foreground)" font-size="8.2">Both Thread 1 AND Thread 2 MUST acquire:</text>
+      <text x="494" y="104" text-anchor="middle" fill="var(--success)" font-size="8.6" font-weight="700" font-family="monospace">Lock(Acct 1) &rarr; then Lock(Acct 2)!</text>
+      <text x="494" y="132" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">Lock dependency graph becomes a strict DAG</text>
+      <text x="494" y="150" text-anchor="middle" fill="var(--success)" font-size="8.2" font-weight="700">Zero cycles possible &rArr; Mathematically Deadlock-Free!</text>
+    </svg>
+    <figcaption><strong>Figure 55.1.</strong> Watch the subtle self-transfer edge case (<code class="inline-code">a.id == b.id</code>): acquiring a non-reentrant mutex twice on the same account deadlocks yourself instantly—always short-circuit <code class="inline-code">if a.id == b.id: return</code> first!</figcaption>
+  </figure>
+
+  <!-- Figure 55.2: Priority Inversion & Priority Inheritance Fix -->
+  <figure class="book-figure">
+    <svg viewBox="0 0 660 176" class="w-full h-auto" role="img" aria-labelledby="fig552-title fig552-desc">
+      <title id="fig552-title">Figure 55.2: Unbounded Priority Inversion (Mars Pathfinder Bug) vs. Priority Inheritance Protocol</title>
+      <desc id="fig552-desc">Top diagram shows Unbounded Priority Inversion: Low thread grabs Mutex M -> High realtime thread wakes and blocks on M -> Medium CPU thread preempts Low indefinitely -> High starves! Bottom diagram shows Priority Inheritance: the instant High blocks on M, OS temporarily elevates Low's priority to High so Low finishes fast, releases M, and High runs immediately!</desc>
+
+      <rect x="10" y="14" width="640" height="70" rx="8" fill="color-mix(in srgb, var(--error) 8%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
+      <text x="24" y="33" fill="var(--error)" font-size="9" font-weight="700">1. PRIORITY INVERSION · MEDIUM CPU WORK STARVES HIGH-PRIORITY REALTIME THREAD!</text>
+      <rect x="24" y="44" width="84" height="24" rx="3" fill="var(--muted-foreground)" /><text x="66" y="60" text-anchor="middle" fill="var(--card)" font-size="7.5" font-weight="700">Low: lock(M)</text>
+      <rect x="112" y="44" width="70" height="24" rx="3" fill="var(--error)" /><text x="147" y="60" text-anchor="middle" fill="var(--card)" font-size="7.4" font-weight="700">High: wait M</text>
+      <rect x="186" y="44" width="276" height="24" rx="3" fill="var(--warning)" /><text x="324" y="60" text-anchor="middle" fill="var(--card)" font-size="7.8" font-weight="700">Medium-Priority CPU Preempts Low Indefinitely!</text>
+      <rect x="466" y="44" width="168" height="24" rx="3" fill="var(--content)" stroke="var(--error)" stroke-dasharray="3 2" /><text x="550" y="60" text-anchor="middle" fill="var(--error)" font-size="7.6" font-weight="700">High Starves &rarr; Watchdog Kill!</text>
+
+      <rect x="10" y="94" width="640" height="68" rx="8" fill="color-mix(in srgb, var(--success) 9%, var(--card))" stroke="var(--success)" stroke-width="1.6" />
+      <text x="24" y="113" fill="var(--success)" font-size="9" font-weight="700">2. PRIORITY INHERITANCE · BOOST LOW TO HIGH UNTIL MUTEX RELEASED!*</text>
+      <rect x="24" y="124" width="84" height="24" rx="3" fill="var(--muted-foreground)" /><text x="66" y="140" text-anchor="middle" fill="var(--card)" font-size="7.5" font-weight="700">Low: lock(M)</text>
+      <rect x="112" y="124" width="136" height="24" rx="3" fill="var(--primary)" /><text x="180" y="140" text-anchor="middle" fill="var(--card)" font-size="7.5" font-weight="700">Low Boosted &rarr; unlock(M)</text>
+      <rect x="252" y="124" width="164" height="24" rx="3" fill="var(--success)" /><text x="334" y="140" text-anchor="middle" fill="var(--card)" font-size="7.8" font-weight="700">High Acquires M &amp; Finishes!</text>
+      <rect x="420" y="124" width="214" height="24" rx="3" fill="var(--warning)" /><text x="527" y="140" text-anchor="middle" fill="var(--card)" font-size="7.6" font-weight="700">Medium Runs Safely Afterward</text>
+    </svg>
+    <figcaption><strong>Figure 55.2.</strong> Priority Inversion also strikes backend services whenever background batch crawlers share the same DB connection pool or Redis lock as interactive checkout requests—use isolated pools (bulkheads!) + lock timeouts!</figcaption>
+  </figure>
+
+  <!-- SECTION 2 -->
+  <section class="space-y-5">
+    <h3 class="section-heading font-bold">2. Fair Reader-Writer Locks, Lock Striping &amp; Thread-Safe Token-Bucket Rate Limiters</h3>
+    <div class="measure space-y-4 text-[var(--muted-foreground)]">
+      <p>
+        Two high-frequency concurrency coding challenges show up constantly in Big Tech Staff and Senior loops:
+      </p>
+      <ul class="list-disc pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]">Reader-Writer Lock (<code class="inline-code">RWLock</code>) Writer Starvation (Figure 55.3):</strong> A naive <code class="inline-code">RWLock</code> lets new readers enter whenever <code class="inline-code">active_readers &gt; 0</code>. Under a heavy 95%-read workload (say routing-table lookups), overlapping readers keep <code class="inline-code">active_readers</code> permanently &gt; 0 so a waiting Writer updating a revoked TLS cert or routing table starves for minutes! Fix with a <strong class="text-[var(--foreground)]">Writer-Preference / Fair Queueing RWLock</strong>: track <code class="inline-code">waiting_writers &gt; 0</code> and block newly arriving readers behind queued writers (just like Rust's <code class="inline-code">parking_lot::RwLock</code> and Go's <code class="inline-code">sync.RWMutex</code> do automatically!).</li>
+        <li><strong class="text-[var(--foreground)]">Lock Striping &amp; Monotonic Thread-Safe Rate Limiter (Figure 55.4):</strong> Suppose an interviewer asks: <em>"Design and code a thread-safe in-process per-user Token Bucket Rate Limiter handling 500,000 QPS across 64 cores."</em> Putting ONE <code class="inline-code">threading.Lock()</code> around a shared <code class="inline-code">buckets</code> dict turns 64 cores into a single-core bottleneck! Putting one <code class="inline-code">Lock</code> inside every user bucket works until 10M users allocate 10M OS mutexes! The production sweet spot (used by Java <code class="inline-code">ConcurrentHashMap</code> and Guava <code class="inline-code">Striped</code>) is <strong class="text-[var(--foreground)]">Fixed-Width Lock Striping (e.g., 64 or 256 independent Shard buckets)</strong>: hash <code class="inline-code">user_id</code> to shard <code class="inline-code">h % 64</code>, lock strictly that 1 shard's mutex for ~200 nanoseconds, compute refill lazily via <code class="inline-code">time.monotonic()</code> (immune to NTP backward jumps!), and cap per-shard memory via LRU eviction so cold bot IPs never leak RAM!</li>
+      </ul>
+    </div>
+
+    <!-- Figure 55.3: RWLock Writer Starvation & 64-Way Striped Locking -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 182" class="w-full h-auto" role="img" aria-labelledby="fig553-title fig553-desc">
+        <title id="fig553-title">Figure 55.3: Writer-Preferred Fair RWLock vs. 64-Way Striped Lock Sharding</title>
+        <desc id="fig553-desc">Left panel shows Writer-Preferred RWLock: when waiting_writers &gt; 0, incoming readers R3/R4 queue behind Writer W1 instead of cutting in line, letting R1/R2 drain cleanly and preventing writer starvation. Right panel shows 64-Way Lock Striping: hash(user_id) % 64 routes traffic cleanly across 64 independent Lock+Map shards slashing cross-core contention 64x with fixed O(64) mutex overhead!</desc>
+
+        <rect x="10" y="14" width="312" height="154" rx="8" fill="color-mix(in srgb, var(--primary) 8%, var(--card))" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="166" y="34" text-anchor="middle" fill="var(--primary)" font-size="9.2" font-weight="700">1. FAIR WRITER-PREFERRED RWLOCK</text>
+        <text x="24" y="57" fill="var(--foreground)" font-size="8.1">Active: <tspan fill="var(--success)" font-weight="700">[R1, R2]</tspan> | Waiting: <tspan fill="var(--warning)" font-weight="700">[W1]</tspan></text>
+        <rect x="24" y="70" width="284" height="32" rx="4" fill="var(--content)" stroke="var(--warning)" />
+        <text x="166" y="90" text-anchor="middle" fill="var(--warning)" font-size="8.1" font-weight="700">Gate: if waiting_writers &gt; 0 &rarr; R3, R4 WAIT!</text>
+        <text x="166" y="124" text-anchor="middle" fill="var(--foreground)" font-size="8">R1 &amp; R2 finish &rarr; W1 runs immediately &rarr; R3, R4 resume!</text>
+        <text x="166" y="148" text-anchor="middle" fill="var(--success)" font-size="8" font-weight="700">Zero writer starvation under 95% read traffic!</text>
+
+        <rect x="338" y="14" width="312" height="154" rx="8" fill="color-mix(in srgb, var(--success) 9%, var(--card))" stroke="var(--success)" stroke-width="1.6" />
+        <text x="494" y="34" text-anchor="middle" fill="var(--success)" font-size="9.2" font-weight="700">2. 64-WAY LOCK STRIPING (MULTI-CORE)*</text>
+        <text x="494" y="57" text-anchor="middle" fill="var(--primary)" font-size="8.3" font-family="monospace" font-weight="700">shard = shards[hash(key) &amp; 63]</text>
+        <rect x="352" y="70" width="88" height="34" rx="4" fill="var(--content)" stroke="var(--success)" /><text x="396" y="91" text-anchor="middle" fill="var(--foreground)" font-size="7.9" font-family="monospace">Lock#0 + Map</text>
+        <rect x="450" y="70" width="88" height="34" rx="4" fill="var(--content)" stroke="var(--success)" /><text x="494" y="91" text-anchor="middle" fill="var(--foreground)" font-size="7.9" font-family="monospace">Lock#1 + Map</text>
+        <rect x="548" y="70" width="88" height="34" rx="4" fill="var(--content)" stroke="var(--success)" /><text x="592" y="91" text-anchor="middle" fill="var(--foreground)" font-size="7.9" font-family="monospace">Lock#63+Map</text>
+        <text x="494" y="128" text-anchor="middle" fill="var(--foreground)" font-size="8">64&times; less lock contention · Fixed 64 mutexes total</text>
+        <text x="494" y="148" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">Pad shard structs to 128B (blocks Day 12 false sharing!)</text>
+      </svg>
+      <figcaption><strong>Figure 55.3.</strong> Mentioning cache-line padding between adjacent striped shard locks ties Day 12's hardware fluency seamlessly into Day 55's multi-threaded code!</figcaption>
+    </figure>
+
+    <!-- Figure 55.4: Monotonic Clock vs NTP Backward Jump Trap -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 156" class="w-full h-auto" role="img" aria-labelledby="fig554-title fig554-desc">
+        <title id="fig554-title">Figure 55.4: Why Wall-Clock Timestamps Break Token Buckets &amp; Leases vs. Monotonic Clocks</title>
+        <desc id="fig554-desc">Left shows wall clock time.time() jumping backward -5.0 seconds on an NTP slew/step -> elapsed = now - last_ts = -5.0 -> subtracts tokens and freezes API traffic! Right shows time.monotonic() strictly non-decreasing immune to NTP/DST jumps -> exact safe refill calculation.</desc>
+
+        <rect x="10" y="14" width="310" height="128" rx="8" fill="color-mix(in srgb, var(--error) 8%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
+        <text x="165" y="35" text-anchor="middle" fill="var(--error)" font-size="9" font-weight="700">BUG: WALL CLOCK (time.time() / Date.now())</text>
+        <text x="165" y="60" text-anchor="middle" fill="var(--foreground)" font-size="8.2" font-family="monospace">NTP step -5.0s &rArr; dt = -5.0s!</text>
+        <text x="165" y="82" text-anchor="middle" fill="var(--error)" font-size="8.2" font-weight="700">tokens += (-5.0 * rate) &rarr; Negative bucket!</text>
+        <text x="165" y="112" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.9">Also corrupts lock lease durations &amp; p99 timers!</text>
+
+        <rect x="340" y="14" width="310" height="128" rx="8" fill="color-mix(in srgb, var(--success) 9%, var(--card))" stroke="var(--success)" stroke-width="1.6" />
+        <text x="495" y="35" text-anchor="middle" fill="var(--success)" font-size="9" font-weight="700">FIX: MONOTONIC CLOCK (time.monotonic())*</text>
+        <text x="495" y="60" text-anchor="middle" fill="var(--primary)" font-size="8.2" font-family="monospace">dt = max(0.0, time.monotonic() - last)</text>
+        <text x="495" y="82" text-anchor="middle" fill="var(--success)" font-size="8.2" font-weight="700">Strictly non-decreasing — immune to NTP/DST!</text>
+        <text x="495" y="112" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.9">Use wall clock ONLY for human log timestamps!</text>
+      </svg>
+      <figcaption><strong>Figure 55.4.</strong> Remember the universal systems rule: <em>Wall clocks tell calendar time; Monotonic clocks measure elapsed duration!</em></figcaption>
+    </figure>
+
+    <!-- Table 55.1 -->
+    <div tabindex="0" role="region" aria-labelledby="t551-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t551-cap">Table 55.1. Synchronization Primitive Selection Matrix.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Primitive</th>
+            <th scope="col">Use When</th>
+            <th scope="col">Key Danger / Trade-Off</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Mutex (<code class="inline-code">Lock</code>)</th>
+            <td data-label="Use When">Short critical sections (&lt; 1 &mu;s) protecting compound invariants</td>
+            <td data-label="Danger">NEVER hold a mutex across network/disk I/O!</td>
+          </tr>
+          <tr>
+            <th scope="row">Fair <code class="inline-code">RWLock</code></th>
+            <td data-label="Use When">&gt; 90% reads, rare writes, medium read hold times</td>
+            <td data-label="Danger">Cache-line ping-pong on reader refcount can beat Mutex only when reads aren't tiny!</td>
+          </tr>
+          <tr>
+            <th scope="row">Striped Locks (64–256)</th>
+            <td data-label="Use When">High-concurrency keyed maps (caches, rate limiters)</td>
+            <td data-label="Danger">Multi-key atomic ops must acquire shard locks in ascending shard-index order!</td>
+          </tr>
+          <tr>
+            <th scope="row">Atomic CAS / Lock-Free</th>
+            <td data-label="Use When">Counters, flags, SPSC ring pointers (Day 12)</td>
+            <td data-label="Danger">ABA problem &amp; memory-ordering bugs; keep complex invariants behind striped locks!</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- Table 55.2 -->
+    <div tabindex="0" role="region" aria-labelledby="t552-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t552-cap">Table 55.2. Four Concurrency Pathologies: Instant Diagnostic Signatures.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Pathology</th>
+            <th scope="col">CPU &amp; Thread-Dump Signature</th>
+            <th scope="col">Canonical Fix</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Deadlock</th>
+            <td data-label="Signature">0% CPU; thread dump shows cycle (T1 holds A waits B; T2 holds B waits A)</td>
+            <td data-label="Fix">Deterministic ascending lock order + short-circuit self-lock</td>
+          </tr>
+          <tr>
+            <th scope="row">Livelock</th>
+            <td data-label="Signature">100% CPU; zero throughput; threads retrying in synchronized cadence</td>
+            <td data-label="Fix">Randomized exponential backoff jitter breaking symmetry</td>
+          </tr>
+          <tr>
+            <th scope="row">Writer Starvation</th>
+            <td data-label="Signature">Reads succeed rapidly; config-update writer hangs indefinitely</td>
+            <td data-label="Fix">Fair Writer-Preferred <code class="inline-code">RWLock</code> or Copy-on-Write atomic pointer swap (RCU!)</td>
+          </tr>
+          <tr>
+            <th scope="row">Priority Inversion</th>
+            <td data-label="Signature">High-priority thread misses SLA while Medium threads hog CPU</td>
+            <td data-label="Fix">OS Priority Inheritance + bulkhead separate pools per priority tier</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- Listing 55.1 -->
+    <div>
+      <p class="code-caption">Listing 55.1 · src/concurrency/striped_limiter.py — Thread-Safe 64-Way Striped Monotonic Token-Bucket Rate Limiter (Python 3.14t Ready)</p>
+<pre class="book-code"><code class="language-python">from collections import OrderedDict
+import threading
+import time
+
+
+class StripedTokenBucketLimiter:
+    """
+    Production thread-safe in-process rate limiter:
+    - 64 striped locks eliminate single-mutex multi-core serialization
+    - Strictly monotonic clock immune to NTP wall-clock backward jumps
+    - Bounded per-shard LRU prevents OOM from million-IP bot floods!
+    """
+    def __init__(self, capacity: float, refill_per_sec: float, shards: int = 64, max_keys_per_shard: int = 4096) -&gt; None:
+        self.capacity = capacity
+        self.refill_per_sec = refill_per_sec
+        self.max_keys = max_keys_per_shard
+        self._locks = [threading.Lock() for _ in range(shards)]
+        self._maps: list[OrderedDict[str, tuple[float, float]]] = [OrderedDict() for _ in range(shards)]
+
+    def allow(self, key: str, cost: float = 1.0) -&gt; bool:
+        idx = hash(key) % len(self._locks)
+        now = time.monotonic()
+        with self._locks[idx]:
+            shard = self._maps[idx]
+            tokens, last_ts = shard.get(key, (self.capacity, now))
+            tokens = min(self.capacity, tokens + max(0.0, now - last_ts) * self.refill_per_sec)
+            allowed = tokens &gt;= cost
+            if allowed:
+                tokens -= cost
+            shard[key] = (tokens, now)
+            shard.move_to_end(key)
+            if len(shard) &gt; self.max_keys:
+                shard.popitem(last=False)    # Evict coldest key in O(1)!
+            return allowed</code></pre>
+    </div>
+    <div class="measure space-y-4 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">2.1 Condition Variables (<code class="inline-code">while</code> Never <code class="inline-code">if</code>!) &amp; Lock-Free RCU Config Swaps</h4>
+      <p>
+        Whenever a concurrency coding round asks you to implement a <strong class="text-[var(--foreground)]">Bounded Blocking Queue</strong> or <strong class="text-[var(--foreground)]">Reader-Writer Lock</strong> using a Condition Variable, one single keyword separates Senior passes from immediate bugs: <strong class="text-[var(--foreground)]">ALWAYS guard <code class="inline-code">cond.wait()</code> inside a <code class="inline-code">while</code> loop, NEVER an <code class="inline-code">if</code> statement!</strong> Both POSIX (<code class="inline-code">pthread_cond_wait</code>) and JVM/Python condition variables permit <em>spurious wakeups</em> AND another consumer thread can steal the newly queued item between <code class="inline-code">notify()</code> and your thread re-acquiring the mutex! Writing <code class="inline-code">while len(buf) == 0: not_empty.wait()</code> re-checks the invariant atomically before proceeding—preventing subtle intermittent crashes under heavy contention.
+      </p>
+      <p>
+        Finally, notice when you can skip locking on the read path altogether: for read-mostly global metadata (feature flags, routing tables, JWT JWKS public keys updated once every 60 seconds and read 500,000 times/sec), skip even an <code class="inline-code">RWLock</code>—build an immutable new snapshot object in the background and swap a single atomic reference pointer (<strong class="text-[var(--foreground)]">Read-Copy-Update / RCU</strong>)! Readers pay zero lock overhead and zero cache-line invalidation!
+      </p>
+    </div>
+  </section>
+
+  <!-- SECTION 3: 20% CODING BLOCK -->
+  <section class="space-y-5 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-2">
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~12 Minutes</p>
+      <h3 class="section-heading font-bold">3. Heaps Mastery #3: K-Way Stream Merging (<code class="inline-code">Merge K Sorted Lists</code> LC #23)</h3>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">LC #23 (Merge K Sorted Lists)</strong> is one of the highest-signal Hard coding problems in all of software engineering—because it is literally the core loop inside LSM-tree SSTable compaction (Day 11), external merge sort, and celebrity hybrid news feeds (Day 32)!
+      </p>
+      <p class="text-[var(--foreground)] text-sm">
+        Merging lists one-by-one sequentially costs <code class="inline-code">O(N &times; K)</code> (re-walking the growing list <code class="inline-code">K</code> times!). Putting the current head of each non-empty list into a <strong class="text-[var(--foreground)]">Size-K Min-Heap</strong> reduces total runtime straight to <code class="inline-code">O(N log K)</code> and auxiliary heap memory to strictly <code class="inline-code">O(K)</code>! Watch the notorious Python-specific crash trap: pushing <code class="inline-code">(node.val, node)</code> raises <code class="inline-code">TypeError: '&lt;' not supported between instances of 'ListNode'</code> the instant two nodes share equal values! Always push a 3-tuple <code class="inline-code">(node.val, list_idx, node)</code> where unique integer <code class="inline-code">list_idx</code> breaks ties deterministically in <code class="inline-code">O(1)</code>!
+      </p>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 55.2 · Python — LC #23 Merge K Sorted Lists (Size-K Min-Heap With Deterministic Tie-Breaker · O(N log K))</p>
+<pre class="book-code"><code class="language-python">import heapq
+
+
+def merge_k_lists(lists: list[Optional[ListNode]]) -&gt; Optional[ListNode]:
+    """
+    LC #23: Size-K Min-Heap K-way merge.
+    Tuple `(node.val, i, node)` uses unique integer `i` to break value ties cleanly
+    without Python ever attempting `ListNode &lt; ListNode`!
+    Time: O(N log K) where N = total nodes across K lists | Space: O(K) heap
+    """
+    heap: list[tuple[int, int, ListNode]] = []
+    for i, head in enumerate(lists):
+        if head:
+            heapq.heappush(heap, (head.val, i, head))
+
+    dummy = tail = ListNode(0)
+    while heap:
+        _, i, node = heapq.heappop(heap)
+        tail.next = node
+        tail = tail.next
+        if node.next:
+            heapq.heappush(heap, (node.next.val, i, node.next))
+
+    tail.next = None
+    return dummy.next</code></pre>
+    </div>
+
+    <!-- Figure 55.5: LC #23 Size-K Min-Heap K-Way Merge Visual -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 186" class="w-full h-auto" role="img" aria-labelledby="fig555-title fig555-desc">
+        <title id="fig555-title">Figure 55.5: LC #23 Merge K Sorted Lists — Size-K Min-Heap Frontier &amp; Tie-Breaker Tuple</title>
+        <desc id="fig555-desc">Left shows K=3 sorted linked lists: L0 [1->4->5], L1 [1->3->4], L2 [2->6]. Center holds Size-3 Min-Heap [(1,0,n), (1,1,n), (2,2,n)] popping smallest head in O(log K), linking onto output tail, and pushing only that popped node's .next pointer. Right highlights exact O(N log K) time vs. O(K) RAM plus the Divide-and-Conquer pairwise O(1)-space alternative!</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">LC #23 · SIZE-K MIN-HEAP K-WAY MERGE · O(N log K) TIME &amp; O(K) AUX SPACE</text>
+
+        <!-- 3 Lists -->
+        <text x="20" y="54" fill="var(--primary)" font-size="8.6" font-weight="700" font-family="monospace">L0:</text>
+        <rect x="46" y="38" width="124" height="24" rx="4" fill="color-mix(in srgb, var(--primary) 16%, var(--card))" stroke="var(--primary)" />
+        <text x="108" y="54" text-anchor="middle" fill="var(--primary)" font-size="9" font-family="monospace" font-weight="700">[1] &rarr; 4 &rarr; 5</text>
+
+        <text x="20" y="92" fill="var(--success)" font-size="8.6" font-weight="700" font-family="monospace">L1:</text>
+        <rect x="46" y="76" width="124" height="24" rx="4" fill="color-mix(in srgb, var(--success) 16%, var(--card))" stroke="var(--success)" />
+        <text x="108" y="92" text-anchor="middle" fill="var(--success)" font-size="9" font-family="monospace" font-weight="700">[1] &rarr; 3 &rarr; 4</text>
+
+        <text x="20" y="130" fill="var(--chart-2)" font-size="8.6" font-weight="700" font-family="monospace">L2:</text>
+        <rect x="46" y="114" width="124" height="24" rx="4" fill="color-mix(in srgb, var(--chart-2) 16%, var(--card))" stroke="var(--chart-2)" />
+        <text x="108" y="130" text-anchor="middle" fill="var(--chart-2)" font-size="9" font-family="monospace" font-weight="700">[2] &rarr; 6</text>
+
+        <!-- Min-Heap Box -->
+        <rect x="198" y="38" width="166" height="104" rx="7" fill="var(--content)" stroke="var(--warning)" stroke-width="1.5" />
+        <text x="281" y="58" text-anchor="middle" fill="var(--warning)" font-size="8.8" font-weight="700">MIN-HEAP (SIZE &le; K=3)</text>
+        <text x="281" y="79" text-anchor="middle" fill="var(--primary)" font-size="8.4" font-family="monospace" font-weight="700">root: (1, idx=0, L0)</text>
+        <text x="281" y="98" text-anchor="middle" fill="var(--success)" font-size="8.2" font-family="monospace">      (1, idx=1, L1)</text>
+        <text x="281" y="116" text-anchor="middle" fill="var(--chart-2)" font-size="8.2" font-family="monospace">      (2, idx=2, L2)</text>
+        <text x="281" y="134" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.5">idx breaks 1==1 ties cleanly!</text>
+
+        <!-- Output & D&C note -->
+        <rect x="388" y="38" width="260" height="104" rx="7" fill="color-mix(in srgb, var(--success) 9%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+        <text x="518" y="58" text-anchor="middle" fill="var(--success)" font-size="8.8" font-weight="700">MERGED OUTPUT STREAM</text>
+        <text x="518" y="80" text-anchor="middle" fill="var(--foreground)" font-size="9" font-family="monospace" font-weight="700">1 &rarr; 1 &rarr; 2 &rarr; 3 &rarr; 4 &rarr; 4 &rarr; 5 &rarr; 6</text>
+        <text x="518" y="106" text-anchor="middle" fill="var(--foreground)" font-size="8">Pop L0(1) &rarr; push L0(4) in O(log K)</text>
+        <text x="518" y="126" text-anchor="middle" fill="var(--primary)" font-size="7.9" font-weight="700">Bonus: Bottom-Up Pairwise Merge = O(1) space!</text>
+
+        <line x1="170" y1="88" x2="197" y2="88" stroke="var(--warning)" stroke-width="1.5" />
+        <line x1="364" y1="88" x2="387" y2="88" stroke="var(--success)" stroke-width="1.5" />
+        <text x="330" y="168" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">Same K-way Min-Heap skeleton powers SSTable compaction &amp; external disk sorting of 100 GB logs!</text>
+      </svg>
+      <figcaption><strong>Figure 55.5.</strong> Dropping the follow-up note that <em>iterative bottom-up pairwise merge</em> achieves identical <code class="inline-code">O(N log K)</code> time in strictly <code class="inline-code">O(1)</code> auxiliary space (while Min-Heap wins for live streaming K-way iterators!) closes LC #23 at a Staff bar!</figcaption>
+    </figure>
+  </section>
+
+  <!-- SECTION 4: RAPID RETENTION CHECK -->
+  <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
+    <h3 class="section-heading font-bold">4. 3-Minute Rapid Retention Check</h3>
+    <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">How does Global Lock Ordering eliminate deadlocks mathematically, and what edge case still requires a guard?</strong> Acquiring locks strictly in ascending ID order turns the lock dependency graph into a cycle-free DAG (breaking Coffman's Circular Wait); still short-circuit <code class="inline-code">if a.id == b.id</code> so a thread never self-deadlocks on a non-reentrant mutex!</li>
+      <li><strong class="text-[var(--foreground)]">What distinguishes Deadlock, Livelock, and Priority Inversion in production?</strong> Deadlock = frozen at 0% CPU in a lock cycle; Livelock = 100% CPU retrying in lockstep without progress (fixed by jitter); Priority Inversion = Medium-priority CPU work preempting a Low-priority lock holder while High waits (fixed by Priority Inheritance)!</li>
+      <li><strong class="text-[var(--foreground)]">Why does a 64-way striped monotonic rate limiter beat both a single global mutex and <code class="inline-code">time.time()</code>?</strong> 64 striped shards slash multi-core lock contention 64&times; at fixed O(64) mutex memory, while <code class="inline-code">time.monotonic()</code> is strictly non-decreasing and immune to NTP backward clock jumps!</li>
+      <li><strong class="text-[var(--foreground)]">In Python's <code class="inline-code">heapq</code> for LC #23 (Merge K Sorted Lists), why push <code class="inline-code">(node.val, idx, node)</code> instead of <code class="inline-code">(node.val, node)</code>?</strong> Whenever two list heads share an equal integer value, Python falls back to comparing the second tuple element—which crashes with <code class="inline-code">TypeError</code> on <code class="inline-code">ListNode</code> unless a unique integer <code class="inline-code">idx</code> breaks the tie first!</li>
+    </ol>
+  </section>
+
+  <section class="refs-box measure space-y-2 text-sm text-[var(--muted-foreground)]">
+    <h3 class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">Optional Further Reading</h3>
+    <ul class="list-disc pl-5 space-y-1">
+      <li><a href="https://pages.cs.wisc.edu/~remzi/OSTEP/" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">OSTEP (Arpaci-Dusseau) — Concurrency: Locks, Condition Variables &amp; Deadlock Avoidance</a> — Crystal-clear classic reference on Coffman conditions, striped locks, and priority inheritance.</li>
+      <li><a href="https://www.microsoft.com/en-us/research/uploads/prod/2019/03/pathfinder.html" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Mike Jones (Microsoft Research) — What Really Happened on Mars Pathfinder?</a> — The famous real-world postmortem of unbounded priority inversion and priority inheritance.</li>
+    </ul>
+  </section>
+
+  <label class="day-complete-box">
+    <input type="checkbox" class="day-done-check" data-day="55" />
+    <span class="day-done-body space-y-0.5">
+      <span class="day-done-title block font-semibold text-sm">Mark Day 55 Complete</span>
+      <span class="block text-xs text-[var(--muted-foreground)]">Completed Concurrency Deep Dive #2 (Deadlocks, Livelocks, Priority Inversion, Fair RWLocks, Striped Rate Limiters) &amp; LC #23.</span>
+    </span>
+  </label>
+</article>
