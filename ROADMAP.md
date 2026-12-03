@@ -17,7 +17,7 @@
 | **Part VI** | Days 51–60 | Brownfield Code Reviews, Concurrency & Intervals/Heaps | **Live** (`10/10`) |
 | **Part VII** | Days 61–70 | Production Debugging, API Craft & Dynamic Programming | **Live** (`10/10`) |
 | **Part VIII** | Days 71–80 | Flattened Org Leadership, ROI, Talent Density & Staff Alignment | **Live** (`10/10`) |
-| **Part IX** | Days 81–90 | Executive Stories, Hiring Loops, Negotiation & Full Mocks | **In Progress** (`8/10`) |
+| **Part IX** | Days 81–90 | Executive Stories, Hiring Loops, Negotiation & Full Mocks | **In Progress** (`9/10`) |
 
 ---
 
@@ -151,5 +151,5 @@
 - [x] **Day 86:** Compensation Mechanics & Multi-Offer Negotiation (Base, RSU Refreshers, Sign-On Bridges, Down-Leveling Defense & Leveling Signals) — *Coding: Timed Drill #6 (1D/2D DP)*
 - [x] **Day 87:** Full Simulated Calibration Mock #1 — **Meta M1/M2 & E6 Loop** (Split Coding + 3-Panel Brownfield + Product Architecture + Project Retro + People)
 - [x] **Day 88:** Full Simulated Calibration Mock #2 — **Google L6/L7 EM Loop** (Live EM PR Code Review + 90-Min Distributed/AI System Design + Cross-Org Strategy + G&L)
-- [ ] **Day 89:** Full Simulated Calibration Mock #3 — **Amazon SDM / Anthropic / Stripe Loop** (Written 6-Pager + Cost/3 AM Ops Design + Practical Multi-File Bug Squash + Bar Raiser LPs)
+- [x] **Day 89:** Full Simulated Calibration Mock #3 — **Amazon SDM / Anthropic / Stripe Loop** (Written 6-Pager + Cost/3 AM Ops Design + Practical Multi-File Bug Squash + Bar Raiser LPs)
 - [ ] **Day 90:** Playbook27 Final Readiness Audit, 7-Day Pre-Onsite Taper Protocol & Post-Offer 90-Day Launch Checklist
