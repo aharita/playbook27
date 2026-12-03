@@ -13,7 +13,7 @@
 | **Part II** | Days 11–20 | Storage Engines, Replication, Sharding & Low-Level Systems | **Live** (`10/10`) |
 | **Part III** | Days 21–30 | Transactions, Consensus, Async Reliability & Stateful Design | **Live** (`10/10`) |
 | **Part IV** | Days 31–40 | Classic Internet-Scale Architectures & Trees/BST Mastery | **Live** (`10/10`) |
-| **Part V** | Days 41–50 | Modern AI/ML Infrastructure Architectures & Graph Mastery | Planned (`0/10`) |
+| **Part V** | Days 41–50 | Modern AI/ML Infrastructure Architectures & Graph Mastery | **In Progress** (`1/10`) |
 | **Part VI** | Days 51–60 | Brownfield Code Reviews, Concurrency & Intervals/Heaps | Planned (`0/10`) |
 | **Part VII** | Days 61–70 | Production Debugging, API Craft & Dynamic Programming | Planned (`0/10`) |
 | **Part VIII** | Days 71–80 | Flattened Org Leadership, ROI, Talent Density & Staff Alignment | Planned (`0/10`) |
@@ -83,7 +83,7 @@
 
 ## Part V · Modern AI/ML Infrastructure Architectures & Graph Mastery (Days 41–50)
 
-- [ ] **Day 41:** AI Blueprint #1 — Enterprise Permissioned Hybrid RAG Platform (Ingestion Chunking, Incremental Indexing, ACL Sync & Citation Grounding) — *Coding: LC #200 Number of Islands & LC #695 Max Area of Island*
+- [x] **Day 41:** AI Blueprint #1 — Enterprise Permissioned Hybrid RAG Platform (Ingestion Chunking, Incremental Indexing, ACL Sync & Citation Grounding) — *Coding: LC #200 Number of Islands & LC #695 Max Area of Island*
 - [ ] **Day 42:** AI Blueprint #2 — Multi-Tenant LLM Gateway & Token Rate Limiter (Streaming SSE, Semantic Caching, Multi-Provider Failover & Chargeback) — *Coding: LC #133 Clone Graph & LC #994 Rotting Oranges*
 - [ ] **Day 43:** AI Blueprint #3 — Durable Multi-Step AI Agent Orchestrator (Temporal/Step State Machines, Tool Sandboxes, Human-in-the-Loop & Checkpoints) — *Coding: LC #207 Course Schedule & LC #210 Course Schedule II (Kahn's Topo Sort)*
 - [ ] **Day 44:** AI Blueprint #4 — GPU Inference Serving at Scale (vLLM PagedAttention, Continuous Batching, Prefix Sharing, Prefill/Decode Disaggregation) — *Coding: LC #417 Pacific Atlantic Water Flow*
