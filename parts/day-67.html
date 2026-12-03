@@ -1,0 +1,435 @@
+<article id="day-67" tabindex="-1" data-part="7" data-nav="Day 67 · Supply-Chain Security, SOC 2 & Edit Dist" data-time="~60 min (80/20)" class="space-y-10">
+  <header class="space-y-3 measure">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 67 of 90 · Part VII: Production Debugging, API Craft, Testing &amp; Dynamic Programming · ~48 min reading + ~12 min coding</p>
+    <h2 class="day-heading font-bold">Supply-Chain Security, SBOMs, Zero-Trust CI/CD &amp; SOC 2 / ISO Automation Without Slowing Engineering Velocity</h2>
+    <p class="text-[var(--muted-foreground)]">
+      Learn how high-velocity 2026–2027 engineering orgs harden software delivery against SolarWinds/xz-style supply-chain attacks AND breeze through SOC 2 Type II / ISO 27001 audits with ZERO slow Change Advisory Boards: SLSA v1.2 Source &amp; Build tracks, keyless Sigstore/Cosign OIDC signing, CycloneDX SBOM + VEX triage, SHA-pinned CI actions, and 2D Edit Distance DP (LC #72).
+    </p>
+  </header>
+
+  <section class="nutshell-box measure space-y-2.5">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Eliminate long-lived CI secrets completely with OIDC Federation:</strong> Never store static cloud keys in CI! Ephemeral OIDC tokens mint 15-minute scoped credentials and power keyless <strong>Sigstore / Cosign</strong> artifact signing logged immutably to Rekor!</li>
+      <li><strong class="text-[var(--foreground)]">Enforce SLSA v1.2 end-to-end (Source Track + Build Track):</strong> Pin third-party GitHub Actions to immutable 40-char commit SHAs, enforce branch protection &amp; signed peer reviews, build on ephemeral runners, and admit ONLY <code class="inline-code">@sha256</code> signed digests into Kubernetes via Kyverno/OPA!</li>
+      <li><strong class="text-[var(--foreground)]">Pair CycloneDX SBOMs with VEX Reachability so CVE scanners don't paralyze teams:</strong> Generate machine-readable CycloneDX (Ecma-424) SBOMs on every build, then filter CVEs by reachability &amp; VEX status so teams patch genuinely exploitable vulnerabilities immediately instead of chasing 400 false positives!</li>
+      <li><strong class="text-[var(--foreground)]">Replace manual Change Advisory Boards (CABs) with Compliance-as-Code:</strong> Peer-reviewed Git PRs + automated CI gates + immutable deploy provenance + JIT break-glass prod access satisfy SOC 2 Type II &amp; ISO 27001 continuously at 20 deploys/day!</li>
+      <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> 2D Dynamic Programming #2 — Canonical String Transformation (<em>Edit Distance / Levenshtein</em>, LC #72) in <code class="inline-code">O(M * N)</code> time and <code class="inline-code">O(min(M, N))</code> space!</li>
+    </ul>
+  </section>
+
+  <!-- SECTION 1 -->
+  <section class="space-y-6">
+    <div class="measure space-y-4">
+      <h3 class="section-heading font-bold">1. Zero-Trust CI/CD, SLSA v1.2 &amp; Keyless Sigstore Provenance</h3>
+      <p class="text-[var(--muted-foreground)]">
+        Over the past five years, attackers discovered that breaching a hardened production firewall is far harder than compromising an upstream npm/PyPI package, hijacking a mutable GitHub Action tag, or stealing a static AWS deploy key sitting in a CI pipeline! High-profile supply-chain attacks (from SolarWinds and Codecov to <code class="inline-code">xz-utils</code> and compromised third-party CI actions) shifted enterprise security permanently toward <strong class="text-[var(--foreground)]">cryptographic end-to-end artifact provenance</strong>.
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        The industry framework unifying this defense is <strong class="text-[var(--foreground)]">SLSA (Supply-chain Levels for Software Artifacts) v1.2</strong>, which enforces verifiable trust across BOTH the <strong class="text-[var(--foreground)]">Source Track</strong> (ratified in v1.2 to close unreviewed-commit and git-history-rewrite loopholes via protected branches, mandatory two-party review, and signed provenance) and the <strong class="text-[var(--foreground)]">Build Track</strong> (builds run exclusively on ephemeral, isolated CI runners that emit tamper-evident provenance metadata linking every deployed container digest back to its exact git commit and workflow script!).
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        Crucially, modern <strong class="text-[var(--foreground)]">Sigstore + Cosign</strong> eliminates the classic operational nightmare of rotating long-lived signing private keys:
+      </p>
+      <ol class="list-decimal pl-5 space-y-2 text-[var(--muted-foreground)]">
+        <li><strong class="text-[var(--foreground)]">Short-Lived OIDC Identity:</strong> When GitHub Actions or GitLab CI builds <code class="inline-code">app@sha256:9b81...</code>, the runner requests an ephemeral OIDC JWT proving <em>"I am repo <code class="inline-code">org/billing</code> building commit <code class="inline-code">a4f9c</code> on protected branch <code class="inline-code">main</code>."</em></li>
+        <li><strong class="text-[var(--foreground)]">Keyless Ephemeral Signing (Fulcio + Rekor):</strong> Cosign generates a one-time keypair in RAM, trades the OIDC JWT to Sigstore Fulcio for a 10-minute code-signing certificate, signs the container digest + attached CycloneDX SBOM + SLSA provenance, records the timestamped signature in the public/private <strong class="text-[var(--foreground)]">Rekor</strong> transparency log, and immediately discards the private key!</li>
+        <li><strong class="text-[var(--foreground)]">Cluster Admission Gate (Zero-Trust Verification):</strong> A Kubernetes admission controller (<strong class="text-[var(--foreground)]">Kyverno</strong> or Sigstore Policy Controller) rejects ANY pod manifest referencing a mutable tag like <code class="inline-code">:latest</code> OR any image lacking a valid Cosign signature from your trusted CI OIDC identity—stopping compromised developer laptops and tampered registry pushes cold!</li>
+      </ol>
+    </div>
+
+    <!-- Figure 67.1: End-to-End SLSA v1.2 + Sigstore Zero-Trust Pipeline -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 206" class="w-full h-auto" role="img" aria-labelledby="fig671-title fig671-desc">
+        <title id="fig671-title">Figure 67.1: Zero-Trust SLSA v1.2 Software Supply-Chain Pipeline (Source to Admission Gate)</title>
+        <desc id="fig671-desc">Four-stage supply-chain verification pipeline: 1 SLSA v1.2 Source Track (2-party PR review + SHA-pinned CI actions + frozen lockfile), 2 Ephemeral CI Build generating CycloneDX SBOM + SLSA Provenance via short-lived OIDC, 3 Keyless Cosign signing logged to Rekor, and 4 Kubernetes Kyverno Admission Gate admitting ONLY verified @sha256 digests.</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">SLSA v1.2 + SIGSTORE PIPELINE · ZERO STATIC SECRETS FROM GIT COMMIT TO PRODUCTION POD</text>
+
+        <rect x="10" y="38" width="148" height="114" rx="8" fill="var(--content)" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="84" y="56" text-anchor="middle" fill="var(--primary)" font-size="8.2" font-weight="700">1. SOURCE TRACK</text>
+        <text x="84" y="75" text-anchor="middle" fill="var(--foreground)" font-size="7.5">Protected main branch</text>
+        <text x="84" y="90" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.3">Mandatory peer review</text>
+        <text x="84" y="105" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.3">SHA-pinned CI Actions</text>
+        <text x="84" y="136" text-anchor="middle" fill="var(--primary)" font-size="7.3" font-weight="700">--frozen-lockfile!</text>
+
+        <text x="167" y="98" text-anchor="middle" fill="var(--primary)" font-size="11" font-weight="700">&rarr;</text>
+
+        <rect x="176" y="38" width="150" height="114" rx="8" fill="color-mix(in srgb, var(--chart-2) 10%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+        <text x="251" y="56" text-anchor="middle" fill="var(--chart-2)" font-size="8.2" font-weight="700">2. EPHEMERAL BUILD</text>
+        <text x="251" y="75" text-anchor="middle" fill="var(--foreground)" font-size="7.5">Isolated clean runner</text>
+        <text x="251" y="90" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.3">Emit CycloneDX SBOM</text>
+        <text x="251" y="105" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.3">SLSA provenance JSON</text>
+        <text x="251" y="136" text-anchor="middle" fill="var(--chart-2)" font-size="7.3" font-weight="700">OIDC (0 static keys!)</text>
+
+        <text x="335" y="98" text-anchor="middle" fill="var(--primary)" font-size="11" font-weight="700">&rarr;</text>
+
+        <rect x="344" y="38" width="146" height="114" rx="8" fill="color-mix(in srgb, var(--warning) 9%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
+        <text x="417" y="56" text-anchor="middle" fill="var(--warning)" font-size="8.2" font-weight="700">3. KEYLESS COSIGN</text>
+        <text x="417" y="75" text-anchor="middle" fill="var(--foreground)" font-size="7.5">Fulcio 10-min cert</text>
+        <text x="417" y="90" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.3">Signs @sha256 digest</text>
+        <text x="417" y="105" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.3">+ SBOM attestation</text>
+        <text x="417" y="136" text-anchor="middle" fill="var(--warning)" font-size="7.3" font-weight="700">Logged to Rekor!</text>
+
+        <text x="499" y="98" text-anchor="middle" fill="var(--primary)" font-size="11" font-weight="700">&rarr;</text>
+
+        <rect x="508" y="38" width="142" height="114" rx="8" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="579" y="56" text-anchor="middle" fill="var(--success)" font-size="8.2" font-weight="700">4. ADMISSION GATE</text>
+        <text x="579" y="75" text-anchor="middle" fill="var(--foreground)" font-size="7.5">Kyverno / OPA verify</text>
+        <text x="579" y="90" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.3">Blocks :latest tags</text>
+        <text x="579" y="105" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.3">Blocks unsigned imgs</text>
+        <text x="579" y="136" text-anchor="middle" fill="var(--success)" font-size="7.3" font-weight="700">Prod Verified!</text>
+
+        <rect x="10" y="164" width="640" height="28" rx="6" fill="var(--card)" stroke="var(--border)" />
+        <text x="330" y="182" text-anchor="middle" fill="var(--foreground)" font-size="7.9">Bonus: Every signed provenance attestation automatically doubles as tamper-evident SOC 2 Type II change-management proof!</text>
+      </svg>
+      <figcaption class="figure-caption">Figure 67.1 — Pinning immutable digests and signing builds keylessly via OIDC eliminates both static deploy-key leaks and mutable container-tag hijacking simultaneously.</figcaption>
+    </figure>
+  </section>
+
+  <!-- SECTION 2 -->
+  <section class="space-y-6 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-4">
+      <h3 class="section-heading font-bold">2. CycloneDX SBOMs + VEX Noise Reduction &amp; Velocity-Friendly SOC 2 / ISO Automation</h3>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">1. Turning SBOMs From Compliance Paperwork Into Incident Superpowers:</strong> Driven by enterprise vendor questionnaires and regulations like the EU Cyber Resilience Act, generating a <strong class="text-[var(--foreground)]">CycloneDX (Ecma-424) Software Bill of Materials (SBOM)</strong> during every CI build (using tools like <code class="inline-code">syft</code> or <code class="inline-code">cdxgen</code>) is now table stakes. The true operational payoff hits the morning the next Log4Shell-scale zero-day drops: instead of twenty engineers frantically grepping 140 repositories for two days, you query your centralized SBOM index in <strong class="text-[var(--foreground)]">3 seconds</strong> to list every exact production service running the affected transitive library!
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        Equally vital for Engineering Managers: prevent <strong class="text-[var(--foreground)]">CVE scanner fatigue</strong>! Pointing a naive container scanner at a Node/Python/Debian base image dumps 450 alerts on your team—90% of which sit in unused OS binaries or unreachable dev-only test helpers. Solve this permanently with two moves: (a) run minimal <strong class="text-[var(--foreground)]">distroless / Chainguard / Alpine</strong> base images with zero shells or curl binaries (cutting OS CVEs by 95% immediately!), and (b) adopt <strong class="text-[var(--foreground)]">VEX (Vulnerability Exploitability eXchange)</strong> + reachability analysis so CI fails ONLY on <em>reachable</em> Critical/High CVEs with available fixes while automatically suppressing documented non-affected findings!
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">2. SOC 2 Type II &amp; ISO 27001 Without Slowing Down Delivery:</strong> Nothing destroys engineering morale faster than an archaic "Change Advisory Board (CAB)" meeting every Thursday or two weeks of manual screenshot-taking before a SOC 2 audit! Every modern Big Tech and elite SaaS auditor explicitly accepts <strong class="text-[var(--foreground)]">Automated Compliance-as-Code</strong>—because DORA research proves automated continuous controls produce HIGHER reliability and stronger auditability than human review boards! Map all five core SOC 2 / ISO 27001 engineering controls directly into automated platform workflows:
+      </p>
+      <ul class="list-disc pl-5 space-y-1.5 text-[var(--muted-foreground)]">
+        <li><strong class="text-[var(--foreground)]">Change Management (CC8.1):</strong> Enforce Git branch protection (no direct push to <code class="inline-code">main</code>, 1+ independent CODEOWNER approval, green CI checks, automated PR-to-ticket linkage) so every deploy generates immutable audit evidence automatically!</li>
+        <li><strong class="text-[var(--foreground)]">Least-Privilege &amp; Zero Standing Prod Access (CC6.1–6.3):</strong> Nobody holds permanent <code class="inline-code">root</code> or prod DB write credentials! Engineers request 2-hour <strong class="text-[var(--foreground)]">Just-In-Time (JIT)</strong> break-glass access via Slack/Teleport/IAM Identity Center with peer approval, automatic session recording, and automatic expiration!</li>
+        <li><strong class="text-[var(--foreground)]">Infrastructure-as-Code &amp; Drift Detection:</strong> All IAM roles, VPC security groups, and KMS policies live in Terraform/OpenTofu reviewed via PR—blocking manual cloud console edits via SCP/alerts!</li>
+        <li><strong class="text-[var(--foreground)]">Automated Secrets Scanning &amp; Rotation:</strong> Pre-commit + CI push protection (GitHub Secret Scanning / Gitleaks / TruffleHog) blocks hardcoded credentials before commit; dynamic short-lived secrets live in Vault/AWS Secrets Manager.</li>
+        <li><strong class="text-[var(--foreground)]">Continuous Evidence Collection (Vanta / Drata / Custom API):</strong> Pull GitHub, AWS/GCP, Okta/IdP, and MDM compliance checks daily via read-only APIs—reducing audit prep from 160 engineering hours per year to ~4 hours!</li>
+      </ul>
+    </div>
+
+    <!-- Table 67.1: Top Supply-Chain Threats & CI Guardrails -->
+    <div tabindex="0" role="region" aria-labelledby="tbl671-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="tbl671-cap" class="text-left text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)] pb-2">Table 67.1 · Top 5 CI/CD &amp; Supply-Chain Attack Vectors and Exact Defenses</caption>
+        <thead>
+          <tr>
+            <th scope="col">Attack Vector</th>
+            <th scope="col">How Breaches Happen</th>
+            <th scope="col">Zero-Friction Defense</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td data-label="Attack Vector"><strong>Mutable CI Action Tag Hijack</strong></td>
+            <td data-label="How Breaches Happen">Attacker re-points <code class="inline-code">@v3</code> tag to malicious commit stealing CI env secrets</td>
+            <td data-label="Zero-Friction Defense">Pin every Action to full 40-char SHA + Renovate/Dependabot updates</td>
+          </tr>
+          <tr>
+            <td data-label="Attack Vector"><strong>Static Cloud Deploy Keys</strong></td>
+            <td data-label="How Breaches Happen">Leaked <code class="inline-code">AWS_SECRET_ACCESS_KEY</code> gives attacker permanent admin persistence</td>
+            <td data-label="Zero-Friction Defense">Migrate 100% of CI deploys to short-lived OIDC federation (15-min STS)</td>
+          </tr>
+          <tr>
+            <td data-label="Attack Vector"><strong>Dependency Confusion / Poison</strong></td>
+            <td data-label="How Breaches Happen">Public registry package with higher semver overrides internal private pkg</td>
+            <td data-label="Zero-Friction Defense">Scoped private namespaces + <code class="inline-code">--frozen-lockfile</code> + hash verification</td>
+          </tr>
+          <tr>
+            <td data-label="Attack Vector"><strong><code class="inline-code">pull_request_target</code> RCE</strong></td>
+            <td data-label="How Breaches Happen">Fork PR code executes inside privileged workflow context with write token</td>
+            <td data-label="Zero-Friction Defense">Default <code class="inline-code">permissions: contents: read</code>; never checkout untrusted fork code in privileged jobs</td>
+          </tr>
+          <tr>
+            <td data-label="Attack Vector"><strong>Bloated Base Image CVEs</strong></td>
+            <td data-label="How Breaches Happen">500 OS vulnerabilities flood security queue &amp; widen attacker shell toolkit</td>
+            <td data-label="Zero-Friction Defense">Distroless / minimal base images + CycloneDX SBOM + VEX reachability</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- Listing 67.1: Hardened Zero-Trust GitHub Actions Workflow -->
+    <div>
+      <p class="code-caption">Listing 67.1 · YAML — Hardened Zero-Trust CI Workflow (SHA-Pinned Actions, Least Privilege, CycloneDX SBOM &amp; Keyless Cosign)</p>
+<pre class="book-code"><code class="language-yaml">name: build-sign-sbom
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read          # Strict least-privilege baseline!
+  packages: write
+  id-token: write         # Enables keyless Sigstore OIDC + cloud STS (zero static keys!)
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      # Always pin third-party actions to immutable 40-char commit SHAs (never mutable @v4!)
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Build &amp; push immutable image digest (distroless base)
+        id: build
+        run: |
+          docker build -t ghcr.io/org/billing:${GITHUB_SHA} .
+          DIGEST=$(docker push -q ghcr.io/org/billing:${GITHUB_SHA})
+          echo "digest=ghcr.io/org/billing@${DIGEST}" &gt;&gt; "$GITHUB_OUTPUT"
+
+      - name: Generate CycloneDX SBOM &amp; Keyless Cosign Attestation
+        run: |
+          syft "${{ steps.build.outputs.digest }}" -o cyclonedx-json=sbom.cdx.json
+          cosign sign --yes "${{ steps.build.outputs.digest }}"
+          cosign attest --yes --predicate sbom.cdx.json --type cyclonedx "${{ steps.build.outputs.digest }}"</code></pre>
+    </div>
+
+    <!-- Figure 67.2: Automated SOC 2 / ISO Compliance-as-Code vs Manual CAB -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 184" class="w-full h-auto" role="img" aria-labelledby="fig672-title fig672-desc">
+        <title id="fig672-title">Figure 67.2: Compliance-as-Code vs. Manual Change Advisory Boards (SOC 2 &amp; ISO 27001)</title>
+        <desc id="fig672-desc">Two-panel contrast: Left panel shows legacy manual CAB meetings + permanent prod SSH + quarterly screenshot fire drills killing deploy frequency; Right panel shows automated compliance-as-code (PR approvals, immutable CI checks, JIT 2h break-glass access, automated daily evidence collection) achieving stronger audit proof at 20 deploys/day.</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">SOC 2 TYPE II &amp; ISO 27001 · AUTOMATED GUARDRAILS BEAT MANUAL CAB MEETINGS</text>
+
+        <rect x="12" y="36" width="308" height="134" rx="8" fill="color-mix(in srgb, var(--error) 8%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
+        <text x="166" y="55" text-anchor="middle" fill="var(--error)" font-size="8.4" font-weight="700">LEGACY: CAB THEATER &amp; AUDIT PANIC</text>
+        <text x="24" y="76" fill="var(--foreground)" font-size="7.7">&bull; Weekly 90-min CAB rubber-stamping giant batches</text>
+        <text x="24" y="93" fill="var(--foreground)" font-size="7.7">&bull; Permanent standing prod DB / AWS admin roles</text>
+        <text x="24" y="110" fill="var(--foreground)" font-size="7.7">&bull; 2 weeks of manual screenshots before audit</text>
+        <text x="24" y="130" fill="var(--muted-foreground)" font-size="7.5">Bigger batches = HIGHER outage rate (DORA!)</text>
+        <text x="24" y="154" fill="var(--error)" font-size="7.6" font-weight="700">Result: Slow velocity + brittle compliance!</text>
+
+        <rect x="340" y="36" width="308" height="134" rx="8" fill="color-mix(in srgb, var(--success) 8%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+        <text x="494" y="55" text-anchor="middle" fill="var(--success)" font-size="8.4" font-weight="700">STAFF MODEL: COMPLIANCE-AS-CODE</text>
+        <text x="352" y="76" fill="var(--foreground)" font-size="7.7">&bull; Branch protection + CODEOWNER PR = CC8.1 proof</text>
+        <text x="352" y="93" fill="var(--foreground)" font-size="7.7">&bull; Zero standing prod access: 2h JIT break-glass!</text>
+        <text x="352" y="110" fill="var(--foreground)" font-size="7.7">&bull; Terraform IaC + Cosign provenance + daily API sync</text>
+        <text x="352" y="130" fill="var(--muted-foreground)" font-size="7.5">Small daily deploys = LOWER change failure rate!</text>
+        <text x="352" y="154" fill="var(--success)" font-size="7.6" font-weight="700">Result: 20 deploys/day + 4h/yr audit prep!</text>
+      </svg>
+      <figcaption class="figure-caption">Figure 67.2 — Auditors love Compliance-as-Code because deterministic Git/CI guardrails prove 100% population coverage across every deploy rather than a tiny 25-ticket manual sample!</figcaption>
+    </figure>
+
+    <!-- Table 67.2: SOC 2 Control-to-Engineering Mapping -->
+    <div tabindex="0" role="region" aria-labelledby="tbl672-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="tbl672-cap" class="text-left text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)] pb-2">Table 67.2 · Mapping SOC 2 / ISO 27001 Controls Directly to Zero-Friction Engineering Automation</caption>
+        <thead>
+          <tr>
+            <th scope="col">Audit Control</th>
+            <th scope="col">Automated Platform Enforcement</th>
+            <th scope="col">Machine-Readable Evidence</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td data-label="Audit Control"><strong>Segregation of Duties (CC8.1)</strong></td>
+            <td data-label="Automated Platform Enforcement">GitHub branch rulesets blocking author self-merge</td>
+            <td data-label="Machine-Readable Evidence">PR commit SHA + reviewer identity + CI status log</td>
+          </tr>
+          <tr>
+            <td data-label="Audit Control"><strong>Access Control (CC6.1–6.3)</strong></td>
+            <td data-label="Automated Platform Enforcement">SSO/SCIM auto-deprovisioning + 2h JIT prod elevation</td>
+            <td data-label="Machine-Readable Evidence">IdP offboard timestamp + Teleport/IAM session audit log</td>
+          </tr>
+          <tr>
+            <td data-label="Audit Control"><strong>Vulnerability Mgmt (CC7.1)</strong></td>
+            <td data-label="Automated Platform Enforcement">CycloneDX SBOM + VEX SLA (Crit 24h, High 7d)</td>
+            <td data-label="Machine-Readable Evidence">Signed SBOM attestations + SLA ticket closure metrics</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- SECTION 3: 20% CODING BLOCK -->
+  <section class="space-y-5 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-2">
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · 2D Dynamic Programming #2 · ~12 Minutes</p>
+      <h3 class="section-heading font-bold">3. Canonical String Transformation DP (<code class="inline-code">LC #72 Edit Distance</code>)</h3>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">LC #72 (Edit Distance / Levenshtein Distance)</strong> builds directly on Day 66's LCS two-sequence matrix and is one of the top-five classic 2D DP problems in Big Tech interviews! Given two strings <code class="inline-code">word1</code> and <code class="inline-code">word2</code>, compute the minimum number of single-character operations—<strong class="text-[var(--foreground)]">Insert, Delete, or Replace</strong>—to transform <code class="inline-code">word1</code> into <code class="inline-code">word2</code>.
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        Define <code class="inline-code">dp[i][j]</code> = minimum edits to transform prefix <code class="inline-code">word1[:i]</code> into prefix <code class="inline-code">word2[:j]</code>.
+      </p>
+      <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+        <li><strong class="text-[var(--foreground)]">Base Cases (Transforming to/from empty string!):</strong> <code class="inline-code">dp[i][0] = i</code> (delete all <code class="inline-code">i</code> chars) and <code class="inline-code">dp[0][j] = j</code> (insert all <code class="inline-code">j</code> chars).</li>
+        <li><strong class="text-[var(--foreground)]">Characters Match (<code class="inline-code">word1[i-1] == word2[j-1]</code>):</strong> Zero cost! Carry diagonal directly: <code class="inline-code">dp[i][j] = dp[i - 1][j - 1]</code>!</li>
+        <li><strong class="text-[var(--foreground)]">Characters Differ:</strong> Pay <code class="inline-code">1</code> plus the minimum of our three neighboring cells:
+          <br />&bull; <strong class="text-[var(--foreground)]">Replace:</strong> <code class="inline-code">dp[i - 1][j - 1]</code> (diagonal!)
+          <br />&bull; <strong class="text-[var(--foreground)]">Delete</strong> from <code class="inline-code">word1</code>: <code class="inline-code">dp[i - 1][j]</code> (up!)
+          <br />&bull; <strong class="text-[var(--foreground)]">Insert</strong> into <code class="inline-code">word1</code>: <code class="inline-code">dp[i][j - 1]</code> (left!)</li>
+      </ul>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 67.2 · Python — LC #72 Edit Distance (O(M * N) Time · O(min(M, N)) Rolling-Row Space)</p>
+<pre class="book-code"><code class="language-python">def min_distance(word1: str, word2: str) -&gt; int:
+    """
+    LC #72: Levenshtein Edit Distance (Insert / Delete / Replace).
+    State: dp[i][j] = min edits converting word1[:i] -&gt; word2[:j].
+    Match:    curr[j] = prev[j - 1]
+    Mismatch: curr[j] = 1 + min(prev[j - 1], prev[j], curr[j - 1])
+                                 (replace)   (delete)  (insert)
+    Time: O(M * N) | Space: O(min(M, N))
+    """
+    if len(word1) &lt; len(word2):
+        word1, word2 = word2, word1            # Edit distance is symmetric; keep word2 shorter!
+    n = len(word2)
+    prev = list(range(n + 1))                  # Base row i=0: insert j chars to build word2[:j]
+
+    for i, ch1 in enumerate(word1, start=1):
+        curr = [i] + [0] * n                   # Base col j=0: delete i chars to reach ""
+        for j, ch2 in enumerate(word2, start=1):
+            if ch1 == ch2:
+                curr[j] = prev[j - 1]          # Free match along diagonal!
+            else:
+                curr[j] = 1 + min(
+                    prev[j - 1],               # Replace ch1 -&gt; ch2
+                    prev[j],                   # Delete ch1
+                    curr[j - 1],               # Insert ch2
+                )
+        prev = curr
+
+    return prev[n]</code></pre>
+    </div>
+
+    <!-- Figure 67.3, 67.4 & 67.5: Visual 3-Neighbor Cell Mapping + Full Trace Matrix + SBOM/VEX Funnel -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 156" class="w-full h-auto" role="img" aria-labelledby="fig673-title fig673-desc">
+        <title id="fig673-title">Figure 67.3: CycloneDX SBOM + VEX Reachability Funnel Cutting Security Alert Noise by 96%</title>
+        <desc id="fig673-desc">Horizontal funnel showing 480 raw CVE alerts on a legacy Debian image dropping to 32 alerts on a distroless image, down to 6 reachable CVEs via VEX analysis, down to 2 genuine P0/P1 vulnerabilities patched within 24h SLA.</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">SBOM + VEX NOISE FUNNEL · HOW TO PATCH REAL ZERO-DAYS WITHOUT CVE FATIGUE</text>
+
+        <rect x="12" y="38" width="144" height="96" rx="8" fill="color-mix(in srgb, var(--error) 10%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
+        <text x="84" y="60" text-anchor="middle" fill="var(--error)" font-size="13" font-weight="700">480 CVEs</text>
+        <text x="84" y="82" text-anchor="middle" fill="var(--foreground)" font-size="7.8">Raw Debian Image</text>
+        <text x="84" y="99" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.3">Team ignores scanner</text>
+
+        <text x="166" y="90" text-anchor="middle" fill="var(--primary)" font-size="11" font-weight="700">&rarr;</text>
+
+        <rect x="176" y="38" width="148" height="96" rx="8" fill="color-mix(in srgb, var(--warning) 10%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
+        <text x="250" y="60" text-anchor="middle" fill="var(--warning)" font-size="13" font-weight="700">32 CVEs</text>
+        <text x="250" y="82" text-anchor="middle" fill="var(--foreground)" font-size="7.8">Distroless Base</text>
+        <text x="250" y="99" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.3">-93% unused OS bins</text>
+
+        <text x="334" y="90" text-anchor="middle" fill="var(--primary)" font-size="11" font-weight="700">&rarr;</text>
+
+        <rect x="344" y="38" width="146" height="96" rx="8" fill="color-mix(in srgb, var(--chart-2) 10%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+        <text x="417" y="60" text-anchor="middle" fill="var(--chart-2)" font-size="13" font-weight="700">6 CVEs</text>
+        <text x="417" y="82" text-anchor="middle" fill="var(--foreground)" font-size="7.8">VEX Reachable</text>
+        <text x="417" y="99" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.3">Prod runtime paths</text>
+
+        <text x="500" y="90" text-anchor="middle" fill="var(--success)" font-size="11" font-weight="700">&rarr;</text>
+
+        <rect x="510" y="38" width="138" height="96" rx="8" fill="color-mix(in srgb, var(--success) 11%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="579" y="60" text-anchor="middle" fill="var(--success)" font-size="13" font-weight="700">2 P0/P1!</text>
+        <text x="579" y="82" text-anchor="middle" fill="var(--foreground)" font-size="7.8">Patched in &lt;24h</text>
+        <text x="579" y="99" text-anchor="middle" fill="var(--success)" font-size="7.3" font-weight="700">100% Signal!</text>
+      </svg>
+      <figcaption class="figure-caption">Figure 67.3 — Pairing distroless images with VEX reachability restores engineer trust in security gates so critical vulnerabilities actually get fixed within 24 hours.</figcaption>
+    </figure>
+
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 156" class="w-full h-auto" role="img" aria-labelledby="fig674-title fig674-desc">
+        <title id="fig674-title">Figure 67.4: LC #72 Edit Distance — Geometric Mapping of Replace, Delete &amp; Insert Neighbors</title>
+        <desc id="fig674-desc">2x2 cell neighbor diagram illustrating how dp[i][j] pulls from upper-left diagonal (Replace ch1 with ch2), top cell (Delete ch1 from word1), and left cell (Insert ch2 into word1) when characters mismatch.</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">LC #72 CELL GEOMETRY · WHY EVERY EDIT OPERATION MAPS TO ONE EXACT NEIGHBOR</text>
+
+        <rect x="28" y="38" width="174" height="44" rx="6" fill="color-mix(in srgb, var(--primary) 11%, var(--card))" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="115" y="57" text-anchor="middle" fill="var(--primary)" font-size="8.2" font-weight="700">dp[i-1][j-1] (DIAG)</text>
+        <text x="115" y="72" text-anchor="middle" fill="var(--foreground)" font-size="7.5">Match (+0) / Replace (+1)</text>
+
+        <rect x="220" y="38" width="174" height="44" rx="6" fill="color-mix(in srgb, var(--warning) 11%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
+        <text x="307" y="57" text-anchor="middle" fill="var(--warning)" font-size="8.2" font-weight="700">dp[i-1][j] (UP)</text>
+        <text x="307" y="72" text-anchor="middle" fill="var(--foreground)" font-size="7.5">Delete word1[i-1] (+1)</text>
+
+        <rect x="28" y="96" width="174" height="44" rx="6" fill="color-mix(in srgb, var(--chart-2) 11%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+        <text x="115" y="115" text-anchor="middle" fill="var(--chart-2)" font-size="8.2" font-weight="700">dp[i][j-1] (LEFT)</text>
+        <text x="115" y="130" text-anchor="middle" fill="var(--foreground)" font-size="7.5">Insert word2[j-1] (+1)</text>
+
+        <rect x="220" y="96" width="174" height="44" rx="6" fill="color-mix(in srgb, var(--success) 13%, var(--card))" stroke="var(--success)" stroke-width="1.6" />
+        <text x="307" y="115" text-anchor="middle" fill="var(--success)" font-size="8.4" font-weight="700">dp[i][j] (TARGET)</text>
+        <text x="307" y="130" text-anchor="middle" fill="var(--foreground)" font-size="7.5">min(diag, up, left) + 1</text>
+
+        <rect x="414" y="38" width="234" height="102" rx="8" fill="var(--content)" stroke="var(--border)" />
+        <text x="531" y="58" text-anchor="middle" fill="var(--foreground)" font-size="8.3" font-weight="700">INTUITION CHECK</text>
+        <text x="426" y="78" fill="var(--muted-foreground)" font-size="7.6">&bull; UP drops a char from row word1</text>
+        <text x="426" y="96" fill="var(--muted-foreground)" font-size="7.6">&bull; LEFT adds a char to match col word2</text>
+        <text x="426" y="114" fill="var(--muted-foreground)" font-size="7.6">&bull; DIAG aligns both chars (0 or 1)</text>
+        <text x="426" y="131" fill="var(--success)" font-size="7.5" font-weight="700">&bull; Symmetric: d(w1,w2) == d(w2,w1)!</text>
+      </svg>
+      <figcaption class="figure-caption">Figure 67.4 — Never memorize which index is insert vs. delete blindly; visualize moving UP (consuming a char of word1 = Delete) vs. moving LEFT (generating a char of word2 = Insert)!</figcaption>
+    </figure>
+
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 162" class="w-full h-auto" role="img" aria-labelledby="fig675-title fig675-desc">
+        <title id="fig675-title">Figure 67.5: LC #72 Full Matrix Trace — Transforming "horse" to "ros" in 3 Edits</title>
+        <desc id="fig675-desc">Completed Edit Distance matrix transforming "horse" (rows) into "ros" (columns), tracing optimal path: replace h->r (1), keep o (1), delete r (2), keep s (2), delete e (3), arriving at dp[5][3] = 3.</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">LC #72 MATRIX TRACE · "horse" &rarr; "ros" = 3 EDITS (REPLACE h&rarr;r, DEL r, DEL e)</text>
+
+        <rect x="14" y="34" width="318" height="116" rx="8" fill="var(--content)" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="173" y="53" text-anchor="middle" fill="var(--primary)" font-size="8.3" font-family="monospace" font-weight="700">    ""   r    o    s</text>
+        <text x="173" y="69" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.2" font-family="monospace">""  [0]  1    2    3</text>
+        <text x="173" y="84" text-anchor="middle" fill="var(--foreground)" font-size="8.2" font-family="monospace">h    1  [1]   2    3</text>
+        <text x="173" y="99" text-anchor="middle" fill="var(--foreground)" font-size="8.2" font-family="monospace">o    2   2   [1]   2</text>
+        <text x="173" y="114" text-anchor="middle" fill="var(--foreground)" font-size="8.2" font-family="monospace">r    3   2   [2]   2</text>
+        <text x="173" y="129" text-anchor="middle" fill="var(--foreground)" font-size="8.2" font-family="monospace">s/e  4/5 3/4  3/4 [2&rarr;3!]</text>
+
+        <rect x="348" y="34" width="300" height="116" rx="8" fill="var(--card)" stroke="var(--success)" stroke-width="1.4" />
+        <text x="498" y="55" text-anchor="middle" fill="var(--success)" font-size="8.4" font-weight="700">OPTIMAL EDIT PATH (3 OPS)</text>
+        <text x="362" y="77" fill="var(--foreground)" font-size="8" font-family="monospace">1. horse &rarr; rorse  (replace h&rarr;r)</text>
+        <text x="362" y="95" fill="var(--foreground)" font-size="8" font-family="monospace">2. rorse &rarr; rose   (delete 2nd r)</text>
+        <text x="362" y="113" fill="var(--foreground)" font-size="8" font-family="monospace">3. rose  &rarr; ros    (delete final e)</text>
+        <text x="362" y="135" fill="var(--success)" font-size="7.7" font-weight="700">Base rows initialized to 0..M and 0..N!</text>
+      </svg>
+      <figcaption class="figure-caption">Figure 67.5 — Unlike LCS (whose borders are all 0s), Edit Distance borders MUST initialize to <code class="inline-code">0, 1, 2, ..., N</code> because transforming empty string to length <code class="inline-code">k</code> costs <code class="inline-code">k</code> edits!</figcaption>
+    </figure>
+  </section>
+
+  <!-- RAPID RETENTION CHECK -->
+  <section class="space-y-4 pt-4 border-t border-[var(--border)] measure">
+    <h3 class="section-heading font-bold">4. 3-Minute Rapid Retention Check</h3>
+    <div class="space-y-3 text-sm text-[var(--muted-foreground)]">
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q1: How does Sigstore / Cosign sign production container images WITHOUT storing a long-lived private signing key in CI?</p>
+        <p>The ephemeral CI runner exchanges its short-lived OIDC identity JWT with Sigstore Fulcio for a 10-minute certificate, signs the immutable <code class="inline-code">@sha256</code> image digest and SBOM in memory, logs the timestamped record to the Rekor transparency log, and immediately discards the ephemeral private key!</p>
+      </div>
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q2: What did SLSA v1.2 add beyond SLSA v1.0, and why must third-party GitHub Actions be pinned to commit SHAs?</p>
+        <p>SLSA v1.2 added a formal Source Track (requiring branch protection, mandatory peer review, and immutable commit history) alongside the Build Track. Pinning GitHub Actions to 40-character commit SHAs prevents attackers from silently re-pointing a mutable <code class="inline-code">@v3</code> tag to malicious secret-stealing code!</p>
+      </div>
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q3: How can a team pass SOC 2 Type II / ISO 27001 audits cleanly while shipping 20 production deploys a day with zero CAB meetings?</p>
+        <p>Automate compliance controls directly into the developer workflow: enforce Git branch protection + CODEOWNER PR review + automated CI checks for CC8.1, replace standing prod credentials with audited 2-hour JIT break-glass elevation, manage IAM/infra via Terraform PRs, and continuously sync evidence via APIs.</p>
+      </div>
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q4: What is the critical base-case difference between LCS (LC #1143) and Edit Distance (LC #72)?</p>
+        <p>In LCS, borders <code class="inline-code">dp[i][0]</code> and <code class="inline-code">dp[0][j]</code> are <code class="inline-code">0</code> (empty string shares 0 chars). In Edit Distance, <code class="inline-code">dp[i][0] = i</code> and <code class="inline-code">dp[0][j] = j</code> because converting an <code class="inline-code">i</code>-character string to/from <code class="inline-code">""</code> requires <code class="inline-code">i</code> deletions or insertions!</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- FURTHER READING -->
+  <section class="space-y-3 pt-4 border-t border-[var(--border)] measure">
+    <h3 class="section-heading font-bold">Optional Further Reading</h3>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><a href="https://slsa.dev/spec/v1.2/" target="_blank" rel="noopener noreferrer" class="underline text-[var(--primary)]">SLSA Specification v1.2 (OpenSSF)</a> — Authoritative Source Track and Build Track provenance requirements for zero-trust CI/CD.</li>
+      <li><a href="https://docs.sigstore.dev/" target="_blank" rel="noopener noreferrer" class="underline text-[var(--primary)]">Sigstore Documentation · Cosign, Fulcio &amp; Rekor</a> — Keyless OIDC signing and Kubernetes admission verification patterns.</li>
+      <li><a href="https://cyclonedx.org/" target="_blank" rel="noopener noreferrer" class="underline text-[var(--primary)]">OWASP CycloneDX (Ecma-424) Standard</a> — Modern SBOM, CBOM, and VEX attestation format for rapid zero-day triage.</li>
+    </ul>
+  </section>
+
+  <label class="day-complete-box">
+    <input type="checkbox" class="day-done-check" data-day="67" />
+    <span class="day-done-body space-y-0.5">
+      <span class="day-done-title block font-semibold text-sm">Mark Day 67 Complete</span>
+      <span class="block text-xs text-[var(--muted-foreground)]">Completed SLSA v1.2, Keyless Sigstore/Cosign, CycloneDX SBOM+VEX, SOC 2 Compliance-as-Code &amp; LC #72 Edit Distance.</span>
+    </span>
+  </label>
+</article>
