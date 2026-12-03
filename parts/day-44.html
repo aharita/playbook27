@@ -1,0 +1,486 @@
+<article id="day-44" tabindex="-1" data-part="5" data-nav="Day 44 · AI #4: GPU Inference Serving (vLLM)" data-time="~60 min (80/20)" class="space-y-10">
+  <header class="space-y-3 measure">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 44 of 90 · Part V: AI/ML Infrastructure &amp; Graphs · ~48 min reading + ~12 min coding</p>
+    <h2 class="day-heading font-bold">AI Blueprint #4: GPU Inference Serving at Scale (vLLM PagedAttention, SGLang RadixAttention, Continuous Batching &amp; P/D Disaggregation)</h2>
+    <p class="text-[var(--muted-foreground)]">
+      Master NVIDIA, Meta, OpenAI, Anthropic, and Google's flagship AI systems round: deriving HBM memory-bandwidth physics from first principles, eliminating GPU fragmentation with PagedAttention and RadixAttention, decoupling TTFT from TPOT via Prefill-Decode Disaggregation + RDMA NIXL transport, speculative decoding, and Reverse Multi-Source Graph Traversal (LC #417).
+    </p>
+  </header>
+
+  <section class="nutshell-box measure space-y-2.5">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">LLM inference is TWO completely opposite hardware workloads:</strong> <strong class="text-[var(--foreground)]">Prefill</strong> (processing input tokens in parallel GEMMs) is <em>compute-bound</em> and governs <strong>TTFT</strong>; <strong class="text-[var(--foreground)]">Decode</strong> (generating one token at a time while streaming all weights + KV cache from HBM) is <em>memory-bandwidth-bound</em> and governs <strong>ITL / TPOT</strong>!</li>
+      <li><strong class="text-[var(--foreground)]">PagedAttention (vLLM) &amp; RadixAttention (SGLang) unlock 3–4&times; GPU goodput:</strong> PagedAttention slices KV caches into non-contiguous virtual HBM pages (slashing fragmentation from ~65% to &lt; 4%), while RadixAttention organizes cached KV blocks in an LRU Radix Tree for automatic zero-recompute prefix reuse!</li>
+      <li><strong class="text-[var(--foreground)]">Prefill-Decode (P/D) Disaggregation eliminates Head-of-Line stalls:</strong> Running giant 64K-token prefills on the same GPU serving active decode streams causes 500–700 ms token freezes; 2026 production clusters split dedicated Prefill and Decode pools linked by asynchronous RDMA KV-cache transfer (<strong class="text-[var(--foreground)]">NVIDIA NIXL</strong>) behind prefix-aware routers (<strong class="text-[var(--foreground)]">llm-d EPP</strong>)!</li>
+      <li><strong class="text-[var(--foreground)]">Quantization (FP8 / NVFP4) + Speculative Decoding multiply decode speed:</strong> Halving weight bytes from BF16 to FP8 doubles HBM-bound token throughput directly, while speculative decoding verifies K=5 draft tokens in one parallel forward pass with mathematically identical output distributions!</li>
+      <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Graph Mastery #4 — Reverse Multi-Source Boundary Traversal (<em>Pacific Atlantic Water Flow</em>, LC #417) inverting <code class="inline-code">O((M &times; N)<sup>2</sup>)</code> interior scans into a single <code class="inline-code">O(M &times; N)</code> uphill search from both oceans!</li>
+    </ul>
+  </section>
+
+  <!-- SECTION 1 -->
+  <section class="measure space-y-4 text-[var(--muted-foreground)]">
+    <h3 class="section-heading font-bold text-[var(--foreground)]">1. First-Principles GPU Inference Physics (The Math That Wins NVIDIA &amp; Frontier Lab Loops)</h3>
+    <p>
+      "Design a High-Throughput Self-Hosted LLM Inference Platform serving a 70B-parameter (or 671B MoE) model at 100K+ tokens/sec" instantly separates systems engineers who understand <strong class="text-[var(--foreground)]">hardware roofline physics</strong> from candidates who merely name-drop GPUs. Do three rapid back-of-the-envelope calculations at the whiteboard before drawing a single box:
+    </p>
+    <ul class="list-disc pl-5 space-y-1.5">
+      <li><strong class="text-[var(--foreground)]">Weight Memory Footprint &amp; Tensor Parallelism:</strong> A 70B-parameter model requires <strong>140 GB in BF16</strong> (2 bytes/param) or <strong>70 GB in FP8</strong> (1 byte/param). On an <strong>NVIDIA H100 (80 GB HBM3, 3.35 TB/s)</strong>, BF16 cannot even fit on 1 GPU—you shard across <strong>TP=2 or TP=4 over 900 GB/s NVLink</strong> (or run FP8 on 1&times; H200 with 141 GB HBM3e @ 4.8 TB/s, or Blackwell B200 with 192 GB HBM3e @ 8.0 TB/s!).</li>
+      <li><strong class="text-[var(--foreground)]">Decode Latency Floor (Why Decode Is Memory-Bandwidth-Bound!):</strong> Generating 1 single output token at batch size 1 requires reading <em>all</em> model weights from HBM into SRAM once! At FP8 (70 GB) on an H200 (4.8 TB/s peak, ~3.8 TB/s achievable): <code class="inline-code">70 GB / 3,800 GB/s = 18.4 ms/token</code> (~54 tok/s theoretical ceiling per stream)—while GPU Tensor Cores sit 98% idle! Batching 64 concurrent decode requests reads those exact same 70 GB weights <em>once</em> for all 64 users, multiplying throughput by ~40&times; until KV-cache HBM reads become the new ceiling!</li>
+      <li><strong class="text-[var(--foreground)]">KV-Cache Sizing (Day 3 Revisited at Cluster Scale):</strong> With Grouped-Query Attention (GQA: 8 KV heads &times; 128 head_dim &times; 80 layers &times; 2 [K+V] &times; 2 bytes BF16), a 70B model consumes <strong>~327 KB of KV cache per token</strong>! One 32,000-token agent conversation consumes <strong>~10.5 GB of HBM</strong>! On a 4&times; H100 node (320 GB total HBM minus 140 GB weights = 180 GB free for KV), naive static slab allocation reserves max-length slots upfront, capping concurrency at ~10 users; PagedAttention + FP8 KV quantization boosts concurrent active sessions to <strong>80–150+ users per node!</strong></li>
+    </ul>
+  </section>
+
+  <!-- Figure 44.1: 2026 Disaggregated P/D Inference Architecture -->
+  <figure class="book-figure">
+    <svg viewBox="0 0 660 250" class="w-full h-auto" role="img" aria-labelledby="fig441-title fig441-desc">
+      <title id="fig441-title">Figure 44.1: 2026 Production Disaggregated LLM Inference Cluster (llm-d Prefix Router, Prefill/Decode Pools &amp; NIXL RDMA)</title>
+      <desc id="fig441-desc">Incoming prompts enter Prefix-Aware Router (llm-d EndpointPolicyProxy) tracking cluster-wide Radix/KV block locations and queue depths. Router dispatches long prompt to Compute-Bound Prefill Pool GPU holding matching system-prompt prefix -> computes remaining KV blocks -> streams KV pages asynchronously over InfiniBand/RoCE RDMA via NVIDIA NIXL directly into a Memory-Bandwidth-Optimized Decode Pool GPU -> streams tokens back to client with zero Head-of-Line blocking, while cold KV blocks tier to CPU DRAM / NVMe.</desc>
+
+      <defs>
+        <marker id="arr441" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--muted-foreground)" />
+        </marker>
+        <marker id="arr441p" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--primary)" />
+        </marker>
+      </defs>
+
+      <!-- Prefix-Aware Router -->
+      <rect x="10" y="26" width="144" height="148" rx="8" fill="color-mix(in srgb, var(--primary) 10%, var(--card))" stroke="var(--primary)" stroke-width="1.5" />
+      <text x="82" y="46" text-anchor="middle" fill="var(--primary)" font-size="9.3" font-weight="700">Prefix-Aware Router</text>
+      <text x="82" y="62" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">llm-d EPP / SGLang</text>
+      <rect x="20" y="72" width="124" height="24" rx="4" fill="var(--content)" stroke="var(--border)" />
+      <text x="82" y="88" text-anchor="middle" fill="var(--foreground)" font-size="8">Global KV Prefix Index</text>
+      <rect x="20" y="102" width="124" height="24" rx="4" fill="var(--content)" stroke="var(--border)" />
+      <text x="82" y="118" text-anchor="middle" fill="var(--foreground)" font-size="8">Pair Prefill + Decode</text>
+      <rect x="20" y="132" width="124" height="28" rx="4" fill="var(--content)" stroke="var(--border)" />
+      <text x="82" y="149" text-anchor="middle" fill="var(--success)" font-size="7.9" font-weight="700">Separate HPA Scaling</text>
+
+      <!-- Prefill Pool -->
+      <rect x="184" y="16" width="170" height="114" rx="8" fill="color-mix(in srgb, var(--warning) 10%, var(--card))" stroke="var(--warning)" stroke-width="1.5" />
+      <text x="269" y="36" text-anchor="middle" fill="var(--warning)" font-size="9.4" font-weight="700">PREFILL POOL (COMPUTE)</text>
+      <text x="269" y="53" text-anchor="middle" fill="var(--foreground)" font-size="8.2">Saturates Tensor Cores (GEMM)</text>
+      <text x="269" y="69" text-anchor="middle" fill="var(--foreground)" font-size="8.2">Chunked Prefill + Radix Tree</text>
+      <text x="269" y="85" text-anchor="middle" fill="var(--foreground)" font-size="8.2">Governs TTFT SLA (&lt;300ms)</text>
+      <text x="269" y="106" text-anchor="middle" fill="var(--warning)" font-size="8" font-weight="700">Zero active decode streams stalled!</text>
+
+      <!-- RDMA NIXL Transport -->
+      <rect x="378" y="42" width="84" height="62" rx="6" fill="color-mix(in srgb, var(--chart-2) 14%, var(--card))" stroke="var(--chart-2)" stroke-width="1.5" />
+      <text x="420" y="62" text-anchor="middle" fill="var(--chart-2)" font-size="8.6" font-weight="700">NIXL RDMA</text>
+      <text x="420" y="77" text-anchor="middle" fill="var(--foreground)" font-size="7.8">400–800Gb/s</text>
+      <text x="420" y="91" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.6">Layer KV Xfer</text>
+
+      <!-- Decode Pool -->
+      <rect x="486" y="16" width="164" height="114" rx="8" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" stroke-width="1.6" />
+      <text x="568" y="36" text-anchor="middle" fill="var(--success)" font-size="9.4" font-weight="700">DECODE POOL (HBM BW)</text>
+      <text x="568" y="53" text-anchor="middle" fill="var(--foreground)" font-size="8.2">Continuous Batching + FP8</text>
+      <text x="568" y="69" text-anchor="middle" fill="var(--foreground)" font-size="8.2">Speculative Decoding (K=5)</text>
+      <text x="568" y="85" text-anchor="middle" fill="var(--foreground)" font-size="8.2">Governs TPOT (&lt;20ms/tok)</text>
+      <text x="568" y="106" text-anchor="middle" fill="var(--success)" font-size="8" font-weight="700">Smooth jitter-free streaming!</text>
+
+      <!-- Tiered KV Offload Strip -->
+      <rect x="184" y="152" width="466" height="84" rx="8" fill="var(--content)" stroke="var(--border)" stroke-width="1.3" />
+      <text x="417" y="172" text-anchor="middle" fill="var(--chart-3)" font-size="9.2" font-weight="700">TIERED KV-CACHE HIERARCHY (LMCACHE / MOONCAKE / VLLM OFFLOAD)</text>
+      <text x="417" y="191" text-anchor="middle" fill="var(--foreground)" font-size="8.3">Tier 1: GPU HBM3e (Hot active turns, 4.8 TB/s) &harr; Tier 2: Host CPU DRAM (Warm multi-turn cache, 500 GB/s)</text>
+      <text x="417" y="208" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.1">&harr; Tier 3: Local NVMe / Distributed RDMA Pool (Long-lived shared RAG &amp; agent session prefixes)</text>
+      <text x="417" y="225" text-anchor="middle" fill="var(--primary)" font-size="8" font-weight="700">Rehydrating KV over PCIe/RDMA beats recomputing 100K-token prefills by 5–10&times;!</text>
+
+      <!-- Arrows -->
+      <line x1="154" y1="73" x2="183" y2="73" stroke="var(--primary)" stroke-width="1.6" marker-end="url(#arr441p)" />
+      <line x1="354" y1="73" x2="377" y2="73" stroke="var(--chart-2)" stroke-width="1.8" marker-end="url(#arr441)" />
+      <line x1="462" y1="73" x2="485" y2="73" stroke="var(--success)" stroke-width="1.8" marker-end="url(#arr441)" />
+      <line x1="269" y1="130" x2="269" y2="151" stroke="var(--muted-foreground)" stroke-width="1.3" stroke-dasharray="3 2" />
+      <line x1="568" y1="130" x2="568" y2="151" stroke="var(--muted-foreground)" stroke-width="1.3" stroke-dasharray="3 2" />
+    </svg>
+    <figcaption><strong>Figure 44.1.</strong> Prefill-Decode Disaggregation lets platform teams scale compute-heavy Prefill nodes independently from HBM-heavy Decode nodes (for example, 3 Prefill nodes : 5 Decode nodes for RAG vs. 1:6 for long-reasoning agents!).</figcaption>
+  </figure>
+
+  <!-- SECTION 2 -->
+  <section class="space-y-5">
+    <h3 class="section-heading font-bold">2. Continuous Batching, PagedAttention vs. RadixAttention &amp; Speculative Decoding</h3>
+    <div class="measure space-y-4 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">2.1 Static Batching Waste vs. Continuous Iteration-Level Batching &amp; Chunked Prefill</h4>
+      <p>
+        Classic ML inference servers (like legacy Triton static batchers for ResNet images) assemble a batch of 8 requests and hold all 8 GPU slots hostage until the <em>single longest request</em> emits <code class="inline-code">&lt;EOS&gt;</code>! If Request A finishes in 15 tokens while Request B runs 800 tokens, Slot A burns 785 empty pad iterations doing zero useful work—wasting &gt; 60% of your $30,000 H100!
+      </p>
+      <p>
+        <strong class="text-[var(--foreground)]">Continuous (Iteration-Level) Batching</strong> (Orca / vLLM / SGLang — Figure 44.2) reschedules the active GPU batch at <em>every single forward-pass step</em> (~18 ms): the exact microsecond Request A emits <code class="inline-code">&lt;EOS&gt;</code>, its KV pages return to the free pool and queued Request E slots straight into the very next step! On monolithic (non-disaggregated) clusters, pairing Continuous Batching with <strong class="text-[var(--foreground)]">Chunked Prefill</strong> slices an incoming 16,384-token prompt into 512-token micro-chunks interleaved cleanly alongside active decode tokens—preventing massive TTFT bursts from freezing interactive TPOT streams!
+      </p>
+    </div>
+
+    <!-- Figure 44.2: Static vs Continuous Batching -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 186" class="w-full h-auto" role="img" aria-labelledby="fig442-title fig442-desc">
+        <title id="fig442-title">Figure 44.2: Static Request-Level Batching Waste vs. Continuous Iteration-Level Batching</title>
+        <desc id="fig442-desc">Left shows Static Batching: 3 sequences (S1 short, S2 long, S3 medium) wait until S2 finishes; huge dashed white-space bubbles waste 55% of GPU time while S4 waits outside. Right shows Continuous Iteration-Level Batching: the instant S1 finishes at step 3, S4 enters slot 1 immediately, and when S3 finishes at step 5, S5 enters slot 3 — slashing queuing latency and boosting throughput 3x.</desc>
+
+        <!-- Left: Static -->
+        <rect x="10" y="14" width="308" height="158" rx="8" fill="color-mix(in srgb, var(--error) 8%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
+        <text x="164" y="34" text-anchor="middle" fill="var(--error)" font-size="9.4" font-weight="700">1. STATIC BATCHING (55% IDLE BUBBLES)</text>
+        <rect x="26" y="48" width="70" height="24" rx="3" fill="var(--primary)" /><text x="61" y="64" text-anchor="middle" fill="var(--card)" font-size="8.2" font-weight="700">Seq 1</text>
+        <rect x="98" y="48" width="204" height="24" rx="3" fill="var(--content)" stroke="var(--error)" stroke-dasharray="4 3" /><text x="200" y="64" text-anchor="middle" fill="var(--error)" font-size="8">WASTED PAD CYCLES</text>
+
+        <rect x="26" y="78" width="276" height="24" rx="3" fill="var(--chart-2)" /><text x="164" y="94" text-anchor="middle" fill="var(--card)" font-size="8.2" font-weight="700">Seq 2 (Long Generation Blocks All!)</text>
+
+        <rect x="26" y="108" width="132" height="24" rx="3" fill="var(--warning)" /><text x="92" y="124" text-anchor="middle" fill="var(--card)" font-size="8.2" font-weight="700">Seq 3</text>
+        <rect x="160" y="108" width="142" height="24" rx="3" fill="var(--content)" stroke="var(--error)" stroke-dasharray="4 3" /><text x="231" y="124" text-anchor="middle" fill="var(--error)" font-size="8">WASTED PAD</text>
+        <text x="164" y="156" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">Seq 4 &amp; Seq 5 blocked waiting in queue until Seq 2 ends!</text>
+
+        <!-- Right: Continuous -->
+        <rect x="334" y="14" width="316" height="158" rx="8" fill="color-mix(in srgb, var(--success) 9%, var(--card))" stroke="var(--success)" stroke-width="1.6" />
+        <text x="492" y="34" text-anchor="middle" fill="var(--success)" font-size="9.4" font-weight="700">2. CONTINUOUS ITERATION BATCHING (3&times;)*</text>
+
+        <rect x="350" y="48" width="70" height="24" rx="3" fill="var(--primary)" /><text x="385" y="64" text-anchor="middle" fill="var(--card)" font-size="8.2" font-weight="700">Seq 1</text>
+        <rect x="424" y="48" width="128" height="24" rx="3" fill="var(--success)" /><text x="488" y="64" text-anchor="middle" fill="var(--card)" font-size="8.2" font-weight="700">Seq 4 (Instant Slot!)</text>
+        <rect x="556" y="48" width="80" height="24" rx="3" fill="var(--primary)" /><text x="596" y="64" text-anchor="middle" fill="var(--card)" font-size="8.2" font-weight="700">Seq 6</text>
+
+        <rect x="350" y="78" width="286" height="24" rx="3" fill="var(--chart-2)" /><text x="493" y="94" text-anchor="middle" fill="var(--card)" font-size="8.2" font-weight="700">Seq 2 (Runs Uninterrupted)</text>
+
+        <rect x="350" y="108" width="132" height="24" rx="3" fill="var(--warning)" /><text x="416" y="124" text-anchor="middle" fill="var(--card)" font-size="8.2" font-weight="700">Seq 3</text>
+        <rect x="486" y="108" width="150" height="24" rx="3" fill="var(--chart-3)" /><text x="561" y="124" text-anchor="middle" fill="var(--card)" font-size="8.2" font-weight="700">Seq 5 (Instant Slot!)</text>
+
+        <text x="492" y="156" text-anchor="middle" fill="var(--success)" font-size="8.2" font-weight="700">Zero padding bubbles · Reschedules every ~18ms step!</text>
+      </svg>
+      <figcaption><strong>Figure 44.2.</strong> Continuous batching alone lifts serving throughput 2–4&times; on heterogeneous conversational workloads where prompt and response lengths follow a heavy-tailed distribution.</figcaption>
+    </figure>
+
+    <div class="measure space-y-4 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">2.2 PagedAttention (vLLM) vs. RadixAttention (SGLang) &amp; Speculative Decoding</h4>
+      <p>
+        Even with Continuous Batching, early serving engines pre-allocated one giant <em>contiguous</em> HBM slab sized for <code class="inline-code">max_seq_len</code> (say 32K tokens) per request because output length is unknown ahead of time—leaving <strong>60–80% of GPU HBM stranded in internal and external fragmentation!</strong>
+      </p>
+      <ul class="list-disc pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]">vLLM PagedAttention (Virtual Memory for GPUs — Figure 44.3):</strong> Inspired directly by OS virtual memory paging, PagedAttention divides each request's KV cache into fixed-size blocks (e.g., 16 tokens/block) mapped via a logical Block Table to <em>non-contiguous</em> physical HBM pages allocated strictly on demand as tokens generate! Memory waste drops below <strong>4%</strong> (at most 15 unused tokens on the final block!), and multiple parallel beam/sampling completions share identical prompt blocks via zero-copy Copy-on-Write reference counts!</li>
+        <li><strong class="text-[var(--foreground)]">SGLang RadixAttention (Prefix-Sharing LRU Tree — Figure 44.3):</strong> Rather than freeing a finished request's KV blocks immediately, RadixAttention retains computed KV pages inside an in-memory <strong class="text-[var(--foreground)]">Radix Tree</strong> indexed by token prefix sequences and evicts cold leaves strictly under LRU pressure! When 200 concurrent multi-turn agents share the exact same 6,000-token system prompt + tool schema + retrieved RAG documents, Request #2–#200 hit the Radix Tree in microseconds—cutting Prefill FLOPS and TTFT by <strong>5–10&times;</strong>!</li>
+        <li><strong class="text-[var(--foreground)]">Speculative Decoding (Breaking the Decode Bandwidth Wall — Figure 44.4):</strong> Because single-stream decode is memory-bandwidth-bound (Tensor Cores idle!), verifying 5 candidate tokens in parallel costs nearly the <em>exact same HBM time (~19 ms)</em> as generating 1 token! A tiny Draft Model (e.g., 1B–3B param or EAGLE/Medusa draft head costing ~1 ms/token) proposes 5 tokens rapidly; the 70B Target Model runs ONE single parallel verification pass and accepts every matching prefix token via exact rejection sampling—achieving <strong>2.0–3.0&times; faster TPOT with ZERO quality degradation!</strong></li>
+      </ul>
+    </div>
+
+    <!-- Figure 44.3: PagedAttention Block Table & RadixAttention Prefix Tree -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 202" class="w-full h-auto" role="img" aria-labelledby="fig443-title fig443-desc">
+        <title id="fig443-title">Figure 44.3: vLLM PagedAttention Non-Contiguous Block Mapping &amp; SGLang RadixAttention Prefix Reuse Tree</title>
+        <desc id="fig443-desc">Left shows vLLM PagedAttention: Logical KV blocks [0, 1, 2] of Request A map via a Block Table to scattered physical HBM frames [7, 2, 11], eliminating external fragmentation and enabling Copy-on-Write shared prefix block 7. Right shows SGLang RadixAttention: an LRU Radix Tree holds shared System Prompt [P0..P3] at root, branching into Shared RAG Doc [D1] and individual user turns [U1, U2], instantly matching prefixes with zero recomputation.</desc>
+
+        <!-- Left: PagedAttention -->
+        <rect x="10" y="12" width="310" height="178" rx="8" fill="color-mix(in srgb, var(--primary) 8%, var(--card))" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="165" y="32" text-anchor="middle" fill="var(--primary)" font-size="9.4" font-weight="700">1. vLLM PAGEDATTENTION (&lt;4% WASTE)</text>
+
+        <text x="58" y="54" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">Logical Blocks</text>
+        <rect x="22" y="62" width="72" height="24" rx="4" fill="color-mix(in srgb, var(--success) 18%, var(--card))" stroke="var(--success)" /><text x="58" y="78" text-anchor="middle" fill="var(--success)" font-size="8" font-weight="700">Blk 0 (Sys)</text>
+        <rect x="22" y="92" width="72" height="24" rx="4" fill="var(--content)" stroke="var(--primary)" /><text x="58" y="108" text-anchor="middle" fill="var(--foreground)" font-size="8">Blk 1 (Usr)</text>
+        <rect x="22" y="122" width="72" height="24" rx="4" fill="var(--content)" stroke="var(--primary)" /><text x="58" y="138" text-anchor="middle" fill="var(--foreground)" font-size="8">Blk 2 (Gen)</text>
+
+        <text x="234" y="54" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">Physical HBM Frames</text>
+        <rect x="166" y="62" width="136" height="22" rx="3" fill="var(--content)" stroke="var(--border)" /><text x="234" y="77" text-anchor="middle" fill="var(--primary)" font-size="7.8" font-family="monospace">Frame #2  &larr; Blk 1</text>
+        <rect x="166" y="88" width="136" height="22" rx="3" fill="color-mix(in srgb, var(--success) 16%, var(--card))" stroke="var(--success)" /><text x="234" y="103" text-anchor="middle" fill="var(--success)" font-size="7.8" font-family="monospace" font-weight="700">Frame #7  &larr; Shared CoW</text>
+        <rect x="166" y="114" width="136" height="22" rx="3" fill="var(--content)" stroke="var(--border)" /><text x="234" y="129" text-anchor="middle" fill="var(--primary)" font-size="7.8" font-family="monospace">Frame #11 &larr; Blk 2</text>
+
+        <line x1="94" y1="74" x2="165" y2="99" stroke="var(--success)" stroke-width="1.5" />
+        <line x1="94" y1="104" x2="165" y2="73" stroke="var(--primary)" stroke-width="1.3" />
+        <line x1="94" y1="134" x2="165" y2="125" stroke="var(--primary)" stroke-width="1.3" />
+
+        <text x="165" y="168" text-anchor="middle" fill="var(--foreground)" font-size="8">Allocates 16-token pages lazily — zero contiguous slab waste!</text>
+
+        <!-- Right: RadixAttention -->
+        <rect x="340" y="12" width="310" height="178" rx="8" fill="color-mix(in srgb, var(--chart-2) 8%, var(--card))" stroke="var(--chart-2)" stroke-width="1.5" />
+        <text x="495" y="32" text-anchor="middle" fill="var(--chart-2)" font-size="9.4" font-weight="700">2. SGLang RADIXATTENTION (LRU TREE)</text>
+
+        <rect x="424" y="44" width="142" height="26" rx="5" fill="color-mix(in srgb, var(--success) 18%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="495" y="61" text-anchor="middle" fill="var(--success)" font-size="8.2" font-weight="700">System Prompt + Tools</text>
+
+        <line x1="470" y1="70" x2="420" y2="94" stroke="var(--chart-2)" stroke-width="1.6" />
+        <line x1="520" y1="70" x2="572" y2="94" stroke="var(--chart-2)" stroke-width="1.6" />
+
+        <rect x="358" y="94" width="124" height="26" rx="5" fill="color-mix(in srgb, var(--primary) 16%, var(--card))" stroke="var(--primary)" />
+        <text x="420" y="111" text-anchor="middle" fill="var(--primary)" font-size="8">Shared RAG Doc #4</text>
+
+        <rect x="510" y="94" width="124" height="26" rx="5" fill="var(--content)" stroke="var(--border)" />
+        <text x="572" y="111" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">Cold Prefix (LRU Evict)</text>
+
+        <line x1="400" y1="120" x2="386" y2="140" stroke="var(--primary)" stroke-width="1.4" />
+        <line x1="440" y1="120" x2="458" y2="140" stroke="var(--primary)" stroke-width="1.4" />
+        <rect x="352" y="140" width="68" height="22" rx="4" fill="var(--content)" stroke="var(--border)" /><text x="386" y="155" text-anchor="middle" fill="var(--foreground)" font-size="7.8">User A</text>
+        <rect x="426" y="140" width="68" height="22" rx="4" fill="var(--content)" stroke="var(--border)" /><text x="460" y="155" text-anchor="middle" fill="var(--foreground)" font-size="7.8">User B</text>
+
+        <text x="495" y="180" text-anchor="middle" fill="var(--chart-2)" font-size="8" font-weight="700">Automatic cross-request prefix reuse cuts TTFT 5–10&times;!</text>
+      </svg>
+      <figcaption><strong>Figure 44.3.</strong> Combine prefix-aware routing (Figure 44.1) with RadixAttention so repeated multi-turn agent iterations always land on the exact GPU node holding their cached conversation branch!</figcaption>
+    </figure>
+
+    <!-- Figure 44.4: Speculative Decoding Mechanics -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 174" class="w-full h-auto" role="img" aria-labelledby="fig444-title fig444-desc">
+        <title id="fig444-title">Figure 44.4: Speculative Decoding — Fast Draft Proposal + Single Parallel Target Verification Pass</title>
+        <desc id="fig444-desc">Step 1: Tiny 1B Draft Model or EAGLE head proposes 5 tokens ["def", "binary", "_search", "(nums", ", x)"] sequentially in 5ms total. Step 2: Large 70B Target Model evaluates all 5 draft positions in ONE single 19ms parallel HBM pass (exploiting idle Tensor Cores!). Step 3: Accepts first 4 exact-match tokens ["def", "binary", "_search", "(nums"], rejects token 5 and emits corrected target token ", target)" -> 5 tokens generated in ~24ms (2.5x speedup, mathematically lossless output distribution!).</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">SPECULATIVE DECODING · 5 TOKENS VERIFIED IN 1 TARGET HBM PASS (2.5&times; FASTER, 100% LOSSLESS)</text>
+
+        <rect x="12" y="34" width="194" height="122" rx="7" fill="color-mix(in srgb, var(--primary) 9%, var(--card))" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="109" y="54" text-anchor="middle" fill="var(--primary)" font-size="9" font-weight="700">1. DRAFT (EAGLE / 1B · 5 ms)</text>
+        <text x="109" y="75" text-anchor="middle" fill="var(--foreground)" font-size="8.2">Speculates K=5 tokens:</text>
+        <text x="109" y="96" text-anchor="middle" fill="var(--primary)" font-size="8.2" font-family="monospace">["def","bin","_srch","(a",",x)"]</text>
+        <text x="109" y="122" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.9">Tiny HBM footprint (~1ms/tok)</text>
+        <text x="109" y="138" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.9">Especially fast on code/JSON!</text>
+
+        <rect x="232" y="34" width="196" height="122" rx="7" fill="color-mix(in srgb, var(--warning) 10%, var(--card))" stroke="var(--warning)" stroke-width="1.5" />
+        <text x="330" y="54" text-anchor="middle" fill="var(--warning)" font-size="9" font-weight="700">2. PARALLEL VERIFY (70B · 19 ms)</text>
+        <text x="330" y="75" text-anchor="middle" fill="var(--foreground)" font-size="8.2">1 single HBM weight read scores</text>
+        <text x="330" y="90" text-anchor="middle" fill="var(--foreground)" font-size="8.2">ALL 5 positions simultaneously:</text>
+        <text x="330" y="114" text-anchor="middle" fill="var(--success)" font-size="9" font-weight="700" font-family="monospace">[&#10003;, &#10003;, &#10003;, &#10003;, <tspan fill="var(--error)">&times;</tspan>]</text>
+        <text x="330" y="138" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">Uses otherwise-idle Tensor Cores!</text>
+
+        <rect x="454" y="34" width="194" height="122" rx="7" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="551" y="54" text-anchor="middle" fill="var(--success)" font-size="9" font-weight="700">3. COMMIT 5 TOKENS (24 ms!)</text>
+        <text x="551" y="75" text-anchor="middle" fill="var(--foreground)" font-size="8.2">Keep 4 matched + 1 corrected</text>
+        <text x="551" y="92" text-anchor="middle" fill="var(--success)" font-size="8.4" font-weight="700">4.8 ms / effective token!</text>
+        <text x="551" y="114" text-anchor="middle" fill="var(--foreground)" font-size="8">vs. 95 ms naive 5-step decode</text>
+        <text x="551" y="138" text-anchor="middle" fill="var(--success)" font-size="7.9" font-weight="700">Exact target distribution!</text>
+
+        <line x1="206" y1="95" x2="231" y2="95" stroke="var(--primary)" stroke-width="1.6" />
+        <line x1="428" y1="95" x2="453" y2="95" stroke="var(--success)" stroke-width="1.6" />
+      </svg>
+      <figcaption><strong>Figure 44.4.</strong> Note the key batch-size nuance for Staff interviews: speculative decoding shines at <em>low-to-medium batch sizes (1–16)</em> for ultra-fast interactive coding/voice streams; at saturated high batch sizes (64+), compute is already full so speculative verification yields diminishing returns!</figcaption>
+    </figure>
+
+    <!-- Table 44.1 -->
+    <div tabindex="0" role="region" aria-labelledby="t441-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t441-cap">Table 44.1. Prefill vs. Decode Hardware Physics &amp; Scaling Matrix.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Dimension</th>
+            <th scope="col">Prefill Phase (Input Prompt)</th>
+            <th scope="col">Decode Phase (Autoregressive Output)</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Hardware Bottleneck</th>
+            <td data-label="Prefill"><strong>Compute-Bound</strong> (dense Matrix&times;Matrix Tensor Core FLOPS)</td>
+            <td data-label="Decode"><strong>HBM Bandwidth-Bound</strong> (Matrix&times;Vector streaming weights + KV)</td>
+          </tr>
+          <tr>
+            <th scope="row">Primary Latency SLA</th>
+            <td data-label="Prefill"><strong>TTFT</strong> (Time to First Token, target &lt; 300–500 ms)</td>
+            <td data-label="Decode"><strong>TPOT / ITL</strong> (Inter-Token Latency, target 15–35 ms/tok)</td>
+          </tr>
+          <tr>
+            <th scope="row">Key Speedup Levers</th>
+            <td data-label="Prefill">RadixAttention prefix reuse, FlashAttention-3, Context Parallelism</td>
+            <td data-label="Decode">Continuous batching, FP8/NVFP4 quantization, Speculative Decoding, GQA/MLA</td>
+          </tr>
+          <tr>
+            <th scope="row">Autoscaling Metric</th>
+            <td data-label="Prefill">Prefill queue depth &amp; prompt tokens/sec</td>
+            <td data-label="Decode">KV-cache HBM utilization % (&gt; 80% triggers scale-out / preemption risk!)</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- Table 44.2 -->
+    <div tabindex="0" role="region" aria-labelledby="t442-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t442-cap">Table 44.2. Self-Hosted GPU Inference 3 AM Operations &amp; Failure Modes.</caption>
+        <thead>
+          <tr>
+            <th scope="col">3 AM Incident</th>
+            <th scope="col">Root Cause &amp; Symptom</th>
+            <th scope="col">Production Mitigation</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">KV-Cache OOM Preemption Storm</th>
+            <td data-label="Cause">Batch outputs grow simultaneously past 100% HBM &rarr; vLLM swaps/recomputes constantly!</td>
+            <td data-label="Fix">Admission control capping decode HBM watermark at 85% + offload cold turns to CPU DRAM (LMCache)</td>
+          </tr>
+          <tr>
+            <th scope="row">RDMA / NIXL Transfer Stall</th>
+            <td data-label="Cause">InfiniBand PFC pause storm delays KV migration between Prefill &amp; Decode pools</td>
+            <td data-label="Fix">Auto-fallback pod role to local monolithic chunked-prefill mode if RDMA p99 &gt; 80 ms!</td>
+          </tr>
+          <tr>
+            <th scope="row">GPU Cold-Start Scaling Lag</th>
+            <td data-label="Cause">Pulling 140 GB weights from S3 takes 6–10 minutes during traffic surge!</td>
+            <td data-label="Fix">Pre-stage safetensors on local NVMe / P2P RDMA tensor streaming (Run:ai Streamer / S3 Express) cutting cold start &lt; 25s!</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- Listing 44.1 -->
+    <div>
+      <p class="code-caption">Listing 44.1 · scripts/gpu_capacity_calc.py — First-Principles LLM Inference HBM, KV-Cache &amp; TPOT Roofline Calculator (Python)</p>
+<pre class="book-code"><code class="language-python">from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class ModelHardwareSpec:
+    params_b: float           # e.g., 70.0 for Llama-3-70B
+    bytes_per_weight: float   # 2.0 (BF16), 1.0 (FP8), 0.5 (NVFP4/INT4)
+    layers: int               # e.g., 80
+    kv_heads: int             # GQA KV heads (e.g., 8)
+    head_dim: int             # e.g., 128
+    kv_bytes: float           # 2.0 (BF16 KV) or 1.0 (FP8 KV)
+    gpu_hbm_gb: float         # 80 (H100), 141 (H200), 192 (B200)
+    gpu_bw_tb_s: float        # 3.35 (H100), 4.8 (H200), 8.0 (B200)
+    tp_degree: int            # Tensor parallel GPUs per replica
+
+
+def estimate_serving_envelope(spec: ModelHardwareSpec, avg_ctx_tokens: int) -&gt; dict[str, float]:
+    """Derives exact HBM KV concurrency and theoretical minimum TPOT from hardware physics."""
+    weight_gb = spec.params_b * spec.bytes_per_weight
+    total_hbm_gb = spec.gpu_hbm_gb * spec.tp_degree
+    usable_kv_gb = max(0.0, total_hbm_gb * 0.88 - weight_gb)  # Reserve 12% for activations/CUDA graphs
+
+    kv_bytes_per_token = 2 * spec.layers * spec.kv_heads * spec.head_dim * spec.kv_bytes
+    kv_gb_per_req = (kv_bytes_per_token * avg_ctx_tokens) / (1024**3)
+    max_concurrent_seqs = usable_kv_gb / kv_gb_per_req if kv_gb_per_req else 0.0
+
+    # Achievable HBM bandwidth is ~80% of datasheet peak across TP shards
+    eff_bw_gb_s = spec.gpu_bw_tb_s * 1000.0 * spec.tp_degree * 0.80
+    min_tpot_ms = (weight_gb / eff_bw_gb_s) * 1000.0
+    return {
+        "weight_gb": round(weight_gb, 1),
+        "usable_kv_gb": round(usable_kv_gb, 1),
+        "kv_mb_per_req": round(kv_gb_per_req * 1024, 1),
+        "max_concurrent_seqs": round(max_concurrent_seqs, 1),
+        "min_tpot_ms_b1": round(min_tpot_ms, 2),
+    }</code></pre>
+    </div>
+  </section>
+
+  <!-- SECTION 3: 20% CODING BLOCK -->
+  <section class="space-y-5 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-2">
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~12 Minutes</p>
+      <h3 class="section-heading font-bold">3. Graph Mastery #4: Reverse Boundary Search (<code class="inline-code">Pacific Atlantic Water Flow</code> LC #417)</h3>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">LC #417 (Pacific Atlantic Water Flow)</strong> is Google and Meta's classic "invert the search direction" graph trick! Naively launching a downhill DFS from every single interior cell <code class="inline-code">(r, c)</code> to check if rain can reach both the Pacific (top/left borders) and Atlantic (bottom/right borders) takes quadratic <code class="inline-code">O((M &times; N)<sup>2</sup>)</code> time!
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">Invert the edges!</strong> Instead of flowing <em>downhill</em> from every interior cell, start two multi-source BFS/DFS floods <strong>from the ocean borders flowing UPHILL</strong> (<code class="inline-code">heights[nr][nc] &ge; heights[r][c]</code>): Run #1 starts from the entire top row + left column to build <code class="inline-code">pacific</code>; Run #2 starts from the bottom row + right column to build <code class="inline-code">atlantic</code>. Every cell in the set intersection <code class="inline-code">pacific &amp; atlantic</code> can reach BOTH oceans—dropping runtime cleanly from <code class="inline-code">O((MN)<sup>2</sup>)</code> straight down to <code class="inline-code">O(M &times; N)</code>!
+      </p>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 44.2 · Python — LC #417 Pacific Atlantic Water Flow (Reverse Multi-Source Uphill BFS · Strict O(M &times; N))</p>
+<pre class="book-code"><code class="language-python">from collections import deque
+
+
+def pacific_atlantic(heights: list[list[int]]) -&gt; list[list[int]]:
+    """
+    LC #417: Reverse the flow! Flood UPHILL (next_h &gt;= curr_h) simultaneously from
+    all Pacific border cells and separately from all Atlantic border cells.
+    Intersection of both visited sets yields exact watershed ridge cells!
+    Time: O(M * N) | Space: O(M * N)
+    """
+    if not heights or not heights[0]:
+        return []
+    rows, cols = len(heights), len(heights[0])
+
+    def bfs_uphill(starts: list[tuple[int, int]]) -&gt; set[tuple[int, int]]:
+        visited = set(starts)
+        q = deque(starts)
+        while q:
+            r, c = q.popleft()
+            for dr, dc in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                nr, nc = r + dr, c + dc
+                if (
+                    0 &lt;= nr &lt; rows
+                    and 0 &lt;= nc &lt; cols
+                    and (nr, nc) not in visited
+                    and heights[nr][nc] &gt;= heights[r][c]   # Uphill reverse edge!
+                ):
+                    visited.add((nr, nc))
+                    q.append((nr, nc))
+        return visited
+
+    pac_starts = [(0, c) for c in range(cols)] + [(r, 0) for r in range(rows)]
+    atl_starts = [(rows - 1, c) for c in range(cols)] + [(r, cols - 1) for r in range(rows)]
+
+    pac = bfs_uphill(pac_starts)
+    atl = bfs_uphill(atl_starts)
+    return [[r, c] for r, c in (pac &amp; atl)]</code></pre>
+    </div>
+
+    <!-- Figure 44.5: LC #417 Reverse Uphill Ocean Flood Intersection -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 194" class="w-full h-auto" role="img" aria-labelledby="fig445-title fig445-desc">
+        <title id="fig445-title">Figure 44.5: LC #417 Reverse Uphill BFS From Pacific &amp; Atlantic Borders Intersecting at Watershed Ridge</title>
+        <desc id="fig445-desc">Left shows 4x4 elevation grid bordered by Pacific (top/left, blue) and Atlantic (bottom/right, orange). Multi-source uphill climbs highlight Pacific-reachable cells, Atlantic-reachable cells, and the glowing green intersection ridge [5, 4, 5, 5] reachable by BOTH oceans in O(M*N) time.</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">LC #417 · REVERSE UPHILL MULTI-SOURCE BFS &rarr; INTERSECTION (PAC &cap; ATL)</text>
+
+        <!-- Ocean labels & 4x4 grid -->
+        <text x="116" y="42" text-anchor="middle" fill="var(--primary)" font-size="8.5" font-weight="700">PACIFIC (Top + Left)</text>
+        <text x="18" y="114" text-anchor="middle" fill="var(--primary)" font-size="8" font-weight="700" transform="rotate(-90 18 114)">PACIFIC</text>
+
+        <g transform="translate(36, 50)" font-family="monospace" font-size="11" font-weight="700" text-anchor="middle">
+          <!-- Row 0 -->
+          <rect x="0" y="0" width="38" height="28" rx="3" fill="color-mix(in srgb, var(--primary) 16%, var(--card))" stroke="var(--primary)" /><text x="19" y="18" fill="var(--primary)">1</text>
+          <rect x="42" y="0" width="38" height="28" rx="3" fill="color-mix(in srgb, var(--primary) 16%, var(--card))" stroke="var(--primary)" /><text x="61" y="18" fill="var(--primary)">2</text>
+          <rect x="84" y="0" width="38" height="28" rx="3" fill="color-mix(in srgb, var(--primary) 16%, var(--card))" stroke="var(--primary)" /><text x="103" y="18" fill="var(--primary)">2</text>
+          <rect x="126" y="0" width="38" height="28" rx="3" fill="color-mix(in srgb, var(--success) 24%, var(--card))" stroke="var(--success)" stroke-width="1.8" /><text x="145" y="18" fill="var(--success)">5*</text>
+          <!-- Row 1 -->
+          <rect x="0" y="32" width="38" height="28" rx="3" fill="color-mix(in srgb, var(--primary) 16%, var(--card))" stroke="var(--primary)" /><text x="19" y="50" fill="var(--primary)">3</text>
+          <rect x="42" y="32" width="38" height="28" rx="3" fill="var(--content)" stroke="var(--border)" /><text x="61" y="50" fill="var(--muted-foreground)">2</text>
+          <rect x="84" y="32" width="38" height="28" rx="3" fill="color-mix(in srgb, var(--success) 24%, var(--card))" stroke="var(--success)" stroke-width="1.8" /><text x="103" y="50" fill="var(--success)">4*</text>
+          <rect x="126" y="32" width="38" height="28" rx="3" fill="color-mix(in srgb, var(--success) 24%, var(--card))" stroke="var(--success)" stroke-width="1.8" /><text x="145" y="50" fill="var(--success)">4*</text>
+          <!-- Row 2 -->
+          <rect x="0" y="64" width="38" height="28" rx="3" fill="color-mix(in srgb, var(--primary) 16%, var(--card))" stroke="var(--primary)" /><text x="19" y="82" fill="var(--primary)">2</text>
+          <rect x="42" y="64" width="38" height="28" rx="3" fill="color-mix(in srgb, var(--success) 24%, var(--card))" stroke="var(--success)" stroke-width="1.8" /><text x="61" y="82" fill="var(--success)">5*</text>
+          <rect x="84" y="64" width="38" height="28" rx="3" fill="color-mix(in srgb, var(--warning) 16%, var(--card))" stroke="var(--warning)" /><text x="103" y="82" fill="var(--warning)">3</text>
+          <rect x="126" y="64" width="38" height="28" rx="3" fill="color-mix(in srgb, var(--warning) 16%, var(--card))" stroke="var(--warning)" /><text x="145" y="82" fill="var(--warning)">1</text>
+          <!-- Row 3 -->
+          <rect x="0" y="96" width="38" height="28" rx="3" fill="color-mix(in srgb, var(--success) 24%, var(--card))" stroke="var(--success)" stroke-width="1.8" /><text x="19" y="114" fill="var(--success)">5*</text>
+          <rect x="42" y="96" width="38" height="28" rx="3" fill="color-mix(in srgb, var(--warning) 16%, var(--card))" stroke="var(--warning)" /><text x="61" y="114" fill="var(--warning)">1</text>
+          <rect x="84" y="96" width="38" height="28" rx="3" fill="color-mix(in srgb, var(--warning) 16%, var(--card))" stroke="var(--warning)" /><text x="103" y="114" fill="var(--warning)">1</text>
+          <rect x="126" y="96" width="38" height="28" rx="3" fill="color-mix(in srgb, var(--warning) 16%, var(--card))" stroke="var(--warning)" /><text x="145" y="114" fill="var(--warning)">1</text>
+        </g>
+        <text x="116" y="186" text-anchor="middle" fill="var(--warning)" font-size="8.2" font-weight="700">ATLANTIC (Bottom + Right)</text>
+
+        <!-- Right Explanation Box -->
+        <rect x="234" y="42" width="414" height="136" rx="8" fill="var(--content)" stroke="var(--border)" />
+        <text x="441" y="63" text-anchor="middle" fill="var(--primary)" font-size="9.4" font-weight="700">WHY REVERSING EDGES TURNS O((MN)&sup2;) &rarr; O(M &times; N)</text>
+        <text x="250" y="85" fill="var(--foreground)" font-size="8.4">&bull; <tspan font-weight="700">Naive Forward:</tspan> Run downhill search from every cell &rarr; re-walks interior O(MN) times</text>
+        <text x="250" y="105" fill="var(--success)" font-size="8.4" font-weight="700">&bull; Reverse Uphill: Start 2 multi-source floods from borders (<tspan font-family="monospace">next_h &ge; curr_h</tspan>)!</text>
+        <text x="250" y="125" fill="var(--foreground)" font-size="8.4">&bull; Each cell visited AT MOST twice (once for Pacific, once for Atlantic)</text>
+        <text x="250" y="146" fill="var(--warning)" font-size="8.4" font-weight="700">&bull; Green starred ridge cells lie in <tspan font-family="monospace">pac &amp; atl</tspan> &rarr; reach BOTH oceans!</text>
+        <text x="250" y="165" fill="var(--muted-foreground)" font-size="8">Same border-inversion trick crushes LC #130 (Surrounded Regions) too!</text>
+      </svg>
+      <figcaption><strong>Figure 44.5.</strong> Whenever a graph problem asks <em>"Which interior nodes can reach target boundary X?"</em>, immediately invert the edge condition and launch ONE multi-source search outward from boundary X!</figcaption>
+    </figure>
+  </section>
+
+  <!-- SECTION 4: RAPID RETENTION CHECK -->
+  <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
+    <h3 class="section-heading font-bold">4. 3-Minute Rapid Retention Check</h3>
+    <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Why does colocating Prefill and Decode on the same GPU cause severe tail-latency spikes?</strong> Prefill is compute-bound (saturates Tensor Cores for hundreds of milliseconds on long prompts), causing Head-of-Line blocking that stalls memory-bandwidth-bound Decode streams; Prefill-Decode Disaggregation + RDMA KV transfer (NIXL) decouples TTFT and TPOT SLAs cleanly!</li>
+      <li><strong class="text-[var(--foreground)]">What distinct problems do vLLM PagedAttention and SGLang RadixAttention solve?</strong> PagedAttention eliminates HBM slab fragmentation (&lt; 4% waste) via OS-style virtual KV blocks; RadixAttention caches completed KV prefixes in an LRU Radix Tree so subsequent requests with shared system prompts/RAG docs skip Prefill recomputation!</li>
+      <li><strong class="text-[var(--foreground)]">How does Speculative Decoding accelerate Decode by 2–3&times; without degrading model quality?</strong> A tiny draft head proposes K tokens cheaply and the large target model verifies all K tokens in ONE parallel HBM pass (exploiting idle Tensor Cores), using exact rejection sampling to preserve the target distribution identically.</li>
+      <li><strong class="text-[var(--foreground)]">Why does reversing traversal direction in LC #417 slash complexity from <code class="inline-code">O((M &times; N)<sup>2</sup>)</code> to <code class="inline-code">O(M &times; N)</code>?</strong> Running two multi-source uphill floods outward from the Pacific and Atlantic borders visits every grid cell at most twice, then returns the exact intersection <code class="inline-code">pac &amp; atl</code>.</li>
+    </ol>
+  </section>
+
+  <section class="refs-box measure space-y-2 text-sm text-[var(--muted-foreground)]">
+    <h3 class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">Optional Further Reading</h3>
+    <ul class="list-disc pl-5 space-y-1">
+      <li><a href="https://arxiv.org/abs/2309.06180" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">UC Berkeley (SOSP) — Efficient Memory Management for LLM Serving with PagedAttention (vLLM)</a> — Virtual-to-physical KV paging eliminating 60%+ GPU HBM waste.</li>
+      <li><a href="https://arxiv.org/abs/2312.07104" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">LMSYS / SGLang (NeurIPS) — Efficient Execution of Structured LM Programs (RadixAttention)</a> — LRU prefix-tree KV reuse across multi-turn agent and RAG workloads.</li>
+      <li><a href="https://arxiv.org/abs/2401.09670" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">DistServe (OSDI) — Disaggregating Prefill and Decoding for Goodput-Optimized LLM Serving</a> — Foundational architecture behind 2026 P/D disaggregation and NIXL/llm-d clusters.</li>
+    </ul>
+  </section>
+
+  <label class="day-complete-box">
+    <input type="checkbox" class="day-done-check" data-day="44" />
+    <span class="day-done-body space-y-0.5">
+      <span class="day-done-title block font-semibold text-sm">Mark Day 44 Complete</span>
+      <span class="block text-xs text-[var(--muted-foreground)]">Completed AI Blueprint #4 (GPU Serving Roofline Math, PagedAttention, RadixAttention, P/D Disaggregation, Speculative Decoding) &amp; LC #417.</span>
+    </span>
+  </label>
+</article>
