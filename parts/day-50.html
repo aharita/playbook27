@@ -1,0 +1,442 @@
+<article id="day-50" tabindex="-1" data-part="5" data-nav="Day 50 · Part V Synthesis: AI Infra & Graph Map" data-time="~60 min (80/20)" class="space-y-10">
+  <header class="space-y-3 measure">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 50 of 90 · Part V Synthesis: Modern AI/ML Infrastructure &amp; Graphs · ~48 min reading + ~12 min coding</p>
+    <h2 class="day-heading font-bold">Part V Synthesis: AI Infrastructure Unit Economics, Latency Budgets &amp; Complete Graph Algorithm Cheat Sheet</h2>
+    <p class="text-[var(--muted-foreground)]">
+      Synthesize all nine 2026–2027 AI/ML architecture blueprints (Days 41–49) into an executive P&amp;L unit-economics playbook, exact latency-budget ceilings across RAG/Voice/RecSys/Serving, buy-vs.-self-host breakeven math, a unified 10-day Graph decision tree, and Minimax Dijkstra (LC #778).
+    </p>
+  </header>
+
+  <section class="nutshell-box measure space-y-2.5">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">AI infrastructure is ultimately a gross-margin &amp; latency-budget discipline:</strong> Naive frontier wrappers bleed 40–70% of SaaS revenue to token bills; stacking <strong class="text-[var(--foreground)]">Prefix Caching + 3-Tier Model Routing + Teacher-to-8B Distillation + FP8 P/D Goodput</strong> collapses per-task AI COGS by 10–40&times; while slashing p99 TTFT!</li>
+      <li><strong class="text-[var(--foreground)]">Never trust an LLM for deterministic security, money, or durability invariants:</strong> Enforce Zanzibar/OpenFGA ACLs outside RAG prompts (Day 41), Two-Phase micro-dollar quotas inside Valkey (Day 42), Temporal durable retries + Firecracker KVM isolation outside agents (Day 43), and Fail-Closed VPC PII tokenization before external API egress (Day 47)!</li>
+      <li><strong class="text-[var(--foreground)]">Self-host GPUs strictly when math beats API convenience:</strong> Stay on Frontier APIs below ~$30K/month spend or rapidly shifting tasks; move to self-hosted vLLM/SGLang FP8 + P/D Disaggregation (Day 44) once steady volume exceeds ~1M–2M daily calls, HIPAA/sovereign residency mandates private weights, or custom distilled 8B Students deliver &gt; 75% COGS reduction!</li>
+      <li><strong class="text-[var(--foreground)]">Every Big Tech AI design prompt composes 2–3 of our 9 Part V blueprints:</strong> For instance, <em>"Design an Autonomous Voice Customer-Service Agent"</em> = Day 48 WebRTC Sub-500ms Voice + Day 41 Permissioned RAG + Day 43 Temporal/HITL Tool Gate + Day 47 Reversible PII Proxy!</li>
+      <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Graph Mastery #10 — Minimax Bottleneck Shortest Path (<em>Swim in Rising Water</em>, LC #778) modifying Dijkstra's additive relaxation <code class="inline-code">d + w</code> to bottleneck <code class="inline-code">max(t, grid[nr][nc])</code>!</li>
+    </ul>
+  </section>
+
+  <!-- SECTION 1 -->
+  <section class="measure space-y-4 text-[var(--muted-foreground)]">
+    <h3 class="section-heading font-bold text-[var(--foreground)]">1. Executive AI Unit Economics: Turning Negative-Margin AI Features Into 80% SaaS Gross Margin</h3>
+    <p>
+      In 2024, companies shipped AI demos at any cost just to get to market. By 2026–2027, CFOs and Big Tech VP/Director panels scrutinize every Staff IC and Engineering Manager on <strong class="text-[var(--foreground)]">AI Unit Economics (Dollars per Resolved User Outcome)</strong>! A classic enterprise SaaS business runs at 75–85% gross margin; bolting an unoptimized $0.12-per-turn agentic workflow onto a $20/seat/month subscription where power users invoke 400 turns/month costs <strong>$48/seat/month in raw token COGS—losing $28 on every active power user!</strong>
+    </p>
+    <p>
+      Master the <strong class="text-[var(--foreground)]">Five-Lever AI COGS Compression Waterfall</strong> (Figure 50.2) so you can rescue any unprofitable AI architecture on the whiteboard in 60 seconds:
+    </p>
+    <ol class="list-decimal pl-5 space-y-1.5">
+      <li><strong class="text-[var(--foreground)]">Lever 1 — Prefix-Sticky Prompt Caching (Day 3 &amp; Day 42):</strong> Freeze static system prompts, JSON schemas, and few-shot exemplars at byte 0 and route sticky by prefix hash &rarr; slashes input prompt costs <strong>75–90%</strong> with zero model change!</li>
+      <li><strong class="text-[var(--foreground)]">Lever 2 — 3-Tier Confidence Routing (Day 6 &amp; Day 42):</strong> Route 75% of routine triage/summarization/extraction queries to fast $0.15/1M Flash/Mini/Haiku tiers, reserving $3–$15/1M Frontier reasoning models strictly for the complex 25% &rarr; cuts blended bill <strong>~60%</strong>!</li>
+      <li><strong class="text-[var(--foreground)]">Lever 3 — Exact &amp; Opt-In Semantic Caching + Context Compaction (Day 42 &amp; Day 43):</strong> Serve repeated queries in 2 ms at $0 and summarize multi-turn agent tool logs past 60% window capacity so prompt size stops growing quadratically (<code class="inline-code">O(turns<sup>2</sup>)</code> tokens!).</li>
+      <li><strong class="text-[var(--foreground)]">Lever 4 — Teacher-to-8B Student Distillation (Day 49):</strong> Harvest 50,000 verified Frontier traces on high-volume (&gt; 1M/day) narrow tasks and distill a dedicated FP8 8B–14B Student &rarr; drops unit cost <strong>15–40&times;</strong>!</li>
+      <li><strong class="text-[var(--foreground)]">Lever 5 — Serving Goodput Optimization (Day 44):</strong> On self-hosted GPUs, stack PagedAttention + RadixAttention + FP8/NVFP4 quantization + Prefill-Decode Disaggregation + Idle MicroVM S3 Pause (Day 43) to extract <strong>3–5&times; higher goodput per H200/B200 dollar!</strong></li>
+    </ol>
+  </section>
+
+  <!-- Figure 50.1: Complete 9-AI-Blueprint Pattern Recognition Grid -->
+  <figure class="book-figure">
+    <svg viewBox="0 0 660 226" class="w-full h-auto" role="img" aria-labelledby="fig501-title fig501-desc">
+      <title id="fig501-title">Figure 50.1: Part V Master 9-AI-Blueprint Pattern Recognition Grid (Days 41–49)</title>
+      <desc id="fig501-desc">3x3 visual reference mapping every modern AI infrastructure blueprint (Days 41-49) to its defining engineering challenge and winning 2026 primitive: D41 Enterprise RAG (ACL leaks -> Principal Pre-Filter + Live OpenFGA + Small-to-Big), D42 LLM Gateway (Token variance -> 2-Phase Micro-USD Reserve + Prefix Failover), D43 Agent Orchestrator (Crash/RCE -> Temporal Replay + Firecracker S3 Pause + HITL), D44 GPU Serving (HoL/HBM -> Paged/Radix + P/D NIXL RDMA), D45 GPU Training (Hourly faults -> 4D NVLink/IB + Async DCP + Hot Spares), D46 RecSys/Feature Store (Skew -> 4-Stage Funnel + Two-Tower + AS-OF Log), D47 Guardrails/PII (Latency/Leaks -> VPC Reversible Token + Parallel Race), D48 Voice/Video AI (500ms wall -> WebRTC UDP + Semantic EOT + Barge-In), D49 Continuous Evals (Drift/COGS -> Read-Only Shadow + Debiased Judge + Distillation).</desc>
+
+      <g font-size="7.9">
+        <!-- Row 1 -->
+        <rect x="10" y="10" width="208" height="64" rx="6" fill="var(--content)" stroke="var(--primary)" stroke-width="1.2" />
+        <text x="20" y="27" fill="var(--primary)" font-weight="700" font-size="8.6">D41 · Enterprise Permissioned RAG</text>
+        <text x="20" y="43" fill="var(--foreground)">Risk: ACL leak &amp; post-filter recall</text>
+        <text x="20" y="59" fill="var(--success)" font-weight="700">Principal Pre-Filter + Live OpenFGA</text>
+
+        <rect x="226" y="10" width="208" height="64" rx="6" fill="var(--content)" stroke="var(--primary)" stroke-width="1.2" />
+        <text x="236" y="27" fill="var(--primary)" font-weight="700" font-size="8.6">D42 · Multi-Tenant LLM Gateway</text>
+        <text x="236" y="43" fill="var(--foreground)">Risk: Concurrent spend overdrafts</text>
+        <text x="236" y="59" fill="var(--success)" font-weight="700">2-Phase &mu;USD Lua + Prefix Failover</text>
+
+        <rect x="442" y="10" width="208" height="64" rx="6" fill="var(--content)" stroke="var(--primary)" stroke-width="1.2" />
+        <text x="452" y="27" fill="var(--primary)" font-weight="700" font-size="8.6">D43 · Durable Agent Orchestrator</text>
+        <text x="452" y="43" fill="var(--foreground)">Risk: Crashes, RCE &amp; idle VM burn</text>
+        <text x="452" y="59" fill="var(--success)" font-weight="700">Temporal + Firecracker S3 + HITL</text>
+
+        <!-- Row 2 -->
+        <rect x="10" y="82" width="208" height="64" rx="6" fill="var(--content)" stroke="var(--chart-2)" stroke-width="1.2" />
+        <text x="20" y="99" fill="var(--chart-2)" font-weight="700" font-size="8.6">D44 · GPU Inference Serving</text>
+        <text x="20" y="115" fill="var(--foreground)">Risk: HBM waste &amp; prefill HoL</text>
+        <text x="20" y="131" fill="var(--success)" font-weight="700">Paged/Radix + P/D Disagg (NIXL)</text>
+
+        <rect x="226" y="82" width="208" height="64" rx="6" fill="var(--content)" stroke="var(--chart-2)" stroke-width="1.2" />
+        <text x="236" y="99" fill="var(--chart-2)" font-weight="700" font-size="8.6">D45 · 16K-GPU Training Cluster</text>
+        <text x="236" y="115" fill="var(--foreground)">Risk: Hourly faults &amp; 15m stalls</text>
+        <text x="236" y="131" fill="var(--success)" font-weight="700">4D NVLink/IB + Async DCP + Spares</text>
+
+        <rect x="442" y="82" width="208" height="64" rx="6" fill="var(--content)" stroke="var(--chart-2)" stroke-width="1.2" />
+        <text x="452" y="99" fill="var(--chart-2)" font-weight="700" font-size="8.6">D46 · Two-Tower RecSys &amp; Features</text>
+        <text x="452" y="115" fill="var(--foreground)">Risk: Skew &amp; 40M/s feature reads</text>
+        <text x="452" y="131" fill="var(--success)" font-weight="700">4-Stage Funnel + AS-OF Imp Log</text>
+
+        <!-- Row 3 -->
+        <rect x="10" y="154" width="208" height="64" rx="6" fill="var(--content)" stroke="var(--warning)" stroke-width="1.2" />
+        <text x="20" y="171" fill="var(--warning)" font-weight="700" font-size="8.6">D47 · Guardrails &amp; PII Proxy</text>
+        <text x="20" y="187" fill="var(--foreground)">Risk: 300ms tax &amp; raw PII egress</text>
+        <text x="20" y="203" fill="var(--success)" font-weight="700">VPC Tokenize + Speculative Race</text>
+
+        <rect x="226" y="154" width="208" height="64" rx="6" fill="var(--content)" stroke="var(--warning)" stroke-width="1.2" />
+        <text x="236" y="171" fill="var(--warning)" font-weight="700" font-size="8.6">D48 · Realtime Voice/Video AI</text>
+        <text x="236" y="187" fill="var(--foreground)">Risk: TCP stalls &amp; 2.5s dead air</text>
+        <text x="236" y="203" fill="var(--success)" font-weight="700">WebRTC SFU + EOT + &lt;80ms Barge</text>
+
+        <rect x="442" y="154" width="208" height="64" rx="6" fill="var(--content)" stroke="var(--warning)" stroke-width="1.2" />
+        <text x="452" y="171" fill="var(--warning)" font-weight="700" font-size="8.6">D49 · Continuous Evals &amp; Distill</text>
+        <text x="452" y="187" fill="var(--foreground)">Risk: Drift, judge bias &amp; $8M bill</text>
+        <text x="452" y="203" fill="var(--success)" font-weight="700">Shadow Stubs + &kappa;&ge;0.85 + 8B SFT</text>
+      </g>
+    </svg>
+    <figcaption><strong>Figure 50.1.</strong> Together with Part IV's 9 classic scale blueprints (Day 40), you now command all <strong>18 production architecture archetypes</strong> spanning modern Big Tech and frontier AI loops!</figcaption>
+  </figure>
+
+  <!-- Figure 50.2: AI Unit-Economics Compression Waterfall -->
+  <figure class="book-figure">
+    <svg viewBox="0 0 660 192" class="w-full h-auto" role="img" aria-labelledby="fig502-title fig502-desc">
+      <title id="fig502-title">Figure 50.2: Five-Lever AI COGS Compression Waterfall (Transforming -12% Unprofitable Feature into +82% Gross Margin)</title>
+      <desc id="fig502-desc">Waterfall bars dropping cost per 1,000 resolved enterprise tasks from $100.00 Naive Frontier Wrapper -> $52.00 after Sticky Prefix Caching -> $24.00 after 3-Tier Model Routing -> $17.00 after Exact/Semantic Cache &amp; Context Compaction -> $3.20 after Teacher-to-8B FP8 Distillation + P/D Serving Goodput (31x total unit-cost compression!).</desc>
+
+      <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">AI COGS COMPRESSION WATERFALL (COST PER 1,000 RESOLVED ENTERPRISE TASKS)</text>
+
+      <!-- Bars -->
+      <rect x="26" y="38" width="96" height="114" rx="5" fill="color-mix(in srgb, var(--error) 22%, var(--card))" stroke="var(--error)" stroke-width="1.5" />
+      <text x="74" y="58" text-anchor="middle" fill="var(--error)" font-size="10.5" font-weight="700">$100.00</text>
+      <text x="74" y="168" text-anchor="middle" fill="var(--foreground)" font-size="7.9" font-weight="700">Naive Wrapper</text>
+
+      <rect x="150" y="88" width="96" height="64" rx="5" fill="color-mix(in srgb, var(--warning) 20%, var(--card))" stroke="var(--warning)" stroke-width="1.5" />
+      <text x="198" y="108" text-anchor="middle" fill="var(--warning)" font-size="10" font-weight="700">$52.00</text>
+      <text x="198" y="79" text-anchor="middle" fill="var(--success)" font-size="8" font-weight="700">-48% Prefix</text>
+      <text x="198" y="168" text-anchor="middle" fill="var(--foreground)" font-size="7.9" font-weight="700">+ KV Caching</text>
+
+      <rect x="274" y="114" width="96" height="38" rx="5" fill="color-mix(in srgb, var(--primary) 20%, var(--card))" stroke="var(--primary)" stroke-width="1.5" />
+      <text x="322" y="137" text-anchor="middle" fill="var(--primary)" font-size="9.5" font-weight="700">$24.00</text>
+      <text x="322" y="105" text-anchor="middle" fill="var(--success)" font-size="8" font-weight="700">-54% Routing</text>
+      <text x="322" y="168" text-anchor="middle" fill="var(--foreground)" font-size="7.9" font-weight="700">+ 3-Tier Route</text>
+
+      <rect x="398" y="126" width="96" height="26" rx="5" fill="color-mix(in srgb, var(--chart-2) 20%, var(--card))" stroke="var(--chart-2)" stroke-width="1.5" />
+      <text x="446" y="143" text-anchor="middle" fill="var(--chart-2)" font-size="9.2" font-weight="700">$17.00</text>
+      <text x="446" y="117" text-anchor="middle" fill="var(--success)" font-size="8" font-weight="700">-29% Compact</text>
+      <text x="446" y="168" text-anchor="middle" fill="var(--foreground)" font-size="7.9" font-weight="700">+ Cache/Trim</text>
+
+      <rect x="522" y="140" width="112" height="12" rx="4" fill="color-mix(in srgb, var(--success) 30%, var(--card))" stroke="var(--success)" stroke-width="1.8" />
+      <text x="578" y="131" text-anchor="middle" fill="var(--success)" font-size="10.5" font-weight="700">$3.20 (31&times;!)</text>
+      <text x="578" y="168" text-anchor="middle" fill="var(--success)" font-size="8" font-weight="700">+ 8B Distill &amp; FP8*</text>
+
+      <line x1="16" y1="153" x2="644" y2="153" stroke="var(--border)" stroke-width="1.3" />
+    </svg>
+    <figcaption><strong>Figure 50.2.</strong> Bringing a concrete 5-lever unit-economics waterfall into an EM or Staff AI Architecture interview immediately differentiates you as a business-minded P&amp;L owner!</figcaption>
+  </figure>
+
+  <!-- SECTION 2 -->
+  <section class="space-y-5">
+    <h3 class="section-heading font-bold">2. Unified AI Latency Ceilings, Buy-vs.-Self-Host Matrix &amp; Six Hardest AI Staff Probes</h3>
+    <div class="measure space-y-4 text-[var(--muted-foreground)]">
+      <p>
+        Before locking in your latency budgets and Buy-vs.-Self-Host table, rehearse crisp 30-second oral answers to the <strong class="text-[var(--foreground)]">six sharpest Staff/EM AI Systems follow-up probes</strong> currently asked across Meta, Google, Anthropic, OpenAI, and NVIDIA loops:
+      </p>
+      <ol class="list-decimal pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]">"Your enterprise RAG chatbot just quoted an HR termination memo to an intern who was removed from the HR group 10 seconds ago. What broke?"</strong> You relied solely on asynchronous vector metadata CDC without a live post-retrieval verification gate. Fix it with Defense-in-Depth: use principal-token pre-filtering inside DiskANN/BM25 for 100% authorized recall, then run a 10 ms live OpenFGA/Zanzibar <code class="inline-code">BatchCheck</code> on the winning Top-8 document IDs before a single token enters the LLM prompt.</li>
+        <li><strong class="text-[var(--foreground)]">"Our self-hosted vLLM cluster hits 35% average GPU compute utilization, yet p99 inter-token latency spikes to 400 ms every time RAG traffic rises. Why?"</strong> Colocated long-context Prefills are Head-of-Line blocking memory-bandwidth-bound Decode batches—and simultaneous long generations are triggering KV-cache HBM preemptions. Enable Chunked Prefill immediately as a 1-day tactical band-aid, then migrate to Prefill-Decode Disaggregation over NIXL RDMA with admission control capping Decode HBM at 85%.</li>
+        <li><strong class="text-[var(--foreground)]">"Our CFO says AI features are dragging SaaS gross margins from 82% down to 58%. What is your 90-day engineering plan?"</strong> Instrument exact micro-dollar COGS per resolved task inside the LLM Gateway in Week 1; freeze static prompt prefixes with sticky routing in Week 2 (-45% input spend); route 75% of routine triage to Flash/Mini tiers in Month 1 (-55% blended spend); and distill the single highest-volume workflow (&gt; 1M calls/day) into a fine-tuned 8B FP8 Student in Month 3 (-90% unit cost on that lane).</li>
+        <li><strong class="text-[var(--foreground)]">"How do you safely upgrade an autonomous coding agent from Model A to Model B without breaking production workflows or triggering duplicate billing?"</strong> Replay 1,000 failure-harvested Golden CI tasks first, then run Model B on 10% live Dark Shadow traffic strictly backed by read-only recorded tool stubs (zero live mutations!), grade pairwise outputs with a position-swapped calibrated judge (<code class="inline-code">&kappa; &ge; 0.85</code>), and promote via sticky org-level A/B cohorts guarded by CUPED and SRM checks.</li>
+        <li><strong class="text-[var(--foreground)]">"Our voice AI agent sounds robotic because it chops callers off mid-sentence and echoes back its own voice. How do you fix both?"</strong> Replace raw WebSockets with edge UDP WebRTC SFUs enforcing client hardware AEC; swap static silence timers for a 15 ms semantic End-of-Turn model that stretches patience on dangling clauses; and flush downstream TTS audio within &lt; 80 ms on genuine barge-in while truncating assistant context strictly to the last spoken timestamp.</li>
+        <li><strong class="text-[var(--foreground)]">"When is fine-tuning a massive strategic mistake?"</strong> Whenever the gap is missing fresh corporate facts (use Hybrid RAG instead!), volume is too low (&lt; 100K/day) to amortize GPU SRE overhead, or you have not yet built a clean Golden Eval suite capable of proving whether the fine-tune beat a zero-cost prompt update!</li>
+      </ol>
+    </div>
+
+    <!-- Figure 50.3: Latency Budget Compass Across 5 AI Archetypes -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 182" class="w-full h-auto" role="img" aria-labelledby="fig503-title fig503-desc">
+        <title id="fig503-title">Figure 50.3: Real-Time Latency Ceiling Compass Across Five Production AI Workloads</title>
+        <desc id="fig503-desc">Horizontal comparison of strict latency budgets across 5 workloads: (1) Two-Tower RecSys Funnel: &lt;80ms E2E (CPU ANN + GPU DLRM), (2) WebRTC Voice AI: &lt;480ms V2V (Edge SFU + Clause Pipeline / S2S), (3) Guardrailed Streaming Chat: &lt;500ms TTFT (8ms PII + Parallel Safety Race), (4) Permissioned Enterprise RAG: &lt;1,200ms TTFT (Pre-Filter + Cross-Encoder + Live FGA), (5) Durable Autonomous Agent: Minutes to Days (Temporal Async + Firecracker S3 Snapshots).</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">PRODUCTION AI LATENCY BUDGET COMPASS (NEVER USE ONE ENGINE FOR ALL FIVE!)</text>
+
+        <g font-size="8.4">
+          <text x="16" y="49" fill="var(--foreground)" font-weight="700">1. RecSys Funnel (D46)</text>
+          <rect x="190" y="35" width="46" height="20" rx="4" fill="var(--success)" /><text x="244" y="49" fill="var(--success)" font-weight="700">&lt; 80 ms E2E · Two-Tower ANN + Valkey L1 + ONNX</text>
+
+          <text x="16" y="79" fill="var(--foreground)" font-weight="700">2. Voice / Video AI (D48)</text>
+          <rect x="190" y="65" width="110" height="20" rx="4" fill="var(--primary)" /><text x="308" y="79" fill="var(--primary)" font-weight="700">&lt; 480 ms V2V · WebRTC UDP + EOT + Clause TTS / S2S</text>
+
+          <text x="16" y="109" fill="var(--foreground)" font-weight="700">3. Guardrailed Chat (D47)</text>
+          <rect x="190" y="95" width="120" height="20" rx="4" fill="var(--chart-2)" /><text x="318" y="109" fill="var(--chart-2)" font-weight="700">&lt; 500 ms TTFT · 8ms VPC PII + Parallel Safety Race</text>
+
+          <text x="16" y="139" fill="var(--foreground)" font-weight="700">4. Enterprise RAG (D41)</text>
+          <rect x="190" y="125" width="196" height="20" rx="4" fill="var(--warning)" /><text x="394" y="139" fill="var(--warning)" font-weight="700">&lt; 1,200 ms TTFT · Hybrid RRF + Rerank + Live FGA</text>
+
+          <text x="16" y="169" fill="var(--foreground)" font-weight="700">5. Durable Agents (D43)</text>
+          <rect x="190" y="155" width="320" height="20" rx="4" fill="color-mix(in srgb, var(--chart-3) 26%, var(--card))" stroke="var(--chart-3)" /><text x="518" y="169" fill="var(--chart-3)" font-weight="700">Min–Days · Temporal + S3</text>
+        </g>
+      </svg>
+      <figcaption><strong>Figure 50.3.</strong> Matching architecture weight to latency budget prevents catastrophic mismatches—like plugging a 1.2-second RAG chain synchronously into an 80 ms RecSys feed or a 480 ms voice loop!</figcaption>
+    </figure>
+
+    <!-- Table 50.1 -->
+    <div tabindex="0" role="region" aria-labelledby="t501-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t501-cap">Table 50.1. AI Serving Buy-vs.-Build Decision Matrix (2026–2027 Production Rule of Thumb).</caption>
+        <thead>
+          <tr>
+            <th scope="col">Deployment Tier</th>
+            <th scope="col">Monthly Spend / Volume Trigger</th>
+            <th scope="col">Strength</th>
+            <th scope="col">Hidden Trap</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Pay-As-You-Go Frontier API</th>
+            <td data-label="Trigger">$0 – $30K/mo or spiky burst traffic</td>
+            <td data-label="Strength">Zero GPU SRE; instant SOTA upgrades</td>
+            <td data-label="Trap">Rate-limit 429s + unpredictable alias drift</td>
+          </tr>
+          <tr>
+            <th scope="row">Provisioned Throughput (PTU)</th>
+            <td data-label="Trigger">$30K – $200K/mo predictable baseline</td>
+            <td data-label="Strength">Guaranteed TTFT/TPM SLA + zero noisy neighbor</td>
+            <td data-label="Trap">Overpaying off-peak unless spilling burst to Pay-Go</td>
+          </tr>
+          <tr>
+            <th scope="row">Self-Hosted vLLM / SGLang FP8</th>
+            <td data-label="Trigger">&gt; $150K/mo steady OR strict private-weight compliance</td>
+            <td data-label="Strength">Full P/D disaggregation, custom LoRA adapters, zero data egress</td>
+            <td data-label="Trap">Needs 2–3 dedicated GPU Infra SREs + cold-start weight streaming</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- Listing 50.1 -->
+    <div>
+      <p class="code-caption">Listing 50.1 · scripts/ai_finops_breakeven.py — Frontier API vs. Distilled Self-Hosted H200 Breakeven Simulator (Python)</p>
+<pre class="book-code"><code class="language-python">def compare_annual_ai_cogs(
+    daily_calls: int,
+    avg_in_tokens: int,
+    avg_out_tokens: int,
+    cache_hit_ratio: float = 0.60,
+    gpu_hourly_usd: float = 3.50,
+    gpus_needed: int = 4,
+    sre_annual_overhead_usd: float = 250_000.0,
+) -&gt; dict[str, float]:
+    """Computes CFO-ready annual TCO comparing Frontier API vs. Distilled Self-Hosted 8B FP8."""
+    # Frontier pricing ($3/1M uncached in, $0.30/1M cached in, $15/1M out)
+    eff_in_rate = (1 - cache_hit_ratio) * 3.0 + cache_hit_ratio * 0.30
+    daily_api = daily_calls * ((avg_in_tokens * eff_in_rate + avg_out_tokens * 15.0) / 1_000_000)
+    annual_api = daily_api * 365.0
+
+    # Self-hosted 8B FP8 cluster + amortized GPU SRE ops cost
+    annual_self_host = (gpu_hourly_usd * gpus_needed * 24.0 * 365.0) + sre_annual_overhead_usd
+    return {
+        "annual_frontier_api_usd": round(annual_api, 0),
+        "annual_self_hosted_usd": round(annual_self_host, 0),
+        "annual_net_savings_usd": round(annual_api - annual_self_host, 0),
+    }</code></pre>
+    </div>
+
+    <!-- Figure 50.4: Complete 10-Day Graph Algorithm Selection Flowchart -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 202" class="w-full h-auto" role="img" aria-labelledby="fig504-title fig504-desc">
+        <title id="fig504-title">Figure 50.4: Complete Part V 10-Day Graph Algorithm Decision Matrix (Days 41–50)</title>
+        <desc id="fig504-desc">Six reusable graph coding archetypes covering all 15 Part V problems: (1) Grid/Component Flood &amp; Clone (LC #200, #695, #133, #417 — mark visited on enqueue + border inversion), (2) Multi-Source / Implicit Unweighted Shortest Path (LC #994, #127 — simultaneous seed BFS + wildcard buckets), (3) Directed DAG Ordering &amp; Cycles (LC #207, #210, #269 — Kahn's in-degree BFS), (4) Dynamic Connectivity (LC #684, #323 — UnionFind path halving + size), (5) Weighted Shortest / Minimax Path (LC #743, #778 — Dijkstra Min-Heap; LC #787 — Bellman-Ford K+1 snapshots), (6) Minimum Spanning Tree (LC #1584 — Dense Prim O(N^2) vs Sparse Kruskal O(E log E)).</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">PART V COMPLETE GRAPH DECISION MAP (15 PROBLEMS &rarr; 6 BATTLE-TESTED SKELETONS)</text>
+
+        <g font-size="7.9">
+          <rect x="10" y="34" width="204" height="72" rx="7" fill="color-mix(in srgb, var(--primary) 10%, var(--card))" stroke="var(--primary)" stroke-width="1.3" />
+          <text x="112" y="52" text-anchor="middle" fill="var(--primary)" font-size="8.6" font-weight="700">1. FLOOD / CLONE / INVERT</text>
+          <text x="112" y="68" text-anchor="middle" fill="var(--foreground)">LC #200, #695, #133, #417</text>
+          <text x="112" y="84" text-anchor="middle" fill="var(--muted-foreground)">Mark ON ENQUEUE; cache clone</text>
+          <text x="112" y="96" text-anchor="middle" fill="var(--muted-foreground)">early; reverse border edges!</text>
+
+          <rect x="228" y="34" width="204" height="72" rx="7" fill="color-mix(in srgb, var(--warning) 10%, var(--card))" stroke="var(--warning)" stroke-width="1.3" />
+          <text x="330" y="52" text-anchor="middle" fill="var(--warning)" font-size="8.6" font-weight="700">2. UNWEIGHTED SHORTEST</text>
+          <text x="330" y="68" text-anchor="middle" fill="var(--foreground)">LC #994, #127 Word Ladder</text>
+          <text x="330" y="84" text-anchor="middle" fill="var(--muted-foreground)">Multi-source t=0 BFS; clear</text>
+          <text x="330" y="96" text-anchor="middle" fill="var(--muted-foreground)">wildcard buckets after pop!</text>
+
+          <rect x="446" y="34" width="204" height="72" rx="7" fill="color-mix(in srgb, var(--chart-2) 10%, var(--card))" stroke="var(--chart-2)" stroke-width="1.3" />
+          <text x="548" y="52" text-anchor="middle" fill="var(--chart-2)" font-size="8.6" font-weight="700">3. DIRECTED DAG / TOPO</text>
+          <text x="548" y="68" text-anchor="middle" fill="var(--foreground)">LC #207, #210, #269 Alien</text>
+          <text x="548" y="84" text-anchor="middle" fill="var(--muted-foreground)">Kahn's BFS in_deg==0;</text>
+          <text x="548" y="96" text-anchor="middle" fill="var(--muted-foreground)">cycle iff len(out) &lt; V!</text>
+
+          <rect x="10" y="118" width="204" height="72" rx="7" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" stroke-width="1.3" />
+          <text x="112" y="136" text-anchor="middle" fill="var(--success)" font-size="8.6" font-weight="700">4. UNION-FIND (DSU)</text>
+          <text x="112" y="152" text-anchor="middle" fill="var(--foreground)">LC #684, #323 Components</text>
+          <text x="112" y="168" text-anchor="middle" fill="var(--muted-foreground)">Path halving + union by size</text>
+          <text x="112" y="180" text-anchor="middle" fill="var(--muted-foreground)">O(E &alpha;(V)) dynamic cycles!</text>
+
+          <rect x="228" y="118" width="204" height="72" rx="7" fill="color-mix(in srgb, var(--error) 10%, var(--card))" stroke="var(--error)" stroke-width="1.3" />
+          <text x="330" y="136" text-anchor="middle" fill="var(--error)" font-size="8.6" font-weight="700">5. WEIGHTED &amp; K-HOP</text>
+          <text x="330" y="152" text-anchor="middle" fill="var(--foreground)">LC #743, #778, #787</text>
+          <text x="330" y="168" text-anchor="middle" fill="var(--muted-foreground)">Dijkstra (&ge;0 / minimax);</text>
+          <text x="330" y="180" text-anchor="middle" fill="var(--muted-foreground)">Bellman-Ford (K stops / &lt;0)!</text>
+
+          <rect x="446" y="118" width="204" height="72" rx="7" fill="color-mix(in srgb, var(--chart-3) 10%, var(--card))" stroke="var(--chart-3)" stroke-width="1.3" />
+          <text x="548" y="136" text-anchor="middle" fill="var(--chart-3)" font-size="8.6" font-weight="700">6. MIN SPANNING TREE</text>
+          <text x="548" y="152" text-anchor="middle" fill="var(--foreground)">LC #1584 Connect Points</text>
+          <text x="548" y="168" text-anchor="middle" fill="var(--muted-foreground)">Dense E&asymp;V&sup2; &rarr; Prim O(V&sup2;);</text>
+          <text x="548" y="180" text-anchor="middle" fill="var(--muted-foreground)">Sparse &rarr; Kruskal O(E log E)!</text>
+        </g>
+      </svg>
+      <figcaption><strong>Figure 50.4.</strong> Memorizing the exact precondition of each of these six skeletons eliminates hesitation on every single Big Tech graph round!</figcaption>
+    </figure>
+
+    <!-- Table 50.2 -->
+    <div tabindex="0" role="region" aria-labelledby="t502-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t502-cap">Table 50.2. Complete Graph Algorithm Complexity &amp; Bug-Trap Reference.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Algorithm</th>
+            <th scope="col">Time / Space</th>
+            <th scope="col">Signature Precondition</th>
+            <th scope="col">#1 Interview Bug Trap</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">BFS / Multi-Source</th>
+            <td data-label="Complexity"><code class="inline-code">O(V + E)</code> / <code class="inline-code">O(V)</code></td>
+            <td data-label="Precondition">Unweighted (unit edge cost = 1)</td>
+            <td data-label="Trap">Marking visited ON POP instead of ON ENQUEUE!</td>
+          </tr>
+          <tr>
+            <th scope="row">Kahn's Topo Sort</th>
+            <td data-label="Complexity"><code class="inline-code">O(V + E)</code> / <code class="inline-code">O(V + E)</code></td>
+            <td data-label="Precondition">Directed graph (DAG ordering / cycle check)</td>
+            <td data-label="Trap">Reversing <code class="inline-code">[course, prereq]</code> direction or dup edges</td>
+          </tr>
+          <tr>
+            <th scope="row">Dijkstra (Min-Heap)</th>
+            <td data-label="Complexity"><code class="inline-code">O((V+E) log V)</code></td>
+            <td data-label="Precondition">Non-negative weights (&ge; 0) or monotonic minimax</td>
+            <td data-label="Trap">Forgetting <code class="inline-code">if d &gt; dist[u]: continue</code> stale skip</td>
+          </tr>
+          <tr>
+            <th scope="row">Bellman-Ford (K hops)</th>
+            <td data-label="Complexity"><code class="inline-code">O(K &times; E)</code> / <code class="inline-code">O(V)</code></td>
+            <td data-label="Precondition">At most K stops OR negative edge weights</td>
+            <td data-label="Trap">Updating <code class="inline-code">dist</code> in-place without <code class="inline-code">prev = dist[:]</code>!</td>
+          </tr>
+          <tr>
+            <th scope="row">Union-Find / Prim's</th>
+            <td data-label="Complexity"><code class="inline-code">O(E &alpha;(V))</code> / <code class="inline-code">O(V<sup>2</sup>)</code></td>
+            <td data-label="Precondition">Undirected components / MST wiring</td>
+            <td data-label="Trap">Sorting <code class="inline-code">O(N<sup>2</sup>)</code> complete edges instead of dense Prim's</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- SECTION 3: 20% CODING BLOCK -->
+  <section class="space-y-5 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-2">
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~12 Minutes</p>
+      <h3 class="section-heading font-bold">3. Graph Mastery #10: Minimax Bottleneck Path (<code class="inline-code">Swim in Rising Water</code> LC #778 — Modified Dijkstra)</h3>
+      <p class="text-[var(--muted-foreground)]">
+        We cap off our 10-day Graph Mastery sprint with one of Google's favorite Hard graph twists: <strong class="text-[var(--foreground)]">Swim in Rising Water (LC #778)</strong>! You stand at <code class="inline-code">(0, 0)</code> on an <code class="inline-code">N &times; N</code> elevation grid where water rises to elevation <code class="inline-code">t</code> at time <code class="inline-code">t</code>; you want the minimum <code class="inline-code">t</code> permitting a 4-directional path to <code class="inline-code">(N - 1, N - 1)</code>—meaning you want to <strong>minimize the maximum elevation along any path</strong> (the classic <strong class="text-[var(--foreground)]">Minimax Bottleneck Path</strong>)!
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        Recognize why Modified Dijkstra solves this effortlessly in 14 lines: because <code class="inline-code">max(curr_time, grid[nr][nc])</code> is strictly monotonically non-decreasing as you expand, the <em>very first time</em> the Min-Heap pops target cell <code class="inline-code">(N - 1, N - 1)</code>, its popped bottleneck elevation is mathematically guaranteed to be optimal! Time: <code class="inline-code">O(N<sup>2</sup> log N)</code>, Space: <code class="inline-code">O(N<sup>2</sup>)</code>!
+      </p>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 50.2 · Python — LC #778 Swim in Rising Water (Minimax Bottleneck Dijkstra · O(N<sup>2</sup> log N))</p>
+<pre class="book-code"><code class="language-python">import heapq
+
+
+def swim_in_water(grid: list[list[int]]) -&gt; int:
+    """
+    LC #778: Minimax Bottleneck Path via Modified Dijkstra.
+    Replace additive `d + w` with bottleneck `max(t, grid[nr][nc])`!
+    Because path bottleneck never decreases, first pop of (n-1, n-1) is optimal!
+    Time: O(N^2 log N) | Space: O(N^2)
+    """
+    n = len(grid)
+    heap: list[tuple[int, int, int]] = [(grid[0][0], 0, 0)]
+    visited = {(0, 0)}
+
+    while heap:
+        t, r, c = heapq.heappop(heap)
+        if r == n - 1 and c == n - 1:
+            return t
+        for dr, dc in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            nr, nc = r + dr, c + dc
+            if 0 &lt;= nr &lt; n and 0 &lt;= nc &lt; n and (nr, nc) not in visited:
+                visited.add((nr, nc))
+                heapq.heappush(heap, (max(t, grid[nr][nc]), nr, nc))
+    return -1</code></pre>
+    </div>
+
+    <!-- Figure 50.5: LC #778 Minimax Bottleneck Dijkstra Trace -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 192" class="w-full h-auto" role="img" aria-labelledby="fig505-title fig505-desc">
+        <title id="fig505-title">Figure 50.5: LC #778 Swim in Rising Water — Minimax Bottleneck Dijkstra Avoiding High Peaks</title>
+        <desc id="fig505-desc">Left shows 3x3 elevation grid where direct right-down path hits elevation 8 (peak!), while Minimax Dijkstra greedily detours around [0 -> 1 -> 2 -> 3 -> 4] popping (2,2) at bottleneck t=4 instead of 8. Right compares Modified Dijkstra O(N^2 log N) vs. Binary Search on Answer + BFS O(N^2 log N) — both optimal, Dijkstra cleaner with zero nested search!</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">LC #778 · MINIMAX DIJKSTRA: MINIMIZE MAX ELEVATION ALONG PATH · O(N&sup2; log N)</text>
+
+        <!-- 3x3 Grid -->
+        <g transform="translate(28, 38)" font-family="monospace" font-size="12" font-weight="700" text-anchor="middle">
+          <rect x="0" y="0" width="44" height="40" rx="4" fill="color-mix(in srgb, var(--primary) 22%, var(--card))" stroke="var(--primary)" stroke-width="1.8" /><text x="22" y="25" fill="var(--primary)">0</text>
+          <rect x="48" y="0" width="44" height="40" rx="4" fill="color-mix(in srgb, var(--error) 16%, var(--card))" stroke="var(--error)" /><text x="70" y="25" fill="var(--error)">8</text>
+          <rect x="96" y="0" width="44" height="40" rx="4" fill="var(--content)" stroke="var(--border)" /><text x="118" y="25" fill="var(--muted-foreground)">7</text>
+
+          <rect x="0" y="44" width="44" height="40" rx="4" fill="color-mix(in srgb, var(--success) 20%, var(--card))" stroke="var(--success)" stroke-width="1.8" /><text x="22" y="69" fill="var(--success)">1</text>
+          <rect x="48" y="44" width="44" height="40" rx="4" fill="color-mix(in srgb, var(--success) 20%, var(--card))" stroke="var(--success)" stroke-width="1.8" /><text x="70" y="69" fill="var(--success)">2</text>
+          <rect x="96" y="44" width="44" height="40" rx="4" fill="color-mix(in srgb, var(--error) 16%, var(--card))" stroke="var(--error)" /><text x="118" y="69" fill="var(--error)">6</text>
+
+          <rect x="0" y="88" width="44" height="40" rx="4" fill="var(--content)" stroke="var(--border)" /><text x="22" y="113" fill="var(--muted-foreground)">5</text>
+          <rect x="48" y="88" width="44" height="40" rx="4" fill="color-mix(in srgb, var(--success) 20%, var(--card))" stroke="var(--success)" stroke-width="1.8" /><text x="70" y="113" fill="var(--success)">3</text>
+          <rect x="96" y="88" width="44" height="40" rx="4" fill="color-mix(in srgb, var(--success) 26%, var(--card))" stroke="var(--success)" stroke-width="2" /><text x="118" y="113" fill="var(--success)">4*</text>
+        </g>
+
+        <!-- Right Trace Box -->
+        <rect x="208" y="38" width="440" height="136" rx="8" fill="var(--content)" stroke="var(--border)" />
+        <text x="428" y="58" text-anchor="middle" fill="var(--primary)" font-size="9.3" font-weight="700">WHY FIRST POP OF (N-1, N-1) IS MATHEMATICALLY OPTIMAL</text>
+        <text x="224" y="80" fill="var(--foreground)" font-size="8.4" font-family="monospace">Pop order: (0,0,0) &rarr; (1,1,0) &rarr; (2,1,1) &rarr; (3,2,1) &rarr; (4,2,2)* STOP!</text>
+        <text x="224" y="102" fill="var(--success)" font-size="8.4" font-weight="700">&bull; Avoids elevation 8 &amp; 6 entirely because heap always expands lowest ceiling first!</text>
+        <text x="224" y="122" fill="var(--foreground)" font-size="8.4">&bull; Why visited-on-push works here: EVERY path entering (nr,nc) pays at least <tspan font-family="monospace">grid[nr][nc]</tspan>,</text>
+        <text x="234" y="137" fill="var(--muted-foreground)" font-size="8">and earlier popped parent had smaller <tspan font-family="monospace">t</tspan>, so first push already achieves minimum <tspan font-family="monospace">max(t, h)</tspan>!</text>
+        <text x="224" y="159" fill="var(--chart-2)" font-size="8.2" font-weight="700">Bonus alternatives: Binary Search on t + BFS, or Union-Find sweeping elevations 0..N&sup2;-1!</text>
+      </svg>
+      <figcaption><strong>Figure 50.5.</strong> Congratulations—you have completed all 10 days of Part V (Modern AI Infrastructure + complete Graph Mastery)! Tomorrow Part VI opens with Live Brownfield Code Reviews, Concurrency &amp; Heaps/Intervals!</figcaption>
+    </figure>
+  </section>
+
+  <!-- SECTION 4: RAPID RETENTION CHECK -->
+  <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
+    <h3 class="section-heading font-bold">4. 3-Minute Rapid Retention Check</h3>
+    <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">What five levers turn an unprofitable frontier-API wrapper into an 80% gross-margin AI product?</strong> Prefix-sticky KV caching, 3-tier confidence routing, exact/semantic caching + context compaction, Teacher-to-8B Student distillation on &gt; 1M/day tasks, and FP8 + P/D disaggregated serving goodput!</li>
+      <li><strong class="text-[var(--foreground)]">When should an engineering organization stay on Frontier APIs vs. self-hosting GPUs?</strong> Stay on APIs below ~$30K/month spend or fast-changing experimental workflows; self-host vLLM/SGLang FP8 once steady volume exceeds ~$150K/month (amortizing GPU SRE cost) or strict data-sovereignty/distilled-model needs dictate private weights.</li>
+      <li><strong class="text-[var(--foreground)]">How do you quickly distinguish when to use BFS, Kahn's, Dijkstra, Bellman-Ford, or Union-Find in a coding round?</strong> Unweighted shortest &rarr; BFS; directed DAG ordering/cycles &rarr; Kahn's; non-negative weighted or minimax &rarr; Dijkstra; K-stop bounded or negative edges &rarr; Bellman-Ford; dynamic undirected connectivity &rarr; Union-Find!</li>
+      <li><strong class="text-[var(--foreground)]">In LC #778 (Swim in Rising Water), why is marking <code class="inline-code">visited</code> on heap push safe even though standard Dijkstra usually waits until pop?</strong> Because the popped parent <code class="inline-code">t</code> is guaranteed minimal across all remaining frontiers, so <code class="inline-code">max(t, grid[nr][nc])</code> computed on the very first discovery of <code class="inline-code">(nr, nc)</code> can never be beaten by any later path!</li>
+    </ol>
+  </section>
+
+  <section class="refs-box measure space-y-2 text-sm text-[var(--muted-foreground)]">
+    <h3 class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">Optional Further Reading</h3>
+    <ul class="list-disc pl-5 space-y-1">
+      <li><a href="https://a16z.com/ai-voice-agents-2025-update/" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">a16z — Production AI Infrastructure Economics, Voice Stacks &amp; Model Routing Benchmarks</a> — Real-world latency budgets and SaaS gross-margin benchmarks across modern AI applications.</li>
+      <li><a href="https://cp-algorithms.com/graph/dijkstra_sparse.html" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">CP-Algorithms — Shortest Paths, Minimax Bottlenecks &amp; Spanning Trees Reference</a> — Crisp proofs and complexity invariants for every Part V graph algorithm.</li>
+    </ul>
+  </section>
+
+  <label class="day-complete-box">
+    <input type="checkbox" class="day-done-check" data-day="50" />
+    <span class="day-done-body space-y-0.5">
+      <span class="day-done-title block font-semibold text-sm">Mark Day 50 Complete</span>
+      <span class="block text-xs text-[var(--muted-foreground)]">Completed Part V Synthesis (AI Unit Economics, Latency Compass, Buy-vs.-Build, Complete Graph Map) &amp; LC #778 — 50 of 90 Days Done!</span>
+    </span>
+  </label>
+</article>
