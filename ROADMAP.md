@@ -16,7 +16,7 @@
 | **Part V** | Days 41–50 | Modern AI/ML Infrastructure Architectures & Graph Mastery | **Live** (`10/10`) |
 | **Part VI** | Days 51–60 | Brownfield Code Reviews, Concurrency & Intervals/Heaps | **Live** (`10/10`) |
 | **Part VII** | Days 61–70 | Production Debugging, API Craft & Dynamic Programming | **Live** (`10/10`) |
-| **Part VIII** | Days 71–80 | Flattened Org Leadership, ROI, Talent Density & Staff Alignment | **In Progress** (`7/10`) |
+| **Part VIII** | Days 71–80 | Flattened Org Leadership, ROI, Talent Density & Staff Alignment | **In Progress** (`8/10`) |
 | **Part IX** | Days 81–90 | Executive Stories, Hiring Loops, Negotiation & Full Mocks | Planned (`0/10`) |
 
 ---
@@ -135,7 +135,7 @@
 - [x] **Day 75:** Skill vs. Will Underperformance, Coaching Turnarounds & The Fair, Evidence-Based 30-Day PIP / Exit Playbook — *Coding: LC #51 N-Queens*
 - [x] **Day 76:** Partnering With & Unblocking Staff/Principal Engineers (Breaking Architectural Deadlocks, Escalation Hygiene & Shared Credit) — *Coding: LC #53 Maximum Subarray & LC #55 Jump Game*
 - [x] **Day 77:** Stakeholder Management & Pushing Back on Executive Scope Creep (Data-Backed Trade-Off Menus Instead of Saying "No") — *Coding: LC #45 Jump Game II & LC #134 Gas Station*
-- [ ] **Day 78:** Cross-Org Influence Without Authority, Post-Acquisition Integrations & Navigating Reorgs With Psychological Safety — *Coding: LC #846 Hand of Straights*
+- [x] **Day 78:** Cross-Org Influence Without Authority, Post-Acquisition Integrations & Navigating Reorgs With Psychological Safety — *Coding: LC #846 Hand of Straights*
 - [ ] **Day 79:** The First 100 Days Playbook (Microsoft/Big Tech Favorite: Listening Tour, Quick Operational Win, Strategy Co-Creation & Trust Building) — *Coding: LC #136, #191, #338 Bit Manipulation Essentials*
 - [ ] **Day 80:** Part VIII Synthesis: Leadership Decision Matrices & Executive Anti-Patterns (Micromanagement vs. Abdication) — *Coding: LC #48 Rotate Image & LC #54 Spiral Matrix*
 
