@@ -1,0 +1,415 @@
+<article id="day-56" tabindex="-1" data-part="6" data-nav="Day 56 · Stripe Practical #1: Parsers & FX Graphs" data-time="~60 min (80/20)" class="space-y-10">
+  <header class="space-y-3 measure">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 56 of 90 · Part VI: Brownfield Reviews, Concurrency &amp; Intervals/Heaps · ~48 min reading + ~12 min coding</p>
+    <h2 class="day-heading font-bold">Stripe-Style Practical Coding #1: Multi-Stage Protocol Parsers, FX Conversion Graphs &amp; Deterministic State Machines</h2>
+    <p class="text-[var(--muted-foreground)]">
+      Master Stripe, Anthropic, and modern product-engineering practical coding rounds: shipping clean, PR-grade code across 4 incremental spec reveals (HTTP <code class="inline-code">Accept-Language</code> negotiation, multi-hop currency conversion, table-driven FSMs) without brittle regex hacks, plus K Closest Points to Origin (LC #973).
+    </p>
+  </header>
+
+  <section class="nutshell-box measure space-y-2.5">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Stripe practical rounds grade PR craftsmanship &amp; incremental extensibility, NOT clever bit-tricks:</strong> You receive 4 progressive requirements (Part 1 &rarr; Part 4) one at a time; write modular, readable, well-tested code for Part 1 so Parts 2–4 slot in cleanly without throwing away your implementation!</li>
+      <li><strong class="text-[var(--foreground)]">Normalize early, validate defensively, and preserve stable order:</strong> On protocol/header parsers (like HTTP <code class="inline-code">Accept-Language</code>), trim whitespace, handle case-insensitive tags cleanly, respect <code class="inline-code">q=0</code> explicit exclusions, deduplicate preserving caller priority, and never crash on malformed headers!</li>
+      <li><strong class="text-[var(--foreground)]">FX Conversion is a weighted directed graph with multiplicative edge weights:</strong> Always insert reciprocal edges (<code class="inline-code">1 / rate</code>) if bidirectional, guard against cycles via <code class="inline-code">visited</code> sets (or convert products to sums via <code class="inline-code">-log(rate)</code> for best-rate / arbitrage detection!), and reject non-positive rates upfront!</li>
+      <li><strong class="text-[var(--foreground)]">Replace nested <code class="inline-code">if/else</code> lifecycle spaghetti with Table-Driven FSMs:</strong> An explicit immutable <code class="inline-code">(State, Event) &rarr; NextState</code> transition map makes invalid state transitions impossible and lets you add new payment/subscription states in one line!</li>
+      <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Heaps Mastery #4 — <em>K Closest Points to Origin</em> (LC #973) using a Size-K Max-Heap of integer squared distances <code class="inline-code">x<sup>2</sup> + y<sup>2</sup></code> (zero slow/lossy <code class="inline-code">sqrt()</code>!) in <code class="inline-code">O(N log K)</code>.</li>
+    </ul>
+  </section>
+
+  <!-- SECTION 1 -->
+  <section class="measure space-y-4 text-[var(--muted-foreground)]">
+    <h3 class="section-heading font-bold text-[var(--foreground)]">1. Inside Stripe's 4-Part Progressive Coding Rubric (Why LeetCode Habits Backfire)</h3>
+    <p>
+      Many strong algorithm competitors unexpectedly fail Stripe, Plaid, Ramp, or Anthropic's practical coding rounds because they carry destructive LeetCode habits straight into a production simulation: cryptic 1-letter variable names (<code class="inline-code">d</code>, <code class="inline-code">res2</code>, <code class="inline-code">mp</code>), skipping helper functions, hardcoding happy-path inputs without writing quick runnable test assertions, or over-engineering a huge generic framework during Part 1 and running out of time before Part 3!
+    </p>
+    <p>
+      Stripe evaluates every practical coding session as if you were merging code into a live developer-infrastructure repository (Figure 56.1 &amp; Table 56.1). Remember the four golden execution rules for progressive 4-part rounds:
+    </p>
+    <ol class="list-decimal pl-5 space-y-1.5">
+      <li><strong class="text-[var(--foreground)]">Ship Part 1 Clean &amp; Tested in 8 Minutes:</strong> Don't speculate wildly about Parts 3–4 before seeing them, yet separate <em>parsing</em> from <em>matching/scoring</em> cleanly into two tiny helper functions so future spec additions drop straight into the right boundary!</li>
+      <li><strong class="text-[var(--foreground)]">Run Real Tests After EVERY Part:</strong> Write 4–5 concise <code class="inline-code">assert</code> tests right below your function (happy path, empty input, case/whitespace messiness, ties/duplicates, unknown entries) and execute them live in the terminal before saying "ready for Part 2!"</li>
+      <li><strong class="text-[var(--foreground)]">Handle Malformed Inputs Defensively Without Silent Crashes:</strong> Ask clarifying questions crisp and fast: <em>"If a header contains an invalid <code class="inline-code">q=abc</code> or duplicate tag, should we ignore the malformed entry or raise a typed <code class="inline-code">ValueError</code>?"</em></li>
+      <li><strong class="text-[var(--foreground)]">Narrate Your Design &amp; Trade-Offs Collaboratively:</strong> Treat the interviewer like a senior Staff teammate pairing on a PR—call out complexity, edge cases, and readability refactors aloud as you type!</li>
+    </ol>
+  </section>
+
+  <!-- Figure 56.1: Stripe 4-Part Progressive Coding Structure -->
+  <figure class="book-figure">
+    <svg viewBox="0 0 660 180" class="w-full h-auto" role="img" aria-labelledby="fig561-title fig561-desc">
+      <title id="fig561-title">Figure 56.1: Stripe 4-Part Progressive Practical Coding Cadence (45–50 Minute Execution Plan)</title>
+      <desc id="fig561-desc">Four progressive milestones across 50 minutes: Part 1 (0-10m) Exact matching + clean parse/match separation + 4 unit tests; Part 2 (10-22m) Prefix/sub-tag fallback ("fr" matches "fr-CA", "fr-FR") preserving order + dedup; Part 3 (22-36m) Wildcard "*" and quality factor "q=0.8" stable descending sort + q=0 exclusion; Part 4 (36-50m) Malformed input hardening, tie-breaking, refactoring &amp; Staff edge-case review.</desc>
+
+      <rect x="10" y="18" width="148" height="142" rx="8" fill="color-mix(in srgb, var(--primary) 9%, var(--card))" stroke="var(--primary)" stroke-width="1.4" />
+      <text x="84" y="38" text-anchor="middle" fill="var(--primary)" font-size="9.2" font-weight="700">PART 1 · 0–10 min</text>
+      <text x="84" y="57" text-anchor="middle" fill="var(--foreground)" font-size="8.2" font-weight="700">Exact Match Core</text>
+      <text x="84" y="76" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.9">Split parse() vs.</text>
+      <text x="84" y="91" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.9">match() cleanly!</text>
+      <text x="84" y="114" text-anchor="middle" fill="var(--success)" font-size="7.9" font-weight="700">Run 4 tests live!</text>
+      <text x="84" y="140" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.6">Don't over-abstract yet</text>
+
+      <rect x="174" y="18" width="148" height="142" rx="8" fill="color-mix(in srgb, var(--chart-2) 9%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+      <text x="248" y="38" text-anchor="middle" fill="var(--chart-2)" font-size="9.2" font-weight="700">PART 2 · 10–22 min</text>
+      <text x="248" y="57" text-anchor="middle" fill="var(--foreground)" font-size="8.2" font-weight="700">Prefix Fallback</text>
+      <text x="248" y="76" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.9">"fr" matches all</text>
+      <text x="248" y="91" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.9">"fr-CA", "fr-FR"</text>
+      <text x="248" y="114" text-anchor="middle" fill="var(--success)" font-size="7.9" font-weight="700">Dedup w/ seen set</text>
+      <text x="248" y="140" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.6">Preserve priority order</text>
+
+      <rect x="338" y="18" width="148" height="142" rx="8" fill="color-mix(in srgb, var(--warning) 9%, var(--card))" stroke="var(--warning)" stroke-width="1.5" />
+      <text x="412" y="38" text-anchor="middle" fill="var(--warning)" font-size="9.2" font-weight="700">PART 3 · 22–36 min</text>
+      <text x="412" y="57" text-anchor="middle" fill="var(--foreground)" font-size="8.2" font-weight="700">Wildcard &amp; q-Weights</text>
+      <text x="412" y="76" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.9">Parse ";q=0.8"</text>
+      <text x="412" y="91" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.9">Stable sort desc!</text>
+      <text x="412" y="114" text-anchor="middle" fill="var(--warning)" font-size="7.9" font-weight="700">Handle q=0 exclude</text>
+      <text x="412" y="140" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.6">"*" sweeps leftovers</text>
+
+      <rect x="502" y="18" width="148" height="142" rx="8" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+      <text x="576" y="38" text-anchor="middle" fill="var(--success)" font-size="9.2" font-weight="700">PART 4 · 36–50 min</text>
+      <text x="576" y="57" text-anchor="middle" fill="var(--foreground)" font-size="8.2" font-weight="700">Hardening &amp; Polish</text>
+      <text x="576" y="76" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.9">Case normalize,</text>
+      <text x="576" y="91" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.9">bad q values, empty</text>
+      <text x="576" y="114" text-anchor="middle" fill="var(--success)" font-size="7.9" font-weight="700">Clean PR refactor</text>
+      <text x="576" y="140" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.6">Discuss scale/caching</text>
+    </svg>
+    <figcaption><strong>Figure 56.1.</strong> Clean functional separation in Part 1 (<code class="inline-code">parse_header()</code> + <code class="inline-code">resolve_tag()</code> + <code class="inline-code">negotiate()</code>) makes Stripe's Part 3 quality-factor sorting a painless 6-line upgrade rather than a frantic rewrite!</figcaption>
+  </figure>
+
+  <!-- SECTION 2 -->
+  <section class="space-y-5">
+    <h3 class="section-heading font-bold">2. Three Canonical Practical Archetypes: Protocol Parsers, Multi-Hop FX &amp; Table-Driven FSMs</h3>
+    <div class="measure space-y-4 text-[var(--muted-foreground)]">
+      <p>
+        Nearly all Stripe / developer-infrastructure practical coding problems fall cleanly into three battle-tested patterns (Figures 56.2, 56.3, and 56.4):
+      </p>
+      <ul class="list-disc pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]">Archetype 1 — HTTP Protocol &amp; Header Negotiation (<code class="inline-code">Accept-Language</code> / RFC 4647 — Figure 56.2):</strong> Given a header like <code class="inline-code">"fr-CA;q=0.9, en;q=0.8, fr;q=0.9, *;q=0.1, de;q=0"</code> and supported locales <code class="inline-code">["en-US", "fr-FR", "fr-CA", "de-DE", "es-ES"]</code>, return ordered supported matches! The clean invariant: (1) parse each comma-separated entry into <code class="inline-code">(tag, q)</code> defaulting <code class="inline-code">q = 1.0</code>; (2) collect <code class="inline-code">q == 0</code> tags into an explicit <em>exclusion set</em> (so wildcard <code class="inline-code">*</code> never re-adds an explicitly banned language like <code class="inline-code">de</code>!); (3) leverage Python's guaranteed <strong class="text-[var(--foreground)]">Timsort stability</strong> sorting strictly by <code class="inline-code">key=lambda x: -x.q</code> so equal-weight entries preserve exact left-to-right caller order!; and (4) resolve each tag cleanly via exact match &rarr; primary-prefix match (<code class="inline-code">supported.split("-")[0] == tag</code>) &rarr; wildcard sweep, deduplicating with a <code class="inline-code">seen</code> set!</li>
+        <li><strong class="text-[var(--foreground)]">Archetype 2 — Multi-Hop Currency Conversion &amp; Best-Rate Routing (Figure 56.3):</strong> Given FX quotes <code class="inline-code">"USD:CAD:1.36,CAD:EUR:0.68,USD:GBP:0.79,GBP:EUR:1.17"</code>: Part 1 parses direct 1-hop pairs; Part 2 runs BFS/DFS for any valid multi-hop path (adding reciprocal edges <code class="inline-code">1.0 / rate</code> if allowed and tracking <code class="inline-code">visited</code> to stop cycles!); Part 3 asks for the <strong>highest possible conversion rate</strong> (or lowest fee path)! Notice the elegant Staff insight: maximizing a product <code class="inline-code">r_1 &times; r_2 &times; ... &times; r_k</code> is mathematically equivalent to <em>minimizing</em> the additive sum <code class="inline-code">(-log r_1) + (-log r_2) + ... + (-log r_k)</code>—meaning Day 47's <strong class="text-[var(--foreground)]">Bellman-Ford</strong> finds BOTH the exact optimal multi-hop FX route AND automatically detects profitable FX arbitrage cycles (negative-weight cycles where product &gt; 1.0)!</li>
+        <li><strong class="text-[var(--foreground)]">Archetype 3 — Table-Driven Deterministic State Machines (Figure 56.4):</strong> Subscription billing, refund workflows, and shipping trackers quickly turn into unreadable nested <code class="inline-code">if state == X and event == Y</code> trees during Part 3! Model every legal transition declaratively inside an immutable transition table <code class="inline-code">TRANSITIONS[(State, Event)] = (NextState, guard_fn)</code> so invalid transitions raise explicit typed domain errors (<code class="inline-code">InvalidTransitionError</code>) and every event log replays deterministically!</li>
+      </ul>
+    </div>
+
+    <!-- Figure 56.2: Accept-Language Parsing & Resolution Pipeline -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 176" class="w-full h-auto" role="img" aria-labelledby="fig562-title fig562-desc">
+        <title id="fig562-title">Figure 56.2: RFC 4647 Accept-Language Parser Pipeline (Quality Sorting, Exclusions &amp; Stable Dedup)</title>
+        <desc id="fig562-desc">Four-step parsing pipeline for "fr;q=0.9, en-US, de;q=0, *;q=0.1": Step 1 Tokenize &amp; lowercase + validate q in [0,1]; Step 2 Partition q=0 into banned set {"de"}; Step 3 Stable-sort remaining entries descending by q: [(en-US, 1.0), (fr, 0.9), (*, 0.1)]; Step 4 Match exact -> primary prefix -> wildcard skipping banned/seen -> clean ordered output!</desc>
+
+        <rect x="10" y="24" width="144" height="122" rx="7" fill="var(--content)" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="82" y="45" text-anchor="middle" fill="var(--primary)" font-size="8.9" font-weight="700">1. TOKENIZE &amp; TRIM</text>
+        <text x="82" y="66" text-anchor="middle" fill="var(--foreground)" font-size="8">Split "," &amp; ";q="</text>
+        <text x="82" y="82" text-anchor="middle" fill="var(--foreground)" font-size="8">Lowercase lookup</text>
+        <text x="82" y="98" text-anchor="middle" fill="var(--foreground)" font-size="8">Default q = 1.0</text>
+        <text x="82" y="126" text-anchor="middle" fill="var(--warning)" font-size="7.8">Skip malformed q</text>
+
+        <rect x="176" y="24" width="144" height="122" rx="7" fill="color-mix(in srgb, var(--error) 8%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
+        <text x="248" y="45" text-anchor="middle" fill="var(--error)" font-size="8.9" font-weight="700">2. BAN q == 0</text>
+        <text x="248" y="68" text-anchor="middle" fill="var(--foreground)" font-size="8"><tspan font-family="monospace">de;q=0</tspan> &rarr; excluded!</text>
+        <text x="248" y="88" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">Ensures wildcard "*"</text>
+        <text x="248" y="103" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">NEVER re-adds banned</text>
+        <text x="248" y="126" text-anchor="middle" fill="var(--error)" font-size="7.8" font-weight="700">Classic Part 4 trap!</text>
+
+        <rect x="342" y="24" width="144" height="122" rx="7" fill="color-mix(in srgb, var(--warning) 9%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
+        <text x="414" y="45" text-anchor="middle" fill="var(--warning)" font-size="8.9" font-weight="700">3. STABLE SORT q</text>
+        <text x="414" y="68" text-anchor="middle" fill="var(--foreground)" font-size="8" font-family="monospace">sort(key=-q)</text>
+        <text x="414" y="88" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">Timsort preserves</text>
+        <text x="414" y="103" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">exact caller tie order</text>
+        <text x="414" y="126" text-anchor="middle" fill="var(--warning)" font-size="7.8">en-US &gt; fr &gt; *</text>
+
+        <rect x="508" y="24" width="142" height="122" rx="7" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="579" y="45" text-anchor="middle" fill="var(--success)" font-size="8.9" font-weight="700">4. TIERED RESOLVE</text>
+        <text x="579" y="67" text-anchor="middle" fill="var(--foreground)" font-size="8">1) Exact tag hit</text>
+        <text x="579" y="83" text-anchor="middle" fill="var(--foreground)" font-size="8">2) Primary prefix</text>
+        <text x="579" y="99" text-anchor="middle" fill="var(--foreground)" font-size="8">3) Wildcard "*"</text>
+        <text x="579" y="126" text-anchor="middle" fill="var(--success)" font-size="7.9" font-weight="700">Return canonical case!</text>
+
+        <line x1="154" y1="85" x2="175" y2="85" stroke="var(--primary)" stroke-width="1.5" />
+        <line x1="320" y1="85" x2="341" y2="85" stroke="var(--warning)" stroke-width="1.5" />
+        <line x1="486" y1="85" x2="507" y2="85" stroke="var(--success)" stroke-width="1.5" />
+      </svg>
+      <figcaption><strong>Figure 56.2.</strong> Notice Step 4's clean detail: match case-insensitively (<code class="inline-code">"en-us" == "en-US"</code>), yet return the exact canonical casing from the server's <code class="inline-code">supported</code> list!</figcaption>
+    </figure>
+
+    <!-- Figure 56.3: Multi-Hop FX Conversion Graph & Log-Rate Arbitrage -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 178" class="w-full h-auto" role="img" aria-labelledby="fig563-title fig563-desc">
+        <title id="fig563-title">Figure 56.3: Multi-Hop Currency Conversion Graph — Multiplicative Best Rate &amp; Log-Weight Bellman-Ford</title>
+        <desc id="fig563-desc">Left shows 4-currency FX graph comparing two paths from USD to EUR: Path 1 USD->CAD->EUR = 1.36 * 0.68 = 0.9248 vs. Path 2 USD->GBP->EUR = 0.79 * 1.17 = 0.9243 (Path 1 wins!). Right explains the clean Staff math bridge: taking w = -log(rate) turns max(product) into min(sum), letting Bellman-Ford find best-rate routes AND flag negative cycles (arbitrage where product &gt; 1.0) cleanly!</desc>
+
+        <rect x="10" y="14" width="320" height="150" rx="8" fill="var(--content)" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="170" y="34" text-anchor="middle" fill="var(--primary)" font-size="9.2" font-weight="700">MULTI-HOP FX RATE GRAPH (USD &rarr; EUR)</text>
+
+        <line x1="68" y1="92" x2="158" y2="62" stroke="var(--success)" stroke-width="2" />
+        <line x1="184" y1="62" x2="268" y2="92" stroke="var(--success)" stroke-width="2" />
+        <line x1="68" y1="100" x2="158" y2="128" stroke="var(--muted-foreground)" stroke-width="1.5" />
+        <line x1="184" y1="128" x2="268" y2="100" stroke="var(--muted-foreground)" stroke-width="1.5" />
+
+        <text x="108" y="69" fill="var(--success)" font-size="8" font-family="monospace" font-weight="700">&times;1.36</text>
+        <text x="230" y="69" fill="var(--success)" font-size="8" font-family="monospace" font-weight="700">&times;0.68</text>
+        <text x="108" y="128" fill="var(--muted-foreground)" font-size="8" font-family="monospace">&times;0.79</text>
+        <text x="230" y="128" fill="var(--muted-foreground)" font-size="8" font-family="monospace">&times;1.17</text>
+
+        <g font-family="monospace" text-anchor="middle" font-size="8.8" font-weight="700">
+          <circle cx="54" cy="96" r="16" fill="color-mix(in srgb, var(--primary) 20%, var(--card))" stroke="var(--primary)" /><text x="54" y="100" fill="var(--primary)">USD</text>
+          <circle cx="170" cy="58" r="16" fill="color-mix(in srgb, var(--success) 18%, var(--card))" stroke="var(--success)" /><text x="170" y="62" fill="var(--success)">CAD</text>
+          <circle cx="170" cy="132" r="16" fill="var(--card)" stroke="var(--border)" /><text x="170" y="136" fill="var(--foreground)">GBP</text>
+          <circle cx="282" cy="96" r="16" fill="color-mix(in srgb, var(--success) 20%, var(--card))" stroke="var(--success)" /><text x="282" y="100" fill="var(--success)">EUR</text>
+        </g>
+
+        <rect x="346" y="14" width="304" height="150" rx="8" fill="color-mix(in srgb, var(--success) 8%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+        <text x="498" y="34" text-anchor="middle" fill="var(--success)" font-size="9.2" font-weight="700">THE -log(rate) ARBITRAGE BRIDGE*</text>
+        <text x="362" y="58" fill="var(--foreground)" font-size="8.2">&bull; Path 1 (CAD): <tspan fill="var(--success)" font-family="monospace" font-weight="700">1.36 &times; 0.68 = 0.9248*</tspan></text>
+        <text x="362" y="76" fill="var(--foreground)" font-size="8.2">&bull; Path 2 (GBP): <tspan font-family="monospace">0.79 &times; 1.17 = 0.9243</tspan></text>
+        <line x1="362" y1="90" x2="634" y2="90" stroke="var(--border)" />
+        <text x="362" y="110" fill="var(--primary)" font-size="8.2" font-weight="700">Set weight w = -math.log(rate):</text>
+        <text x="362" y="128" fill="var(--foreground)" font-size="8">max(r1 &times; r2) &hArr; min(-log r1 - log r2)!</text>
+        <text x="362" y="146" fill="var(--warning)" font-size="8" font-weight="700">Negative cycle in Bellman-Ford = Arbitrage!</text>
+      </svg>
+      <figcaption><strong>Figure 56.3.</strong> Using <code class="inline-code">BFS</code> for Part 2 (any/fewest-hops conversion) and cleanly upgrading to <code class="inline-code">-math.log(rate)</code> Bellman-Ford for Part 3 (best conversion rate + arbitrage guard) handles every variant Stripe throws at you!</figcaption>
+    </figure>
+
+    <!-- Figure 56.4: Table-Driven Deterministic State Machine -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 162" class="w-full h-auto" role="img" aria-labelledby="fig564-title fig564-desc">
+        <title id="fig564-title">Figure 56.4: Table-Driven Deterministic Billing / Subscription Finite State Machine</title>
+        <desc id="fig564-desc">Clean transition diagram mapping immutable (State, Event) -> NextState: TRIAL --(subscribe)--> ACTIVE --(payment_failed)--> PAST_DUE --(grace_expired)--> CANCELED, with PAST_DUE --(payment_succeeded)--> ACTIVE recovery arc. Any unlisted (State, Event) pair rejects deterministically with InvalidTransitionError.</desc>
+
+        <rect x="16" y="46" width="112" height="38" rx="6" fill="var(--content)" stroke="var(--primary)" /><text x="72" y="69" text-anchor="middle" fill="var(--primary)" font-size="9" font-weight="700">TRIAL</text>
+        <rect x="178" y="46" width="118" height="38" rx="6" fill="color-mix(in srgb, var(--success) 16%, var(--card))" stroke="var(--success)" stroke-width="1.6" /><text x="237" y="69" text-anchor="middle" fill="var(--success)" font-size="9" font-weight="700">ACTIVE</text>
+        <rect x="348" y="46" width="122" height="38" rx="6" fill="color-mix(in srgb, var(--warning) 16%, var(--card))" stroke="var(--warning)" stroke-width="1.5" /><text x="409" y="69" text-anchor="middle" fill="var(--warning)" font-size="9" font-weight="700">PAST_DUE</text>
+        <rect x="520" y="46" width="122" height="38" rx="6" fill="color-mix(in srgb, var(--error) 14%, var(--card))" stroke="var(--error)" /><text x="581" y="69" text-anchor="middle" fill="var(--error)" font-size="9" font-weight="700">CANCELED</text>
+
+        <line x1="128" y1="65" x2="177" y2="65" stroke="var(--primary)" stroke-width="1.6" />
+        <text x="152" y="57" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.4">subscribe</text>
+        <line x1="296" y1="65" x2="347" y2="65" stroke="var(--warning)" stroke-width="1.6" />
+        <text x="322" y="57" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.4">pay_fail</text>
+        <line x1="470" y1="65" x2="519" y2="65" stroke="var(--error)" stroke-width="1.6" />
+        <text x="495" y="57" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.4">expire</text>
+
+        <path d="M 409 84 Q 323 122 237 86" fill="none" stroke="var(--success)" stroke-width="1.6" />
+        <text x="323" y="114" text-anchor="middle" fill="var(--success)" font-size="7.8" font-weight="700">pay_ok (recover!)</text>
+
+        <text x="330" y="144" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">Declarative dict <tspan fill="var(--foreground)" font-family="monospace">TRANSITIONS[(state, event)] &rarr; next_state</tspan> replaces brittle nested if/else pyramids!</text>
+      </svg>
+      <figcaption><strong>Figure 56.4.</strong> A declarative transition map is self-documenting, trivially unit-tested across every invalid pair, and immediately readable to any reviewer scanning your code in 10 seconds.</figcaption>
+    </figure>
+
+    <!-- Table 56.1 -->
+    <div tabindex="0" role="region" aria-labelledby="t561-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t561-cap">Table 56.1. Stripe Practical Coding Calibration Rubric (Strong Hire vs. Common Traps).</caption>
+        <thead>
+          <tr>
+            <th scope="col">Evaluation Axis</th>
+            <th scope="col">Common Rejection Trap</th>
+            <th scope="col">Stripe / Anthropic Strong Hire Signal</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Code Readability</th>
+            <td data-label="Trap">Cryptic 1-letter vars (<code class="inline-code">a, b, d, f</code>) &amp; 80-line monolithic function</td>
+            <td data-label="Strong Hire">Semantic names, crisp typed dataclasses, cleanly split <code class="inline-code">parse / match / validate</code> helpers</td>
+          </tr>
+          <tr>
+            <th scope="row">Extensibility</th>
+            <td data-label="Trap">Hardcoded regexes forcing full rewrite on Part 3</td>
+            <td data-label="Strong Hire">Clean intermediate representation (<code class="inline-code">LanguageRange(tag, q)</code>) absorbing Parts 2–4 gracefully</td>
+          </tr>
+          <tr>
+            <th scope="row">Testing Discipline</th>
+            <td data-label="Trap">"Looks right to me!" without running edge cases</td>
+            <td data-label="Strong Hire">Writes and executes live unit tests covering empty, malformed, tie, and boundary inputs after each part!</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- Table 56.2 -->
+    <div tabindex="0" role="region" aria-labelledby="t562-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t562-cap">Table 56.2. Defensive Edge-Case Checklist for Protocol Parsers &amp; FX Engines.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Domain</th>
+            <th scope="col">Silent Production Edge Cases</th>
+            <th scope="col">Defensive Handling</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">HTTP Headers</th>
+            <td data-label="Edge Cases">Extra spaces (<code class="inline-code">"en-US , fr ; q=0.8"</code>), case mismatch, <code class="inline-code">q=0</code>, invalid <code class="inline-code">q=1.5</code></td>
+            <td data-label="Handling">Strip whitespace, lowercase comparison keys, drop out-of-range <code class="inline-code">q</code>, return canonical server tag</td>
+          </tr>
+          <tr>
+            <th scope="row">FX Conversion</th>
+            <td data-label="Edge Cases"><code class="inline-code">src == dst</code> (1.0), disconnected graph, <code class="inline-code">rate &le; 0</code>, cycle infinite loop</td>
+            <td data-label="Handling">Validate <code class="inline-code">rate &gt; 0</code>, return <code class="inline-code">1.0</code> on self, track visited / Bellman-Ford cycle check</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- Listing 56.1 -->
+    <div>
+      <p class="code-caption">Listing 56.1 · src/http/accept_language.py — Complete Stripe-Grade Parts 1–4 Accept-Language Negotiator (Python)</p>
+<pre class="book-code"><code class="language-python">from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class LangRange:
+    tag: str       # lowercased tag or "*"
+    q: float       # quality weight in [0.0, 1.0]
+
+
+def _parse_header(header: str) -&gt; list[LangRange]:
+    parsed: list[LangRange] = []
+    for raw_part in header.split(","):
+        part = raw_part.strip()
+        if not part:
+            continue
+        segments = [s.strip() for s in part.split(";")]
+        tag = segments[0].lower()
+        q = 1.0
+        valid = bool(tag)
+        for param in segments[1:]:
+            if param.lower().startswith("q="):
+                try:
+                    q = float(param[2:])
+                    if not (0.0 &lt;= q &lt;= 1.0):
+                        valid = False
+                except ValueError:
+                    valid = False
+        if valid:
+            parsed.append(LangRange(tag=tag, q=q))
+    return parsed
+
+
+def parse_accept_language(header: str, supported: list[str]) -&gt; list[str]:
+    """
+    Handles all 4 progressive Stripe specs cleanly:
+    1) Exact matches  2) Primary language prefix ("fr" -&gt; "fr-CA", "fr-FR")
+    3) Wildcard "*"   4) Quality factors ";q=0.8" (stable desc) + q=0 explicit exclusion!
+    """
+    ranges = _parse_header(header)
+    excluded = {r.tag for r in ranges if r.q == 0.0}
+    active = sorted((r for r in ranges if r.q &gt; 0.0), key=lambda r: -r.q)
+
+    def is_excluded(canon_tag: str) -&gt; bool:
+        lo = canon_tag.lower()
+        return lo in excluded or lo.split("-")[0] in excluded or "*" in excluded
+
+    result: list[str] = []
+    seen: set[str] = set()
+    for rng in active:
+        for canon in supported:
+            if canon in seen or is_excluded(canon):
+                continue
+            lo = canon.lower()
+            if rng.tag == "*" or lo == rng.tag or lo.split("-")[0] == rng.tag:
+                seen.add(canon)
+                result.append(canon)
+    return result</code></pre>
+    </div>
+    <div class="measure space-y-4 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">2.1 Live Test-First Cadence &amp; The Part 4 Scale-Up Follow-Up</h4>
+      <p>
+        Notice one subtle complexity detail inside Listing 56.1: iterating through all <code class="inline-code">supported</code> locales inside every incoming header range runs in <code class="inline-code">O(R &times; S)</code> time—completely clean and readable for <code class="inline-code">S = 20</code> locales during Parts 1–3! Then, when a Stripe or Anthropic Staff interviewer asks the classic closing scale probe—<em>"Suppose our CDN supports 500 regional locales and parses 200,000 headers per second; how would you optimize this without hurting readability?"</em>—you deliver two crisp production upgrades on the spot: (1) pre-index <code class="inline-code">supported</code> once at startup into two <code class="inline-code">O(1)</code> lookup maps (<code class="inline-code">exact_map[lo] = canon</code> and <code class="inline-code">prefix_map[primary] = [canon_1, canon_2, ...]</code>), slashing lookup time per header from <code class="inline-code">O(R &times; S)</code> down to <code class="inline-code">O(R log R + K_matches)</code>; and (2) wrap the pure negotiation function behind a small 4,096-entry bounded LRU cache keyed on the normalized raw header string, since 99% of global browser traffic repeats the exact same ~300 <code class="inline-code">Accept-Language</code> strings!
+      </p>
+      <p>
+        Finally, always close every progressive part by running a crisp 5-case inline assertion block in your terminal before moving on: (1) exact happy path, (2) prefix fallback preserving server order, (3) ties with equal <code class="inline-code">q</code> preserving caller left-to-right order, (4) <code class="inline-code">q=0</code> explicit exclusion surviving a trailing <code class="inline-code">*</code> wildcard, and (5) messy whitespace, mixed case, and malformed <code class="inline-code">q=nan</code> tokens handled cleanly without throwing unhandled exceptions!
+      </p>
+    </div>
+  </section>
+
+  <!-- SECTION 3: 20% CODING BLOCK -->
+  <section class="space-y-5 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-2">
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~12 Minutes</p>
+      <h3 class="section-heading font-bold">3. Heaps Mastery #4: <code class="inline-code">K Closest Points to Origin</code> (LC #973 — Size-K Max-Heap Without <code class="inline-code">sqrt()</code>)</h3>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">LC #973 (K Closest Points to Origin)</strong> is Meta's quintessential Top-K heap problem—and it reinforces the exact opposite heap polarity from Day 53's Kth Largest! To keep the <code class="inline-code">K</code> <em>smallest</em> distances in <code class="inline-code">O(N log K)</code> time and <code class="inline-code">O(K)</code> space, maintain a <strong class="text-[var(--foreground)]">Size-K Max-Heap</strong> (negating distances in Python's <code class="inline-code">heapq</code>!) so the <em>farthest</em> point among your top-K sits right at the root ready to be evicted whenever a closer point arrives!
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        Crucial optimization: never call <code class="inline-code">math.sqrt(x*x + y*y)</code>! Because <code class="inline-code">sqrt</code> is strictly monotonically increasing on non-negative numbers, exact integer <code class="inline-code">x*x + y*y</code> preserves identical ordering with zero floating-point precision loss and faster CPU throughput!
+      </p>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 56.2 · Python — LC #973 K Closest Points to Origin (Size-K Max-Heap With Integer Squared Distance · O(N log K))</p>
+<pre class="book-code"><code class="language-python">import heapq
+
+
+def k_closest(points: list[list[int]], k: int) -&gt; list[list[int]]:
+    """
+    LC #973: Maintain a Size-K Max-Heap of `(-dist_sq, x, y)` so the farthest point
+    in our Top-K sits at heap[0] and gets evicted in O(log K) whenever a closer point arrives!
+    Zero `sqrt()` calls -&gt; exact integer comparison &amp; faster execution.
+    Time: O(N log K) | Space: O(K)  (Note: Quickselect gives O(N) expected if streaming isn't needed!)
+    """
+    max_heap: list[tuple[int, int, int]] = []
+    for x, y in points:
+        neg_d2 = -(x * x + y * y)
+        if len(max_heap) &lt; k:
+            heapq.heappush(max_heap, (neg_d2, x, y))
+        elif neg_d2 &gt; max_heap[0][0]:      # Closer point (less negative than current max!)
+            heapq.heapreplace(max_heap, (neg_d2, x, y))
+
+    return [[x, y] for _, x, y in max_heap]</code></pre>
+    </div>
+
+    <!-- Figure 56.5: LC #973 Size-K Max-Heap Polarity Rule -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 176" class="w-full h-auto" role="img" aria-labelledby="fig565-title fig565-desc">
+        <title id="fig565-title">Figure 56.5: LC #973 K Closest Points — Size-K Max-Heap Eviction &amp; Heap Polarity Cheat Rule</title>
+        <desc id="fig565-desc">Left traces points [[3,3] d2=18, [5,-1] d2=26, [-2,4] d2=20] with k=2: Max-Heap holds [(-26,5,-1), (-18,3,3)], then [-2,4] arrives with -20 &gt; -26 -> evicts farthest (5,-1) leaving [[3,3], [-2,4]]! Right highlights the Universal Heap Polarity Rule: Top-K Largest -> Min-Heap (evict smallest); Top-K Smallest -> Max-Heap (evict largest)!</desc>
+
+        <rect x="10" y="14" width="320" height="148" rx="8" fill="var(--content)" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="170" y="34" text-anchor="middle" fill="var(--primary)" font-size="9.3" font-weight="700">LC #973 TRACE (k = 2 · NO sqrt()!)</text>
+        <text x="26" y="58" fill="var(--foreground)" font-size="8.2" font-family="monospace">[3, 3]  &rarr; d&sup2;=18  heap: [(-18)]</text>
+        <text x="26" y="78" fill="var(--foreground)" font-size="8.2" font-family="monospace">[5,-1]  &rarr; d&sup2;=26  heap: [(-26), (-18)]</text>
+        <text x="26" y="98" fill="var(--success)" font-size="8.2" font-weight="700" font-family="monospace">[-2,4]  &rarr; d&sup2;=20: -20 &gt; -26 &rarr; EVICT 26!</text>
+        <text x="26" y="118" fill="var(--success)" font-size="8.2" font-weight="700" font-family="monospace">Result  &rarr; [[3,3], [-2,4]] (d&sup2;=18, 20)</text>
+        <text x="170" y="146" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.9">Strict O(N log K) time · O(K) RAM!</text>
+
+        <rect x="346" y="14" width="304" height="148" rx="8" fill="color-mix(in srgb, var(--success) 8%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="498" y="34" text-anchor="middle" fill="var(--success)" font-size="9.3" font-weight="700">UNIVERSAL TOP-K HEAP POLARITY RULE*</text>
+        <text x="362" y="64" fill="var(--primary)" font-size="8.4" font-weight="700">&bull; Need K LARGEST (LC #215, #347):</text>
+        <text x="372" y="80" fill="var(--foreground)" font-size="8.1">Use Size-K <tspan font-weight="700">MIN-HEAP</tspan> (evict smallest root!)</text>
+        <text x="362" y="108" fill="var(--warning)" font-size="8.4" font-weight="700">&bull; Need K SMALLEST (LC #973):</text>
+        <text x="372" y="124" fill="var(--foreground)" font-size="8.1">Use Size-K <tspan font-weight="700">MAX-HEAP</tspan> (evict largest root!)</text>
+        <text x="498" y="148" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">Opposite polarity lets you evict the loser in O(1) peek!</text>
+      </svg>
+      <figcaption><strong>Figure 56.5.</strong> Always remember the Opposite-Polarity Rule: keeping the <em>weakest member</em> of your winning Top-K at <code class="inline-code">heap[0]</code> lets you compare every incoming candidate in <code class="inline-code">O(1)</code> and swap in <code class="inline-code">O(log K)</code>!</figcaption>
+    </figure>
+  </section>
+
+  <!-- SECTION 4: RAPID RETENTION CHECK -->
+  <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
+    <h3 class="section-heading font-bold">4. 3-Minute Rapid Retention Check</h3>
+    <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">How should you structure Part 1 of a 4-part Stripe progressive practical coding interview?</strong> Keep it crisp and tested in ~8 minutes without over-engineering, yet split parsing/normalization cleanly from matching/evaluation into modular typed functions so Parts 2–4 slot straight in without rewrites!</li>
+      <li><strong class="text-[var(--foreground)]">In an HTTP <code class="inline-code">Accept-Language</code> negotiator, why must <code class="inline-code">q=0</code> entries be captured in an explicit exclusion set?</strong> Otherwise a trailing wildcard <code class="inline-code">*</code> would mistakenly match and re-include a language the client explicitly forbade!</li>
+      <li><strong class="text-[var(--foreground)]">How do you find both the best multi-hop FX conversion rate AND detect arbitrage cycles using standard graph algorithms?</strong> Transform each directed edge rate into weight <code class="inline-code">-math.log(rate)</code> so maximizing a multiplicative rate product becomes minimizing an additive sum—letting Bellman-Ford find optimal paths and flag arbitrage via negative cycles!</li>
+      <li><strong class="text-[var(--foreground)]">In LC #973 (K Closest Points), why use a Size-K Max-Heap with <code class="inline-code">x<sup>2</sup> + y<sup>2</sup></code> instead of a Min-Heap with <code class="inline-code">sqrt()</code>?</strong> A Max-Heap puts the farthest point in our Top-K at the root for O(1) eviction checks in O(N log K) / O(K) space, and squared integers preserve exact distance ordering without floating-point overhead!</li>
+    </ol>
+  </section>
+
+  <section class="refs-box measure space-y-2 text-sm text-[var(--muted-foreground)]">
+    <h3 class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">Optional Further Reading</h3>
+    <ul class="list-disc pl-5 space-y-1">
+      <li><a href="https://datatracker.ietf.org/doc/html/rfc4647" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">IETF RFC 4647 — Matching of Language Tags &amp; Accept-Language Quality Negotiation</a> — The exact protocol specification behind Stripe's classic header negotiation interview.</li>
+      <li><a href="https://stripe.com/jobs/university" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Stripe Engineering — Practical Programming &amp; Integration Interview Philosophy</a> — Why clean code, defensive edge-case handling, and live tests outweigh trivia.</li>
+    </ul>
+  </section>
+
+  <label class="day-complete-box">
+    <input type="checkbox" class="day-done-check" data-day="56" />
+    <span class="day-done-body space-y-0.5">
+      <span class="day-done-title block font-semibold text-sm">Mark Day 56 Complete</span>
+      <span class="block text-xs text-[var(--muted-foreground)]">Completed Stripe Practical Coding #1 (4-Part Header Parser, Multi-Hop FX Log-Graph, Table-Driven FSM) &amp; LC #973.</span>
+    </span>
+  </label>
+</article>
