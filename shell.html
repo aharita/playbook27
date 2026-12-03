@@ -4,6 +4,22 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="color-scheme" content="light dark" />
+  <script>
+    (function () {
+      try {
+        var t = localStorage.getItem('playbook27_theme_v1');
+        var schemes = { sepia: 'light', sage: 'light', 'tokyo-night': 'dark', nord: 'dark', gruvbox: 'dark', mocha: 'dark' };
+        var meta = document.querySelector('meta[name="color-scheme"]');
+        if (t && schemes[t]) {
+          document.documentElement.dataset.theme = t;
+          if (meta) meta.content = schemes[t];
+        } else {
+          delete document.documentElement.dataset.theme;
+          if (meta) meta.content = 'light dark';
+        }
+      } catch (e) {}
+    })();
+  </script>
   <title><!-- {{PAGE_TITLE}} --></title>
   <link rel="stylesheet" href="./styles.css" />
 </head>
@@ -14,11 +30,20 @@
 
   <!-- Compact Sticky Strip for Narrow Viewports (< lg) -->
   <header class="mobile-bar lg:hidden border-b border-[var(--border)]">
-    <div class="max-w-[740px] mx-auto px-5 py-2.5 flex items-center justify-between gap-3 text-xs">
+    <div class="max-w-[740px] mx-auto px-5 py-2.5 flex items-center justify-between gap-2 text-xs">
       <a href="./index.html" class="font-semibold text-[var(--foreground)] no-underline hover:text-[var(--primary)] truncate">
         ← Contents
       </a>
-      <div class="flex items-center gap-3 shrink-0">
+      <div class="flex items-center gap-2 shrink-0">
+        <select data-theme-select aria-label="Reading theme" class="theme-select">
+          <option value="auto">Auto</option>
+          <option value="sepia">Kindle Sepia</option>
+          <option value="sage">Forest Sage</option>
+          <option value="tokyo-night">Tokyo Night</option>
+          <option value="nord">Nord Frost</option>
+          <option value="gruvbox">Gruvbox Warm</option>
+          <option value="mocha">Catppuccin Mocha</option>
+        </select>
         <!-- {{MOBILE_RIGHT_NAV}} -->
         <span data-progress-count class="font-mono font-semibold tabular-nums text-[var(--muted-foreground)]">0 / 90</span>
       </div>
@@ -42,6 +67,42 @@
         <a data-continue-link href="./day-01.html" class="block text-xs text-[var(--primary)] hover:underline truncate pt-0.5">
           Continue: Day 1 →
         </a>
+      </div>
+
+      <!-- Eye-Friendly Reading Theme Switcher -->
+      <div class="space-y-2 pb-3 border-b border-[var(--border)]" role="group" aria-label="Reading color theme">
+        <div class="flex items-center justify-between">
+          <span class="text-[11px] font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">Reading Theme</span>
+          <button type="button" data-theme-choice="auto" aria-pressed="true" class="theme-btn !py-0.5 !px-2 !text-[11px]">
+            Auto
+          </button>
+        </div>
+        <div class="theme-grid">
+          <button type="button" data-theme-choice="sepia" aria-pressed="false" class="theme-btn" title="Kindle Sepia — Warm e-ink paper">
+            <span class="theme-swatch" aria-hidden="true" style="background: linear-gradient(135deg, #f4ecd8 50%, #8a4b1e 50%)"></span>
+            <span>Sepia</span>
+          </button>
+          <button type="button" data-theme-choice="sage" aria-pressed="false" class="theme-btn" title="Forest Sage — Soft botanical paper">
+            <span class="theme-swatch" aria-hidden="true" style="background: linear-gradient(135deg, #e9efe8 50%, #246652 50%)"></span>
+            <span>Sage</span>
+          </button>
+          <button type="button" data-theme-choice="tokyo-night" aria-pressed="false" class="theme-btn" title="Tokyo Night — Low-glare indigo dark">
+            <span class="theme-swatch" aria-hidden="true" style="background: linear-gradient(135deg, #1a1b26 50%, #7aa2f7 50%)"></span>
+            <span>Tokyo</span>
+          </button>
+          <button type="button" data-theme-choice="nord" aria-pressed="false" class="theme-btn" title="Nord Frost — Calm arctic slate dark">
+            <span class="theme-swatch" aria-hidden="true" style="background: linear-gradient(135deg, #2e3440 50%, #88c0d0 50%)"></span>
+            <span>Nord</span>
+          </button>
+          <button type="button" data-theme-choice="gruvbox" aria-pressed="false" class="theme-btn" title="Gruvbox Warm — Low-blue-light amber dark">
+            <span class="theme-swatch" aria-hidden="true" style="background: linear-gradient(135deg, #282828 50%, #fabd2f 50%)"></span>
+            <span>Gruvbox</span>
+          </button>
+          <button type="button" data-theme-choice="mocha" aria-pressed="false" class="theme-btn" title="Catppuccin Mocha — Velvet pastel dark">
+            <span class="theme-swatch" aria-hidden="true" style="background: linear-gradient(135deg, #1e1e2e 50%, #cba6f7 50%)"></span>
+            <span>Mocha</span>
+          </button>
+        </div>
       </div>
 
       <nav aria-label="90-Day Book Chapters" class="space-y-0.5 flex-1">
@@ -74,10 +135,61 @@
     (function () {
       'use strict';
       const STORAGE_KEY = 'generalist_90day_ebook_v1';
+      const THEME_KEY = 'playbook27_theme_v1';
+      const THEME_SCHEMES = {
+        sepia: 'light',
+        sage: 'light',
+        'tokyo-night': 'dark',
+        nord: 'dark',
+        gruvbox: 'dark',
+        mocha: 'dark'
+      };
       const TOTAL_BOOK_DAYS = 90;
       const totalBuilt = Number(document.body.dataset.totalBuilt || '0');
       const dayLinks = Array.from(document.querySelectorAll('a[data-day-link]'));
-      const pageCheck = document.querySelector('input.day-done-check[data-day]');
+      const pageCheck = document.querySelector('input[type="checkbox"][data-day]');
+      const themeButtons = Array.from(document.querySelectorAll('[data-theme-choice]'));
+      const themeSelects = Array.from(document.querySelectorAll('[data-theme-select]'));
+      const colorSchemeMeta = document.querySelector('meta[name="color-scheme"]');
+
+      function getSavedTheme() {
+        try {
+          const t = localStorage.getItem(THEME_KEY);
+          return t && THEME_SCHEMES[t] ? t : 'auto';
+        } catch {
+          return 'auto';
+        }
+      }
+
+      function applyTheme(theme, persist) {
+        const normalized = THEME_SCHEMES[theme] ? theme : 'auto';
+        if (normalized === 'auto') {
+          delete document.documentElement.dataset.theme;
+          if (colorSchemeMeta) colorSchemeMeta.content = 'light dark';
+          if (persist) { try { localStorage.removeItem(THEME_KEY); } catch {} }
+        } else {
+          document.documentElement.dataset.theme = normalized;
+          if (colorSchemeMeta) colorSchemeMeta.content = THEME_SCHEMES[normalized];
+          if (persist) { try { localStorage.setItem(THEME_KEY, normalized); } catch {} }
+        }
+        themeButtons.forEach(btn => {
+          btn.setAttribute('aria-pressed', String(btn.dataset.themeChoice === normalized));
+        });
+        themeSelects.forEach(sel => {
+          sel.value = normalized;
+        });
+      }
+
+      themeButtons.forEach(btn => {
+        btn.addEventListener('click', () => applyTheme(btn.dataset.themeChoice, true));
+      });
+      themeSelects.forEach(sel => {
+        sel.addEventListener('change', () => applyTheme(sel.value, true));
+      });
+      window.addEventListener('storage', (e) => {
+        if (e.key === THEME_KEY) applyTheme(getSavedTheme(), false);
+      });
+      applyTheme(getSavedTheme(), false);
 
       function pad2(n) {
         return String(n).padStart(2, '0');
