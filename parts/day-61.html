@@ -1,0 +1,473 @@
+<article id="day-61" tabindex="-1" data-part="7" data-nav="Day 61 · CPU Spikes, Flamegraphs & 1D DP" data-time="~60 min (80/20)" class="space-y-10">
+  <header class="space-y-3 measure">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 61 of 90 · Part VII: Production Debugging, API Craft, Testing &amp; Dynamic Programming · ~48 min reading + ~12 min coding</p>
+    <h2 class="day-heading font-bold">Production Debugging Playbook #1: Diagnosing CPU Spikes &amp; Tail-Latency p99 Regressions (eBPF Flamegraphs, Lock Contention &amp; GC Pauses)</h2>
+    <p class="text-[var(--muted-foreground)]">
+      Learn the 3 AM SRE methodology for isolating sudden CPU saturation and silent p99 tail-latency cliffs: Brendan Gregg's USE method, always-on OpenTelemetry/eBPF continuous profiling (Parca &amp; Grafana Pyroscope), reading on-CPU vs off-CPU differential flamegraphs, untangling futex lock contention and Stop-The-World GC pauses, and launching Dynamic Programming mastery (LC #70 &amp; LC #198).
+    </p>
+  </header>
+
+  <section class="nutshell-box measure space-y-2.5">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Never guess during a p99 spike—separate On-CPU saturation from Off-CPU waiting first:</strong> High p99 with 95% CPU means hot loops, catastrophic regexes, serialization, or GC thrash; high p99 with 18% CPU means lock contention, thread-pool queueing, CFS CPU throttling, or downstream I/O stalls!</li>
+      <li><strong class="text-[var(--foreground)]">Always-on eBPF continuous profiling is the 4th OpenTelemetry pillar:</strong> At ~100 Hz kernel sampling (&lt;1% CPU overhead), eBPF profilers (Parca, Grafana Pyroscope, OTel eBPF Profiler) link slow distributed trace spans directly to exact hot stack frames across Go, Node, Python, JVM, and Rust!</li>
+      <li><strong class="text-[var(--foreground)]">Read Flamegraphs horizontally, not vertically:</strong> Stack depth (Y-axis) merely shows call nesting; plateau width (X-axis) shows actual sample consumption! Use <strong>differential flamegraphs</strong> (baseline vs degraded window) to make regressions glow red in 10 seconds!</li>
+      <li><strong class="text-[var(--foreground)]">Watch Kubernetes CFS Throttling &amp; Allocation-Driven GC Pauses:</strong> Low host CPU can still suffer 200ms pauses if container <code class="inline-code">cpu.limits</code> exhausts its 100ms CFS quota, or if high temporary allocation rate forces stop-the-world GC sweeps!</li>
+      <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Dynamic Programming Mastery #1 — State Transition &amp; Rolling-Variable Space Compression (<em>Climbing Stairs</em> LC #70 &amp; <em>House Robber</em> LC #198) in <code class="inline-code">O(N)</code> time / <code class="inline-code">O(1)</code> space!</li>
+    </ul>
+  </section>
+
+  <!-- SECTION 1 -->
+  <section class="space-y-6">
+    <div class="measure space-y-4">
+      <h3 class="section-heading font-bold">1. The 3 AM p99 Triage Loop: USE Method &amp; On-CPU vs. Off-CPU Split</h3>
+      <p class="text-[var(--muted-foreground)]">
+        It is 3:12 AM. PagerDuty fires: <code class="inline-code">checkout-api p99 latency jumped from 85 ms to 1,420 ms</code>, while p50 barely budged from 28 ms to 36 ms. Junior engineers immediately restart pods or randomly inspect recent application logs. Staff engineers and battle-tested Engineering Managers follow a disciplined scientific elimination sequence grounded in Brendan Gregg's <strong class="text-[var(--foreground)]">USE Method (Utilization, Saturation, Errors)</strong> across every compute resource (CPU, Memory, Lock Queues, Scheduler Runqueues, Disk, Network).
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        Your single highest-leverage branching question in the first 90 seconds is: <strong class="text-[var(--foreground)]">Is the p99 latency spent On-CPU (actively burning cycles) or Off-CPU (blocked waiting to run)?</strong>
+      </p>
+      <ul class="list-disc pl-5 space-y-2 text-[var(--muted-foreground)]">
+        <li><strong class="text-[var(--foreground)]">On-CPU Spike (CPU Utilization &gt; 80%):</strong> Threads are actively executing instructions. Classic culprits: quadratic loops on unexpectedly large payloads, catastrophic ReDoS regular expression backtracking, uncached JSON/Protobuf marshaling, cryptographic hashing on the hot path, or <strong class="text-[var(--foreground)]">allocation-driven GC storms</strong> (allocating gigabytes/sec of short-lived objects that force continuous garbage collection sweeps).</li>
+        <li><strong class="text-[var(--foreground)]">Off-CPU Latency Cliff (CPU Utilization &lt; 35%, yet p99 = 1.4 s!):</strong> Threads are asleep or stalled! An ordinary CPU profiler will look completely boring because sleeping threads do not appear in on-CPU stack samples! Classic culprits: <strong class="text-[var(--foreground)]">Mutex/Futex lock contention</strong> (a global lock serializing 64 worker threads), <strong class="text-[var(--foreground)]">Kubernetes CFS CPU throttling</strong> (a pod with <code class="inline-code">limits.cpu: 1000m</code> bursting across 4 threads burns its entire 100 ms kernel quota in 25 ms, then gets forcibly frozen by Linux for the remaining 75 ms!), OS scheduler runqueue starvation (noisy-neighbor host overcommit), or synchronous DNS/DB waits!</li>
+      </ul>
+      <p class="text-[var(--muted-foreground)]">
+        Notice why Kubernetes <strong class="text-[var(--foreground)]">CFS (Completely Fair Scheduler) CPU throttling</strong> fools so many teams: aggregate pod CPU utilization graphs averaged over 1 minute might read only 45%, yet p99 spikes by 100–300 ms every period! Always check <code class="inline-code">container_cpu_cfs_throttled_periods_total / container_cpu_cfs_periods_total</code> in the first two minutes. For latency-critical multi-threaded services in 2026–2027, production SRE best practice is setting accurate <code class="inline-code">requests.cpu</code> (for scheduling guarantee) and either sizing <code class="inline-code">limits.cpu</code> generously above burst thread count or omitting <code class="inline-code">limits.cpu</code> altogether on guaranteed QoS pools while protecting hosts via proper node bin-packing!
+      </p>
+    </div>
+
+    <!-- Figure 61.1: On-CPU vs Off-CPU Decision Fork -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 226" class="w-full h-auto" role="img" aria-labelledby="fig611-title fig611-desc">
+        <title id="fig611-title">Figure 61.1: 3 AM Tail-Latency Triage Fork — On-CPU Saturation vs Off-CPU Blocking</title>
+        <desc id="fig611-desc">Diagnostic flowchart starting from p99 Latency Spike Alert. Branches left to On-CPU (&gt;80% CPU) leading to eBPF CPU Flamegraph (hot loops, regex, JSON, GC thrash); branches center to CFS Throttling Check (nr_throttled &gt; 5% despite &lt;50% avg CPU); branches right to Off-CPU (&lt;35% CPU) leading to Mutex/Block profiles, off-CPU eBPF stack traces, and distributed trace spans.</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">FIRST 90 SECONDS · SEPARATING ON-CPU WORK, CFS THROTTLING &amp; OFF-CPU STALLS</text>
+
+        <!-- Root -->
+        <rect x="200" y="34" width="260" height="32" rx="7" fill="color-mix(in srgb, var(--error) 12%, var(--card))" stroke="var(--error)" stroke-width="1.5" />
+        <text x="330" y="54" text-anchor="middle" fill="var(--error)" font-size="8.6" font-weight="700">ALERT: p99 SPIKE (p50 NORMAL)</text>
+
+        <!-- Connectors -->
+        <line x1="255" y1="66" x2="112" y2="92" stroke="var(--error)" stroke-width="1.4" />
+        <line x1="330" y1="66" x2="330" y2="92" stroke="var(--warning)" stroke-width="1.4" />
+        <line x1="405" y1="66" x2="548" y2="92" stroke="var(--primary)" stroke-width="1.4" />
+
+        <!-- Col 1: On-CPU -->
+        <rect x="12" y="92" width="200" height="122" rx="8" fill="color-mix(in srgb, var(--error) 7%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
+        <text x="112" y="110" text-anchor="middle" fill="var(--error)" font-size="8.4" font-weight="700">ON-CPU (&gt;80% UTIL)</text>
+        <text x="22" y="128" fill="var(--foreground)" font-size="7.7">&bull; Pull eBPF Diff Flamegraph</text>
+        <text x="22" y="143" fill="var(--foreground)" font-size="7.7">&bull; Inspect wide top plateaus</text>
+        <text x="22" y="158" fill="var(--muted-foreground)" font-size="7.5">Suspects: O(N^2), ReDoS,</text>
+        <text x="22" y="171" fill="var(--muted-foreground)" font-size="7.5">JSON/crypto, high alloc GC</text>
+        <text x="22" y="196" fill="var(--error)" font-size="7.4" font-weight="700">Tool: OTel/Pyroscope CPU</text>
+
+        <!-- Col 2: CFS Throttled -->
+        <rect x="230" y="92" width="200" height="122" rx="8" fill="color-mix(in srgb, var(--warning) 8%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
+        <text x="330" y="110" text-anchor="middle" fill="var(--warning)" font-size="8.4" font-weight="700">CFS THROTTLED (DECEPTIVE!)</text>
+        <text x="240" y="128" fill="var(--foreground)" font-size="7.7">&bull; Avg CPU looks low (40%!)</text>
+        <text x="240" y="143" fill="var(--foreground)" font-size="7.7">&bull; Burst exhausts 100ms quota</text>
+        <text x="240" y="158" fill="var(--muted-foreground)" font-size="7.5">Kernel freezes ALL threads</text>
+        <text x="240" y="171" fill="var(--muted-foreground)" font-size="7.5">for 70–90ms per window!</text>
+        <text x="240" y="196" fill="var(--warning)" font-size="7.4" font-weight="700">Check: cpu.stat nr_throttled</text>
+
+        <!-- Col 3: Off-CPU -->
+        <rect x="448" y="92" width="200" height="122" rx="8" fill="color-mix(in srgb, var(--primary) 8%, var(--card))" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="548" y="110" text-anchor="middle" fill="var(--primary)" font-size="8.4" font-weight="700">OFF-CPU (&lt;35% UTIL)</text>
+        <text x="458" y="128" fill="var(--foreground)" font-size="7.7">&bull; Threads blocked/sleeping</text>
+        <text x="458" y="143" fill="var(--foreground)" font-size="7.7">&bull; CPU flamegraph looks empty!</text>
+        <text x="458" y="158" fill="var(--muted-foreground)" font-size="7.5">Suspects: Mutex/futex wait,</text>
+        <text x="458" y="171" fill="var(--muted-foreground)" font-size="7.5">pool queue, DNS, disk fsync</text>
+        <text x="458" y="196" fill="var(--primary)" font-size="7.4" font-weight="700">Tool: Mutex/Off-CPU + OTel</text>
+      </svg>
+      <figcaption class="figure-caption">Figure 61.1 — Pulling a CPU flamegraph for an off-CPU mutex convoy wastes 20 minutes; always check CPU utilization and container CFS throttling ratio first to pick the right diagnostic lens.</figcaption>
+    </figure>
+
+    <div class="measure space-y-4">
+      <h4 class="subsection-heading font-semibold">1.1 Continuous eBPF Profiling &amp; OpenTelemetry Profiles (The 4th Signal)</h4>
+      <p class="text-[var(--muted-foreground)]">
+        Historically, profiling production services meant SSH-ing into a dying host during an incident and attaching an invasive debugger or ad-hoc <code class="inline-code">pprof</code> capture—often after the spike had already vanished or after the profiler itself tipped the box over. In 2025–2026 cloud-native stacks, <strong class="text-[var(--foreground)]">always-on eBPF continuous profiling</strong> (standardized under the <strong class="text-[var(--foreground)]">OpenTelemetry Profiles signal</strong> and backed by <strong class="text-[var(--foreground)]">Parca</strong> or <strong class="text-[var(--foreground)]">Grafana Pyroscope</strong>) solved this permanently.
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        An eBPF daemon runs safely inside the Linux kernel as a Kubernetes DaemonSet, sampling stack traces across every running process at ~19–100 Hz while maintaining strict production guardrails (<strong class="text-[var(--foreground)]">&lt;1% host CPU overhead and ~250 MB memory</strong>), requiring zero code changes or container restarts. Better still, the OTLP Profiles specification binds sampled stack traces to active <code class="inline-code">span_id</code> and <code class="inline-code">trace_id</code> context! When a single <code class="inline-code">POST /checkout</code> span takes 1,400 ms instead of 80 ms, you click directly from the slow trace span into the exact sub-second flamegraph of what that thread was executing—whether native C/Rust, Go, Node.js V8, JVM, or Python frames!
+      </p>
+    </div>
+
+    <!-- Figure 61.2: Reading a Differential Flamegraph -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 220" class="w-full h-auto" role="img" aria-labelledby="fig612-title fig612-desc">
+        <title id="fig612-title">Figure 61.2: Reading a Differential Flamegraph — Width Equals CPU Time, Red Equals Regression</title>
+        <desc id="fig612-desc">Visual flamegraph stacked bottom-to-top from main() to handleCheckout() to leaf functions. Normal unchanged functions appear neutral/cool, while a wide plateau at regex.MatchString() + runtime.mallocgc() glows red/orange indicating +64% CPU regression between baseline deploy v41 and degraded deploy v42.</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">DIFFERENTIAL FLAMEGRAPH (v42 vs v41) · X-AXIS = % SAMPLES (NOT TIME!)</text>
+
+        <!-- Legend -->
+        <rect x="442" y="8" width="12" height="10" rx="2" fill="color-mix(in srgb, var(--error) 45%, var(--card))" stroke="var(--error)" />
+        <text x="458" y="17" fill="var(--error)" font-size="7.6" font-weight="700">+CPU Regression</text>
+        <rect x="556" y="8" width="12" height="10" rx="2" fill="color-mix(in srgb, var(--primary) 24%, var(--card))" stroke="var(--primary)" />
+        <text x="572" y="17" fill="var(--primary)" font-size="7.6" font-weight="700">Neutral / Baseline</text>
+
+        <!-- Flamegraph Container -->
+        <rect x="14" y="32" width="632" height="176" rx="8" fill="var(--content)" stroke="var(--border)" />
+
+        <!-- Top Leaf Level (y=46) -->
+        <rect x="24" y="46" width="112" height="22" rx="3" fill="color-mix(in srgb, var(--primary) 22%, var(--card))" stroke="var(--primary)" />
+        <text x="80" y="60" text-anchor="middle" fill="var(--foreground)" font-size="7.3" font-family="monospace">pg.Exec (14%)</text>
+
+        <rect x="140" y="46" width="286" height="22" rx="3" fill="color-mix(in srgb, var(--error) 42%, var(--card))" stroke="var(--error)" stroke-width="1.5" />
+        <text x="283" y="60" text-anchor="middle" fill="var(--foreground)" font-size="7.8" font-family="monospace" font-weight="700">regexp.backtrack() (+46% REGRESSION!)</text>
+
+        <rect x="430" y="46" width="144" height="22" rx="3" fill="color-mix(in srgb, var(--warning) 40%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
+        <text x="502" y="60" text-anchor="middle" fill="var(--foreground)" font-size="7.5" font-family="monospace" font-weight="700">gcBgMarkWorker (+18%)</text>
+
+        <!-- Level 3 (y=72) -->
+        <rect x="24" y="72" width="112" height="22" rx="3" fill="color-mix(in srgb, var(--primary) 18%, var(--card))" stroke="var(--primary)" />
+        <text x="80" y="86" text-anchor="middle" fill="var(--foreground)" font-size="7.3" font-family="monospace">repo.SaveOrder</text>
+
+        <rect x="140" y="72" width="286" height="22" rx="3" fill="color-mix(in srgb, var(--error) 28%, var(--card))" stroke="var(--error)" />
+        <text x="283" y="86" text-anchor="middle" fill="var(--foreground)" font-size="7.5" font-family="monospace">validatePromoCode() [NEW IN v42!]</text>
+
+        <rect x="430" y="72" width="206" height="22" rx="3" fill="color-mix(in srgb, var(--warning) 24%, var(--card))" stroke="var(--warning)" />
+        <text x="533" y="86" text-anchor="middle" fill="var(--foreground)" font-size="7.5" font-family="monospace">runtime.mallocgc &rarr; json.Marshal</text>
+
+        <!-- Level 2 (y=98) -->
+        <rect x="24" y="98" width="612" height="22" rx="3" fill="color-mix(in srgb, var(--primary) 14%, var(--card))" stroke="var(--primary)" />
+        <text x="330" y="112" text-anchor="middle" fill="var(--foreground)" font-size="7.8" font-family="monospace">checkoutService.HandlePOST()</text>
+
+        <!-- Level 1 (y=124) -->
+        <rect x="24" y="124" width="612" height="22" rx="3" fill="color-mix(in srgb, var(--chart-2) 14%, var(--card))" stroke="var(--chart-2)" />
+        <text x="330" y="138" text-anchor="middle" fill="var(--foreground)" font-size="7.8" font-family="monospace">net/http.(*conn).serve()</text>
+
+        <!-- Root (y=150) -->
+        <rect x="24" y="150" width="612" height="22" rx="3" fill="var(--card)" stroke="var(--border)" />
+        <text x="330" y="164" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8" font-family="monospace">all samples (100% · 100 Hz eBPF kernel stack unwind)</text>
+
+        <!-- Annotation -->
+        <text x="330" y="194" text-anchor="middle" fill="var(--error)" font-size="8.1" font-weight="700">Look for WIDE FLAT TOPS ("plateaus"): that is self-time actually burning CPU right now!</text>
+      </svg>
+      <figcaption class="figure-caption">Figure 61.2 — Always inspect wide top-edge plateaus on a differential flamegraph: the horizontal span represents self-time sample percentage, whereas alphabetical left-to-right ordering is NOT chronological time.</figcaption>
+    </figure>
+  </section>
+
+  <!-- SECTION 2 -->
+  <section class="space-y-6 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-4">
+      <h3 class="section-heading font-bold">2. Untangling Lock Contention, Allocation Storms &amp; GC Tail-Latency Pauses</h3>
+      <p class="text-[var(--muted-foreground)]">
+        Two of the trickiest p99 killers in multi-core production runtimes are <strong class="text-[var(--foreground)]">lock contention convoys</strong> and <strong class="text-[var(--foreground)]">garbage collection (GC) pause cliffs</strong>. Both share an insidious property: they remain completely invisible at low staging concurrency and suddenly blow up nonlinearly once production traffic crosses a critical QPS threshold!
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">1. Lock Contention &amp; False Sharing:</strong> Imagine a global in-memory LRU cache or feature-flag map protected by a single <code class="inline-code">sync.Mutex</code> or Java <code class="inline-code">synchronized</code> block across 32 CPU cores. By Amdahl's Law, if even 5% of request work runs inside that single critical section, throughput plateaus around 14 cores and p99 wait queues explode vertically! Worse, <strong class="text-[var(--foreground)]">false sharing</strong> occurs even with lock-free atomic counters when two hot counters updated by different cores sit on the same 64-byte CPU cache line, forcing continuous L1/L2 cache-coherence invalidation pings across cores! Fixes: (a) capture a <strong class="text-[var(--foreground)]">Mutex/Block profile</strong> (<code class="inline-code">runtime.SetMutexProfileFraction</code> in Go, JFR <code class="inline-code">JavaMonitorBlocked</code> in JVM, or eBPF <code class="inline-code">futex</code> wait tracing), (b) shard maps into 64–256 lock stripes (or use lock-free read-mostly atomic pointers / RCU snapshots), (c) NEVER perform network I/O, logging, or heavy allocations while holding a mutex, and (d) pad hot atomic counters to 64-byte cache-line boundaries.
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">2. Allocation Rate &amp; Garbage Collection Pauses:</strong> Every managed runtime (Go, JVM, Node.js V8, .NET, Python) suffers p99 spikes when <strong class="text-[var(--foreground)]">allocation rate (MB/sec)</strong> overwhelms the garbage collector! Even though Go's concurrent tri-color mark-sweep collector keeps Stop-The-World (STW) pauses under 1 ms, high allocation churn triggers <strong class="text-[var(--foreground)]">GC Mark Assist</strong>—stealing up to 25–50% of mutator goroutine CPU mid-request to help scan the heap! On the JVM, an undersized Young Generation promotes short-lived request DTOs prematurely into Old Gen ("premature promotion"), triggering 400 ms Full GC / G1 Evacuation failures. In Node.js V8, allocating large intermediate buffers inside tight loops triggers Major Mark-Sweep-Compact cycles blocking the single event loop for 80–250 ms!
+      </p>
+    </div>
+
+    <!-- Table 61.1: Runtime Profiling & GC Tuning Playbook -->
+    <div tabindex="0" role="region" aria-labelledby="tbl611-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="tbl611-cap" class="text-left text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)] pb-2">Table 61.1 · Production CPU, Contention &amp; GC Profiling Commands Across Runtimes</caption>
+        <thead>
+          <tr>
+            <th scope="col">Runtime</th>
+            <th scope="col">CPU / Allocation Profiler</th>
+            <th scope="col">Lock / Stall Signal</th>
+            <th scope="col">Primary GC / p99 Lever</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td data-label="Runtime"><strong>Go (1.24–1.27)</strong></td>
+            <td data-label="CPU / Allocation Profiler"><code class="inline-code">pprof /profile</code> &amp; <code class="inline-code">/allocs</code> + eBPF</td>
+            <td data-label="Lock / Stall Signal"><code class="inline-code">/mutex</code> &amp; <code class="inline-code">/block</code> profiles, <code class="inline-code">go tool trace</code></td>
+            <td data-label="Primary GC / p99 Lever">Set <code class="inline-code">GOMEMLIMIT</code> (~80% container RAM) + <code class="inline-code">GOGC</code>; reuse buffers with <code class="inline-code">sync.Pool</code></td>
+          </tr>
+          <tr>
+            <td data-label="Runtime"><strong>JVM (Java 21+)</strong></td>
+            <td data-label="CPU / Allocation Profiler">async-profiler (<code class="inline-code">-e cpu,alloc,lock</code>) / JFR</td>
+            <td data-label="Lock / Stall Signal">JFR <code class="inline-code">JavaMonitorBlocked</code>, Virtual Thread pinning (<code class="inline-code">jdk.VirtualThreadPinned</code>)</td>
+            <td data-label="Primary GC / p99 Lever">Generational ZGC (<code class="inline-code">-XX:+UseZGC -XX:+ZGenerational</code>) for sub-ms pauses; right-size heap</td>
+          </tr>
+          <tr>
+            <td data-label="Runtime"><strong>Node.js (V8)</strong></td>
+            <td data-label="CPU / Allocation Profiler">eBPF / <code class="inline-code">--cpu-prof</code> / Clinic.js Flame</td>
+            <td data-label="Lock / Stall Signal"><code class="inline-code">perf_hooks.monitorEventLoopDelay()</code> p99 lag</td>
+            <td data-label="Primary GC / p99 Lever">Set <code class="inline-code">--max-old-space-size</code> (~75% RAM); avoid synchronous JSON/regex on main thread</td>
+          </tr>
+          <tr>
+            <td data-label="Runtime"><strong>Python (3.13/3.14)</strong></td>
+            <td data-label="CPU / Allocation Profiler"><code class="inline-code">py-spy top/record</code>, Austin, OTel eBPF</td>
+            <td data-label="Lock / Stall Signal">GIL contention (<code class="inline-code">py-spy --gil</code>) or asyncio slow callback warnings</td>
+            <td data-label="Primary GC / p99 Lever">Move CPU hot loops to Rust/C extensions or worker processes; tune <code class="inline-code">gc.set_threshold</code></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- Figure 61.3: GC Pause vs Allocation Rate & GOMEMLIMIT / ZGC Stabilization -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 198" class="w-full h-auto" role="img" aria-labelledby="fig613-title fig613-desc">
+        <title id="fig613-title">Figure 61.3: How Allocation Storms Trigger GC Cliffs — And Three Architectural Fixes</title>
+        <desc id="fig613-desc">Two-panel diagram: left panel illustrates allocation storm causing rapid heap growth, frequent GC mark assist/STW spikes pushing p99 above 400ms; right panel shows the three permanent fixes: pre-sizing slices/buffers and sync.Pool reuse, removing hidden per-request allocations on hot paths, and tuning runtime memory budgets (GOMEMLIMIT / ZGC / max-old-space-size).</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">GC TAIL-LATENCY MECHANICS · ALLOCATION RATE DRIVES p99 MORE THAN LIVE HEAP SIZE</text>
+
+        <!-- Left: Thrash -->
+        <rect x="12" y="34" width="310" height="152" rx="8" fill="color-mix(in srgb, var(--error) 8%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
+        <text x="167" y="52" text-anchor="middle" fill="var(--error)" font-size="8.6" font-weight="700">ALLOCATION STORM (GC THRASHING)</text>
+        <!-- Jagged GC sawtooth -->
+        <polyline points="28,136 58,76 62,132 92,76 96,132 126,76 130,132 160,76 164,132 194,76 198,132 228,76 232,132 262,76 266,132 300,76" fill="none" stroke="var(--error)" stroke-width="2" />
+        <!-- Spike bars -->
+        <line x1="60" y1="136" x2="60" y2="152" stroke="var(--warning)" stroke-width="3" />
+        <line x1="94" y1="136" x2="94" y2="152" stroke="var(--warning)" stroke-width="3" />
+        <line x1="128" y1="136" x2="128" y2="152" stroke="var(--warning)" stroke-width="3" />
+        <line x1="162" y1="136" x2="162" y2="152" stroke="var(--warning)" stroke-width="3" />
+        <line x1="196" y1="136" x2="196" y2="152" stroke="var(--warning)" stroke-width="3" />
+        <line x1="230" y1="136" x2="230" y2="152" stroke="var(--warning)" stroke-width="3" />
+        <text x="167" y="172" text-anchor="middle" fill="var(--foreground)" font-size="7.7">2 GB/s temporary allocs &rarr; Mark Assist &amp; STW spikes every 40ms!</text>
+
+        <!-- Right: Fixes -->
+        <rect x="338" y="34" width="310" height="152" rx="8" fill="color-mix(in srgb, var(--success) 8%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+        <text x="493" y="52" text-anchor="middle" fill="var(--success)" font-size="8.6" font-weight="700">3 HIGH-LEVERAGE STAFF FIXES</text>
+        <text x="352" y="76" fill="var(--foreground)" font-size="8" font-weight="700">1. Cut Hot-Path Allocations First (Biggest Win!)</text>
+        <text x="362" y="90" fill="var(--muted-foreground)" font-size="7.5">Pre-size slices/maps, stream JSON instead of []byte</text>
+        <text x="352" y="110" fill="var(--foreground)" font-size="8" font-weight="700">2. Pool Short-Lived Buffers Safely</text>
+        <text x="362" y="124" fill="var(--muted-foreground)" font-size="7.5">sync.Pool / Netty ByteBuf (cap max pooled size!)</text>
+        <text x="352" y="144" fill="var(--foreground)" font-size="8" font-weight="700">3. Give GC Headroom (Memory = Latency Insurance)</text>
+        <text x="362" y="158" fill="var(--muted-foreground)" font-size="7.5">GOMEMLIMIT=80% RAM or ZGC keeps heap 2–3x live set</text>
+        <text x="352" y="176" fill="var(--success)" font-size="7.6" font-weight="700">Result: Allocation rate -75%, GC CPU &lt; 3%, p99 flat!</text>
+      </svg>
+      <figcaption class="figure-caption">Figure 61.3 — Tuning GC flags alone only buys temporary relief; profiling total allocations (alloc_space / alloc_objects) and eliminating per-request churn cuts p99 at the root cause.</figcaption>
+    </figure>
+
+    <!-- Listing 61.1: 3 AM Linux/Container + Go/Node Triage Command Playbook -->
+    <div>
+      <p class="code-caption">Listing 61.1 · bash — 3 AM War-Room CPU, CFS Throttling &amp; Continuous Profiling Triage Commands</p>
+<pre class="book-code"><code class="language-bash"># 1. Check Kubernetes Container CFS Throttling (deceptive low avg CPU + high p99!)
+cat /sys/fs/cgroup/cpu.stat
+# Watch `nr_throttled / nr_periods`: &gt; 5% throttled periods = instant p99 tail-latency culprit!
+
+# 2. Check OS Scheduler Runqueue Saturation (USE Method: Saturation &gt; CPU core count = queuing!)
+vmstat 1 5        # Look at column `r` (runnable threads waiting for a CPU core)
+pidstat -w -p $PID 1 5  # High `cswch/s` (voluntary) = lock/I/O wait; high `nvcswch/s` = CPU starvation
+
+# 3. Capture Live 30s Go On-CPU, Allocation &amp; Mutex Profiles (or query Grafana Pyroscope / Parca UI)
+go tool pprof -http=:8081 "http://localhost:6060/debug/pprof/profile?seconds=30"
+go tool pprof -top -alloc_space "http://localhost:6060/debug/pprof/allocs"
+go tool pprof -top "http://localhost:6060/debug/pprof/mutex"
+
+# 4. Differential Flamegraph (Compare Baseline v41 vs Degraded v42!)
+go tool pprof -http=:8082 -diff_base=v41_cpu.pb.gz v42_cpu.pb.gz</code></pre>
+    </div>
+
+    <!-- Table 61.2: Symptom-to-Root-Cause Quick Lookup -->
+    <div tabindex="0" role="region" aria-labelledby="tbl612-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="tbl612-cap" class="text-left text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)] pb-2">Table 61.2 · CPU &amp; Tail-Latency Symptom-to-Root-Cause Matrix</caption>
+        <thead>
+          <tr>
+            <th scope="col">Observed Telemetry Signature</th>
+            <th scope="col">Most Likely Root Cause</th>
+            <th scope="col">Fastest Confirmation Step</th>
+            <th scope="col">Immediate Mitigation</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td data-label="Observed Telemetry Signature">CPU 95%+, flat wide leaf frame in flamegraph</td>
+            <td data-label="Most Likely Root Cause">Hot loop, catastrophic regex, uncached serialization</td>
+            <td data-label="Fastest Confirmation Step">Diff flamegraph against prior release</td>
+            <td data-label="Immediate Mitigation">Roll back canary / toggle kill-switch flag</td>
+          </tr>
+          <tr>
+            <td data-label="Observed Telemetry Signature">CPU 40%, <code class="inline-code">nr_throttled &gt; 15%</code>, 100ms p99 steps</td>
+            <td data-label="Most Likely Root Cause">Kubernetes CFS <code class="inline-code">cpu.limits</code> burst throttling</td>
+            <td data-label="Fastest Confirmation Step">Inspect <code class="inline-code">/sys/fs/cgroup/cpu.stat</code></td>
+            <td data-label="Immediate Mitigation">Raise/remove <code class="inline-code">limits.cpu</code>; scale replicas</td>
+          </tr>
+          <tr>
+            <td data-label="Observed Telemetry Signature">CPU 20%, high <code class="inline-code">cswch/s</code>, throughput collapses under load</td>
+            <td data-label="Most Likely Root Cause">Global mutex convoy / thread pool starvation</td>
+            <td data-label="Fastest Confirmation Step">Mutex/block profile or eBPF <code class="inline-code">futex</code> trace</td>
+            <td data-label="Immediate Mitigation">Shed load; shard lock or move I/O out of lock</td>
+          </tr>
+          <tr>
+            <td data-label="Observed Telemetry Signature">Periodic 80–400ms stalls aligned across all requests</td>
+            <td data-label="Most Likely Root Cause">Stop-the-World GC or V8 Major Compact</td>
+            <td data-label="Fastest Confirmation Step">Check GC pause histogram &amp; alloc rate</td>
+            <td data-label="Immediate Mitigation">Increase heap headroom; eliminate hot allocs</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- Figure 61.4: Coordinated Omission & Tail-Latency Amplification -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 176" class="w-full h-auto" role="img" aria-labelledby="fig614-title fig614-desc">
+        <title id="fig614-title">Figure 61.4: Fan-Out Tail-Latency Amplification — Why a 1% Pause Breaks 18% of Users</title>
+        <desc id="fig614-desc">Visual equation diagram demonstrating fan-out tail amplification: when a single page request fans out in parallel to 20 backend shards and each shard has a 1% probability of a slow p99 GC pause, the probability that at least one shard stalls the user request jumps to 1 - 0.99^20 = 18.2%!</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">THE TAIL AT SCALE (DEAN &amp; BARROSO) · WHY p99 BECOMES THE USER'S MEDIAN!</text>
+
+        <rect x="14" y="36" width="188" height="122" rx="8" fill="var(--content)" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="108" y="56" text-anchor="middle" fill="var(--primary)" font-size="8.6" font-weight="700">1 BACKEND SHARD</text>
+        <text x="108" y="82" text-anchor="middle" fill="var(--success)" font-size="13" font-weight="700">99% Fast</text>
+        <text x="108" y="104" text-anchor="middle" fill="var(--error)" font-size="9" font-weight="700">1% GC Stall (400ms)</text>
+        <text x="108" y="132" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.5">Looks "healthy" on single-</text>
+        <text x="108" y="145" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.5">node p50/p95 dashboards!</text>
+
+        <text x="218" y="102" text-anchor="middle" fill="var(--primary)" font-size="12" font-weight="700">&rarr;</text>
+
+        <rect x="234" y="36" width="204" height="122" rx="8" fill="color-mix(in srgb, var(--warning) 9%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
+        <text x="336" y="56" text-anchor="middle" fill="var(--warning)" font-size="8.6" font-weight="700">FAN-OUT = 20 PARALLEL RPCs</text>
+        <text x="336" y="84" text-anchor="middle" fill="var(--foreground)" font-size="8.4" font-family="monospace">P(all fast) = 0.99^20</text>
+        <text x="336" y="104" text-anchor="middle" fill="var(--foreground)" font-size="8.4" font-family="monospace">            = 81.8%</text>
+        <text x="336" y="132" text-anchor="middle" fill="var(--error)" font-size="9.5" font-weight="700">P(slow user) = 18.2%!</text>
+        <text x="336" y="148" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.4">At fan-out=100 &rarr; 63.4% slow!</text>
+
+        <text x="454" y="102" text-anchor="middle" fill="var(--primary)" font-size="12" font-weight="700">&rarr;</text>
+
+        <rect x="470" y="36" width="178" height="122" rx="8" fill="color-mix(in srgb, var(--success) 9%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+        <text x="559" y="56" text-anchor="middle" fill="var(--success)" font-size="8.6" font-weight="700">STAFF MITIGATIONS</text>
+        <text x="482" y="78" fill="var(--foreground)" font-size="7.8">&bull; Hedged requests at p95</text>
+        <text x="482" y="96" fill="var(--foreground)" font-size="7.8">&bull; Strict per-RPC deadlines</text>
+        <text x="482" y="114" fill="var(--foreground)" font-size="7.8">&bull; Cut GC/CFS pauses first</text>
+        <text x="482" y="132" fill="var(--foreground)" font-size="7.8">&bull; Canary outlier ejection</text>
+        <text x="482" y="148" fill="var(--success)" font-size="7.4" font-weight="700">Always measure p99 &amp; p99.9!</text>
+      </svg>
+      <figcaption class="figure-caption">Figure 61.4 — Because user latency equals the MAXIMUM of all parallel downstream RPCs, fixing a 1% GC or CFS stall yields dramatic user-visible latency improvements across high-fan-out services.</figcaption>
+    </figure>
+  </section>
+
+  <!-- SECTION 3: 20% CODING BLOCK -->
+  <section class="space-y-5 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-2">
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · Part VII Dynamic Programming Track · ~12 Minutes</p>
+      <h3 class="section-heading font-bold">3. Dynamic Programming #1: The 4-Step State Framework (<code class="inline-code">LC #70</code> &amp; <code class="inline-code">LC #198</code>)</h3>
+      <p class="text-[var(--muted-foreground)]">
+        Welcome to the <strong class="text-[var(--foreground)]">Part VII Dynamic Programming (DP) Sprint</strong>! Most engineers fear DP because they try to stare at a blank screen and guess a magical table formula. Instead, apply the deterministic <strong class="text-[var(--foreground)]">4-Step DP Framework</strong> on EVERY DP problem from Day 61 to Day 70:
+      </p>
+      <ol class="list-decimal pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+        <li><strong class="text-[var(--foreground)]">Define the State Clearly in English:</strong> What does <code class="inline-code">dp[i]</code> represent? (For <em>Climbing Stairs</em> LC #70: number of ways to reach step <code class="inline-code">i</code>. For <em>House Robber</em> LC #198: max money lootable from houses <code class="inline-code">0..i</code> without robbing adjacent houses.)</li>
+        <li><strong class="text-[var(--foreground)]">Write the Recurrence (Choice Transition):</strong> How does <code class="inline-code">dp[i]</code> build from smaller solved subproblems?
+          <br />&bull; LC #70: <code class="inline-code">dp[i] = dp[i - 1] + dp[i - 2]</code> (arrived via 1-step or 2-step hop).
+          <br />&bull; LC #198: <code class="inline-code">dp[i] = max(dp[i - 1], dp[i - 2] + nums[i])</code> (skip house <code class="inline-code">i</code> vs rob house <code class="inline-code">i</code> + best up to <code class="inline-code">i - 2</code>!).</li>
+        <li><strong class="text-[var(--foreground)]">Lock Base Cases &amp; Iteration Order:</strong> Smallest indices first (<code class="inline-code">i = 0, 1, ..., n</code>) so dependencies exist before they are read.</li>
+        <li><strong class="text-[var(--foreground)]">Compress Space When Possible:</strong> Notice BOTH recurrences depend ONLY on the previous two states (<code class="inline-code">prev2</code>, <code class="inline-code">prev1</code>)! Replace the entire <code class="inline-code">O(N)</code> array with two scalar variables &rarr; <strong class="text-[var(--foreground)]"><code class="inline-code">O(N)</code> time and <code class="inline-code">O(1)</code> space</strong>!</li>
+      </ol>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 61.2 · Python — LC #70 Climbing Stairs &amp; LC #198 House Robber (O(N) Time · O(1) Rolling-State Space)</p>
+<pre class="book-code"><code class="language-python">def climb_stairs(n: int) -&gt; int:
+    """
+    LC #70: Number of distinct ways to reach step `n` taking 1 or 2 steps.
+    State: ways[i] = ways[i - 1] + ways[i - 2]
+    Time: O(N) | Space: O(1)
+    """
+    if n &lt;= 2:
+        return n
+    prev2, prev1 = 1, 2                    # ways(1)=1, ways(2)=2
+    for _ in range(3, n + 1):
+        prev2, prev1 = prev1, prev2 + prev1
+    return prev1
+
+
+def rob(nums: list[int]) -&gt; int:
+    """
+    LC #198: Max sum of non-adjacent elements (Take-or-Skip 1D DP).
+    State: best[i] = max(skip_i: best[i-1], rob_i: best[i-2] + nums[i])
+    Time: O(N) | Space: O(1)
+    """
+    prev2, prev1 = 0, 0                    # dp[i-2], dp[i-1]
+    for money in nums:
+        curr = max(prev1, prev2 + money)   # Skip current house OR rob it + best 2 back!
+        prev2, prev1 = prev1, curr
+    return prev1</code></pre>
+    </div>
+
+    <!-- Figure 61.5: House Robber Take-or-Skip State Transition & O(1) Compression -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 184" class="w-full h-auto" role="img" aria-labelledby="fig615-title fig615-desc">
+        <title id="fig615-title">Figure 61.5: LC #198 House Robber — Take-or-Skip 1D DP Table Compressed to Two Rolling Scalars</title>
+        <desc id="fig615-desc">Step-by-step DP trace on houses nums=[2, 7, 9, 3, 1]. Shows dp states progressing from (prev2=0, prev1=0) to dp[0]=2, dp[1]=7, dp[2]=max(7, 2+9)=11, dp[3]=max(11, 7+3)=11, dp[4]=max(11, 11+1)=12, with highlighted rolling window of size 2 enabling O(1) space.</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">LC #198 HOUSE ROBBER · TAKE-OR-SKIP RECURRENCE &amp; O(1) ROLLING WINDOW</text>
+
+        <!-- Boxes for nums = [2, 7, 9, 3, 1] -->
+        <rect x="22" y="42" width="110" height="82" rx="7" fill="var(--content)" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="77" y="59" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.6">i=0 · num=2</text>
+        <text x="77" y="80" text-anchor="middle" fill="var(--foreground)" font-size="7.6">max(0, 0+2)</text>
+        <text x="77" y="106" text-anchor="middle" fill="var(--primary)" font-size="11" font-weight="700">dp = 2</text>
+
+        <rect x="146" y="42" width="110" height="82" rx="7" fill="var(--content)" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="201" y="59" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.6">i=1 · num=7</text>
+        <text x="201" y="80" text-anchor="middle" fill="var(--foreground)" font-size="7.6">max(2, 0+7)</text>
+        <text x="201" y="106" text-anchor="middle" fill="var(--primary)" font-size="11" font-weight="700">dp = 7</text>
+
+        <rect x="270" y="42" width="114" height="82" rx="7" fill="color-mix(in srgb, var(--warning) 10%, var(--card))" stroke="var(--warning)" stroke-width="1.5" />
+        <text x="327" y="59" text-anchor="middle" fill="var(--warning)" font-size="7.6" font-weight="700">i=2 · num=9 (prev2)</text>
+        <text x="327" y="80" text-anchor="middle" fill="var(--foreground)" font-size="7.6">max(7, 2+9)</text>
+        <text x="327" y="106" text-anchor="middle" fill="var(--warning)" font-size="11" font-weight="700">dp = 11</text>
+
+        <rect x="398" y="42" width="114" height="82" rx="7" fill="color-mix(in srgb, var(--chart-2) 10%, var(--card))" stroke="var(--chart-2)" stroke-width="1.5" />
+        <text x="455" y="59" text-anchor="middle" fill="var(--chart-2)" font-size="7.6" font-weight="700">i=3 · num=3 (prev1)</text>
+        <text x="455" y="80" text-anchor="middle" fill="var(--foreground)" font-size="7.6">max(11, 7+3)</text>
+        <text x="455" y="106" text-anchor="middle" fill="var(--chart-2)" font-size="11" font-weight="700">dp = 11</text>
+
+        <rect x="526" y="42" width="114" height="82" rx="7" fill="color-mix(in srgb, var(--success) 12%, var(--card))" stroke="var(--success)" stroke-width="1.6" />
+        <text x="583" y="59" text-anchor="middle" fill="var(--success)" font-size="7.6" font-weight="700">i=4 · num=1 (curr)</text>
+        <text x="583" y="80" text-anchor="middle" fill="var(--foreground)" font-size="7.6">max(11, 11+1)</text>
+        <text x="583" y="106" text-anchor="middle" fill="var(--success)" font-size="11" font-weight="700">ans = 12!</text>
+
+        <!-- Bottom note -->
+        <rect x="22" y="138" width="618" height="32" rx="6" fill="var(--card)" stroke="var(--border)" />
+        <text x="331" y="158" text-anchor="middle" fill="var(--foreground)" font-size="8.2">Only <tspan fill="var(--warning)" font-weight="700">prev2</tspan> and <tspan fill="var(--chart-2)" font-weight="700">prev1</tspan> are needed to compute <tspan fill="var(--success)" font-weight="700">curr</tspan> &rarr; drop the entire array for O(1) space!</text>
+      </svg>
+      <figcaption class="figure-caption">Figure 61.5 — Always derive the recurrence cleanly on paper first, verify base cases, and only compress dp[i-2], dp[i-1] to O(1) variables once the transition is rock-solid!</figcaption>
+    </figure>
+  </section>
+
+  <!-- RAPID RETENTION CHECK -->
+  <section class="space-y-4 pt-4 border-t border-[var(--border)] measure">
+    <h3 class="section-heading font-bold">4. 3-Minute Rapid Retention Check</h3>
+    <div class="space-y-3 text-sm text-[var(--muted-foreground)]">
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q1: p99 jumps from 80 ms to 1,200 ms, yet average pod CPU is only 32%. What are your top two immediate checks?</p>
+        <p>(1) Check <code class="inline-code">/sys/fs/cgroup/cpu.stat</code> for Kubernetes CFS CPU throttling (<code class="inline-code">nr_throttled / nr_periods</code>) caused by tight <code class="inline-code">limits.cpu</code> freezing multi-threaded bursts; (2) inspect off-CPU / mutex-block profiles and distributed traces for lock convoys or thread/connection pool waits.</p>
+      </div>
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q2: On a differential CPU flamegraph, what do the X-axis, Y-axis, wide flat tops, and red coloring signify?</p>
+        <p>The Y-axis is stack depth, the X-axis is total sample proportion (sorted alphabetically, NOT chronological time), wide flat tops ("plateaus") reveal functions burning actual self-time CPU, and red highlights stack frames whose CPU consumption increased versus the baseline window.</p>
+      </div>
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q3: Why does a single 1% GC stall on one shard degrade nearly 20% of user requests in a fan-out=20 architecture?</p>
+        <p>Because the user waits for the slowest of the 20 parallel RPCs ("The Tail at Scale"): the chance all 20 avoid the 1% stall is <code class="inline-code">0.99^20 = 81.8%</code>, leaving <code class="inline-code">18.2%</code> of users hitting tail latency!</p>
+      </div>
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q4: What is the state transition for House Robber (LC #198), and why can its space shrink from O(N) to O(1)?</p>
+        <p><code class="inline-code">dp[i] = max(dp[i - 1], dp[i - 2] + nums[i])</code> (skip house <code class="inline-code">i</code> vs rob house <code class="inline-code">i</code> plus best up to <code class="inline-code">i - 2</code>). Because each step reads only the prior two states, storing just two rolling variables (<code class="inline-code">prev2, prev1</code>) eliminates the DP array completely!</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- FURTHER READING -->
+  <section class="space-y-3 pt-4 border-t border-[var(--border)] measure">
+    <h3 class="section-heading font-bold">Optional Further Reading</h3>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><a href="https://www.brendangregg.com/flamegraphs.html" target="_blank" rel="noopener noreferrer" class="underline text-[var(--primary)]">Brendan Gregg · Flame Graphs &amp; Off-CPU Analysis</a> — Definitive handbook on on-CPU, off-CPU, and differential flamegraphs plus the USE Method.</li>
+      <li><a href="https://opentelemetry.io/docs/specs/otel/profiles/" target="_blank" rel="noopener noreferrer" class="underline text-[var(--primary)]">OpenTelemetry · Profiles Signal Specification</a> — Official architecture for always-on eBPF continuous profiling linked directly to distributed traces.</li>
+      <li><a href="https://research.google/pubs/the-tail-at-scale/" target="_blank" rel="noopener noreferrer" class="underline text-[var(--primary)]">Jeffrey Dean &amp; Luiz André Barroso · The Tail at Scale</a> — Classic Google paper explaining fan-out latency amplification and hedged requests.</li>
+    </ul>
+  </section>
+
+  <label class="day-complete-box">
+    <input type="checkbox" class="day-done-check" data-day="61" />
+    <span class="day-done-body space-y-0.5">
+      <span class="day-done-title block font-semibold text-sm">Mark Day 61 Complete</span>
+      <span class="block text-xs text-[var(--muted-foreground)]">Completed Production Debugging #1 (On-CPU vs Off-CPU, eBPF Flamegraphs, CFS Throttling, GC Pauses) &amp; LC #70 / #198.</span>
+    </span>
+  </label>
+</article>
