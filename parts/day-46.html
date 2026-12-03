@@ -1,0 +1,461 @@
+<article id="day-46" tabindex="-1" data-part="5" data-nav="Day 46 · AI #6: Two-Tower RecSys & Feature Stores" data-time="~60 min (80/20)" class="space-y-10">
+  <header class="space-y-3 measure">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 46 of 90 · Part V: AI/ML Infrastructure &amp; Graphs · ~48 min reading + ~12 min coding</p>
+    <h2 class="day-heading font-bold">AI Blueprint #6: Real-Time Personalization, Two-Tower Retrieval &amp; Feature Stores (Online/Offline Parity, Feast/Valkey &amp; Feedback Loops)</h2>
+    <p class="text-[var(--muted-foreground)]">
+      Master TikTok, YouTube, Meta Reels, and Amazon's highest-revenue ML systems round: narrowing 100M items to 20 ranked cards inside an 80 ms budget via the 4-stage RecSys funnel, Two-Tower ANN candidate generation, defeating training-serving skew with Point-in-Time Feature Stores, sub-5-second streaming session feedback, and Dijkstra's Shortest Path (LC #743).
+    </p>
+  </header>
+
+  <section class="nutshell-box measure space-y-2.5">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Never run a heavy Deep Ranker over 100M items:</strong> Score 100M candidates with a 4-stage funnel (<strong class="text-[var(--foreground)]">Retrieval 100M &rarr; 1,000</strong> via Two-Tower ANN &rarr; <strong class="text-[var(--foreground)]">Pre-Rank 200</strong> &rarr; <strong class="text-[var(--foreground)]">Heavy Ranker 200 &rarr; 50</strong> with rich cross-features &rarr; <strong class="text-[var(--foreground)]">Re-Ranker Top-20</strong> enforcing diversity, freshness &amp; business rules) all inside <strong>&lt; 80 ms p99!</strong></li>
+      <li><strong class="text-[var(--foreground)]">Two-Tower decoupling unlocks O(log N) retrieval:</strong> Train a User Tower and Item Tower jointly with contrastive softmax loss so dot-product similarity predicts engagement—then pre-compute all 100M item vectors offline into ScaNN/HNSW so online serving runs ONLY the User Tower once per request!</li>
+      <li><strong class="text-[var(--foreground)]">Training-Serving Skew &amp; Data Leakage silently ruin RecSys models:</strong> Always train on exact <strong class="text-[var(--foreground)]">Point-in-Time (AS-OF) Feature Snapshots</strong> logged at impression time (or reconstructed by a Feature Store like Feast/Tecton) using one shared transformation definition for both offline Parquet and online Valkey!</li>
+      <li><strong class="text-[var(--foreground)]">Sub-5-second streaming features drive modern engagement:</strong> Stream clicks, skips, and dwell time through Kafka &rarr; Flink into Valkey Online Feature Store so a user's last 10 interactions reshape their very next scroll—paired with explore/exploit bandits solving item cold-start!</li>
+      <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Graph Mastery #6 — Weighted Single-Source Shortest Path via <strong class="text-[var(--foreground)]">Dijkstra's Min-Heap Algorithm</strong> (<em>Network Delay Time</em>, LC #743) in <code class="inline-code">O((V + E) log V)</code> time.</li>
+    </ul>
+  </section>
+
+  <!-- SECTION 1 -->
+  <section class="measure space-y-4 text-[var(--muted-foreground)]">
+    <h3 class="section-heading font-bold text-[var(--foreground)]">1. Requirements, Scale Math &amp; The 4-Stage RecSys Funnel (TikTok / YouTube / Meta Bar)</h3>
+    <p>
+      "Design YouTube Home / TikTok For-You / E-Commerce Real-Time Recommendations" accounts for billions of dollars of annual revenue across Big Tech—and interviewers immediately check whether you can balance <strong class="text-[var(--foreground)]">strict 80 ms serving latency against deep neural model expressiveness and real-time behavioral adaptation</strong>. Start with exact sizing math:
+    </p>
+    <ul class="list-disc pl-5 space-y-1.5">
+      <li><strong class="text-[var(--foreground)]">Scale &amp; Feature Read Amplification:</strong> <strong>300M DAU</strong>, <strong>200,000 peak recommendation QPS</strong> across a catalog of <strong>100,000,000 active items/videos</strong>. Notice the hidden I/O bomb: if Stage 3's Heavy Ranker scores <strong>200 candidate items</strong> per request and each item needs 50 dense/sparse features from your Online Feature Store, 200K QPS &times; 200 items = <strong>40,000,000 feature-row lookups/sec!</strong> That is impossible on a relational DB and expensive even over network RPCs unless you batch item features via pipelined Valkey/Aerospike <code class="inline-code">MGET</code> + in-process L1 LRU caching inside the ranking pods (remembering Day 16's hot-key Zipf law: 1% of viral items account for 60% of candidate lookups!).</li>
+      <li><strong class="text-[var(--foreground)]">Latency Budget (&lt; 80 ms Server-Side p99):</strong>
+        Online User Feature fetch (Valkey): <strong>5 ms</strong> &rarr;
+        Parallel Candidate Retrieval (Two-Tower ANN + Social/Trending + Cold-Start Bandit = 1,000 IDs): <strong>18 ms</strong> &rarr;
+        Batch Item Feature Hydration (L1 + Valkey MGET): <strong>10 ms</strong> &rarr;
+        Heavy GPU/ONNX Ranker (200 candidates &times; multi-task heads: <code class="inline-code">P(click), P(watch_complete), P(purchase), P(hide)</code>): <strong>32 ms</strong> &rarr;
+        Re-Ranking (MMR diversity, creator caps, ad interleaving): <strong>6 ms</strong> &rarr; <strong>Total ~71 ms!</strong>
+      </li>
+      <li><strong class="text-[var(--foreground)]">Freshness SLA:</strong> Newly uploaded videos/products must enter candidate indexes in <strong>&lt; 60 seconds</strong>, and live user clicks/skips must update online session features in <strong>&lt; 5 seconds</strong>!</li>
+    </ul>
+  </section>
+
+  <!-- Figure 46.1: 4-Stage Recommendation Funnel Architecture -->
+  <figure class="book-figure">
+    <svg viewBox="0 0 660 232" class="w-full h-auto" role="img" aria-labelledby="fig461-title fig461-desc">
+      <title id="fig461-title">Figure 46.1: Four-Stage Real-Time Personalization Funnel (100M Items &rarr; Top-20 in &lt;80 ms)</title>
+      <desc id="fig461-desc">Progressive funnel narrowing left-to-right across four stages: Stage 1 Multi-Source Retrieval (Two-Tower ANN + Trending + Explore Bandit reduces 100M -> 1,000 in 18ms); Stage 2 Light Pre-Ranker (fast distilled MLP reduces 1,000 -> 200 in 8ms); Stage 3 Heavy Multi-Task Ranker (DLRM/Transformer with cross-features hydrated from Valkey Online Feature Store scores 200 -> 50 in 32ms); Stage 4 Business &amp; Diversity Re-Ranker (MMR topic spread, seen-item Bloom filter, creator cap, ad slots emits Top-20 in 6ms).</desc>
+
+      <defs>
+        <marker id="arr461p" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--primary)" />
+        </marker>
+      </defs>
+
+      <!-- Stage 1 -->
+      <rect x="10" y="16" width="144" height="148" rx="8" fill="color-mix(in srgb, var(--primary) 10%, var(--card))" stroke="var(--primary)" stroke-width="1.5" />
+      <text x="82" y="36" text-anchor="middle" fill="var(--primary)" font-size="9.2" font-weight="700">1. RETRIEVAL</text>
+      <text x="82" y="53" text-anchor="middle" fill="var(--foreground)" font-size="8.6" font-weight="700">100M &rarr; 1,000</text>
+      <text x="82" y="72" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.9">&bull; Two-Tower ANN</text>
+      <text x="82" y="87" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.9">&bull; Item-to-Item Co-Click</text>
+      <text x="82" y="102" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.9">&bull; Geo/Trending Hot</text>
+      <text x="82" y="117" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.9">&bull; Cold-Start Bandit</text>
+      <text x="82" y="148" text-anchor="middle" fill="var(--primary)" font-size="8.2" font-weight="700">Budget: 18 ms</text>
+
+      <!-- Stage 2 -->
+      <rect x="174" y="28" width="136" height="124" rx="8" fill="color-mix(in srgb, var(--chart-2) 10%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+      <text x="242" y="48" text-anchor="middle" fill="var(--chart-2)" font-size="9.2" font-weight="700">2. PRE-RANK</text>
+      <text x="242" y="65" text-anchor="middle" fill="var(--foreground)" font-size="8.6" font-weight="700">1,000 &rarr; 200</text>
+      <text x="242" y="85" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.9">&bull; Seen-Item Bloom Filter</text>
+      <text x="242" y="100" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.9">&bull; Distilled Tiny MLP</text>
+      <text x="242" y="115" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.9">&bull; Cheap Static Features</text>
+      <text x="242" y="138" text-anchor="middle" fill="var(--chart-2)" font-size="8.2" font-weight="700">Budget: 8 ms</text>
+
+      <!-- Stage 3 -->
+      <rect x="330" y="20" width="154" height="140" rx="8" fill="color-mix(in srgb, var(--warning) 10%, var(--card))" stroke="var(--warning)" stroke-width="1.5" />
+      <text x="407" y="40" text-anchor="middle" fill="var(--warning)" font-size="9.2" font-weight="700">3. HEAVY RANKER</text>
+      <text x="407" y="57" text-anchor="middle" fill="var(--foreground)" font-size="8.6" font-weight="700">200 &rarr; 50</text>
+      <text x="407" y="76" text-anchor="middle" fill="var(--foreground)" font-size="7.9">DLRM / Deep Cross Net</text>
+      <text x="407" y="92" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">Multi-Task Heads:</text>
+      <text x="407" y="106" text-anchor="middle" fill="var(--foreground)" font-size="7.7" font-family="monospace">w1*Click + w2*Dwell</text>
+      <text x="407" y="119" text-anchor="middle" fill="var(--foreground)" font-size="7.7" font-family="monospace">+ w3*Share - w4*Hide</text>
+      <text x="407" y="144" text-anchor="middle" fill="var(--warning)" font-size="8.2" font-weight="700">Budget: 32 ms (GPU)</text>
+
+      <!-- Stage 4 -->
+      <rect x="504" y="34" width="146" height="112" rx="8" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" stroke-width="1.6" />
+      <text x="577" y="54" text-anchor="middle" fill="var(--success)" font-size="9.2" font-weight="700">4. RE-RANKER</text>
+      <text x="577" y="71" text-anchor="middle" fill="var(--foreground)" font-size="8.6" font-weight="700">50 &rarr; Top-20</text>
+      <text x="577" y="90" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.9">&bull; MMR Topic Diversity</text>
+      <text x="577" y="105" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.9">&bull; Creator/Safety Caps</text>
+      <text x="577" y="120" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.9">&bull; Explore + Ad Slots</text>
+      <text x="577" y="136" text-anchor="middle" fill="var(--success)" font-size="8.2" font-weight="700">Budget: 6 ms</text>
+
+      <!-- Bottom Online Feature Store Bar -->
+      <rect x="10" y="180" width="640" height="40" rx="7" fill="var(--content)" stroke="var(--border)" />
+      <text x="330" y="197" text-anchor="middle" fill="var(--primary)" font-size="8.8" font-weight="700">ONLINE FEATURE STORE (VALKEY / AEROSPIKE + IN-POD L1 LRU CACHE · 40M LOOKUPS/SEC)</text>
+      <text x="330" y="212" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">Hydrates User 5s Streaming Session Features + Batch Item Stats + Logs Exact Feature Snapshot to Kafka for Zero-Skew Training!</text>
+
+      <!-- Arrows -->
+      <line x1="154" y1="90" x2="173" y2="90" stroke="var(--primary)" stroke-width="1.6" marker-end="url(#arr461p)" />
+      <line x1="310" y1="90" x2="329" y2="90" stroke="var(--primary)" stroke-width="1.6" marker-end="url(#arr461p)" />
+      <line x1="484" y1="90" x2="503" y2="90" stroke="var(--primary)" stroke-width="1.6" marker-end="url(#arr461p)" />
+    </svg>
+    <figcaption><strong>Figure 46.1.</strong> Separating cheap high-recall retrieval from expressive cross-feature ranking lets you inspect 100M items while focusing 80% of GPU FLOPS strictly on the winning 200 candidates.</figcaption>
+  </figure>
+
+  <!-- SECTION 2 -->
+  <section class="space-y-5">
+    <h3 class="section-heading font-bold">2. Two-Tower Retrieval, Point-in-Time Feature Stores &amp; Real-Time Feedback Loops</h3>
+    <div class="measure space-y-4 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">2.1 Why Two-Tower Neural Retrieval Dominates Stage 1 (and Its Exact Limitation)</h4>
+      <p>
+        How do you score 100 million videos for Alice in 15 milliseconds? You cannot pass <code class="inline-code">(Alice, Video_i)</code> pairs through a cross-attention neural network 100 million times! Instead, build a <strong class="text-[var(--foreground)]">Two-Tower (Dual-Encoder) Neural Network</strong> (Figure 46.2):
+      </p>
+      <ul class="list-disc pl-5 space-y-1.5">
+        <li><strong class="text-[var(--foreground)]">Zero Cross-Interaction Until the Final Dot Product:</strong> The <em>Item Tower</em> consumes strictly item features (title/video embedding, creator ID, category, freshness) and outputs a normalized 128-dim vector <code class="inline-code">v_item</code>. The <em>User Tower</em> consumes strictly user + real-time context features (demographics, last 20 clicked item embeddings, device, local hour) and outputs a 128-dim vector <code class="inline-code">u_user</code>. During training, maximize <code class="inline-code">dot(u_user, v_item_pos)</code> against in-batch sampled negatives (corrected for sampling popularity bias via log-Q correction!).</li>
+        <li><strong class="text-[var(--foreground)]">Offline Index + Online Single Inference:</strong> Pre-compute all 100M item vectors offline (updating incrementally every minute as new items arrive!) and load them into a sharded ANN vector index (ScaNN / Faiss IVF-PQ / DiskANN). At request time, run the User Tower <em>just once</em> (~5 ms) and execute one Maximum Inner Product Search (MIPS) to retrieve Alice's Top-500 candidates in ~10 ms!</li>
+        <li><strong class="text-[var(--foreground)]">Why You Still Need Stage 3 Heavy Ranking:</strong> Because the two towers never interact until the final dot product, a Two-Tower model cannot express fine-grained cross-features like <em>"User explicitly searched this creator 3 times today AND item price is 20% below user's historical average basket!"</em> Stage 3's Heavy Ranker (DLRM / Deep &amp; Cross Network / HSTU) computes those rich cross-interactions strictly over the final 200 candidates!</li>
+      </ul>
+    </div>
+
+    <!-- Figure 46.2: Two-Tower Retrieval Mechanics -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 192" class="w-full h-auto" role="img" aria-labelledby="fig462-title fig462-desc">
+        <title id="fig462-title">Figure 46.2: Two-Tower Neural Retrieval — Online User Tower Querying Pre-Indexed Offline Item Vectors via ANN MIPS</title>
+        <desc id="fig462-desc">Left side (Online Request Path — 5ms): Live user profile + last 10 clicked items + time/device pass through User Tower MLP producing 128-dim user vector u. Right side (Offline/Streaming Index Path): 100M items pass through Item Tower MLP producing pre-computed 128-dim item vectors indexed in ScaNN/HNSW. Top center computes fast Approximate Maximum Inner Product Search dot(u, v) returning Top-500 candidates in 10ms.</desc>
+
+        <!-- Online User Tower -->
+        <rect x="10" y="16" width="214" height="160" rx="8" fill="color-mix(in srgb, var(--primary) 9%, var(--card))" stroke="var(--primary)" stroke-width="1.5" />
+        <text x="117" y="36" text-anchor="middle" fill="var(--primary)" font-size="9.4" font-weight="700">ONLINE USER TOWER (5 ms)</text>
+        <rect x="24" y="48" width="186" height="36" rx="5" fill="var(--content)" stroke="var(--border)" />
+        <text x="117" y="64" text-anchor="middle" fill="var(--foreground)" font-size="8">User Profile + Last 10 Clicks</text>
+        <text x="117" y="77" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.6">+ Device / Local Hour / Geo</text>
+        <text x="117" y="100" text-anchor="middle" fill="var(--primary)" font-size="11" font-weight="700">&darr;</text>
+        <rect x="24" y="108" width="186" height="28" rx="5" fill="color-mix(in srgb, var(--primary) 18%, var(--card))" stroke="var(--primary)" />
+        <text x="117" y="126" text-anchor="middle" fill="var(--primary)" font-size="8.3" font-weight="700">MLP / Transformer &rarr; u (128-d)</text>
+        <text x="117" y="158" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">Computed ONCE per request!</text>
+
+        <!-- Center MIPS ANN -->
+        <rect x="246" y="42" width="168" height="108" rx="8" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" stroke-width="1.6" />
+        <text x="330" y="64" text-anchor="middle" fill="var(--success)" font-size="9.4" font-weight="700">ANN MIPS (10 ms)</text>
+        <text x="330" y="84" text-anchor="middle" fill="var(--foreground)" font-size="8.6" font-weight="700" font-family="monospace">argmax dot(u, v_i)</text>
+        <text x="330" y="104" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">ScaNN / Faiss IVF-PQ</text>
+        <text x="330" y="120" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">100M &rarr; Top-500 IDs</text>
+        <text x="330" y="138" text-anchor="middle" fill="var(--success)" font-size="7.9" font-weight="700">O(log N) Sub-linear!</text>
+
+        <!-- Offline Item Tower -->
+        <rect x="436" y="16" width="214" height="160" rx="8" fill="color-mix(in srgb, var(--chart-2) 9%, var(--card))" stroke="var(--chart-2)" stroke-width="1.5" />
+        <text x="543" y="36" text-anchor="middle" fill="var(--chart-2)" font-size="9.4" font-weight="700">OFFLINE / CDC ITEM TOWER</text>
+        <rect x="450" y="48" width="186" height="36" rx="5" fill="var(--content)" stroke="var(--border)" />
+        <text x="543" y="64" text-anchor="middle" fill="var(--foreground)" font-size="8">100M Items: Multimodal Embed,</text>
+        <text x="543" y="77" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.6">Creator ID, Category, Freshness</text>
+        <text x="543" y="100" text-anchor="middle" fill="var(--chart-2)" font-size="11" font-weight="700">&darr;</text>
+        <rect x="450" y="108" width="186" height="28" rx="5" fill="color-mix(in srgb, var(--chart-2) 18%, var(--card))" stroke="var(--chart-2)" />
+        <text x="543" y="126" text-anchor="middle" fill="var(--chart-2)" font-size="8.3" font-weight="700">Pre-Compute v_i (128-d)</text>
+        <text x="543" y="158" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">Streaming upsert &lt;60s for new items!</text>
+
+        <!-- Arrows -->
+        <line x1="224" y1="96" x2="245" y2="96" stroke="var(--primary)" stroke-width="1.6" />
+        <line x1="436" y1="96" x2="415" y2="96" stroke="var(--chart-2)" stroke-width="1.6" />
+      </svg>
+      <figcaption><strong>Figure 46.2.</strong> Remember log-Q negative sampling bias correction during Two-Tower training: without subtracting <code class="inline-code">log(P(item))</code> from in-batch negative logits, ultra-popular viral items get penalized too heavily as random negatives!</figcaption>
+    </figure>
+
+    <!-- Table 46.1 -->
+    <div tabindex="0" role="region" aria-labelledby="t461-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t461-cap">Table 46.1. Four-Stage Personalization Funnel Budget &amp; Optimization Summary.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Stage</th>
+            <th scope="col">Candidate Count</th>
+            <th scope="col">Primary Goal &amp; Model</th>
+            <th scope="col">p99 Budget &amp; Hardware</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">1. Retrieval</th>
+            <td data-label="Count">100M &rarr; 1,000</td>
+            <td data-label="Goal">Maximize Recall (Two-Tower ANN + Graph + Bandit)</td>
+            <td data-label="Budget">15–20 ms (CPU SIMD / ScaNN)</td>
+          </tr>
+          <tr>
+            <th scope="row">2. Pre-Ranking</th>
+            <td data-label="Count">1,000 &rarr; 200</td>
+            <td data-label="Goal">Fast coarse filter + Bloom seen-item dedup (Tiny MLP)</td>
+            <td data-label="Budget">8 ms (CPU)</td>
+          </tr>
+          <tr>
+            <th scope="row">3. Heavy Ranking</th>
+            <td data-label="Count">200 &rarr; 50</td>
+            <td data-label="Goal">Maximize Precision (DLRM/DCN/Transformer multi-task)</td>
+            <td data-label="Budget">30–35 ms (GPU TensorRT / ONNX)</td>
+          </tr>
+          <tr>
+            <th scope="row">4. Re-Ranking</th>
+            <td data-label="Count">50 &rarr; 20</td>
+            <td data-label="Goal">Listwise utility: MMR diversity, fatigue, safety, ads</td>
+            <td data-label="Budget">5–8 ms (CPU business logic)</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="measure space-y-4 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">2.2 Defeating Training-Serving Skew: Feature Stores &amp; Impression-Time Feature Logging</h4>
+      <p>
+        Ask any veteran ML Engineering Manager what broke their last 3 recommendation launches and 80% will answer immediately: <strong class="text-[var(--foreground)]">Training-Serving Skew &amp; Temporal Label Leakage!</strong> Suppose a data scientist trains a ranker by joining yesterday's clicks against today's <code class="inline-code">items.total_likes_7d</code> table. That offline column secretly includes the <em>future</em> likes the video earned AFTER the user clicked—giving an illusionary 0.94 offline AUC that crashes -12% CTR in live A/B testing! Or worse: Python Pandas normalizes missing prices as <code class="inline-code">-1.0</code> offline while the online Go service sends <code class="inline-code">0.0</code>!
+      </p>
+      <p>
+        Eliminate both bugs structurally with a <strong class="text-[var(--foreground)]">Unified Feature Store (Feast / Tecton) + Impression-Time Feature Logging</strong> (Figure 46.3): define every feature transformation once in a versioned registry materializing dual sinks—<strong>Offline Iceberg/Parquet</strong> (queried strictly via <code class="inline-code">AS-OF</code> timestamp joins: <code class="inline-code">feature_ts &le; impression_ts</code>!) and <strong>Online Valkey/Aerospike</strong>. Even stronger for sub-second streaming features (like <em>"clicks in the last 60 seconds"</em>): log the <strong>exact online feature vector that Stage 3 actually saw at serving time</strong> asynchronously into Kafka, then join it later in Flink with delayed click/purchase/skip labels (5-minute attribution window) to emit 100% skew-free training examples!
+      </p>
+    </div>
+
+    <!-- Figure 46.3: Unified Feature Store & Impression-Time Logging -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 194" class="w-full h-auto" role="img" aria-labelledby="fig463-title fig463-desc">
+        <title id="fig463-title">Figure 46.3: Eliminating Training-Serving Skew via Unified Feature Store &amp; Impression-Time Feature Logging</title>
+        <desc id="fig463-desc">Single Feature Definition Registry drives both Streaming Flink (updating Valkey Online Store in &lt;2s) and Batch Spark (writing S3 Iceberg Offline Store with timestamps). During serving, Heavy Ranker reads Valkey AND logs the exact served feature vector (request_id + features) to Kafka; a Flink Attribution Joiner matches it against delayed Click/Dwell/Skip labels within a 5-min window to produce 100% zero-skew training records.</desc>
+
+        <rect x="10" y="14" width="166" height="164" rx="8" fill="color-mix(in srgb, var(--primary) 9%, var(--card))" stroke="var(--primary)" stroke-width="1.5" />
+        <text x="93" y="35" text-anchor="middle" fill="var(--primary)" font-size="9.2" font-weight="700">FEATURE REGISTRY</text>
+        <text x="93" y="54" text-anchor="middle" fill="var(--foreground)" font-size="8">1 Single Transform DSL:</text>
+        <text x="93" y="70" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">&bull; Null/Default Rules</text>
+        <text x="93" y="85" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">&bull; Z-Score / Bucket Bins</text>
+        <text x="93" y="100" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">&bull; 5m / 1h / 7d Windows</text>
+        <rect x="22" y="116" width="142" height="46" rx="5" fill="var(--content)" stroke="var(--border)" />
+        <text x="93" y="135" text-anchor="middle" fill="var(--success)" font-size="8" font-weight="700">Identical Logic Online</text>
+        <text x="93" y="150" text-anchor="middle" fill="var(--success)" font-size="8" font-weight="700">&amp; Offline (0 Skew!)</text>
+
+        <!-- Online Path -->
+        <rect x="204" y="14" width="204" height="76" rx="7" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="306" y="34" text-anchor="middle" fill="var(--success)" font-size="9" font-weight="700">ONLINE PATH (FLINK &rarr; VALKEY)</text>
+        <text x="306" y="52" text-anchor="middle" fill="var(--foreground)" font-size="8.1">Sub-5s session clicks &amp; dwells</text>
+        <text x="306" y="68" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.9">Served to Ranker + Logged to Kafka!</text>
+
+        <!-- Offline Path -->
+        <rect x="204" y="102" width="204" height="76" rx="7" fill="color-mix(in srgb, var(--chart-2) 10%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+        <text x="306" y="122" text-anchor="middle" fill="var(--chart-2)" font-size="9" font-weight="700">OFFLINE PATH (ICEBERG AS-OF)</text>
+        <text x="306" y="140" text-anchor="middle" fill="var(--foreground)" font-size="8.1">Point-in-Time Join: <tspan font-family="monospace">feat_ts &le; imp_ts</tspan></text>
+        <text x="306" y="156" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.9">Zero future label leakage!</text>
+
+        <!-- Right: Streaming Attribution Joiner -->
+        <rect x="436" y="14" width="214" height="164" rx="8" fill="color-mix(in srgb, var(--warning) 9%, var(--card))" stroke="var(--warning)" stroke-width="1.5" />
+        <text x="543" y="35" text-anchor="middle" fill="var(--warning)" font-size="9.2" font-weight="700">IMPRESSION-LABEL JOINER</text>
+        <text x="543" y="57" text-anchor="middle" fill="var(--foreground)" font-size="8.1">Join on <tspan font-family="monospace">request_id + item_id</tspan></text>
+        <text x="543" y="75" text-anchor="middle" fill="var(--foreground)" font-size="8.1">Wait 5m Attribution Window:</text>
+        <text x="543" y="93" text-anchor="middle" fill="var(--success)" font-size="8">&bull; Positive: Click / Watch &gt; 80%</text>
+        <text x="543" y="109" text-anchor="middle" fill="var(--error)" font-size="8">&bull; Negative: Impressed &amp; Skipped</text>
+        <text x="543" y="129" text-anchor="middle" fill="var(--foreground)" font-size="8">Emits Continuous Online-Learning</text>
+        <text x="543" y="144" text-anchor="middle" fill="var(--foreground)" font-size="8">shards every 15–60 minutes!</text>
+        <text x="543" y="164" text-anchor="middle" fill="var(--warning)" font-size="8" font-weight="700">Exact Serving Vector Preserved!</text>
+
+        <line x1="176" y1="54" x2="203" y2="54" stroke="var(--success)" stroke-width="1.5" />
+        <line x1="176" y1="138" x2="203" y2="138" stroke="var(--chart-2)" stroke-width="1.5" />
+        <line x1="408" y1="54" x2="435" y2="70" stroke="var(--warning)" stroke-width="1.5" />
+        <line x1="408" y1="138" x2="435" y2="122" stroke="var(--warning)" stroke-width="1.5" />
+      </svg>
+      <figcaption><strong>Figure 46.3.</strong> Logging served feature snapshots asynchronously on 100% (or sampled) impressions is how TikTok and Meta achieve continuous near-real-time model fine-tuning with zero training-serving skew!</figcaption>
+    </figure>
+
+    <!-- Figure 46.4: Cold-Start Exploration, Position Debiasing & Filter Bubble Defense -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 176" class="w-full h-auto" role="img" aria-labelledby="fig464-title fig464-desc">
+        <title id="fig464-title">Figure 46.4: Solving Cold-Start Items, Position Bias &amp; Filter-Bubble Feedback Loops</title>
+        <desc id="fig464-desc">Three engineering defenses against RecSys feedback traps: (1) Cold-Start Traffic Allocation (reserve 5-8% explore slots via Thompson Sampling / Upper Confidence Bound giving every fresh item 500 guaranteed impressions to prove its CTR), (2) Position-Bias Modeling (feed serving_slot_position as a training feature, then set position=0 at inference so Slot #1 isn't artificially inflated!), and (3) MMR Diversity + Negative Signals (penalize repetitive clusters &amp; weight explicit Hide/Skip heavily).</desc>
+
+        <rect x="10" y="14" width="204" height="148" rx="8" fill="color-mix(in srgb, var(--primary) 9%, var(--card))" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="112" y="34" text-anchor="middle" fill="var(--primary)" font-size="9" font-weight="700">1. COLD-START BANDITS</text>
+        <text x="112" y="55" text-anchor="middle" fill="var(--foreground)" font-size="8.1">New video has 0 clicks yet!</text>
+        <text x="112" y="74" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">&bull; Seed via content embed</text>
+        <text x="112" y="89" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">&bull; Reserve 5% explore slots</text>
+        <text x="112" y="104" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">&bull; Thompson Sampling boosts</text>
+        <text x="112" y="119" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">  high-variance fresh items</text>
+        <text x="112" y="145" text-anchor="middle" fill="var(--primary)" font-size="8" font-weight="700">Fast 500-view graduation!</text>
+
+        <rect x="228" y="14" width="204" height="148" rx="8" fill="color-mix(in srgb, var(--warning) 9%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
+        <text x="330" y="34" text-anchor="middle" fill="var(--warning)" font-size="9" font-weight="700">2. POSITION DEBIASING</text>
+        <text x="330" y="55" text-anchor="middle" fill="var(--foreground)" font-size="8.1">Slot #1 gets 4&times; clicks purely</text>
+        <text x="330" y="70" text-anchor="middle" fill="var(--foreground)" font-size="8.1">because it sits at the top!</text>
+        <text x="330" y="92" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">&bull; Train side-tower on <tspan font-family="monospace">pos_id</tspan></text>
+        <text x="330" y="108" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">&bull; Drop / freeze <tspan font-family="monospace">pos=0</tspan> online</text>
+        <text x="330" y="145" text-anchor="middle" fill="var(--warning)" font-size="8" font-weight="700">Learns TRUE item relevance!</text>
+
+        <rect x="446" y="14" width="204" height="148" rx="8" fill="color-mix(in srgb, var(--success) 9%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+        <text x="548" y="34" text-anchor="middle" fill="var(--success)" font-size="9" font-weight="700">3. DIVERSITY &amp; SAFETY</text>
+        <text x="548" y="55" text-anchor="middle" fill="var(--foreground)" font-size="8.1">Pure click-max = clickbait!</text>
+        <text x="548" y="74" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">&bull; MMR penalizes redundant</text>
+        <text x="548" y="89" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">  back-to-back topics</text>
+        <text x="548" y="104" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">&bull; Optimize long-term dwell</text>
+        <text x="548" y="119" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">  &amp; penalize Hide/Report</text>
+        <text x="548" y="145" text-anchor="middle" fill="var(--success)" font-size="8" font-weight="700">Protects 30-day retention!</text>
+      </svg>
+      <figcaption><strong>Figure 46.4.</strong> Calling out Position Bias (shallow side-tower during training, frozen at serving) and Explore/Exploit cold-start budgets is an instant Staff ML Systems signal at Meta, YouTube, and TikTok!</figcaption>
+    </figure>
+
+    <!-- Table 46.2 -->
+    <div tabindex="0" role="region" aria-labelledby="t462-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t462-cap">Table 46.2. Real-Time Personalization 3 AM Failure Modes &amp; Graceful Fallbacks.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Failure Mode</th>
+            <th scope="col">User Symptom</th>
+            <th scope="col">Automated Graceful Fallback</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Online Feature Store Lag / Down</th>
+            <td data-label="Symptom">Ranker blocks waiting on Valkey; feed times out</td>
+            <td data-label="Fallback">Circuit-break at 15 ms &rarr; serve L1 pod cache + default imputation &rarr; fallback to pre-computed cohort Top-100!</td>
+          </tr>
+          <tr>
+            <th scope="row">Bad Model Checkpoint Push</th>
+            <td data-label="Symptom">CTR / Watch-Time crashes 15% on 1% canary due to NaN feature scaling</td>
+            <td data-label="Fallback">Shadow-score distribution KS-test in CI + automated rollback if canary CTR drops &gt; 2% in 10 min</td>
+          </tr>
+          <tr>
+            <th scope="row">Stale Seen-Item Bloom Filter</th>
+            <td data-label="Symptom">Users repeatedly see exact same 10 videos on refresh</td>
+            <td data-label="Fallback">Append impression IDs immediately into client + edge 24h rotating Bloom/Cuckoo filter before next fetch!</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- Listing 46.1 -->
+    <div>
+      <p class="code-caption">Listing 46.1 · sql/point_in_time_features.sql — Zero-Leakage AS-OF Point-in-Time Feature Join (DuckDB / Spark / Snowflake SQL)</p>
+<pre class="book-code"><code class="language-sql">-- Reconstruct EXACT feature values visible BEFORE each impression_ts (zero future leakage!)
+SELECT
+  imp.request_id,
+  imp.user_id,
+  imp.item_id,
+  imp.impression_ts,
+  imp.slot_position,                                     -- Side-tower position-bias feature
+  COALESCE(uf.clicks_last_1h, 0)         AS user_clicks_1h,
+  COALESCE(it.ctr_last_24h, 0.02)        AS item_ctr_24h,
+  CASE WHEN lbl.watch_sec &gt;= 15 THEN 1 ELSE 0 END AS label_engaged
+FROM impression_logs imp
+ASOF LEFT JOIN user_features_history uf
+  ON imp.user_id = uf.user_id
+ AND imp.impression_ts &gt;= uf.feature_ts                  -- Strictly past/present feature only!
+ASOF LEFT JOIN item_features_history it
+  ON imp.item_id = it.item_id
+ AND imp.impression_ts &gt;= it.feature_ts
+LEFT JOIN engagement_labels lbl
+  ON imp.request_id = lbl.request_id AND imp.item_id = lbl.item_id;</code></pre>
+    </div>
+  </section>
+
+  <!-- SECTION 3: 20% CODING BLOCK -->
+  <section class="space-y-5 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-2">
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~12 Minutes</p>
+      <h3 class="section-heading font-bold">3. Graph Mastery #6: Weighted Shortest Path (<code class="inline-code">Network Delay Time</code> LC #743 — Dijkstra's Algorithm)</h3>
+      <p class="text-[var(--muted-foreground)]">
+        BFS finds shortest paths strictly when every edge weight equals 1. The instant edge weights vary (network latencies, road driving ETAs, inference RPC hops) and remain <strong class="text-[var(--foreground)]">non-negative (&ge; 0)</strong>, reach immediately for <strong class="text-[var(--foreground)]">Dijkstra's Algorithm</strong> (<strong class="text-[var(--foreground)]">LC #743 Network Delay Time</strong>)!
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        Maintain a min-heap storing <code class="inline-code">(elapsed_dist, node)</code> seeded with <code class="inline-code">(0, k)</code> and a <code class="inline-code">dist</code> map. Because Python's <code class="inline-code">heapq</code> lacks decrease-key, simply push improved distances and apply the crucial <strong>lazy stale-entry skip</strong>: <code class="inline-code">if d &gt; dist[u]: continue</code>! The very first time a node pops with <code class="inline-code">d == dist[u]</code>, its shortest path is mathematically finalized (because all remaining edge weights are &ge; 0, no future detour can ever beat it!). Time complexity: <code class="inline-code">O((V + E) log V)</code>!
+      </p>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 46.2 · Python — LC #743 Network Delay Time (Dijkstra's Min-Heap Shortest Path · O((V + E) log V))</p>
+<pre class="book-code"><code class="language-python">import heapq
+from collections import defaultdict
+
+
+def network_delay_time(times: list[list[int]], n: int, k: int) -&gt; int:
+    """
+    LC #743: Single-source shortest path on directed graph with NON-NEGATIVE edge weights.
+    Returns max shortest arrival time across all 1..n nodes, or -1 if any node unreachable.
+    Time: O((V + E) log V) | Space: O(V + E)
+    """
+    adj: dict[int, list[tuple[int, int]]] = defaultdict(list)
+    for u, v, w in times:
+        adj[u].append((v, w))
+
+    dist: dict[int, int] = {k: 0}
+    heap: list[tuple[int, int]] = [(0, k)]
+
+    while heap:
+        d, u = heapq.heappop(heap)
+        if d &gt; dist.get(u, float("inf")):   # Lazy stale-entry skip!
+            continue
+        for v, w in adj[u]:
+            nd = d + w
+            if nd &lt; dist.get(v, float("inf")):
+                dist[v] = nd
+                heapq.heappush(heap, (nd, v))
+
+    return max(dist.values()) if len(dist) == n else -1</code></pre>
+    </div>
+
+    <!-- Figure 46.5: Dijkstra Min-Heap Relaxation & Stale-Entry Skip Trace -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 194" class="w-full h-auto" role="img" aria-labelledby="fig465-title fig465-desc">
+        <title id="fig465-title">Figure 46.5: LC #743 Dijkstra's Min-Heap Relaxation Trace &amp; Lazy Stale-Entry Skip</title>
+        <desc id="fig465-desc">Left shows 4-node directed weighted graph starting at k=2 (2->1 w=1, 2->3 w=1, 3->4 w=1, 2->4 w=5): first push puts (5, 4) in heap, then path 2->3->4 relaxes dist[4] to 2 and pushes (2, 4). Right traces heap pops showing (2, 4) settles Node 4 first and later stale entry (5, 4) skips cleanly via if d &gt; dist[u]: continue -> max arrival time = 2!</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">LC #743 · DIJKSTRA MIN-HEAP RELAXATION &amp; LAZY STALE-ENTRY SKIP · O((V + E) log V)</text>
+
+        <!-- Weighted Graph -->
+        <line x1="158" y1="62" x2="80" y2="114" stroke="var(--success)" stroke-width="2" />
+        <line x1="158" y1="62" x2="228" y2="114" stroke="var(--success)" stroke-width="2" />
+        <line x1="228" y1="114" x2="158" y2="158" stroke="var(--success)" stroke-width="2.2" />
+        <line x1="158" y1="62" x2="158" y2="144" stroke="var(--error)" stroke-width="1.5" stroke-dasharray="4 3" />
+
+        <text x="106" y="80" fill="var(--success)" font-size="9" font-weight="700" font-family="monospace">w=1</text>
+        <text x="206" y="80" fill="var(--success)" font-size="9" font-weight="700" font-family="monospace">w=1</text>
+        <text x="206" y="148" fill="var(--success)" font-size="9" font-weight="700" font-family="monospace">w=1</text>
+        <text x="142" y="114" fill="var(--error)" font-size="8.5" font-family="monospace">w=5</text>
+
+        <g font-family="monospace" text-anchor="middle" font-size="10.5" font-weight="700">
+          <circle cx="158" cy="62" r="14" fill="color-mix(in srgb, var(--primary) 22%, var(--card))" stroke="var(--primary)" stroke-width="1.8" /><text x="158" y="66" fill="var(--primary)">2</text>
+          <circle cx="76" cy="116" r="14" fill="var(--content)" stroke="var(--success)" /><text x="76" y="120" fill="var(--foreground)">1</text>
+          <circle cx="232" cy="116" r="14" fill="var(--content)" stroke="var(--success)" /><text x="232" y="120" fill="var(--foreground)">3</text>
+          <circle cx="158" cy="158" r="14" fill="color-mix(in srgb, var(--success) 22%, var(--card))" stroke="var(--success)" stroke-width="1.8" /><text x="158" y="162" fill="var(--success)">4</text>
+        </g>
+
+        <!-- Right Heap Pop Trace -->
+        <rect x="282" y="34" width="366" height="148" rx="8" fill="var(--content)" stroke="var(--border)" />
+        <text x="465" y="54" text-anchor="middle" fill="var(--primary)" font-size="9.3" font-weight="700">MIN-HEAP POP TRACE (START k = 2)</text>
+        <text x="298" y="76" fill="var(--foreground)" font-size="8.5" font-family="monospace">1. pop (0, 2) &rarr; push (1,1), (1,3), (5,4)</text>
+        <text x="298" y="95" fill="var(--foreground)" font-size="8.5" font-family="monospace">2. pop (1, 1) &rarr; settled dist[1]=1</text>
+        <text x="298" y="114" fill="var(--success)" font-size="8.5" font-weight="700" font-family="monospace">3. pop (1, 3) &rarr; relax 4: 2 &lt; 5! push (2,4)</text>
+        <text x="298" y="133" fill="var(--success)" font-size="8.5" font-weight="700" font-family="monospace">4. pop (2, 4) &rarr; settled dist[4]=2 (MAX=2!)</text>
+        <text x="298" y="152" fill="var(--error)" font-size="8.5" font-family="monospace">5. pop (5, 4) &rarr; 5 &gt; dist[4](2) SKIP STALE!</text>
+        <text x="465" y="172" text-anchor="middle" fill="var(--warning)" font-size="8">Caution: Fails if ANY edge weight &lt; 0 (use Bellman-Ford Day 47!)</text>
+      </svg>
+      <figcaption><strong>Figure 46.5.</strong> Always check the non-negative weight precondition out loud before coding Dijkstra—if weights can be negative, Dijkstra's greedy "first pop is optimal" invariant breaks immediately!</figcaption>
+    </figure>
+  </section>
+
+  <!-- SECTION 4: RAPID RETENTION CHECK -->
+  <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
+    <h3 class="section-heading font-bold">4. 3-Minute Rapid Retention Check</h3>
+    <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Why does Two-Tower Retrieval scale effortlessly to 100M items, and why do you still need a Stage 3 Heavy Ranker?</strong> Decoupling user and item towers lets you pre-index 100M item vectors offline and run just ONE User Tower inference + O(log N) ANN lookup; Stage 3 is still needed to capture fine-grained user-item cross-features over the top 200 candidates.</li>
+      <li><strong class="text-[var(--foreground)]">What causes Training-Serving Skew and Temporal Label Leakage in RecSys, and how do Feature Stores stop both?</strong> Joining historical clicks against current tables leaks future engagement stats, and mismatched offline/online preprocessing distorts predictions; enforce Point-in-Time <code class="inline-code">AS-OF</code> joins + log exact served feature snapshots at impression time!</li>
+      <li><strong class="text-[var(--foreground)]">How do you prevent Position Bias from locking Slot #1 items permanently at the top of a feed?</strong> Include <code class="inline-code">slot_position</code> as an explicit auxiliary side-tower feature during training so the main relevance tower learns true utility, then freeze/zero out position at serving time!</li>
+      <li><strong class="text-[var(--foreground)]">In Dijkstra's Algorithm (LC #743), why does <code class="inline-code">if d &gt; dist[u]: continue</code> replace decrease-key cleanly?</strong> Pushing shorter distances leaves older higher-cost entries in Python's min-heap; skipping popped entries strictly greater than <code class="inline-code">dist[u]</code> preserves <code class="inline-code">O((V + E) log V)</code> time in 2 lines of code!</li>
+    </ol>
+  </section>
+
+  <section class="refs-box measure space-y-2 text-sm text-[var(--muted-foreground)]">
+    <h3 class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">Optional Further Reading</h3>
+    <ul class="list-disc pl-5 space-y-1">
+      <li><a href="https://research.google/pubs/sampling-bias-corrected-neural-modeling-for-large-corpus-item-recommendations/" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Google / YouTube (RecSys) — Sampling-Bias-Corrected Two-Tower Neural Retrieval</a> — Log-Q negative sampling correction and production billion-item serving.</li>
+      <li><a href="https://docs.feast.dev/" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Feast Feature Store — Point-in-Time Joins &amp; Online/Offline Parity</a> — Eliminating training-serving skew across Valkey online stores and Iceberg/Parquet data lakes.</li>
+    </ul>
+  </section>
+
+  <label class="day-complete-box">
+    <input type="checkbox" class="day-done-check" data-day="46" />
+    <span class="day-done-body space-y-0.5">
+      <span class="day-done-title block font-semibold text-sm">Mark Day 46 Complete</span>
+      <span class="block text-xs text-[var(--muted-foreground)]">Completed AI Blueprint #6 (4-Stage RecSys Funnel, Two-Tower ANN, Feature Store AS-OF Parity, Position Debiasing) &amp; LC #743 Dijkstra.</span>
+    </span>
+  </label>
+</article>
