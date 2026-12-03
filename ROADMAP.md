@@ -17,7 +17,7 @@
 | **Part VI** | Days 51–60 | Brownfield Code Reviews, Concurrency & Intervals/Heaps | **Live** (`10/10`) |
 | **Part VII** | Days 61–70 | Production Debugging, API Craft & Dynamic Programming | **Live** (`10/10`) |
 | **Part VIII** | Days 71–80 | Flattened Org Leadership, ROI, Talent Density & Staff Alignment | **Live** (`10/10`) |
-| **Part IX** | Days 81–90 | Executive Stories, Hiring Loops, Negotiation & Full Mocks | **In Progress** (`4/10`) |
+| **Part IX** | Days 81–90 | Executive Stories, Hiring Loops, Negotiation & Full Mocks | **In Progress** (`5/10`) |
 
 ---
 
@@ -147,7 +147,7 @@
 - [x] **Day 82:** Story Bank Part 2 — 4 S-C-A-R-R Stories (Conflict & Pushback, Coaching/PIP Turnaround, Hiring/Raising the Bar & Org Transformation) — *Coding: Timed Drill #2 (Binary Search + Monotonic Stack)*
 - [x] **Day 83:** Story Bank Part 3 — 4 S-C-A-R-R Stories (Failure & Ownership, FinOps/ROI Win, AI Adoption Governance & Legacy Sunsetting) Mapped to Amazon 16 LPs / Google / Meta — *Coding: Timed Drill #3 (Trees + Graphs)*
 - [x] **Day 84:** Designing AI-Era Hiring Loops, Calibration Rubrics, Work-Sample Assessments & Closing Senior/Staff Talent — *Coding: Timed Drill #4 (Heaps + Intervals)*
-- [ ] **Day 85:** Dual-Track Positioning (Keeping M1/M2 EM & L6/L7 Staff IC Doors Open), Executive Resume Architecture & Portfolio Framing — *Coding: Timed Drill #5 (Stateful Design + Concurrency)*
+- [x] **Day 85:** Dual-Track Positioning (Keeping M1/M2 EM & L6/L7 Staff IC Doors Open), Executive Resume Architecture & Portfolio Framing — *Coding: Timed Drill #5 (Stateful Design + Concurrency)*
 - [ ] **Day 86:** Compensation Mechanics & Multi-Offer Negotiation (Base, RSU Refreshers, Sign-On Bridges, Down-Leveling Defense & Leveling Signals) — *Coding: Timed Drill #6 (1D/2D DP)*
 - [ ] **Day 87:** Full Simulated Calibration Mock #1 — **Meta M1/M2 & E6 Loop** (Split Coding + 3-Panel Brownfield + Product Architecture + Project Retro + People)
 - [ ] **Day 88:** Full Simulated Calibration Mock #2 — **Google L6/L7 EM Loop** (Live EM PR Code Review + 90-Min Distributed/AI System Design + Cross-Org Strategy + G&L)
