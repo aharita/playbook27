@@ -14,7 +14,7 @@
 | **Part III** | Days 21–30 | Transactions, Consensus, Async Reliability & Stateful Design | **Live** (`10/10`) |
 | **Part IV** | Days 31–40 | Classic Internet-Scale Architectures & Trees/BST Mastery | **Live** (`10/10`) |
 | **Part V** | Days 41–50 | Modern AI/ML Infrastructure Architectures & Graph Mastery | **Live** (`10/10`) |
-| **Part VI** | Days 51–60 | Brownfield Code Reviews, Concurrency & Intervals/Heaps | **In Progress** (`6/10`) |
+| **Part VI** | Days 51–60 | Brownfield Code Reviews, Concurrency & Intervals/Heaps | **In Progress** (`7/10`) |
 | **Part VII** | Days 61–70 | Production Debugging, API Craft & Dynamic Programming | Planned (`0/10`) |
 | **Part VIII** | Days 71–80 | Flattened Org Leadership, ROI, Talent Density & Staff Alignment | Planned (`0/10`) |
 | **Part IX** | Days 81–90 | Executive Stories, Hiring Loops, Negotiation & Full Mocks | Planned (`0/10`) |
@@ -104,7 +104,7 @@
 - [x] **Day 54:** Concurrency Deep Dive #1 — Threads, Async Event Loops (Node/Python), Goroutines & Backpressure Worker Pools — *Coding: LC #621 Task Scheduler*
 - [x] **Day 55:** Concurrency Deep Dive #2 — Deadlocks, Livelocks, Priority Inversion, Reader-Writer Locks & Thread-Safe Rate Limiters — *Coding: LC #23 Merge K Sorted Lists*
 - [x] **Day 56:** Stripe-Style Practical Coding #1 — Multi-Stage Protocol/Header Parser, Currency Conversion & Deterministic State Machines — *Coding: LC #973 K Closest Points to Origin*
-- [ ] **Day 57:** Stripe-Style Practical Coding #2 — Bug Squash in an Unfamiliar Multi-File Repo (Reproduce → Bisect → Minimal Fix → Regression Test) — *Coding: LC #767 Reorganize String*
+- [x] **Day 57:** Stripe-Style Practical Coding #2 — Bug Squash in an Unfamiliar Multi-File Repo (Reproduce → Bisect → Minimal Fix → Regression Test) — *Coding: LC #767 Reorganize String*
 - [ ] **Day 58:** Brownfield AI Pair-Programming Mastery — Multi-File Refactoring, Invariant Checking & Prompting Without Losing Architectural Control — *Coding: LC #502 IPO (Two-Heap Greedy)*
 - [ ] **Day 59:** High-Leverage Refactoring & Strangler Patterns in Code — Feature Flags, Scientist-Style Dual-Run Diffing & Safe Deletion — *Coding: LC #1851 Minimum Interval to Include Each Query*
 - [ ] **Day 60:** Part VI Synthesis: Senior EM Code Review Calibration Rubric & Heap/Interval Decision Matrix — *Coding: LC #218 The Skyline Problem*

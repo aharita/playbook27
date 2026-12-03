@@ -1,0 +1,377 @@
+<article id="day-57" tabindex="-1" data-part="6" data-nav="Day 57 · Stripe Practical #2: Multi-File Bug Squash" data-time="~60 min (80/20)" class="space-y-10">
+  <header class="space-y-3 measure">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 57 of 90 · Part VI: Brownfield Reviews, Concurrency &amp; Intervals/Heaps · ~48 min reading + ~12 min coding</p>
+    <h2 class="day-heading font-bold">Stripe-Style Practical Coding #2: Bug Squash in an Unfamiliar Multi-File Repo (Reproduce &rarr; Bisect &rarr; Minimal Fix &rarr; Regression Test)</h2>
+    <p class="text-[var(--muted-foreground)]">
+      Master Stripe, Meta, and Anthropic's signature real-world brownfield debugging interview: navigating an unfamiliar 30-file codebase without panicking, replacing shotgun edits with binary-search hypothesis bisection, shipping minimal surgical patches with hermetic regression tests, and solving Reorganize String (LC #767).
+    </p>
+  </header>
+
+  <section class="nutshell-box measure space-y-2.5">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Never edit a single line before reproducing the bug deterministically:</strong> Your first 5 minutes in any unfamiliar repository belong strictly to running the existing test suite, isolating the failing test (<code class="inline-code">pytest -k</code> / <code class="inline-code">jest -t</code>), or writing a minimal 10-line reproduction script that fails red on demand!</li>
+      <li><strong class="text-[var(--foreground)]">Binary-search the call pipeline instead of reading 30 files top-to-bottom:</strong> You do not have time to understand the whole repo! Place one log/debugger probe at the exact <em>midpoint</em> between ingress and failure output—if data is already corrupted at midpoint, discard the entire second half of the codebase immediately!</li>
+      <li><strong class="text-[var(--foreground)]">Surgical fixes beat heroic rewrites every time:</strong> Stripe's Bug Squash rubric actively penalizes wide speculative refactors that risk hidden regressions; ship the smallest verifiable fix, prove it turns your red regression test green without breaking existing suites, and <em>then</em> articulate the deeper structural improvement!</li>
+      <li><strong class="text-[var(--foreground)]">Think aloud scientifically (Hypothesis &rarr; Experiment &rarr; Observation):</strong> Silent debugging fails collaborative rounds even when you eventually find the bug; narrate every hypothesis explicitly before opening each file!</li>
+      <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Heaps Mastery #5 — <em>Reorganize String</em> (LC #767) using a Max-Heap + 1-step <code class="inline-code">prev</code> cooldown slot (plus instant pigeonhole check <code class="inline-code">max_freq &gt; (n + 1) // 2</code>!).</li>
+    </ul>
+  </section>
+
+  <!-- SECTION 1 -->
+  <section class="measure space-y-4 text-[var(--muted-foreground)]">
+    <h3 class="section-heading font-bold text-[var(--foreground)]">1. The Scientific Bug-Squash Loop (Reproduce &rarr; Bisect &rarr; Surgical Patch &rarr; Harden)</h3>
+    <p>
+      In Stripe's iconic <strong>Bug Squash</strong> round—and in Meta's AI-assisted multi-file brownfield debugging assessments—you clone a real open-source or simulated 20–50 file repository (for example, an HTTP client library, a Markdown parser, a billing webhook engine, or a task queue) accompanied by a real user bug ticket. You have 45–60 minutes, full access to terminal tools and language documentation, and a live interviewer observing your exact diagnostic workflow.
+    </p>
+    <p>
+      What separates a flustered candidate who burns 40 minutes bouncing randomly between files from a calm Staff engineer who nails two bugs with 10 minutes to spare? Treating debugging strictly as <strong class="text-[var(--foreground)]">binary search over state transitions</strong> rather than linear code reading (Figure 57.1):
+    </p>
+    <ol class="list-decimal pl-5 space-y-2">
+      <li><strong class="text-[var(--foreground)]">Phase 1 · Fast Reproduction &amp; Fast Feedback Loop (Minutes 0–7):</strong> Before reading random files, read the ticket carefully, find the test runner (<code class="inline-code">package.json</code>, <code class="inline-code">pyproject.toml</code>, <code class="inline-code">Makefile</code>), and verify you can run a <em>single targeted test</em> in under 2 seconds! If no failing test exists yet, write a crisp 10-line failing unit test reproducing the exact reported symptom first—now you have an instant mechanical oracle telling you when the bug is truly dead!</li>
+      <li><strong class="text-[var(--foreground)]">Phase 2 · Call-Graph Binary Bisection (Minutes 7–24):</strong> Trace from the failing assertion back to the entry point using fast symbol search (<code class="inline-code">rg</code> / <code class="inline-code">Cmd+Shift+F</code> / Jump-to-Definition). Never read unrelated modules! Form an explicit falsifiable hypothesis (<em>"I suspect either the serializer drops timezone offsets OR the cursor filter uses strict &lt; on duplicate timestamps"</em>), drop ONE structured inspection print or conditional breakpoint right at the midpoint of the pipeline, and run your 1-second test! Each observation eliminates 50% of the remaining search space (<code class="inline-code">log<sub>2</sub>(32 files) = 5 probes</code>!).</li>
+      <li><strong class="text-[var(--foreground)]">Phase 3 · Minimal Surgical Patch (Minutes 24–34):</strong> Once you prove the exact line violating the domain invariant, ask: <em>"Are there sibling callers depending on the current behavior?"</em> Grep every caller of the modified function, apply the smallest clean patch that restores the invariant without altering public contracts, and run the ENTIRE test suite to verify zero collateral regressions!</li>
+      <li><strong class="text-[var(--foreground)]">Phase 4 · Hermetic Regression Test &amp; Staff Structural Debrief (Minutes 34–45):</strong> Polish your reproduction into a permanent regression test covering boundary edge cases (empty inputs, ties, null fields). Then deliver the exact Staff/EM closing signal: explain <em>why the architecture made this bug easy to introduce</em> (for instance, returning a mutable internal dictionary reference from a shared cache without freezing or cloning it!) and propose a low-friction structural guardrail (e.g., <code class="inline-code">MappingProxyType</code> / frozen dataclass / ESLint rule) to prevent the entire class of bugs permanently!</li>
+    </ol>
+  </section>
+
+  <!-- Figure 57.1: The 4-Phase Surgical Bug-Squash Loop -->
+  <figure class="book-figure">
+    <svg viewBox="0 0 660 184" class="w-full h-auto" role="img" aria-labelledby="fig571-title fig571-desc">
+      <title id="fig571-title">Figure 57.1: The 45-Minute Scientific Bug-Squash Loop (Reproduce &rarr; Bisect &rarr; Minimal Patch &rarr; Guardrail)</title>
+      <desc id="fig571-desc">Four disciplined phases across 45 minutes: Phase 1 (0-7m) Write/isolate fast 1s red failing test; Phase 2 (7-24m) Binary-bisect pipeline midpoint with explicit falsifiable hypotheses (5 probes isolate any bug in 32 files!); Phase 3 (24-34m) Grep all callers + apply minimal surgical fix + run full green suite; Phase 4 (34-45m) Lock hermetic edge-case regression test + articulate structural prevention.</desc>
+
+      <rect x="10" y="18" width="148" height="148" rx="8" fill="color-mix(in srgb, var(--error) 9%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
+      <text x="84" y="38" text-anchor="middle" fill="var(--error)" font-size="9" font-weight="700">1. REPRODUCE (0–7m)</text>
+      <text x="84" y="58" text-anchor="middle" fill="var(--foreground)" font-size="8.1">Run single failing test</text>
+      <text x="84" y="74" text-anchor="middle" fill="var(--foreground)" font-size="8.1">in &lt; 2 seconds!</text>
+      <text x="84" y="98" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">&bull; Zero speculative edits</text>
+      <text x="84" y="113" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">&bull; Red test = truth</text>
+      <text x="84" y="142" text-anchor="middle" fill="var(--error)" font-size="7.8" font-weight="700">Never debug blind!</text>
+
+      <rect x="174" y="18" width="148" height="148" rx="8" fill="color-mix(in srgb, var(--primary) 10%, var(--card))" stroke="var(--primary)" stroke-width="1.5" />
+      <text x="248" y="38" text-anchor="middle" fill="var(--primary)" font-size="9" font-weight="700">2. BISECT (7–24m)</text>
+      <text x="248" y="58" text-anchor="middle" fill="var(--foreground)" font-size="8.1">Probe pipeline midpoint</text>
+      <text x="248" y="74" text-anchor="middle" fill="var(--foreground)" font-size="8.1">to halve search space!</text>
+      <text x="248" y="98" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">&bull; Voice hypothesis first</text>
+      <text x="248" y="113" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">&bull; Use <tspan font-family="monospace">rg</tspan> + debugger</text>
+      <text x="248" y="142" text-anchor="middle" fill="var(--primary)" font-size="7.8" font-weight="700">log&sub2;(32) = 5 probes!</text>
+
+      <rect x="338" y="18" width="148" height="148" rx="8" fill="color-mix(in srgb, var(--warning) 9%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
+      <text x="412" y="38" text-anchor="middle" fill="var(--warning)" font-size="9" font-weight="700">3. PATCH (24–34m)</text>
+      <text x="412" y="58" text-anchor="middle" fill="var(--foreground)" font-size="8.1">Smallest surgical fix</text>
+      <text x="412" y="74" text-anchor="middle" fill="var(--foreground)" font-size="8.1">honoring all callers!</text>
+      <text x="412" y="98" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">&bull; Grep sibling usages</text>
+      <text x="412" y="113" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">&bull; Run ENTIRE suite!</text>
+      <text x="412" y="142" text-anchor="middle" fill="var(--warning)" font-size="7.8" font-weight="700">Zero hero rewrites!</text>
+
+      <rect x="502" y="18" width="148" height="148" rx="8" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+      <text x="576" y="38" text-anchor="middle" fill="var(--success)" font-size="9" font-weight="700">4. HARDEN (34–45m)</text>
+      <text x="576" y="58" text-anchor="middle" fill="var(--foreground)" font-size="8.1">Lock regression test +</text>
+      <text x="576" y="74" text-anchor="middle" fill="var(--foreground)" font-size="8.1">structural debrief!</text>
+      <text x="576" y="98" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">&bull; Boundary edge tests</text>
+      <text x="576" y="113" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">&bull; Why did design allow</text>
+      <text x="576" y="127" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">  this bug class?</text>
+      <text x="576" y="148" text-anchor="middle" fill="var(--success)" font-size="7.8" font-weight="700">Staff / EM Signal!</text>
+    </svg>
+    <figcaption><strong>Figure 57.1.</strong> Notice the psychological superpower of Phase 1: once you have a 1-second failing test in your terminal, anxiety vanishes completely because every hypothesis gets confirmed or refuted in seconds!</figcaption>
+  </figure>
+
+  <!-- SECTION 2 -->
+  <section class="space-y-5">
+    <h3 class="section-heading font-bold">2. Multi-File Bisection Mechanics &amp; Four Classic Brownfield Bug Archetypes</h3>
+    <div class="measure space-y-4 text-[var(--muted-foreground)]">
+      <p>
+        In real multi-file repositories, the symptom almost never lives in the same file as the root cause! A user sees a missing invoice in <code class="inline-code">api/export.py</code>, yet the real corruption happened three hops upstream inside <code class="inline-code">cache/tenant_config.py</code> or <code class="inline-code">db/cursor_pager.py</code>. Learn to recognize the <strong class="text-[var(--foreground)]">four highest-frequency multi-file brownfield bug archetypes</strong> (Figures 57.2 &amp; 57.3):
+      </p>
+      <ul class="list-disc pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]">Archetype 1 — Shared Mutable Reference Aliasing Across Modules:</strong> Module A caches a default config dictionary (or Python mutable default argument <code class="inline-code">def build(headers={})</code>!) and returns the raw reference directly to Module B. Module B runs <code class="inline-code">cfg["currency"] = "EUR"</code> for Tenant #2, silently poisoning the cached default object for Tenant #1 on every subsequent request! Fix: freeze cached immutable configs (<code class="inline-code">dataclasses(frozen=True)</code> / <code class="inline-code">MappingProxyType</code> / <code class="inline-code">Object.freeze</code>) or return defensive shallow/deep copies at the module boundary!</li>
+        <li><strong class="text-[var(--foreground)]">Archetype 2 — Non-Unique Keyset Pagination Cursor Drops:</strong> A paginator orders rows by <code class="inline-code">ORDER BY created_at DESC LIMIT 20</code> and fetches Page 2 via <code class="inline-code">WHERE created_at &lt; :cursor_ts</code>. When 3 invoices share the exact same millisecond timestamp at the page boundary, Page 2 skips 2 invoices permanently! Fix: always pair timestamps with a strictly unique tie-breaker (<code class="inline-code">ORDER BY created_at DESC, id DESC</code> and tuple comparison <code class="inline-code">(created_at, id) &lt; (:ts, :id)</code>)!</li>
+        <li><strong class="text-[var(--foreground)]">Archetype 3 — Timezone-Naive vs. DST-Boundary Off-by-One:</strong> Adding <code class="inline-code">timedelta(days=1)</code> or <code class="inline-code">86_400_000 ms</code> to a local midnight timestamp skips or repeats an hour across Spring/Fall Daylight Saving transitions—causing billing cycle invoices to double-fire or miss March/November renewal dates! Always store UTC instants internally and apply IANA zone arithmetic strictly at calendar boundaries!</li>
+        <li><strong class="text-[var(--foreground)]">Archetype 4 — Silent Exception Swallowing &amp; Stale Middleware Precedence:</strong> A broad <code class="inline-code">except Exception: return None</code> hides a real typo or serialization failure three layers deep, surfacing downstream as a bizarre <code class="inline-code">AttributeError</code> or empty 200 list; narrow catches strictly to expected error classes and inspect stack frames with <code class="inline-code">pytest --tb=short -vv</code>!</li>
+      </ul>
+    </div>
+
+    <!-- Figure 57.2: Binary Bisection Over a Multi-File Pipeline -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 174" class="w-full h-auto" role="img" aria-labelledby="fig572-title fig572-desc">
+        <title id="fig572-title">Figure 57.2: Binary-Search State Bisection Across an Unfamiliar 6-Module Call Chain</title>
+        <desc id="fig572-desc">6-stage pipeline: Router -> Auth -> Cache/Config -> Query Pager -> Formatter -> HTTP JSON. Probe #1 inspects exact state at Midpoint (after Cache/Config): if state is ALREADY corrupted, discard stages 4-6 immediately and probe between Router and Cache! Cuts diagnosis time from 35 minutes of linear reading to 5 minutes.</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">PIPELINE BINARY BISECTION · HALVE AN UNFAMILIAR REPOSITORY EVERY 90 SECONDS</text>
+
+        <g font-size="8" text-anchor="middle" font-weight="700">
+          <rect x="12" y="42" width="88" height="36" rx="5" fill="var(--content)" stroke="var(--success)" /><text x="56" y="64" fill="var(--success)">1. Router &#10003;</text>
+          <rect x="116" y="42" width="88" height="36" rx="5" fill="var(--content)" stroke="var(--success)" /><text x="160" y="64" fill="var(--success)">2. Auth &#10003;</text>
+          <rect x="220" y="42" width="96" height="36" rx="5" fill="color-mix(in srgb, var(--error) 18%, var(--card))" stroke="var(--error)" stroke-width="1.8" /><text x="268" y="64" fill="var(--error)">3. Cache BUG!</text>
+          <rect x="332" y="42" width="94" height="36" rx="5" fill="var(--content)" stroke="var(--border)" stroke-dasharray="3 2" /><text x="379" y="64" fill="var(--muted-foreground)">4. Pager (skip)</text>
+          <rect x="442" y="42" width="94" height="36" rx="5" fill="var(--content)" stroke="var(--border)" stroke-dasharray="3 2" /><text x="489" y="64" fill="var(--muted-foreground)">5. Format (skip)</text>
+          <rect x="552" y="42" width="96" height="36" rx="5" fill="color-mix(in srgb, var(--warning) 16%, var(--card))" stroke="var(--warning)" /><text x="600" y="64" fill="var(--warning)">6. Fail Symptom</text>
+        </g>
+
+        <line x1="100" y1="60" x2="115" y2="60" stroke="var(--muted-foreground)" stroke-width="1.4" />
+        <line x1="204" y1="60" x2="219" y2="60" stroke="var(--muted-foreground)" stroke-width="1.4" />
+        <line x1="316" y1="60" x2="331" y2="60" stroke="var(--muted-foreground)" stroke-width="1.4" />
+        <line x1="426" y1="60" x2="441" y2="60" stroke="var(--muted-foreground)" stroke-width="1.4" />
+        <line x1="536" y1="60" x2="551" y2="60" stroke="var(--muted-foreground)" stroke-width="1.4" />
+
+        <!-- Midpoint Probe Indicator -->
+        <line x1="324" y1="84" x2="324" y2="112" stroke="var(--primary)" stroke-width="2" />
+        <rect x="148" y="112" width="352" height="48" rx="6" fill="color-mix(in srgb, var(--primary) 10%, var(--card))" stroke="var(--primary)" />
+        <text x="324" y="131" text-anchor="middle" fill="var(--primary)" font-size="8.6" font-weight="700">PROBE #1 AT MIDPOINT (Stage 3 Output): ALREADY CORRUPTED!</text>
+        <text x="324" y="148" text-anchor="middle" fill="var(--foreground)" font-size="8">Immediately skip Stages 4–5! Probe #2 checks Stage 2 Output (Clean!) &rarr; Root cause isolated to Stage 3!</text>
+      </svg>
+      <figcaption><strong>Figure 57.2.</strong> Never spend 15 minutes reading Stages 4 and 5 until a single midpoint assertion proves Stage 3 actually handed them clean data!</figcaption>
+    </figure>
+
+    <!-- Figure 57.3: Cross-Module Mutable Aliasing & Cursor Tie-Drop Visual -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 176" class="w-full h-auto" role="img" aria-labelledby="fig573-title fig573-desc">
+        <title id="fig573-title">Figure 57.3: Two Classic Multi-File Brownfield Bugs (Mutable Shared Cache Aliasing &amp; Cursor Timestamp Tie-Drop)</title>
+        <desc id="fig573-desc">Left panel shows Shared Mutable Aliasing: Cache returns raw dict pointer -> Caller B mutates cfg["tax"]=0.20 in-place -> silently corrupts Caller A's cached config! Right panel shows Cursor Tie-Drop: Rows [id=103 t=100, id=102 t=100, id=101 t=99] paginated with LIMIT 1 and WHERE t &lt; 100 silently skips id=102 forever -> fix with tuple cursor (t, id) &lt; (100, 103)!</desc>
+
+        <rect x="10" y="14" width="312" height="148" rx="8" fill="color-mix(in srgb, var(--error) 8%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
+        <text x="166" y="34" text-anchor="middle" fill="var(--error)" font-size="9" font-weight="700">1. SHARED MUTABLE CACHE ALIASING</text>
+        <text x="24" y="57" fill="var(--foreground)" font-size="8.1" font-family="monospace">cfg = config_cache.get("default")</text>
+        <text x="24" y="75" fill="var(--error)" font-size="8.1" font-family="monospace" font-weight="700">cfg["currency"] = "EUR"  # Mutates cache!</text>
+        <text x="24" y="96" fill="var(--muted-foreground)" font-size="7.9">Next US request receives "EUR" randomly!</text>
+        <text x="166" y="128" text-anchor="middle" fill="var(--success)" font-size="8.1" font-weight="700">Fix: Frozen dataclass / MappingProxyType</text>
+        <text x="166" y="144" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">or return defensive copy at cache boundary!</text>
+
+        <rect x="338" y="14" width="312" height="148" rx="8" fill="color-mix(in srgb, var(--warning) 8%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
+        <text x="494" y="34" text-anchor="middle" fill="var(--warning)" font-size="9" font-weight="700">2. CURSOR PAGINATION TIE-DROP BUG</text>
+        <text x="352" y="57" fill="var(--foreground)" font-size="8" font-family="monospace">Rows: (t=100,id=3), (t=100,id=2), (t=99,id=1)</text>
+        <text x="352" y="76" fill="var(--error)" font-size="8" font-family="monospace">Page 2: WHERE t &lt; 100 &rarr; SKIPS id=2!</text>
+        <line x1="352" y1="90" x2="636" y2="90" stroke="var(--border)" />
+        <text x="352" y="110" fill="var(--success)" font-size="8" font-weight="700" font-family="monospace">Fix: ORDER BY t DESC, id DESC</text>
+        <text x="352" y="128" fill="var(--success)" font-size="8" font-weight="700" font-family="monospace">     WHERE (t, id) &lt; (100, 3)!</text>
+        <text x="494" y="148" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">Zero skipped or duplicated rows across ties!</text>
+      </svg>
+      <figcaption><strong>Figure 57.3.</strong> Both bugs pass naive single-user happy-path tests 100% of the time—only concurrent multi-tenant or same-millisecond burst tests expose them!</figcaption>
+    </figure>
+
+    <!-- Figure 57.4: Surgical Patch vs Hero Rewrite Risk -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 154" class="w-full h-auto" role="img" aria-labelledby="fig574-title fig574-desc">
+        <title id="fig574-title">Figure 57.4: Why Minimal Surgical Patches Beat Broad Rewrites in Bug Squash &amp; 3 AM Hotfixes</title>
+        <desc id="fig574-desc">Side-by-side comparison: Broad 300-line rewrite introduces hidden semantic regressions, impossible-to-review PR diff, and misses time budget; Minimal 4-line surgical fix preserves 100% existing invariants, passes full suite, adds targeted regression test, and defers structural cleanup cleanly to a tracked follow-up PR.</desc>
+
+        <rect x="10" y="14" width="310" height="126" rx="8" fill="color-mix(in srgb, var(--error) 8%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
+        <text x="165" y="34" text-anchor="middle" fill="var(--error)" font-size="9.2" font-weight="700">ANTI-PATTERN: 300-LINE HERO REWRITE</text>
+        <text x="165" y="58" text-anchor="middle" fill="var(--foreground)" font-size="8.1">&bull; Breaks undocumented caller contracts</text>
+        <text x="165" y="76" text-anchor="middle" fill="var(--foreground)" font-size="8.1">&bull; Mixes bug fix with style churn in git blame</text>
+        <text x="165" y="94" text-anchor="middle" fill="var(--foreground)" font-size="8.1">&bull; Runs out of time before testing edge cases</text>
+        <text x="165" y="122" text-anchor="middle" fill="var(--error)" font-size="8" font-weight="700">Heavily penalized on Stripe Bug Squash!</text>
+
+        <rect x="340" y="14" width="310" height="126" rx="8" fill="color-mix(in srgb, var(--success) 9%, var(--card))" stroke="var(--success)" stroke-width="1.6" />
+        <text x="495" y="34" text-anchor="middle" fill="var(--success)" font-size="9.2" font-weight="700">STRIPE STRONG HIRE: SURGICAL PATCH*</text>
+        <text x="495" y="58" text-anchor="middle" fill="var(--foreground)" font-size="8.1">&bull; 2–8 line targeted root-cause fix</text>
+        <text x="495" y="76" text-anchor="middle" fill="var(--foreground)" font-size="8.1">&bull; Hermetic regression test fails red &rarr; green</text>
+        <text x="495" y="94" text-anchor="middle" fill="var(--foreground)" font-size="8.1">&bull; 100% existing tests untouched &amp; passing</text>
+        <text x="495" y="122" text-anchor="middle" fill="var(--success)" font-size="8" font-weight="700">+ Verbalize structural follow-up cleanly!</text>
+      </svg>
+      <figcaption><strong>Figure 57.4.</strong> Remember the production hotfix axiom: <em>"Fix the bleeding cleanly in PR #1; refactor the architecture safely behind feature flags in PR #2!"</em></figcaption>
+    </figure>
+
+    <!-- Table 57.1 -->
+    <div tabindex="0" role="region" aria-labelledby="t571-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t571-cap">Table 57.1. Rapid Multi-File Navigation &amp; Bisection Terminal Toolkit.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Command / Shortcut</th>
+            <th scope="col">What It Solves in Seconds</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row"><code class="inline-code">rg "fn_name" --type py</code></th>
+            <td data-label="Solves">Finds every definition and caller across 500 files in &lt; 20 ms</td>
+          </tr>
+          <tr>
+            <th scope="row"><code class="inline-code">pytest tests/test_pager.py -k "tie" -vv -s</code></th>
+            <td data-label="Solves">Runs strictly ONE targeted test printing stdout immediately (&lt; 1s loop!)</td>
+          </tr>
+          <tr>
+            <th scope="row"><code class="inline-code">git log -S "cursor_ts" -p -n 3</code></th>
+            <td data-label="Solves">Reveals the exact historical commit &amp; intent behind a suspicious line</td>
+          </tr>
+          <tr>
+            <th scope="row"><code class="inline-code">git bisect start HEAD v1.4.0</code></th>
+            <td data-label="Solves">Automates <code class="inline-code">O(log N)</code> commit bisection across 1,000 commits in 10 test runs!</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- Table 57.2 -->
+    <div tabindex="0" role="region" aria-labelledby="t572-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t572-cap">Table 57.2. Bug Squash Calibration Matrix (Shotgun Debugger vs. Staff / EM Debugger).</caption>
+        <thead>
+          <tr>
+            <th scope="col">Stage</th>
+            <th scope="col">Shotgun Anti-Pattern (No Hire)</th>
+            <th scope="col">Scientific Staff / EM Pattern (Strong Hire)</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Opening 5 Min</th>
+            <td data-label="Anti-Pattern">Starts editing code randomly before running tests</td>
+            <td data-label="Strong Hire">Runs suite, isolates fast 1s red reproduction test first</td>
+          </tr>
+          <tr>
+            <th scope="row">Root-Cause Search</th>
+            <td data-label="Anti-Pattern">Reads entire repo linearly in silence</td>
+            <td data-label="Strong Hire">Voices crisp hypothesis &amp; probes call-graph midpoint iteratively</td>
+          </tr>
+          <tr>
+            <th scope="row">Closing Fix</th>
+            <td data-label="Anti-Pattern">Hacks symptom (e.g., <code class="inline-code">if id == 102</code>) or rewrites 200 lines</td>
+            <td data-label="Strong Hire">Surgical invariant fix + regression test + structural prevention debrief</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- Listing 57.1 -->
+    <div>
+      <p class="code-caption">Listing 57.1 · tests/test_cursor_regression.py — Hermetic Regression Test &amp; Minimal Surgical Tuple-Cursor Fix (Python)</p>
+<pre class="book-code"><code class="language-python">from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Invoice:
+    created_ms: int
+    id: str
+
+
+def paginate_invoices_fixed(
+    rows: list[Invoice], cursor: tuple[int, str] | None, limit: int
+) -&gt; tuple[list[Invoice], tuple[int, str] | None]:
+    """
+    Surgical 2-line fix for timestamp tie-drop bug:
+    Sort &amp; filter by composite tuple `(created_ms, id)` instead of raw `created_ms` alone!
+    """
+    ordered = sorted(rows, key=lambda r: (r.created_ms, r.id), reverse=True)
+    if cursor is not None:
+        # Tuple comparison (r.created_ms, r.id) &lt; cursor NEVER drops equal-ms siblings!
+        ordered = [r for r in ordered if (r.created_ms, r.id) &lt; cursor]
+    page = ordered[:limit]
+    next_cursor = (page[-1].created_ms, page[-1].id) if len(ordered) &gt; limit else None
+    return page, next_cursor
+
+
+def test_same_millisecond_boundary_never_drops_invoices():
+    # Minimal hermetic regression test: 3 invoices share identical timestamp 1700000000
+    data = [Invoice(1700000000, "inv_3"), Invoice(1700000000, "inv_2"), Invoice(1700000000, "inv_1")]
+    p1, cur = paginate_invoices_fixed(data, cursor=None, limit=2)
+    p2, cur2 = paginate_invoices_fixed(data, cursor=cur, limit=2)
+    assert [r.id for r in p1 + p2] == ["inv_3", "inv_2", "inv_1"]
+    assert cur2 is None</code></pre>
+    </div>
+  </section>
+
+  <!-- SECTION 3: 20% CODING BLOCK -->
+  <section class="space-y-5 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-2">
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~12 Minutes</p>
+      <h3 class="section-heading font-bold">3. Heaps Mastery #5: Alternating Greedy Placement (<code class="inline-code">Reorganize String</code> LC #767)</h3>
+      <p class="text-[var(--muted-foreground)]">
+        Notice the direct kinship between Day 54's <em>Task Scheduler (LC #621)</em> and <strong class="text-[var(--foreground)]">LC #767 (Reorganize String)</strong>—rearranging characters so no two identical characters sit adjacent is literally Task Scheduler with cooldown <code class="inline-code">n = 1</code> and zero idle slots allowed!
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        Start with the exact <strong class="text-[var(--foreground)]">Pigeonhole Feasibility Guard</strong>: in a string of length <code class="inline-code">N</code>, there are strictly <code class="inline-code">(N + 1) // 2</code> even-indexed alternating slots—so if any character's frequency exceeds <code class="inline-code">(N + 1) // 2</code> (e.g., <code class="inline-code">"aaab"</code>: 3 &gt; 2), return <code class="inline-code">""</code> immediately in <code class="inline-code">O(1)</code>! Otherwise, build a Max-Heap of <code class="inline-code">(-count, char)</code> and hold strictly ONE cooldown slot <code class="inline-code">prev = (neg_rem, ch)</code> outside the heap while popping the next most-frequent character—pushing <code class="inline-code">prev</code> back right after placing the current character! Total time: <code class="inline-code">O(N log 26) = O(N)</code>!
+      </p>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 57.2 · Python — LC #767 Reorganize String (Max-Heap + 1-Step Cooldown Holder · O(N) Time)</p>
+<pre class="book-code"><code class="language-python">from collections import Counter
+import heapq
+
+
+def reorganize_string(s: str) -&gt; str:
+    """
+    LC #767: Greedily place the most frequent remaining character NOT equal to `prev`.
+    Pigeonhole guard: impossible iff max_freq &gt; (len(s) + 1) // 2.
+    Time: O(N log 26) = O(N) | Space: O(26) heap + O(N) output
+    """
+    counts = Counter(s)
+    if max(counts.values()) &gt; (len(s) + 1) // 2:
+        return ""
+
+    max_heap = [(-cnt, ch) for ch, cnt in counts.items()]
+    heapq.heapify(max_heap)
+
+    res: list[str] = []
+    prev: tuple[int, str] | None = None    # Held out for 1 step so it can't repeat adjacently!
+
+    while max_heap:
+        neg_cnt, ch = heapq.heappop(max_heap)
+        res.append(ch)
+        if prev is not None:
+            heapq.heappush(max_heap, prev)
+            prev = None
+        if neg_cnt + 1 &lt; 0:                # Still has remaining copies -&gt; hold for next turn
+            prev = (neg_cnt + 1, ch)
+
+    return "".join(res)</code></pre>
+    </div>
+
+    <!-- Figure 57.5: LC #767 Max-Heap + 1-Step Cooldown Trace -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 182" class="w-full h-auto" role="img" aria-labelledby="fig575-title fig575-desc">
+        <title id="fig575-title">Figure 57.5: LC #767 Reorganize String — Max-Heap + 1-Step Cooldown Slot Trace &amp; Pigeonhole Bound</title>
+        <desc id="fig575-desc">Traces s="aaabb" (len=5, max allowed=(5+1)//2=3 -> feasible!). Step 1 pops 'a' (rem 2 -> held in prev), Step 2 pops 'b' (returns 'a' to heap, holds 'b' rem 1), Step 3 pops 'a' (returns 'b', holds 'a' rem 1), Step 4 pops 'b' (returns 'a'), Step 5 pops 'a' -> exact non-adjacent string "ababa"! Bottom notes O(N) even-index slot placement alternative.</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">LC #767 · MAX-HEAP + 1-STEP COOLDOWN SLOT (s = "aaabb", max_f = 3 &le; (5+1)//2)</text>
+
+        <rect x="12" y="34" width="388" height="134" rx="8" fill="var(--content)" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="206" y="53" text-anchor="middle" fill="var(--primary)" font-size="9" font-weight="700">STEP-BY-STEP HEAP + PREV COOLDOWN TRACE</text>
+        <text x="26" y="74" fill="var(--foreground)" font-size="8.2" font-family="monospace">1. pop (-3,'a') &rarr; res="a"     | prev=(-2,'a') | heap=[(-2,'b')]</text>
+        <text x="26" y="92" fill="var(--foreground)" font-size="8.2" font-family="monospace">2. pop (-2,'b') &rarr; res="ab"    | push (-2,'a') | prev=(-1,'b')</text>
+        <text x="26" y="110" fill="var(--foreground)" font-size="8.2" font-family="monospace">3. pop (-2,'a') &rarr; res="aba"   | push (-1,'b') | prev=(-1,'a')</text>
+        <text x="26" y="128" fill="var(--foreground)" font-size="8.2" font-family="monospace">4. pop (-1,'b') &rarr; res="abab"  | push (-1,'a') | prev=None</text>
+        <text x="26" y="148" fill="var(--success)" font-size="8.3" font-weight="700" font-family="monospace">5. pop (-1,'a') &rarr; res="ababa"* (Zero adjacent duplicates!)</text>
+
+        <rect x="414" y="34" width="234" height="134" rx="8" fill="color-mix(in srgb, var(--success) 8%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+        <text x="531" y="54" text-anchor="middle" fill="var(--success)" font-size="9" font-weight="700">BONUS: EVEN/ODD SLOT FILL</text>
+        <text x="531" y="76" text-anchor="middle" fill="var(--foreground)" font-size="8">Place max char on 0, 2, 4...</text>
+        <text x="531" y="94" text-anchor="middle" fill="var(--foreground)" font-size="8">Fill remaining chars on rest,</text>
+        <text x="531" y="110" text-anchor="middle" fill="var(--foreground)" font-size="8">wrapping to odd 1, 3, 5...</text>
+        <text x="531" y="138" text-anchor="middle" fill="var(--primary)" font-size="8.1" font-weight="700">Heap extends easily to k-apart</text>
+        <text x="531" y="153" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.7">(LC #358 Rearrange k Distance!)</text>
+      </svg>
+      <figcaption><strong>Figure 57.5.</strong> Using the Max-Heap + cooldown pattern handles the classic Meta follow-up <em>"Now enforce distance <code class="inline-code">k</code> apart (LC #358)"</em> simply by changing the single <code class="inline-code">prev</code> variable into a <code class="inline-code">deque</code> of length <code class="inline-code">k - 1</code>!</figcaption>
+    </figure>
+  </section>
+
+  <!-- SECTION 4: RAPID RETENTION CHECK -->
+  <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
+    <h3 class="section-heading font-bold">4. 3-Minute Rapid Retention Check</h3>
+    <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Why must you write or isolate a fast failing test BEFORE inspecting code in a multi-file Bug Squash?</strong> A 1-second failing test replaces guesswork with a deterministic truth oracle, letting you confirm or eliminate hypotheses across 30+ files via binary bisection in minutes!</li>
+      <li><strong class="text-[var(--foreground)]">Why does Stripe penalize a 200-line "cleanup refactor" during a Bug Squash interview even if tests pass?</strong> Broad rewrites introduce hidden regression risk, pollute <code class="inline-code">git blame</code>, and waste time; ship a minimal surgical patch + hermetic regression test first, then discuss structural cleanup separately!</li>
+      <li><strong class="text-[var(--foreground)]">Why does <code class="inline-code">WHERE created_at &lt; :cursor_ts</code> silently lose rows on real databases, and what is the 1-line fix?</strong> Multiple rows created in the exact same millisecond share <code class="inline-code">created_at</code> and get skipped across page boundaries; sort and compare by composite tuple <code class="inline-code">(created_at, id) &lt; (:ts, :id)</code>!</li>
+      <li><strong class="text-[var(--foreground)]">In LC #767 (Reorganize String), how do you immediately detect impossibility in O(1) after counting frequencies?</strong> Check <code class="inline-code">max(counts.values()) &gt; (len(s) + 1) // 2</code>—there are strictly <code class="inline-code">(n + 1) // 2</code> non-adjacent alternating slots available!</li>
+    </ol>
+  </section>
+
+  <section class="refs-box measure space-y-2 text-sm text-[var(--muted-foreground)]">
+    <h3 class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">Optional Further Reading</h3>
+    <ul class="list-disc pl-5 space-y-1">
+      <li><a href="https://git-scm.com/docs/git-bisect" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Git Documentation — Automated Binary Regression Hunting with <code class="inline-code">git bisect run</code></a> — Isolating regressions across thousands of commits automatically.</li>
+      <li><a href="https://use-the-index-luke.com/no-offset" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Use The Index, Luke — Keyset / Seek Pagination With Deterministic Tie-Breaker Tuples</a> — Why single-column timestamp cursors drop data and how tuple comparisons fix them cleanly.</li>
+    </ul>
+  </section>
+
+  <label class="day-complete-box">
+    <input type="checkbox" class="day-done-check" data-day="57" />
+    <span class="day-done-body space-y-0.5">
+      <span class="day-done-title block font-semibold text-sm">Mark Day 57 Complete</span>
+      <span class="block text-xs text-[var(--muted-foreground)]">Completed Stripe Practical #2 (Scientific Bug-Squash Loop, Binary Call-Graph Bisection, Minimal Patches) &amp; LC #767.</span>
+    </span>
+  </label>
+</article>
