@@ -13,7 +13,7 @@
 | **Part II** | Days 11–20 | Storage Engines, Replication, Sharding & Low-Level Systems | **Live** (`10/10`) |
 | **Part III** | Days 21–30 | Transactions, Consensus, Async Reliability & Stateful Design | **Live** (`10/10`) |
 | **Part IV** | Days 31–40 | Classic Internet-Scale Architectures & Trees/BST Mastery | **Live** (`10/10`) |
-| **Part V** | Days 41–50 | Modern AI/ML Infrastructure Architectures & Graph Mastery | **In Progress** (`8/10`) |
+| **Part V** | Days 41–50 | Modern AI/ML Infrastructure Architectures & Graph Mastery | **In Progress** (`9/10`) |
 | **Part VI** | Days 51–60 | Brownfield Code Reviews, Concurrency & Intervals/Heaps | Planned (`0/10`) |
 | **Part VII** | Days 61–70 | Production Debugging, API Craft & Dynamic Programming | Planned (`0/10`) |
 | **Part VIII** | Days 71–80 | Flattened Org Leadership, ROI, Talent Density & Staff Alignment | Planned (`0/10`) |
@@ -91,7 +91,7 @@
 - [x] **Day 46:** AI Blueprint #6 — Real-Time Personalization, Two-Tower Retrieval & Feature Stores (Online/Offline Parity, Feast/Redis & Feedback Loops) — *Coding: LC #743 Network Delay Time (Dijkstra)*
 - [x] **Day 47:** AI Blueprint #7 — Enterprise Guardrails, PII Redaction Proxy & Real-Time Content Safety Pipeline (Shadow Classifiers, Latency Budgets) — *Coding: LC #787 Cheapest Flights Within K Stops (Bellman-Ford / Bounded BFS)*
 - [x] **Day 48:** AI Blueprint #8 — Multimodal Voice & Video Real-Time AI Streaming (WebRTC, VAD Turn-Taking, Speculative Tool Calls & Sub-500ms E2E) — *Coding: LC #1584 Min Cost to Connect All Points (Prim/Kruskal MST)*
-- [ ] **Day 49:** AI Blueprint #9 — Continuous Model Evaluation, A/B Experimentation, Shadow Traffic & Fine-Tuning/Distillation ROI Pipeline — *Coding: LC #127 Word Ladder & LC #269 Alien Dictionary*
+- [x] **Day 49:** AI Blueprint #9 — Continuous Model Evaluation, A/B Experimentation, Shadow Traffic & Fine-Tuning/Distillation ROI Pipeline — *Coding: LC #127 Word Ladder & LC #269 Alien Dictionary*
 - [ ] **Day 50:** Part V Synthesis: AI Infrastructure Unit Economics, Latency Budgets & Complete Graph Algorithm Cheat Sheet — *Coding: LC #778 Swim in Rising Water (Dijkstra / Binary Search)*
 
 ---

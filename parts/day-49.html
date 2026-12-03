@@ -1,0 +1,514 @@
+<article id="day-49" tabindex="-1" data-part="5" data-nav="Day 49 · AI #9: Continuous Evals & Distillation ROI" data-time="~60 min (80/20)" class="space-y-10">
+  <header class="space-y-3 measure">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 49 of 90 · Part V: AI/ML Infrastructure &amp; Graphs · ~48 min reading + ~12 min coding</p>
+    <h2 class="day-heading font-bold">AI Blueprint #9: Continuous Model Evaluation, A/B Experimentation, Shadow Traffic &amp; Fine-Tuning/Distillation ROI Pipeline</h2>
+    <p class="text-[var(--muted-foreground)]">
+      Master the exact MLOps &amp; FinOps flywheel separating elite AI engineering organizations from prompt-guessing teams: automated CI eval gates, safe read-only shadow traffic, calibrated pairwise LLM-as-Judge rubrics, Teacher-to-Student distillation ROI math, and Hard Implicit Graphs (LC #127 Word Ladder &amp; LC #269 Alien Dictionary).
+    </p>
+  </header>
+
+  <section class="nutshell-box measure space-y-2.5">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Never ship a prompt, RAG chunker, or model swap on "vibes":</strong> Gate every PR behind a fast deterministic <strong class="text-[var(--foreground)]">Golden CI Eval Suite</strong> (500–2,000 production failure-harvested cases) paired with <strong class="text-[var(--foreground)]">Dark Shadow Traffic</strong> scoring candidate models asynchronously on live prompts before a single user sees a response!</li>
+      <li><strong class="text-[var(--foreground)]">Calibrate LLM-as-Judge ruthlessly against human SMEs:</strong> Uncalibrated LLM judges favor longer verbose answers (Verbosity Bias), prefer the first slot (Position Bias), and rate their own model family higher (Self-Preference Bias); neutralize all three via binary pass/fail rubrics, randomized A/B position swaps, and mandatory <strong>Cohen's Kappa &ge; 0.85</strong> agreement against SMEs!</li>
+      <li><strong class="text-[var(--foreground)]">Distill for FinOps &amp; Latency—never for ego:</strong> Start with Prompting + RAG on a Frontier Teacher model to prove product-market fit; once a narrow task surpasses <strong>~1M–2M daily calls</strong> (burning $30K–$150K/month), harvest verified Teacher traces to LoRA/SFT-distill an 8B–14B Student model running <strong>15–40&times; cheaper and 4&times; faster!</strong></li>
+      <li><strong class="text-[var(--foreground)]">Protect Shadow Traffic from external side-effects:</strong> Running an agentic shadow model against production traffic MUST execute strictly against <strong>read-only mocked tool stubs</strong>—never let a shadow canary accidentally issue real Stripe refunds or send duplicate emails!</li>
+      <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Graph Mastery #9 — Implicit Graph Construction: Wildcard-Bucketed Shortest Path BFS (<em>Word Ladder</em>, LC #127) and Lexicographical Dependency Extraction + Kahn's Topo Sort (<em>Alien Dictionary</em>, LC #269).</li>
+    </ul>
+  </section>
+
+  <!-- SECTION 1 -->
+  <section class="measure space-y-4 text-[var(--muted-foreground)]">
+    <h3 class="section-heading font-bold text-[var(--foreground)]">1. Requirements, Distillation P&amp;L Economics &amp; The Continuous Data Flywheel</h3>
+    <p>
+      "Design an Enterprise AI Evaluation, Experimentation &amp; Fine-Tuning Platform" is a high-signal favorite for <strong class="text-[var(--foreground)]">Technical EM (M1/M2) and Staff AI Platform (L6/L7)</strong> loops because it connects distributed systems directly to <strong class="text-[var(--foreground)]">product quality, scientific experimentation rigor, and multi-million-dollar GPU P&amp;L</strong>. Every week in 2026–2027, frontier labs drop a new model checkpoint, a product engineer tweaks a system prompt, or a vendor silently updates weights behind an alias—without a continuous evaluation flywheel, regressions silently bleed customer trust for weeks! Anchor the architecture with crisp numbers:
+    </p>
+    <ul class="list-disc pl-5 space-y-1.5">
+      <li><strong class="text-[var(--foreground)]">Throughput &amp; Experimentation Scale:</strong> <strong>50M daily production AI traces</strong> across 30 product surfaces (support triage, SQL generation, doc summarization, code review). Run <strong>50+ concurrent A/B and shadow experiments</strong> safely; execute a 1,000-case PR CI regression eval suite in <strong>&lt; 4 minutes</strong> (via parallel vLLM/API worker pools + Day 42 exact-prompt caching!).</li>
+      <li><strong class="text-[var(--foreground)]">The Teacher-to-Student Distillation FinOps Calculation (CFO-Grade Math!):</strong> Suppose your support-ticket classification + JSON extraction pipeline runs <strong>3,000,000 calls/day</strong> averaging 1,200 input tokens and 300 output tokens. On a Frontier Teacher model ($3/1M in, $15/1M out): daily cost = <code class="inline-code">3M &times; (1.2K &times; $3/M + 0.3K &times; $15/M) = $24,300/day = ~$8.87M/year!</code> Now harvest 50,000 verified high-confidence Teacher traces (filtered by programmatic JSON schema + SME eval checks), fine-tune a <strong>Llama/Qwen 8B FP8 Student model</strong> ($400 one-time GPU fine-tune!), and serve it on 4&times; H200 GPUs (~$12/hr = <strong>$105,000/year</strong>) achieving 99.1% parity with Teacher at <strong>4&times; lower TTFT</strong>—netting <strong>+$8.7M/year pure gross margin</strong> with a <strong>&lt; 5-day payback period!</strong> Conversely, if a feature only receives 5,000 calls/day ($14K/year), spending 2 Staff engineers' quarter maintaining a custom fine-tuned GPU fleet loses $400K/year—always run the ROI math first!</li>
+      <li><strong class="text-[var(--foreground)]">Strict Statistical Rigor:</strong> Detect a 1.5% relative lift in task resolution rate with 80% statistical power (<code class="inline-code">&alpha; = 0.05</code>), auto-flag Sample Ratio Mismatch (SRM), and apply <strong class="text-[var(--foreground)]">CUPED</strong> (Controlled-experiment Using Pre-Experiment Data) to cut experiment runtime by 30–50%!</li>
+    </ul>
+  </section>
+
+  <!-- Figure 49.1: End-to-End Continuous Eval, Shadow & Distillation Flywheel -->
+  <figure class="book-figure">
+    <svg viewBox="0 0 660 250" class="w-full h-auto" role="img" aria-labelledby="fig491-title fig491-desc">
+      <title id="fig491-title">Figure 49.1: Continuous AI Evaluation, Safe Shadow Traffic, Calibrated Judge &amp; Teacher-Student Distillation Flywheel</title>
+      <desc id="fig491-desc">Closed-loop engineering flywheel: (1) Live Gateway routes 95% Control, 5% Sticky A/B Treatment, and 10% Async Read-Only Dark Shadow (mocked tool stubs!) into Kafka Trace Stream. (2) Evaluation Engine runs 3 tiers: Deterministic Schema/Code Assertions, Calibrated Pairwise LLM-as-Judge (Cohen's Kappa &gt;= 0.85), and SME Active-Learning Review on edge failures. (3) Hard failed traces automatically feed Golden CI Eval Dataset (blocking PR regressions in &lt;4m), while verified Frontier Teacher traces feed the LoRA/SFT Student Distillation Factory -> loops back into Shadow Traffic!</desc>
+
+      <defs>
+        <marker id="arr491" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--muted-foreground)" />
+        </marker>
+        <marker id="arr491p" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--primary)" />
+        </marker>
+      </defs>
+
+      <!-- Step 1: Gateway & Traffic Splitter -->
+      <rect x="10" y="18" width="164" height="122" rx="8" fill="color-mix(in srgb, var(--primary) 10%, var(--card))" stroke="var(--primary)" stroke-width="1.5" />
+      <text x="92" y="38" text-anchor="middle" fill="var(--primary)" font-size="9.3" font-weight="700">1. EXPERIMENT ROUTER</text>
+      <text x="92" y="56" text-anchor="middle" fill="var(--foreground)" font-size="8.1">Hash(user_id, exp_id):</text>
+      <text x="92" y="72" text-anchor="middle" fill="var(--success)" font-size="8">&bull; 95% Control (Prod)</text>
+      <text x="92" y="88" text-anchor="middle" fill="var(--warning)" font-size="8">&bull; 5% A/B Treatment</text>
+      <text x="92" y="104" text-anchor="middle" fill="var(--chart-2)" font-size="8">&bull; 10% Dark Shadow</text>
+      <text x="92" y="125" text-anchor="middle" fill="var(--error)" font-size="7.7" font-weight="700">Shadow: Read-Only Stubs!</text>
+
+      <!-- Step 2: 3-Tier Eval Engine -->
+      <rect x="206" y="18" width="218" height="122" rx="8" fill="color-mix(in srgb, var(--warning) 9%, var(--card))" stroke="var(--warning)" stroke-width="1.5" />
+      <text x="315" y="38" text-anchor="middle" fill="var(--warning)" font-size="9.3" font-weight="700">2. CALIBRATED EVAL ENGINE</text>
+      <rect x="218" y="48" width="194" height="24" rx="4" fill="var(--content)" stroke="var(--border)" />
+      <text x="315" y="64" text-anchor="middle" fill="var(--foreground)" font-size="8">Tier A: Deterministic Code / JSON / Unit</text>
+      <rect x="218" y="77" width="194" height="24" rx="4" fill="var(--content)" stroke="var(--border)" />
+      <text x="315" y="93" text-anchor="middle" fill="var(--foreground)" font-size="8">Tier B: Pairwise LLM Judge (&kappa; &ge; 0.85)</text>
+      <rect x="218" y="106" width="194" height="24" rx="4" fill="var(--content)" stroke="var(--border)" />
+      <text x="315" y="122" text-anchor="middle" fill="var(--foreground)" font-size="8">Tier C: SME Review on Uncertain/Fails</text>
+
+      <!-- Step 3: Promotion & Stats Gate -->
+      <rect x="456" y="18" width="194" height="122" rx="8" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+      <text x="553" y="38" text-anchor="middle" fill="var(--success)" font-size="9.3" font-weight="700">3. STATS &amp; ROLLBACK GATE</text>
+      <text x="553" y="58" text-anchor="middle" fill="var(--foreground)" font-size="8.1">&bull; SRM Check (&chi;&sup2; &lt; 0.001)</text>
+      <text x="553" y="74" text-anchor="middle" fill="var(--foreground)" font-size="8.1">&bull; CUPED Variance Cut 40%</text>
+      <text x="553" y="90" text-anchor="middle" fill="var(--foreground)" font-size="8.1">&bull; Quality &times; Latency &times; $/Task</text>
+      <text x="553" y="108" text-anchor="middle" fill="var(--error)" font-size="8" font-weight="700">&bull; Auto-Rollback on Drift!</text>
+      <text x="553" y="127" text-anchor="middle" fill="var(--success)" font-size="7.8">Promotes 5% &rarr; 25% &rarr; 100%</text>
+
+      <!-- Bottom Closed-Loop Flywheel Boxes -->
+      <rect x="10" y="166" width="306" height="70" rx="8" fill="var(--content)" stroke="var(--primary)" stroke-width="1.3" />
+      <text x="163" y="186" text-anchor="middle" fill="var(--primary)" font-size="9" font-weight="700">GOLDEN CI DATASET (FAILURE HARVESTING)</text>
+      <text x="163" y="204" text-anchor="middle" fill="var(--foreground)" font-size="8">Every prod bug / thumbs-down becomes a permanent</text>
+      <text x="163" y="219" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.9">versioned CI regression test (&lt;4 min PR check!)</text>
+
+      <rect x="342" y="166" width="308" height="70" rx="8" fill="color-mix(in srgb, var(--chart-2) 10%, var(--card))" stroke="var(--chart-2)" stroke-width="1.5" />
+      <text x="496" y="186" text-anchor="middle" fill="var(--chart-2)" font-size="9" font-weight="700">DISTILLATION FACTORY (TEACHER &rarr; 8B STUDENT)</text>
+      <text x="496" y="204" text-anchor="middle" fill="var(--foreground)" font-size="8">Verified Frontier traces &rarr; Curated SFT / LoRA / DPO</text>
+      <text x="496" y="219" text-anchor="middle" fill="var(--success)" font-size="8" font-weight="700">15–40&times; cheaper inference &rarr; Re-enters Shadow Test!</text>
+
+      <!-- Arrows -->
+      <line x1="174" y1="79" x2="205" y2="79" stroke="var(--primary)" stroke-width="1.6" marker-end="url(#arr491p)" />
+      <line x1="424" y1="79" x2="455" y2="79" stroke="var(--success)" stroke-width="1.6" marker-end="url(#arr491)" />
+      <line x1="280" y1="140" x2="220" y2="165" stroke="var(--primary)" stroke-width="1.4" marker-end="url(#arr491p)" />
+      <line x1="360" y1="140" x2="440" y2="165" stroke="var(--chart-2)" stroke-width="1.4" marker-end="url(#arr491)" />
+      <line x1="92" y1="166" x2="92" y2="141" stroke="var(--primary)" stroke-width="1.4" stroke-dasharray="3 2" marker-end="url(#arr491p)" />
+    </svg>
+    <figcaption><strong>Figure 49.1.</strong> Treating production failures as automated regression fuel and verified Teacher traces as distillation training data creates a compounding moat that improves quality while continuously driving down unit cost.</figcaption>
+  </figure>
+
+  <!-- SECTION 2 -->
+  <section class="space-y-5">
+    <h3 class="section-heading font-bold">2. Customization ROI Staircase, Judge Calibration &amp; Statistical A/B Hygiene</h3>
+    <div class="measure space-y-4 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">2.1 The Customization ROI Staircase: When to Prompt, RAG, Distill, or RL</h4>
+      <p>
+        Engineering leaders waste millions of dollars jumping straight to custom GPU fine-tuning when a 20-line prompt + hybrid RAG index would have solved the problem in two days! Present a disciplined <strong class="text-[var(--foreground)]">4-Step ROI Staircase</strong> (Figure 49.2 &amp; Table 49.1) in every executive or Staff review:
+      </p>
+      <ol class="list-decimal pl-5 space-y-1.5">
+        <li><strong class="text-[var(--foreground)]">Step 1 — Prompt Engineering + Structured Outputs (Days 1–3):</strong> Fastest iteration cycle; zero GPU maintenance. Proves whether the task is solvable at all using a Frontier Teacher model.</li>
+        <li><strong class="text-[var(--foreground)]">Step 2 — Hybrid Permissioned RAG (Weeks 1–3):</strong> Solves <em>knowledge freshness, private corporate facts, and verifiable citations</em>. Remember the golden rule: <strong>Fine-tuning teaches style, format, and domain reasoning—NEVER use fine-tuning as a database for frequently changing facts!</strong></li>
+        <li><strong class="text-[var(--foreground)]">Step 3 — Teacher-to-Student LoRA / SFT Distillation (High-Volume FinOps Trigger):</strong> Trigger strictly when a stable, well-evaluated workflow crosses <strong>&gt; 1M calls/day</strong> OR needs <strong>&lt; 150 ms latency</strong> impossible on huge frontier models. Filter synthetic Teacher outputs aggressively (deduplicate + pass programmatic unit tests / SME rubric) because 10,000 ultra-clean examples crush 500,000 noisy logs!</li>
+        <li><strong class="text-[var(--foreground)]">Step 4 — Preference Tuning (DPO / GRPO Reinforcement Learning):</strong> Reserved for specialized verifiable domains (code synthesis with unit-test rewards, SQL execution equivalence, math/financial compliance) where exact programmatic reward verifiers push a small model past its Teacher!</li>
+      </ol>
+    </div>
+
+    <!-- Figure 49.2: Build vs Prompt vs RAG vs Distill ROI Staircase -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 186" class="w-full h-auto" role="img" aria-labelledby="fig492-title fig492-desc">
+        <title id="fig492-title">Figure 49.2: Enterprise Model Customization &amp; Distillation ROI Decision Staircase</title>
+        <desc id="fig492-desc">Four rising steps from left to right showing ascending engineering complexity and clear quantitative triggers: Step 1 Frontier Prompt + Schema (Day 1, proves value); Step 2 Hybrid RAG (adds live private facts &amp; citations); Step 3 Teacher->8B Student SFT/LoRA Distillation (ONLY when volume &gt; 1M/day or latency &lt; 150ms — cuts unit cost 15-40x!); Step 4 Verifiable RL / GRPO (ONLY when exact unit-test/compiler reward verifier exists).</desc>
+
+        <rect x="10" y="108" width="148" height="64" rx="7" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="84" y="128" text-anchor="middle" fill="var(--success)" font-size="8.8" font-weight="700">1. PROMPT + JSON</text>
+        <text x="84" y="144" text-anchor="middle" fill="var(--foreground)" font-size="7.9">Day 1 · $0 GPU Ops</text>
+        <text x="84" y="159" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.6">Baseline Frontier eval</text>
+
+        <rect x="174" y="80" width="148" height="92" rx="7" fill="color-mix(in srgb, var(--primary) 10%, var(--card))" stroke="var(--primary)" stroke-width="1.5" />
+        <text x="248" y="100" text-anchor="middle" fill="var(--primary)" font-size="8.8" font-weight="700">2. HYBRID RAG</text>
+        <text x="248" y="118" text-anchor="middle" fill="var(--foreground)" font-size="7.9">Adds fresh private</text>
+        <text x="248" y="133" text-anchor="middle" fill="var(--foreground)" font-size="7.9">facts &amp; ACL citations</text>
+        <text x="248" y="156" text-anchor="middle" fill="var(--primary)" font-size="7.7" font-weight="700">Zero weight staleness</text>
+
+        <rect x="338" y="46" width="150" height="126" rx="7" fill="color-mix(in srgb, var(--warning) 10%, var(--card))" stroke="var(--warning)" stroke-width="1.5" />
+        <text x="413" y="66" text-anchor="middle" fill="var(--warning)" font-size="8.8" font-weight="700">3. DISTILL (SFT/LoRA)</text>
+        <text x="413" y="85" text-anchor="middle" fill="var(--foreground)" font-size="7.9">Trigger: &gt;1M req/day</text>
+        <text x="413" y="100" text-anchor="middle" fill="var(--foreground)" font-size="7.9">or &lt;150ms strict SLA</text>
+        <text x="413" y="122" text-anchor="middle" fill="var(--success)" font-size="8.2" font-weight="700">15–40&times; Lower $/Tok!</text>
+        <text x="413" y="144" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.6">10K–50K clean Teacher</text>
+        <text x="413" y="158" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.6">traces &rarr; 8B FP8 Student</text>
+
+        <rect x="504" y="14" width="146" height="158" rx="7" fill="color-mix(in srgb, var(--chart-2) 10%, var(--card))" stroke="var(--chart-2)" stroke-width="1.5" />
+        <text x="577" y="34" text-anchor="middle" fill="var(--chart-2)" font-size="8.8" font-weight="700">4. VERIFIABLE RL</text>
+        <text x="577" y="54" text-anchor="middle" fill="var(--foreground)" font-size="7.9">DPO / GRPO Loops</text>
+        <text x="577" y="72" text-anchor="middle" fill="var(--foreground)" font-size="7.9">Trigger: Automated</text>
+        <text x="577" y="87" text-anchor="middle" fill="var(--foreground)" font-size="7.9">reward verifier (SQL,</text>
+        <text x="577" y="102" text-anchor="middle" fill="var(--foreground)" font-size="7.9">tests, compilers)</text>
+        <text x="577" y="130" text-anchor="middle" fill="var(--chart-2)" font-size="8" font-weight="700">Beats Teacher on</text>
+        <text x="577" y="146" text-anchor="middle" fill="var(--chart-2)" font-size="8" font-weight="700">narrow domain tasks!</text>
+      </svg>
+      <figcaption><strong>Figure 49.2.</strong> Never fine-tune before building a Golden Eval Suite—without automated regression metrics, you cannot prove whether your $50K fine-tune actually beat a zero-cost prompt update!</figcaption>
+    </figure>
+
+    <!-- Table 49.1 -->
+    <div tabindex="0" role="region" aria-labelledby="t491-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t491-cap">Table 49.1. Model Customization Strategy &amp; P&amp;L Trade-Off Matrix.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Technique</th>
+            <th scope="col">Data &amp; Compute Cost</th>
+            <th scope="col">Primary Win</th>
+            <th scope="col">Hidden Maintenance Tax</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Prompt + Few-Shot</th>
+            <td data-label="Cost">10–50 examples; $0 training</td>
+            <td data-label="Win">Hours to ship; instant frontier upgrades</td>
+            <td data-label="Tax">High per-token API bill at &gt;1M calls/day</td>
+          </tr>
+          <tr>
+            <th scope="row">Hybrid RAG</th>
+            <td data-label="Cost">Live doc index; medium infra</td>
+            <td data-label="Win">Real-time factual accuracy + ACL enforcement</td>
+            <td data-label="Tax">Chunking, connector sync &amp; ACL maintenance</td>
+          </tr>
+          <tr>
+            <th scope="row">LoRA / SFT Distillation</th>
+            <td data-label="Cost">10K–50K curated traces; $500–$5K</td>
+            <td data-label="Win"><strong>15–40&times; unit-cost drop + 4&times; lower latency</strong></td>
+            <td data-label="Tax">Self-hosted GPU SRE + re-distilling on domain drift</td>
+          </tr>
+          <tr>
+            <th scope="row">GRPO / Verifiable RL</th>
+            <td data-label="Cost">Verifier sandbox + GPU cluster</td>
+            <td data-label="Win">Surpasses frontier Teacher on verifiable coding/SQL</td>
+            <td data-label="Tax">Reward hacking bugs (model gaming naive unit tests!)</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="measure space-y-4 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">2.2 Defeating LLM-Judge Biases &amp; Running Statistically Bulletproof AI A/B Tests</h4>
+      <p>
+        Two quantitative subtleties routinely trip up even senior ML engineers during live launches (Figures 49.3 &amp; 49.4):
+      </p>
+      <ul class="list-disc pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]">Calibrating LLM-as-Judge (Figure 49.4):</strong> Never ask an LLM judge to output vague 1–5 Likert scores (models cluster lazily at 4/5 and drift randomly!). Instead, decompose quality into crisp <strong class="text-[var(--foreground)]">binary Pass/Fail rubric assertions</strong> (<em>"Did the reply cite a retrieved source?"</em>, <em>"Did it respect the refund limit?"</em>) AND use <strong class="text-[var(--foreground)]">Position-Swapped Pairwise Comparisons</strong>—evaluate <code class="inline-code">(A, B)</code> AND <code class="inline-code">(B, A)</code>; count a win strictly when BOTH orderings agree (eliminating 100% of Position Bias!). Measure Judge agreement against a blind 200-example SME golden set every month, requiring <strong>Cohen's Kappa &ge; 0.85</strong>!</li>
+        <li><strong class="text-[var(--foreground)]">Bulletproof AI A/B Experimentation (Figure 49.3):</strong> Hash experiment assignment consistently by <code class="inline-code">user_id</code> (or <code class="inline-code">org_id</code> for B2B workspaces to prevent cross-user interference!), never per-request (which causes jarring mid-conversation personality switches!). Always run an automated <strong class="text-[var(--foreground)]">Sample Ratio Mismatch (SRM)</strong> chi-square test first—if a 50/50 split delivers 50.8%/49.2%, a client crash or timeout bias is corrupting your data! Finally, evaluate a <strong class="text-[var(--foreground)]">Balanced Scorecard</strong>—a new reasoning model that raises accuracy +1.2% while tripling latency (+3.5s) and quadrupling cost ($0.02 &rarr; $0.08/task) may actually <em>reduce</em> net user retention and unit margin!</li>
+      </ul>
+    </div>
+
+    <!-- Figure 49.3: AI A/B Experimentation Pitfalls & Balanced Scorecard -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 176" class="w-full h-auto" role="img" aria-labelledby="fig493-title fig493-desc">
+        <title id="fig493-title">Figure 49.3: AI A/B Experimentation Hygiene — Sticky Assignment, SRM Check, CUPED &amp; Balanced Scorecard</title>
+        <desc id="fig493-desc">Four essential online experimentation gates: (1) Sticky Entity Assignment (hash user_id/org_id so multi-turn chats never flip models mid-thread), (2) SRM Chi-Square Check (blocks invalid experiments if 50/50 drifts due to timeout drops), (3) CUPED Pre-Period Variance Reduction (cuts required sample duration 30-50%), and (4) 3-Axis Balanced Scorecard (Task Success Rate vs. p95 Latency vs. Dollars per Successful Resolution).</desc>
+
+        <rect x="10" y="16" width="154" height="144" rx="7" fill="color-mix(in srgb, var(--primary) 9%, var(--card))" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="87" y="36" text-anchor="middle" fill="var(--primary)" font-size="8.8" font-weight="700">1. STICKY HASH</text>
+        <text x="87" y="57" text-anchor="middle" fill="var(--foreground)" font-size="8">Bucket by <tspan font-family="monospace">org_id</tspan></text>
+        <text x="87" y="72" text-anchor="middle" fill="var(--foreground)" font-size="8">or <tspan font-family="monospace">user_id</tspan> only!</text>
+        <text x="87" y="96" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">Never split turns</text>
+        <text x="87" y="110" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">of 1 chat across</text>
+        <text x="87" y="124" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">different models!</text>
+
+        <rect x="172" y="16" width="154" height="144" rx="7" fill="color-mix(in srgb, var(--error) 9%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
+        <text x="249" y="36" text-anchor="middle" fill="var(--error)" font-size="8.8" font-weight="700">2. SRM GATE</text>
+        <text x="249" y="57" text-anchor="middle" fill="var(--foreground)" font-size="8">Expected: 50 / 50</text>
+        <text x="249" y="72" text-anchor="middle" fill="var(--error)" font-size="8" font-weight="700">Saw: 51.1 / 48.9?</text>
+        <text x="249" y="96" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">Treatment timeouts</text>
+        <text x="249" y="110" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">drop telemetry &rarr;</text>
+        <text x="249" y="124" text-anchor="middle" fill="var(--error)" font-size="7.8" font-weight="700">INVALIDATE TEST!</text>
+
+        <rect x="334" y="16" width="154" height="144" rx="7" fill="color-mix(in srgb, var(--chart-2) 9%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+        <text x="411" y="36" text-anchor="middle" fill="var(--chart-2)" font-size="8.8" font-weight="700">3. CUPED SPEED</text>
+        <text x="411" y="57" text-anchor="middle" fill="var(--foreground)" font-size="8">Adjust by user's</text>
+        <text x="411" y="72" text-anchor="middle" fill="var(--foreground)" font-size="8">pre-test baseline</text>
+        <text x="411" y="98" text-anchor="middle" fill="var(--chart-2)" font-size="8.2" font-weight="700">30–50% faster</text>
+        <text x="411" y="114" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">significance on</text>
+        <text x="411" y="128" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">low-traffic B2B!</text>
+
+        <rect x="496" y="16" width="154" height="144" rx="7" fill="color-mix(in srgb, var(--success) 9%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="573" y="36" text-anchor="middle" fill="var(--success)" font-size="8.8" font-weight="700">4. 3-AXIS SCORE</text>
+        <text x="573" y="58" text-anchor="middle" fill="var(--foreground)" font-size="8">&bull; Resolution / Win %</text>
+        <text x="573" y="76" text-anchor="middle" fill="var(--foreground)" font-size="8">&bull; p95 TTFT &amp; E2E</text>
+        <text x="573" y="94" text-anchor="middle" fill="var(--foreground)" font-size="8">&bull; $/Resolved Task</text>
+        <text x="573" y="124" text-anchor="middle" fill="var(--success)" font-size="7.9" font-weight="700">Never optimize</text>
+        <text x="573" y="138" text-anchor="middle" fill="var(--success)" font-size="7.9" font-weight="700">accuracy blindly!</text>
+      </svg>
+      <figcaption><strong>Figure 49.3.</strong> Measuring <strong>Dollars per Successfully Resolved Task</strong> (rather than raw $/1M tokens) captures the true FinOps win: a slightly smarter model that solves tickets in 1 turn often costs less than a cheap model needing 4 retries!</figcaption>
+    </figure>
+
+    <!-- Figure 49.4: Debiased Pairwise LLM-as-Judge Pipeline -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 174" class="w-full h-auto" role="img" aria-labelledby="fig494-title fig494-desc">
+        <title id="fig494-title">Figure 49.4: Debiased Position-Swapped Pairwise LLM-as-Judge &amp; Human SME Calibration Loop</title>
+        <desc id="fig494-desc">Candidate A and Candidate B answers run through two randomized pairwise judge calls: Pass 1 evaluates (A first, B second) and Pass 2 swaps order (B first, A second) using strict binary checklist criteria. Win counts ONLY if both passes agree (inconsistent swaps mark TIE, eliminating Position Bias!); monthly calibration against 200 blind SME human labels verifies Cohen's Kappa &gt;= 0.85.</desc>
+
+        <rect x="10" y="22" width="150" height="128" rx="7" fill="var(--content)" stroke="var(--border)" />
+        <text x="85" y="44" text-anchor="middle" fill="var(--primary)" font-size="9" font-weight="700">PAIRWISE INPUT</text>
+        <text x="85" y="68" text-anchor="middle" fill="var(--foreground)" font-size="8.2">Control Ans (A)</text>
+        <text x="85" y="86" text-anchor="middle" fill="var(--foreground)" font-size="8.2">Candidate Ans (B)</text>
+        <text x="85" y="112" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">Strip model names</text>
+        <text x="85" y="127" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">+ binary checklist</text>
+
+        <rect x="190" y="16" width="194" height="62" rx="6" fill="color-mix(in srgb, var(--primary) 10%, var(--card))" stroke="var(--primary)" />
+        <text x="287" y="37" text-anchor="middle" fill="var(--primary)" font-size="8.6" font-weight="700">Pass 1: Judge(Slot1=A, Slot2=B)</text>
+        <text x="287" y="56" text-anchor="middle" fill="var(--foreground)" font-size="8">Verdict: B wins (more faithful)</text>
+
+        <rect x="190" y="92" width="194" height="62" rx="6" fill="color-mix(in srgb, var(--chart-2) 10%, var(--card))" stroke="var(--chart-2)" />
+        <text x="287" y="113" text-anchor="middle" fill="var(--chart-2)" font-size="8.6" font-weight="700">Pass 2: Judge(Slot1=B, Slot2=A)</text>
+        <text x="287" y="132" text-anchor="middle" fill="var(--foreground)" font-size="8">Verdict: B wins (order swapped!)</text>
+
+        <rect x="414" y="22" width="236" height="128" rx="8" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="532" y="44" text-anchor="middle" fill="var(--success)" font-size="9" font-weight="700">CONSENSUS + SME CALIBRATION</text>
+        <text x="532" y="67" text-anchor="middle" fill="var(--success)" font-size="8.3" font-weight="700">Both Agree? &rarr; Confirmed Win!</text>
+        <text x="532" y="86" text-anchor="middle" fill="var(--warning)" font-size="8.1">Flip on Swap? &rarr; Score as TIE!</text>
+        <line x1="428" y1="100" x2="636" y2="100" stroke="var(--border)" />
+        <text x="532" y="120" text-anchor="middle" fill="var(--foreground)" font-size="8">Monthly 200-sample blind SME audit:</text>
+        <text x="532" y="136" text-anchor="middle" fill="var(--primary)" font-size="8.2" font-weight="700">Require Cohen's &kappa; &ge; 0.85</text>
+
+        <line x1="160" y1="68" x2="189" y2="48" stroke="var(--primary)" stroke-width="1.5" />
+        <line x1="160" y1="104" x2="189" y2="122" stroke="var(--chart-2)" stroke-width="1.5" />
+        <line x1="384" y1="48" x2="413" y2="70" stroke="var(--success)" stroke-width="1.5" />
+        <line x1="384" y1="122" x2="413" y2="102" stroke="var(--success)" stroke-width="1.5" />
+      </svg>
+      <figcaption><strong>Figure 49.4.</strong> Cross-family judging (never using Model X to evaluate Model X against Model Y!) plus swapped-position consensus removes the two worst statistical distortions in automated LLM evals.</figcaption>
+    </figure>
+
+    <!-- Table 49.2 -->
+    <div tabindex="0" role="region" aria-labelledby="t492-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t492-cap">Table 49.2. AI Evaluation &amp; Distillation 3 AM Failure Modes.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Failure Mode</th>
+            <th scope="col">Symptom</th>
+            <th scope="col">Production Guardrail</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Shadow Tool Side-Effect Leak</th>
+            <td data-label="Symptom">Shadow model triggers duplicate Stripe refunds or customer emails!</td>
+            <td data-label="Guardrail">Inject strictly read-only <code class="inline-code">ShadowToolSandbox</code> stubs returning recorded Control tool outputs!</td>
+          </tr>
+          <tr>
+            <th scope="row">Golden Set Contamination</th>
+            <td data-label="Symptom">Distilled Student memorizes Golden CI set (99% CI, 71% prod!)</td>
+            <td data-label="Guardrail">Strict hash/n-gram deduplication blocking any Golden/Holdout trace from entering SFT training data!</td>
+          </tr>
+          <tr>
+            <th scope="row">Silent Provider Weight Drift</th>
+            <td data-label="Symptom">Third-party alias <code class="inline-code">model-latest</code> silently changes JSON formatting</td>
+            <td data-label="Guardrail">Pin immutable snapshot IDs (<code class="inline-code">2026-04-15</code>) + run hourly canary eval probe alerting on drift!</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- Listing 49.1 -->
+    <div>
+      <p class="code-caption">Listing 49.1 · src/eval/experiment-router.ts — Sticky A/B Assignment &amp; Side-Effect-Free Dark Shadow Runner (TypeScript)</p>
+<pre class="book-code"><code class="language-typescript">import { createHash } from "node:crypto";
+
+export function assignVariant(entityId: string, expId: string, treatmentPct: number): "control" | "treatment" {
+  // Deterministic sticky bucket [0..9999] -&gt; zero mid-conversation model switching!
+  const h = createHash("sha256").update(`${expId}:${entityId}`).digest().readUInt32BE(0);
+  return (h % 10_000) &lt; Math.round(treatmentPct * 100) ? "treatment" : "control";
+}
+
+export async function runWithOptionalShadow(
+  req: AgentRequest,
+  shadowRate: number,
+  deps: { prodRunner: AgentRunner; shadowRunner: AgentRunner; evalQueue: KafkaProducer }
+) {
+  const variant = assignVariant(req.orgId, "exp_student_8b_v3", 5);
+  const prodResp = await deps.prodRunner.execute(req, { variant, allowWriteTools: true });
+
+  // Fire-and-forget Dark Shadow strictly with READ-ONLY recorded tool stubs (ZERO side effects!)
+  if (variant === "control" &amp;&amp; Math.random() &lt; shadowRate) {
+    void deps.shadowRunner
+      .execute(req, {
+        variant: "shadow_candidate",
+        allowWriteTools: false,
+        stubbedToolResults: prodResp.recordedToolCalls, // Replay exact prod tool outputs!
+      })
+      .then((shadowResp) =&gt;
+        deps.evalQueue.publish("ai.shadow.pairs", {
+          requestId: req.id,
+          controlOut: prodResp.output,
+          shadowOut: shadowResp.output,
+          costDeltaMicroUsd: shadowResp.microUsd - prodResp.microUsd,
+        })
+      )
+      .catch(() =&gt; { /* Never impact live user latency or error rate! */ });
+  }
+  return prodResp;
+}</code></pre>
+    </div>
+  </section>
+
+  <!-- SECTION 3: 20% CODING BLOCK -->
+  <section class="space-y-5 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-2">
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~12 Minutes</p>
+      <h3 class="section-heading font-bold">3. Graph Mastery #9: Hard Implicit Graphs (<code class="inline-code">Word Ladder</code> LC #127 &amp; <code class="inline-code">Alien Dictionary</code> LC #269)</h3>
+      <p class="text-[var(--muted-foreground)]">
+        Two legendary Hard Google/Meta/Amazon graph problems test whether you can <strong class="text-[var(--foreground)]">construct an implicit graph efficiently without blowing up to quadratic <code class="inline-code">O(N<sup>2</sup>)</code></strong>:
+      </p>
+      <ul class="list-disc pl-5 space-y-1 text-sm text-[var(--muted-foreground)]">
+        <li><strong class="text-[var(--foreground)]">LC #127 (Word Ladder):</strong> Comparing every word against every other word to find 1-letter edits takes <code class="inline-code">O(N<sup>2</sup> &times; L)</code>! Instead, group words into <strong class="text-[var(--foreground)]">wildcard pattern buckets</strong> (<code class="inline-code">"hot" &rarr; "*ot", "h*t", "ho*"</code>) in <code class="inline-code">O(N &times; L<sup>2</sup>)</code>, then run unweighted shortest-path BFS—clearing each visited pattern bucket after expanding it so no bucket is scanned twice!</li>
+        <li><strong class="text-[var(--foreground)]">LC #269 (Alien Dictionary):</strong> Compare strictly <em>adjacent</em> pairs <code class="inline-code">(w1, w2)</code> and extract ONLY the <strong>first differing character</strong> (<code class="inline-code">c1 &rarr; c2</code>) as a directed edge! Catch the famous <strong class="text-[var(--foreground)]">Invalid Prefix Trap</strong> upfront: if <code class="inline-code">len(w1) &gt; len(w2)</code> and <code class="inline-code">w1.startswith(w2)</code> (like <code class="inline-code">["abc", "ab"]</code>), no valid alphabet exists—return <code class="inline-code">""</code> immediately! Then run Day 43's Kahn's BFS Topological Sort over all unique characters (deduplicating repeated edges with a <code class="inline-code">set</code> so <code class="inline-code">in_degree</code> stays exact!).</li>
+      </ul>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 49.2 · Python — LC #127 Word Ladder (Wildcard-Bucketed BFS) &amp; LC #269 Alien Dictionary (Prefix Check + Kahn's Topo Sort)</p>
+<pre class="book-code"><code class="language-python">from collections import defaultdict, deque
+
+
+def ladder_length(begin_word: str, end_word: str, word_list: list[str]) -&gt; int:
+    """
+    LC #127: Pre-index wildcard buckets (e.g. 'h*t' -&gt; ['hot', 'hit']) to avoid O(N^2 * L).
+    Time: O(N * L^2) | Space: O(N * L^2)
+    """
+    if end_word not in word_list:
+        return 0
+    buckets: dict[str, list[str]] = defaultdict(list)
+    L = len(begin_word)
+    for w in word_list:
+        for i in range(L):
+            buckets[w[:i] + "*" + w[i + 1 :]].append(w)
+
+    q = deque([(begin_word, 1)])
+    visited = {begin_word}
+    while q:
+        word, steps = q.popleft()
+        for i in range(L):
+            pat = word[:i] + "*" + word[i + 1 :]
+            for nxt in buckets[pat]:
+                if nxt == end_word:
+                    return steps + 1
+                if nxt not in visited:
+                    visited.add(nxt)
+                    q.append((nxt, steps + 1))
+            buckets[pat].clear()         # Never re-scan an expanded wildcard bucket!
+    return 0
+
+
+def alien_order(words: list[str]) -&gt; str:
+    """
+    LC #269: Extract first-diff edges from adjacent words + prefix guard + Kahn's BFS.
+    Time: O(C) total characters across all words | Space: O(1) (fixed 26-char alphabet!)
+    """
+    adj: dict[str, set[str]] = {ch: set() for w in words for ch in w}
+    in_deg: dict[str, int] = {ch: 0 for ch in adj}
+
+    for w1, w2 in zip(words, words[1:]):
+        if len(w1) &gt; len(w2) and w1.startswith(w2):
+            return ""                    # Invalid prefix order (e.g. ["abc", "ab"])!
+        for c1, c2 in zip(w1, w2):
+            if c1 != c2:
+                if c2 not in adj[c1]:    # Deduplicate edge so in_deg is exact!
+                    adj[c1].add(c2)
+                    in_deg[c2] += 1
+                break
+
+    q = deque(ch for ch, d in in_deg.items() if d == 0)
+    res: list[str] = []
+    while q:
+        ch = q.popleft()
+        res.append(ch)
+        for nxt in adj[ch]:
+            in_deg[nxt] -= 1
+            if in_deg[nxt] == 0:
+                q.append(nxt)
+    return "".join(res) if len(res) == len(in_deg) else ""</code></pre>
+    </div>
+
+    <!-- Figure 49.5: LC #127 Wildcard Buckets & LC #269 Alien Dictionary Edge Extraction -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 194" class="w-full h-auto" role="img" aria-labelledby="fig495-title fig495-desc">
+        <title id="fig495-title">Figure 49.5: LC #127 Wildcard-Bucketed BFS &amp; LC #269 Alien Dictionary First-Diff Edge Extraction</title>
+        <desc id="fig495-desc">Left panel (LC #127): Shortest unweighted BFS chain hit -> hot -> dot -> dog -> cog (5 words) enabled in O(N*L^2) via wildcard buckets like "*ot": [hot, dot, lot] cleared after first expansion. Right panel (LC #269): Comparing adjacent alien words ["wrt","wrf","er","ett","rftt"] extracts directed edges t->f, w->e, r->t, e->r -> Kahn's topological sort yields exact alphabet "wertf" (plus warns of invalid prefix ["abc","ab"]).</desc>
+
+        <!-- Left: LC #127 -->
+        <rect x="10" y="12" width="310" height="170" rx="8" fill="var(--content)" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="165" y="31" text-anchor="middle" fill="var(--primary)" font-size="9.4" font-weight="700">LC #127 · WILDCARD-BUCKET BFS · O(N &times; L&sup2;)</text>
+
+        <g font-family="monospace" font-size="9.5" text-anchor="middle" font-weight="700">
+          <rect x="22" y="48" width="44" height="26" rx="4" fill="color-mix(in srgb, var(--primary) 20%, var(--card))" stroke="var(--primary)" /><text x="44" y="65" fill="var(--primary)">hit</text>
+          <text x="76" y="65" fill="var(--muted-foreground)">&rarr;</text>
+          <rect x="86" y="48" width="44" height="26" rx="4" fill="var(--card)" stroke="var(--border)" /><text x="108" y="65" fill="var(--foreground)">hot</text>
+          <text x="140" y="65" fill="var(--muted-foreground)">&rarr;</text>
+          <rect x="150" y="48" width="44" height="26" rx="4" fill="var(--card)" stroke="var(--border)" /><text x="172" y="65" fill="var(--foreground)">dot</text>
+          <text x="204" y="65" fill="var(--muted-foreground)">&rarr;</text>
+          <rect x="214" y="48" width="44" height="26" rx="4" fill="var(--card)" stroke="var(--border)" /><text x="236" y="65" fill="var(--foreground)">dog</text>
+          <text x="268" y="65" fill="var(--muted-foreground)">&rarr;</text>
+          <rect x="276" y="48" width="34" height="26" rx="4" fill="color-mix(in srgb, var(--success) 20%, var(--card))" stroke="var(--success)" /><text x="293" y="65" fill="var(--success)">cog</text>
+        </g>
+
+        <rect x="24" y="90" width="282" height="54" rx="5" fill="var(--card)" stroke="var(--border)" />
+        <text x="165" y="109" text-anchor="middle" fill="var(--chart-2)" font-size="8.4" font-family="monospace">"h*t": [hit, hot] | "*ot": [hot, dot, lot]</text>
+        <text x="165" y="128" text-anchor="middle" fill="var(--success)" font-size="8" font-weight="700">Clear bucket on pop &rarr; never re-scan!</text>
+        <text x="165" y="166" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">Length = 5 words (Bidirectional BFS cuts frontier further!)</text>
+
+        <!-- Right: LC #269 -->
+        <rect x="340" y="12" width="310" height="170" rx="8" fill="var(--content)" stroke="var(--chart-2)" stroke-width="1.4" />
+        <text x="495" y="31" text-anchor="middle" fill="var(--chart-2)" font-size="9.4" font-weight="700">LC #269 · ALIEN DICTIONARY · KAHN'S BFS</text>
+
+        <text x="356" y="54" fill="var(--foreground)" font-size="8.2" font-family="monospace">wr<tspan fill="var(--primary)" font-weight="700">t</tspan> vs wr<tspan fill="var(--primary)" font-weight="700">f</tspan> &rArr; t &rarr; f</text>
+        <text x="514" y="54" fill="var(--foreground)" font-size="8.2" font-family="monospace"><tspan fill="var(--primary)" font-weight="700">w</tspan>rf vs <tspan fill="var(--primary)" font-weight="700">e</tspan>r  &rArr; w &rarr; e</text>
+        <text x="356" y="72" fill="var(--foreground)" font-size="8.2" font-family="monospace">e<tspan fill="var(--primary)" font-weight="700">r</tspan>  vs e<tspan fill="var(--primary)" font-weight="700">t</tspan>t &rArr; r &rarr; t</text>
+        <text x="514" y="72" fill="var(--foreground)" font-size="8.2" font-family="monospace"><tspan fill="var(--primary)" font-weight="700">e</tspan>tt vs <tspan fill="var(--primary)" font-weight="700">r</tspan>ftt &rArr; e &rarr; r</text>
+
+        <!-- Resulting DAG chain w -> e -> r -> t -> f -->
+        <g font-family="monospace" font-size="10" text-anchor="middle" font-weight="700">
+          <circle cx="382" cy="112" r="13" fill="color-mix(in srgb, var(--success) 18%, var(--card))" stroke="var(--success)" /><text x="382" y="116" fill="var(--success)">w</text>
+          <line x1="395" y1="112" x2="424" y2="112" stroke="var(--success)" stroke-width="1.8" />
+          <circle cx="438" cy="112" r="13" fill="color-mix(in srgb, var(--success) 18%, var(--card))" stroke="var(--success)" /><text x="438" y="116" fill="var(--success)">e</text>
+          <line x1="451" y1="112" x2="480" y2="112" stroke="var(--success)" stroke-width="1.8" />
+          <circle cx="494" cy="112" r="13" fill="color-mix(in srgb, var(--success) 18%, var(--card))" stroke="var(--success)" /><text x="494" y="116" fill="var(--success)">r</text>
+          <line x1="507" y1="112" x2="536" y2="112" stroke="var(--success)" stroke-width="1.8" />
+          <circle cx="550" cy="112" r="13" fill="color-mix(in srgb, var(--success) 18%, var(--card))" stroke="var(--success)" /><text x="550" y="116" fill="var(--success)">t</text>
+          <line x1="563" y1="112" x2="592" y2="112" stroke="var(--success)" stroke-width="1.8" />
+          <circle cx="606" cy="112" r="13" fill="color-mix(in srgb, var(--success) 18%, var(--card))" stroke="var(--success)" /><text x="606" y="116" fill="var(--success)">f</text>
+        </g>
+
+        <text x="495" y="146" text-anchor="middle" fill="var(--error)" font-size="8.1" font-weight="700">Trap #1: ["abc","ab"] invalid prefix &rarr; ""!</text>
+        <text x="495" y="164" text-anchor="middle" fill="var(--warning)" font-size="8">Trap #2: Dedup repeated edges in set before in_deg += 1!</text>
+      </svg>
+      <figcaption><strong>Figure 49.5.</strong> Always check all three Alien Dictionary edge cases out loud before typing: (1) invalid longer-prefix-before-shorter-prefix, (2) duplicate edges inflating <code class="inline-code">in_deg</code>, and (3) isolated characters with zero edges that still belong in the output alphabet!</figcaption>
+    </figure>
+  </section>
+
+  <!-- SECTION 4: RAPID RETENTION CHECK -->
+  <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
+    <h3 class="section-heading font-bold">4. 3-Minute Rapid Retention Check</h3>
+    <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">When does Teacher-to-Student LoRA/SFT distillation deliver clear positive ROI vs. staying on Frontier APIs?</strong> When a stable, well-evaluated task surpasses ~1M–2M daily calls (or strict &lt; 150 ms SLA), distilling verified Teacher traces into an 8B FP8 Student slashes inference cost 15–40&times; with &lt; 14-day payback; at low volume (&lt; 10K/day), GPU ops overhead destroys ROI!</li>
+      <li><strong class="text-[var(--foreground)]">How do you neutralize Position Bias and Self-Preference Bias in an automated LLM-as-Judge pipeline?</strong> Use binary rubric checklists, swap candidate slots <code class="inline-code">(A, B)</code> and <code class="inline-code">(B, A)</code> counting a win only when both agree, use a cross-family judge model, and audit Cohen's Kappa &ge; 0.85 against blind human SMEs!</li>
+      <li><strong class="text-[var(--foreground)]">What is the #1 operational hazard of running Dark Shadow traffic on an agentic AI workflow?</strong> Allowing the shadow candidate to invoke live mutating tools (refunds, emails, DB writes); always replay strictly against read-only recorded Control tool stubs!</li>
+      <li><strong class="text-[var(--foreground)]">What two subtle traps break naive LC #269 (Alien Dictionary) implementations?</strong> Forgetting to reject invalid prefix ordering (<code class="inline-code">["abc", "ab"] &rarr; ""</code>) and incrementing <code class="inline-code">in_deg</code> twice on duplicate extracted character edges without deduplicating in a set!</li>
+    </ol>
+  </section>
+
+  <section class="refs-box measure space-y-2 text-sm text-[var(--muted-foreground)]">
+    <h3 class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">Optional Further Reading</h3>
+    <ul class="list-disc pl-5 space-y-1">
+      <li><a href="https://arxiv.org/abs/2306.05685" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">LMSYS (NeurIPS) — Judging LLM-as-a-Judge with MT-Bench and Chatbot Arena</a> — Quantifying Position Bias, Verbosity Bias, and Self-Enhancement Bias with position-swapped mitigations.</li>
+      <li><a href="https://www.exp-platform.com/Documents/2013-02-CUPED-ImprovingSensitivityOfControlledExperiments.pdf" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Microsoft Research (WSDM) — CUPED: Improving the Sensitivity of Online Controlled Experiments</a> — Cutting A/B experiment runtime 30–50% using pre-experiment variance reduction.</li>
+    </ul>
+  </section>
+
+  <label class="day-complete-box">
+    <input type="checkbox" class="day-done-check" data-day="49" />
+    <span class="day-done-body space-y-0.5">
+      <span class="day-done-title block font-semibold text-sm">Mark Day 49 Complete</span>
+      <span class="block text-xs text-[var(--muted-foreground)]">Completed AI Blueprint #9 (Continuous Evals, Dark Shadow Safety, Debiased Judges, Distillation ROI) &amp; LC #127/#269.</span>
+    </span>
+  </label>
+</article>
