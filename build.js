@@ -19,6 +19,18 @@ function decodeHtmlEntities(str) {
     .replace(/&amp;/g, "&");
 }
 
+function escapeAttr(str) {
+  return String(str)
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+function stripDayPrefix(label) {
+  return label.replace(/^Day\s+\d+\s*[·:\-–—]\s*/i, "").trim();
+}
+
 function inferLanguage(codeAttrs, precedingHtml) {
   const explicit = codeAttrs.match(/language-([a-z0-9_-]+)/i);
   if (explicit && hljs.getLanguage(explicit[1])) return explicit[1];
@@ -57,15 +69,15 @@ fs.mkdirSync(partsDir, { recursive: true });
 fs.mkdirSync(outDir, { recursive: true });
 
 const PART_META = {
-  1: { title: "Part I · AI-Native, Big Tech Ops & Strategy", range: "Days 1–10", start: 1, end: 10 },
-  2: { title: "Part II · Storage, Replication, Sharding & Systems", range: "Days 11–20", start: 11, end: 20 },
-  3: { title: "Part III · Transactions, Consensus & Stateful Design", range: "Days 21–30", start: 21, end: 30 },
-  4: { title: "Part IV · Classic Scale Architectures & Trees", range: "Days 31–40", start: 31, end: 40 },
-  5: { title: "Part V · AI/ML Infrastructure & Graphs", range: "Days 41–50", start: 41, end: 50 },
-  6: { title: "Part VI · Code Reviews, Concurrency & Heaps", range: "Days 51–60", start: 51, end: 60 },
-  7: { title: "Part VII · Prod Debugging, Stacks & Dynamic Prog", range: "Days 61–70", start: 61, end: 70 },
-  8: { title: "Part VIII · Flattened Orgs, ROI & Staff Alignment", range: "Days 71–80", start: 71, end: 80 },
-  9: { title: "Part IX · Executive Stories, Hiring & Mocks", range: "Days 81–90", start: 81, end: 90 }
+  1: { roman: "I", shortTitle: "AI-Native & Big Tech Ops", title: "Part I · AI-Native, Big Tech Ops & Strategy", range: "Days 1–10", start: 1, end: 10 },
+  2: { roman: "II", shortTitle: "Storage, Sharding & Systems", title: "Part II · Storage, Replication, Sharding & Systems", range: "Days 11–20", start: 11, end: 20 },
+  3: { roman: "III", shortTitle: "Transactions & Consensus", title: "Part III · Transactions, Consensus & Stateful Design", range: "Days 21–30", start: 21, end: 30 },
+  4: { roman: "IV", shortTitle: "Scale Architectures & Trees", title: "Part IV · Classic Scale Architectures & Trees", range: "Days 31–40", start: 31, end: 40 },
+  5: { roman: "V", shortTitle: "AI/ML Infra & Graphs", title: "Part V · AI/ML Infrastructure & Graphs", range: "Days 41–50", start: 41, end: 50 },
+  6: { roman: "VI", shortTitle: "Code Review & Concurrency", title: "Part VI · Code Reviews, Concurrency & Heaps", range: "Days 51–60", start: 51, end: 60 },
+  7: { roman: "VII", shortTitle: "Prod Debugging & DP", title: "Part VII · Prod Debugging, Stacks & Dynamic Prog", range: "Days 61–70", start: 61, end: 70 },
+  8: { roman: "VIII", shortTitle: "Flattened Orgs & ROI", title: "Part VIII · Flattened Orgs, ROI & Staff Alignment", range: "Days 71–80", start: 71, end: 80 },
+  9: { roman: "IX", shortTitle: "Stories, Comp & Mocks", title: "Part IX · Executive Stories, Hiring & Mocks", range: "Days 81–90", start: 81, end: 90 }
 };
 
 function pad2(n) {
@@ -147,7 +159,6 @@ for (const file of partFiles) {
     totalCodeLines += codeLines;
     totalSvgs += svgs;
 
-    // Strip bottom border-b from article since each day lives on its own page, and highlight code blocks at build time
     const pageArticle = highlightCodeBlocks(
       fullArticle.replace(/\s*pb-16 border-b border-\[var\(--border\)\]/g, "")
     );
@@ -156,6 +167,7 @@ for (const file of partFiles) {
       dayNum,
       slug: `day-${pad2(dayNum)}.html`,
       label,
+      shortLabel: stripDayPrefix(label),
       partNum,
       readTime,
       proseWords,
@@ -188,36 +200,82 @@ const buildStatus =
 
 const shell = fs.readFileSync(shellPath, "utf8");
 
-function buildSidebar(activeKey) {
-  const items = [];
-  const homeCurrent = activeKey === "index" ? ' aria-current="page"' : "";
-  items.push(
-    `<a href="./index.html"${homeCurrent} class="toc-link block py-1.5 px-2.5 rounded-r-md text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)] no-underline truncate">Book Cover &amp; Contents</a>`
-  );
-
-  let lastPart = null;
-  for (const d of days) {
-    if (lastPart !== d.partNum && PART_META[d.partNum]) {
-      lastPart = d.partNum;
-      items.push(
-        `<p class="pt-3 pb-1 px-2.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">${PART_META[d.partNum].title}</p>`
-      );
-    }
-    const currentAttr = activeKey === d.slug ? ' aria-current="page"' : "";
-    items.push(
-      `<a href="./${d.slug}" data-day-link="${d.dayNum}"${currentAttr} class="toc-link block py-1.5 px-2.5 rounded-r-md text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)] no-underline truncate">${d.label}</a>`
-    );
-  }
-  return items.join("\n");
+const byPart = new Map();
+for (const d of days) {
+  if (!byPart.has(d.partNum)) byPart.set(d.partNum, []);
+  byPart.get(d.partNum).push(d);
 }
 
-function renderPage({ title, activeKey, mobileRightNav, content, pagination }) {
+function buildSidebar(activeKey, activePartNum) {
+  const partsHtml = [];
+  const homeCurrent = activeKey === "index" ? ' aria-current="page"' : "";
+  partsHtml.push(
+    `<a href="./index.html" data-nav-home${homeCurrent} class="toc-home-link">
+       <span class="toc-home-icon" aria-hidden="true">⌂</span>
+       <span>Book Cover &amp; Contents</span>
+     </a>`
+  );
+
+  for (const [pKey, meta] of Object.entries(PART_META)) {
+    const pNum = Number(pKey);
+    const partDays = byPart.get(pNum) || [];
+    if (partDays.length === 0) continue;
+
+    const isOpen = activePartNum === pNum || (activeKey === "index" && pNum === 1);
+    const linksHtml = partDays
+      .map((d) => {
+        const currentAttr = activeKey === d.slug ? ' aria-current="page"' : "";
+        const searchText = escapeAttr(`day ${d.dayNum} ${pad2(d.dayNum)} part ${meta.roman} ${d.label} ${meta.title}`.toLowerCase());
+        return `<a href="./${d.slug}" data-day-link="${d.dayNum}" data-part-num="${pNum}" data-search="${searchText}"${currentAttr} class="toc-link" title="${escapeAttr(d.label)}">
+          <span class="toc-day-badge" aria-hidden="true">${pad2(d.dayNum)}</span>
+          <span class="toc-day-title">${d.shortLabel}</span>
+        </a>`;
+      })
+      .join("\n");
+
+    partsHtml.push(
+      `<details class="part-group" data-part-group="${pNum}"${isOpen ? " open" : ""}>
+        <summary class="part-summary">
+          <span class="part-summary-label">
+            <span class="part-summary-roman">P${meta.roman}</span>
+            <span class="part-summary-name">${meta.shortTitle}</span>
+          </span>
+          <span class="part-summary-count" data-part-count="${pNum}" data-part-total="${partDays.length}">0/${partDays.length}</span>
+        </summary>
+        <div class="part-group-list">
+          ${linksHtml}
+        </div>
+      </details>`
+    );
+  }
+  return partsHtml.join("\n");
+}
+
+function buildTopbarStepper(prev, next, currentDay) {
+  const prevLink = prev
+    ? `<a href="./${prev.slug}" data-shortcut-prev class="topbar-icon-btn" aria-label="Previous chapter: ${escapeAttr(prev.label)}" title="Previous: ${escapeAttr(prev.label)} (Alt+←)">‹</a>`
+    : currentDay
+      ? `<a href="./index.html" data-shortcut-prev class="topbar-icon-btn" aria-label="Back to Table of Contents" title="Contents (Alt+←)">‹</a>`
+      : `<span class="topbar-icon-btn is-disabled" aria-hidden="true">‹</span>`;
+
+  const nextLink = next
+    ? `<a href="./${next.slug}" data-shortcut-next class="topbar-icon-btn" aria-label="Next chapter: ${escapeAttr(next.label)}" title="Next: ${escapeAttr(next.label)} (Alt+→)">›</a>`
+    : !currentDay && days.length > 0
+      ? `<a href="./${days[0].slug}" data-shortcut-next class="topbar-icon-btn" aria-label="Start Day 1" title="Start Day 1 (Alt+→)">›</a>`
+      : `<span class="topbar-icon-btn is-disabled" aria-hidden="true">›</span>`;
+
+  return `<div class="topbar-stepper" role="group" aria-label="Chapter quick navigation">${prevLink}${nextLink}</div>`;
+}
+
+function renderPage({ title, activeKey, activePartNum, breadcrumb, topbarStepper, content, pagination }) {
+  const sidebarHtml = buildSidebar(activeKey, activePartNum);
   return shell
     .replace("<!-- {{PAGE_TITLE}} -->", title)
     .replaceAll("<!-- {{BUILD_STATUS}} -->", buildStatus)
     .replaceAll("<!-- {{TOTAL_BUILT}} -->", String(totalDays))
-    .replace("<!-- {{MOBILE_RIGHT_NAV}} -->", mobileRightNav)
-    .replace("<!-- {{SIDEBAR_NAV}} -->", buildSidebar(activeKey))
+    .replace("<!-- {{PAGE_BREADCRUMB}} -->", breadcrumb)
+    .replace("<!-- {{TOPBAR_STEPPER}} -->", topbarStepper)
+    .replaceAll("<!-- {{SIDEBAR_NAV}} -->", sidebarHtml)
     .replace("<!-- {{PAGE_CONTENT}} -->", content)
     .replace("<!-- {{PAGE_PAGINATION}} -->", pagination);
 }
@@ -227,12 +285,6 @@ const legacyPath = path.join(outDir, "ebook-90-days.html");
 if (fs.existsSync(legacyPath)) fs.unlinkSync(legacyPath);
 
 // 1. Build Cover & Table of Contents page (dist/index.html)
-const byPart = new Map();
-for (const d of days) {
-  if (!byPart.has(d.partNum)) byPart.set(d.partNum, []);
-  byPart.get(d.partNum).push(d);
-}
-
 const partSections = Object.entries(PART_META).map(([pKey, meta]) => {
   const pNum = Number(pKey);
   const partDays = byPart.get(pNum) || [];
@@ -262,7 +314,7 @@ const partSections = Object.entries(PART_META).map(([pKey, meta]) => {
   const suffix = partDays.length < 10 ? ` · ${partDays.length}/10 built` : " · Complete";
 
   return `
-    <section class="space-y-3 pt-4">
+    <section class="space-y-3 pt-4" id="part-${pNum}">
       <div class="flex items-baseline justify-between gap-4">
         <h3 class="part-heading font-bold">${meta.title}</h3>
         <span class="text-xs font-mono text-[var(--primary)] shrink-0">${meta.range}${suffix}</span>
@@ -288,10 +340,13 @@ const coverContent = `
         <span data-progress-count class="font-mono font-semibold tabular-nums text-[var(--primary)]">0 / 90</span>
       </div>
       <progress data-progress-bar class="book-progress" value="0" max="90" aria-label="Overall 90-day eBook progress">0%</progress>
-      <div class="pt-1">
+      <div class="pt-1 flex flex-wrap items-center gap-3">
         <a data-continue-link href="./day-01.html" class="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] text-sm font-semibold no-underline hover:opacity-90">
           Start Day 1 →
         </a>
+        <button type="button" popovertarget="reader-settings-popover" class="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-lg border border-[var(--border)] bg-[var(--card)] text-[var(--foreground)] text-sm font-medium cursor-pointer hover:border-[var(--primary)]">
+          <span class="font-serif font-bold">Aa</span> Display &amp; Themes
+        </button>
       </div>
     </div>
   </header>
@@ -305,7 +360,9 @@ const coverContent = `
 const indexHtml = renderPage({
   title: "The 2027 Technical Generalist — 90-Day Study eBook",
   activeKey: "index",
-  mobileRightNav: `<a data-continue-link href="./day-01.html" class="text-[var(--primary)] hover:underline whitespace-nowrap">Start Day 1 →</a>`,
+  activePartNum: 1,
+  breadcrumb: `<span class="crumb-current">The 2027 Technical Generalist</span><span class="crumb-sep hidden sm:inline" aria-hidden="true">·</span><span class="crumb-part hidden sm:inline">${buildStatus}</span>`,
+  topbarStepper: buildTopbarStepper(null, null, null),
   content: coverContent,
   pagination: ""
 });
@@ -316,26 +373,35 @@ for (let i = 0; i < days.length; i++) {
   const d = days[i];
   const prev = i > 0 ? days[i - 1] : null;
   const next = i < days.length - 1 ? days[i + 1] : null;
+  const partMeta = PART_META[d.partNum] || { roman: String(d.partNum), shortTitle: `Part ${d.partNum}` };
+
+  const prevPartMeta = prev ? PART_META[prev.partNum] : null;
+  const nextPartMeta = next ? PART_META[next.partNum] : null;
 
   const prevHtml = prev
-    ? `<a href="./${prev.slug}" class="group flex flex-col gap-0.5 p-4 rounded-xl border border-[var(--border)] bg-[var(--card)] no-underline hover:border-[var(--primary)]">
-         <span class="text-xs text-[var(--muted-foreground)]">← Previous</span>
-         <span class="text-sm font-semibold text-[var(--foreground)] group-hover:text-[var(--primary)]">${prev.label}</span>
+    ? `<a href="./${prev.slug}" class="nav-card group">
+         <span class="nav-card-eyebrow">← Previous · Part ${prevPartMeta ? prevPartMeta.roman : prev.partNum}</span>
+         <span class="nav-card-title">${prev.label}</span>
        </a>`
-    : `<a href="./index.html" class="group flex flex-col gap-0.5 p-4 rounded-xl border border-[var(--border)] bg-[var(--card)] no-underline hover:border-[var(--primary)]">
-         <span class="text-xs text-[var(--muted-foreground)]">← Back</span>
-         <span class="text-sm font-semibold text-[var(--foreground)] group-hover:text-[var(--primary)]">Book Cover &amp; Contents</span>
+    : `<a href="./index.html" class="nav-card group">
+         <span class="nav-card-eyebrow">← Back to Start</span>
+         <span class="nav-card-title">Book Cover &amp; Contents</span>
        </a>`;
 
   const nextHtml = next
-    ? `<a href="./${next.slug}" class="group flex flex-col items-end text-end gap-0.5 p-4 rounded-xl border border-[var(--border)] bg-[var(--card)] no-underline hover:border-[var(--primary)]">
-         <span class="text-xs text-[var(--muted-foreground)]">Next →</span>
-         <span class="text-sm font-semibold text-[var(--foreground)] group-hover:text-[var(--primary)]">${next.label}</span>
+    ? `<a href="./${next.slug}" class="nav-card nav-card-end group">
+         <span class="nav-card-eyebrow">Next · Part ${nextPartMeta ? nextPartMeta.roman : next.partNum} →</span>
+         <span class="nav-card-title">${next.label}</span>
        </a>`
-    : `<a href="./index.html" class="group flex flex-col items-end text-end gap-0.5 p-4 rounded-xl border border-[var(--border)] bg-[var(--content)] no-underline hover:border-[var(--primary)]">
-         <span class="text-xs text-[var(--muted-foreground)]">End of built stages (Day ${d.dayNum} of 90)</span>
-         <span class="text-sm font-semibold text-[var(--foreground)] group-hover:text-[var(--primary)]">Day ${d.dayNum + 1} coming next · Back to Contents →</span>
-       </a>`;
+    : d.dayNum === 90
+      ? `<a href="./index.html" class="nav-card nav-card-end nav-card-complete group">
+           <span class="nav-card-eyebrow">Complete 90-Day Edition (90 / 90)</span>
+           <span class="nav-card-title">Back to Book Cover &amp; Contents →</span>
+         </a>`
+      : `<a href="./index.html" class="nav-card nav-card-end group">
+           <span class="nav-card-eyebrow">End of built stages (Day ${d.dayNum} of 90)</span>
+           <span class="nav-card-title">Day ${d.dayNum + 1} coming next · Contents →</span>
+         </a>`;
 
   const pagination = `
     <nav aria-label="Chapter pagination" class="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-6 border-t border-[var(--border)]">
@@ -343,14 +409,19 @@ for (let i = 0; i < days.length; i++) {
       ${nextHtml}
     </nav>`;
 
-  const mobileRightNav = next
-    ? `<a href="./${next.slug}" class="text-[var(--primary)] hover:underline whitespace-nowrap">Day ${next.dayNum} →</a>`
-    : `<span class="text-[var(--muted-foreground)] whitespace-nowrap">Day ${d.dayNum} / 90</span>`;
+  const breadcrumb = `
+    <a href="./index.html" class="crumb-home">Contents</a>
+    <span class="crumb-sep" aria-hidden="true">/</span>
+    <span class="crumb-part hidden sm:inline">Part ${partMeta.roman}</span>
+    <span class="crumb-sep hidden sm:inline" aria-hidden="true">/</span>
+    <span class="crumb-current" title="${escapeAttr(d.label)}">Day ${d.dayNum} <span class="hidden md:inline font-normal text-[var(--muted-foreground)]">· ${d.shortLabel}</span></span>`;
 
   const pageHtml = renderPage({
     title: `${d.label} — The 2027 Technical Generalist`,
     activeKey: d.slug,
-    mobileRightNav,
+    activePartNum: d.partNum,
+    breadcrumb,
+    topbarStepper: buildTopbarStepper(prev, next, d),
     content: d.html,
     pagination
   });

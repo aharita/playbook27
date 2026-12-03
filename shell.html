@@ -7,15 +7,33 @@
   <script>
     (function () {
       try {
+        var root = document.documentElement;
         var t = localStorage.getItem('playbook27_theme_v1');
         var schemes = { sepia: 'light', sage: 'light', 'tokyo-night': 'dark', nord: 'dark', gruvbox: 'dark', mocha: 'dark' };
         var meta = document.querySelector('meta[name="color-scheme"]');
         if (t && schemes[t]) {
-          document.documentElement.dataset.theme = t;
+          root.dataset.theme = t;
           if (meta) meta.content = schemes[t];
         } else {
-          delete document.documentElement.dataset.theme;
+          delete root.dataset.theme;
           if (meta) meta.content = 'light dark';
+        }
+        var raw = localStorage.getItem('playbook27_reader_prefs_v1');
+        if (raw) {
+          var p = JSON.parse(raw);
+          var fonts = {
+            sans: 'ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+            serif: '"Iowan Old Style", Charter, "Palatino Linotype", Georgia, Cambria, serif',
+            mono: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace'
+          };
+          if (p.fontSize) root.style.setProperty('--reader-font-size', p.fontSize + 'px');
+          if (p.lineHeight) root.style.setProperty('--reader-line-height', String(p.lineHeight));
+          if (p.maxWidth) root.style.setProperty('--reader-max-width', p.maxWidth + 'px');
+          if (p.density) root.style.setProperty('--reader-density', String(p.density));
+          if (p.codeSize) root.style.setProperty('--reader-code-size', p.codeSize + 'px');
+          if (p.fontFamily && fonts[p.fontFamily]) root.style.setProperty('--reader-font-family', fonts[p.fontFamily]);
+          if (p.textAlign === 'justify' || p.textAlign === 'start') root.style.setProperty('--reader-text-align', p.textAlign);
+          if (p.sidebarCollapsed) root.dataset.sidebar = 'collapsed';
         }
       } catch (e) {}
     })();
@@ -28,107 +46,328 @@
     Skip to content
   </a>
 
-  <!-- Compact Sticky Strip for Narrow Viewports (< lg) -->
-  <header class="mobile-bar lg:hidden border-b border-[var(--border)]">
-    <div class="max-w-[740px] mx-auto px-5 py-2.5 flex items-center justify-between gap-2 text-xs">
-      <a href="./index.html" class="font-semibold text-[var(--foreground)] no-underline hover:text-[var(--primary)] truncate">
-        ← Contents
-      </a>
-      <div class="flex items-center gap-2 shrink-0">
-        <select data-theme-select aria-label="Reading theme" class="theme-select">
-          <option value="auto">Auto</option>
-          <option value="sepia">Kindle Sepia</option>
-          <option value="sage">Forest Sage</option>
-          <option value="tokyo-night">Tokyo Night</option>
-          <option value="nord">Nord Frost</option>
-          <option value="gruvbox">Gruvbox Warm</option>
-          <option value="mocha">Catppuccin Mocha</option>
-        </select>
-        <!-- {{MOBILE_RIGHT_NAV}} -->
-        <span data-progress-count class="font-mono font-semibold tabular-nums text-[var(--muted-foreground)]">0 / 90</span>
-      </div>
-    </div>
-  </header>
-
-  <div class="max-w-[1160px] mx-auto lg:grid lg:grid-cols-[276px_minmax(0,1fr)]">
-
-    <!-- Sticky Book Sidebar (Desktop) -->
-    <aside tabindex="0" aria-label="Book progress and chapter navigation" class="hidden lg:flex lg:flex-col lg:sticky lg:top-0 lg:h-screen border-r border-[var(--border)] p-5 space-y-4 overflow-y-auto">
-      <div class="space-y-2 pb-3 border-b border-[var(--border)]">
-        <a href="./index.html" class="font-bold text-sm tracking-tight text-[var(--foreground)] no-underline hover:text-[var(--primary)] block">
-          The 2027 Technical Generalist
-        </a>
-        <p class="text-xs text-[var(--muted-foreground)]"><!-- {{BUILD_STATUS}} --></p>
-        <div class="flex items-center justify-between text-xs text-[var(--muted-foreground)] pt-1">
-          <span>Completed</span>
-          <span data-progress-count class="font-mono font-semibold tabular-nums text-[var(--primary)]">0 / 90</span>
+  <!-- Mobile & Tablet Slide-Out Chapter Drawer (< lg) -->
+  <dialog id="mobile-nav-dialog" class="nav-drawer lg:hidden" aria-label="Book chapters navigation">
+    <div class="nav-drawer-panel">
+      <div class="nav-drawer-header">
+        <div>
+          <a href="./index.html" class="font-bold text-sm text-[var(--foreground)] no-underline hover:text-[var(--primary)] block">
+            The 2027 Technical Generalist
+          </a>
+          <p class="text-[11px] text-[var(--muted-foreground)] mt-0.5"><!-- {{BUILD_STATUS}} --></p>
         </div>
-        <progress data-progress-bar class="book-progress" value="0" max="90" aria-label="90-day eBook completion progress">0%</progress>
-        <a data-continue-link href="./day-01.html" class="block text-xs text-[var(--primary)] hover:underline truncate pt-0.5">
-          Continue: Day 1 →
-        </a>
+        <button type="button" data-drawer-close class="topbar-icon-btn" aria-label="Close chapters menu" autofocus>✕</button>
       </div>
 
-      <!-- Eye-Friendly Reading Theme Switcher -->
-      <div class="space-y-2 pb-3 border-b border-[var(--border)]" role="group" aria-label="Reading color theme">
-        <div class="flex items-center justify-between">
-          <span class="text-[11px] font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">Reading Theme</span>
-          <button type="button" data-theme-choice="auto" aria-pressed="true" class="theme-btn !py-0.5 !px-2 !text-[11px]">
-            Auto
-          </button>
+      <div class="sidebar-controls-wrap">
+        <div class="sidebar-progress-card">
+          <div class="flex items-center justify-between text-xs text-[var(--muted-foreground)]">
+            <span>Reading Progress</span>
+            <span data-progress-count class="font-mono font-semibold tabular-nums text-[var(--primary)]">0 / 90</span>
+          </div>
+          <progress data-progress-bar class="book-progress" value="0" max="90" aria-label="90-day eBook completion progress">0%</progress>
+          <a data-continue-link href="./day-01.html" class="sidebar-continue-link">Continue: Day 1 →</a>
         </div>
-        <div class="theme-grid">
-          <button type="button" data-theme-choice="sepia" aria-pressed="false" class="theme-btn" title="Kindle Sepia — Warm e-ink paper">
-            <span class="theme-swatch" aria-hidden="true" style="background: linear-gradient(135deg, #f4ecd8 50%, #8a4b1e 50%)"></span>
-            <span>Sepia</span>
-          </button>
-          <button type="button" data-theme-choice="sage" aria-pressed="false" class="theme-btn" title="Forest Sage — Soft botanical paper">
-            <span class="theme-swatch" aria-hidden="true" style="background: linear-gradient(135deg, #e9efe8 50%, #246652 50%)"></span>
-            <span>Sage</span>
-          </button>
-          <button type="button" data-theme-choice="tokyo-night" aria-pressed="false" class="theme-btn" title="Tokyo Night — Low-glare indigo dark">
-            <span class="theme-swatch" aria-hidden="true" style="background: linear-gradient(135deg, #1a1b26 50%, #7aa2f7 50%)"></span>
-            <span>Tokyo</span>
-          </button>
-          <button type="button" data-theme-choice="nord" aria-pressed="false" class="theme-btn" title="Nord Frost — Calm arctic slate dark">
-            <span class="theme-swatch" aria-hidden="true" style="background: linear-gradient(135deg, #2e3440 50%, #88c0d0 50%)"></span>
-            <span>Nord</span>
-          </button>
-          <button type="button" data-theme-choice="gruvbox" aria-pressed="false" class="theme-btn" title="Gruvbox Warm — Low-blue-light amber dark">
-            <span class="theme-swatch" aria-hidden="true" style="background: linear-gradient(135deg, #282828 50%, #fabd2f 50%)"></span>
-            <span>Gruvbox</span>
-          </button>
-          <button type="button" data-theme-choice="mocha" aria-pressed="false" class="theme-btn" title="Catppuccin Mocha — Velvet pastel dark">
-            <span class="theme-swatch" aria-hidden="true" style="background: linear-gradient(135deg, #1e1e2e 50%, #cba6f7 50%)"></span>
-            <span>Mocha</span>
+
+        <div class="nav-filter-box">
+          <label class="sr-only" for="mobile-chapter-filter">Filter chapters</label>
+          <input id="mobile-chapter-filter" type="search" data-nav-filter placeholder="Filter 90 chapters…" autocomplete="off" class="nav-filter-input" />
+        </div>
+
+        <div class="flex items-center justify-between gap-2 text-[11px]">
+          <span data-nav-filter-status class="text-[var(--muted-foreground)] tabular-nums">9 Parts · <!-- {{TOTAL_BUILT}} --> chapters</span>
+          <button type="button" data-toggle-all-parts aria-expanded="false" class="nav-text-btn">
+            <span class="label-expand">Expand all</span>
+            <span class="label-collapse">Collapse all</span>
           </button>
         </div>
       </div>
 
-      <nav aria-label="90-Day Book Chapters" class="space-y-0.5 flex-1">
+      <nav aria-label="90-Day Book Chapters" class="sidebar-nav-scroll" data-nav-tree>
         <!-- {{SIDEBAR_NAV}} -->
       </nav>
 
-      <div class="pt-3 border-t border-[var(--border)]">
-        <button type="button" data-reset-progress class="text-xs underline text-[var(--muted-foreground)] hover:text-[var(--foreground)] bg-transparent border-0 p-0 cursor-pointer">
-          Reset saved progress
+      <div class="sidebar-footer">
+        <button type="button" data-reset-progress class="nav-text-btn underline">Reset saved progress</button>
+      </div>
+    </div>
+  </dialog>
+
+  <div class="book-shell">
+    <!-- Left Navigation Sidebar (Desktop >= lg, Collapsible for Zen Focus Mode) -->
+    <aside id="book-sidebar" tabindex="0" aria-label="Book progress and chapter navigation" class="book-sidebar hidden lg:flex lg:flex-col">
+      <div class="sidebar-top-brand">
+        <div class="flex items-start justify-between gap-2">
+          <a href="./index.html" class="font-bold text-sm tracking-tight text-[var(--foreground)] no-underline hover:text-[var(--primary)] leading-snug">
+            The 2027 Technical Generalist
+          </a>
+          <button type="button" data-sidebar-toggle class="topbar-icon-btn shrink-0" aria-label="Hide sidebar (Focus mode)" title="Hide sidebar ( [ )">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="2"/><line x1="6" y1="2.5" x2="6" y2="13.5"/></svg>
+          </button>
+        </div>
+        <p class="text-[11px] text-[var(--muted-foreground)] mt-0.5"><!-- {{BUILD_STATUS}} --></p>
+
+        <div class="sidebar-progress-card mt-2.5">
+          <div class="flex items-center justify-between text-xs text-[var(--muted-foreground)]">
+            <span>Completed</span>
+            <span data-progress-count class="font-mono font-semibold tabular-nums text-[var(--primary)]">0 / 90</span>
+          </div>
+          <progress data-progress-bar class="book-progress" value="0" max="90" aria-label="90-day eBook completion progress">0%</progress>
+          <a data-continue-link href="./day-01.html" class="sidebar-continue-link">Continue: Day 1 →</a>
+        </div>
+      </div>
+
+      <div class="sidebar-controls-wrap">
+        <div class="nav-filter-box">
+          <label class="sr-only" for="desktop-chapter-filter">Filter chapters</label>
+          <input id="desktop-chapter-filter" type="search" data-nav-filter placeholder="Filter 90 chapters…  ( / )" autocomplete="off" class="nav-filter-input" />
+        </div>
+
+        <div class="flex items-center justify-between gap-2 text-[11px]">
+          <span data-nav-filter-status class="text-[var(--muted-foreground)] tabular-nums">9 Parts · <!-- {{TOTAL_BUILT}} --> days</span>
+          <button type="button" data-toggle-all-parts aria-expanded="false" class="nav-text-btn">
+            <span class="label-expand">Expand all</span>
+            <span class="label-collapse">Collapse all</span>
+          </button>
+        </div>
+      </div>
+
+      <nav aria-label="90-Day Book Chapters" class="sidebar-nav-scroll" data-nav-tree>
+        <!-- {{SIDEBAR_NAV}} -->
+      </nav>
+
+      <div class="sidebar-footer">
+        <button type="button" popovertarget="reader-settings-popover" class="sidebar-display-btn">
+          <span class="font-serif font-bold text-sm leading-none">Aa</span>
+          <span>Themes &amp; Layout</span>
         </button>
+        <button type="button" data-reset-progress class="nav-text-btn underline">Reset</button>
       </div>
     </aside>
 
-    <!-- Main Single-Page Reading Canvas -->
-    <main id="page-content" class="max-w-[740px] w-full mx-auto px-5 sm:px-10 py-10 sm:py-14 space-y-12">
-      <!-- {{PAGE_CONTENT}} -->
+    <!-- Center Reading Column -->
+    <div class="reader-column">
+      <!-- Compact Single-Row Sticky Center Navigation & Reading Bar -->
+      <header class="reader-topbar" data-reader-topbar>
+        <div class="reader-topbar-inner">
+          <div class="topbar-left">
+            <button type="button" data-drawer-open class="topbar-pill-btn only-mobile-drawer-btn" aria-label="Open chapters menu" aria-controls="mobile-nav-dialog" aria-expanded="false">
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><line x1="2" y1="4" x2="14" y2="4"/><line x1="2" y1="8" x2="14" y2="8"/><line x1="2" y1="12" x2="14" y2="12"/></svg>
+              <span>Chapters</span>
+            </button>
 
-      <!-- {{PAGE_PAGINATION}} -->
+            <button type="button" data-sidebar-toggle class="topbar-icon-btn only-desktop-sidebar-btn" aria-label="Toggle left chapter sidebar" aria-pressed="false" title="Toggle chapter sidebar ( [ )">
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="2"/><line x1="6" y1="2.5" x2="6" y2="13.5"/></svg>
+            </button>
 
-      <footer class="pt-8 border-t border-[var(--border)] flex flex-wrap items-center justify-between gap-4 text-xs text-[var(--muted-foreground)]">
-        <span>The 2027 Technical Generalist · Progress saves locally in your browser.</span>
-        <button type="button" data-reset-progress class="underline hover:text-[var(--foreground)] bg-transparent border-0 p-0 cursor-pointer">
-          Reset saved progress
-        </button>
-      </footer>
-    </main>
+            <nav aria-label="Breadcrumb" class="topbar-breadcrumb">
+              <!-- {{PAGE_BREADCRUMB}} -->
+            </nav>
+          </div>
+
+          <div class="topbar-right">
+            <button type="button" id="outline-trigger" popovertarget="toc-outline-popover" class="topbar-pill-btn hidden" title="Jump to a section on this page">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><line x1="2.5" y1="4" x2="13.5" y2="4"/><line x1="5" y1="8" x2="13.5" y2="8"/><line x1="5" y1="12" x2="11.5" y2="12"/></svg>
+              <span class="hidden sm:inline">Outline</span>
+            </button>
+
+            <!-- {{TOPBAR_STEPPER}} -->
+
+            <button type="button" id="settings-trigger" popovertarget="reader-settings-popover" class="topbar-pill-btn topbar-aa-btn" aria-label="Reading display, themes, font size, width and line height" title="Display, themes, font size, width &amp; line height">
+              <span class="font-serif font-bold text-sm leading-none">Aa</span>
+              <span class="hidden md:inline">Display</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Scroll Reading Progress Bar (Compositor CSS Scroll-Timeline + JS Fallback) -->
+        <div class="scroll-progress-track" aria-hidden="true">
+          <div class="scroll-progress-bar" data-scroll-progress></div>
+        </div>
+      </header>
+
+      <!-- On-This-Page Section Outline Popover -->
+      <div id="toc-outline-popover" popover="auto" class="reader-popover outline-popover" aria-label="Sections on this page">
+        <div class="popover-head">
+          <span class="popover-title">On This Page</span>
+          <button type="button" popovertarget="toc-outline-popover" popovertargetaction="hide" class="popover-close-btn" aria-label="Close outline">✕</button>
+        </div>
+        <nav class="outline-list" data-outline-list aria-label="Section jump links"></nav>
+      </div>
+
+      <!-- Display, Themes & Typography Customizer Popover -->
+      <div id="reader-settings-popover" popover="auto" class="reader-popover settings-popover" aria-label="Reader appearance, typography and layout controls">
+        <div class="popover-head">
+          <span class="popover-title">Display, Themes &amp; Layout</span>
+          <div class="flex items-center gap-2">
+            <button type="button" data-reset-prefs class="nav-text-btn underline text-[11px]">Reset defaults</button>
+            <button type="button" popovertarget="reader-settings-popover" popovertargetaction="hide" class="popover-close-btn" aria-label="Close display settings">✕</button>
+          </div>
+        </div>
+
+        <div class="settings-body">
+          <!-- 1-Click Reading Presets -->
+          <div class="settings-section">
+            <span class="settings-label">Quick Presets</span>
+            <div class="segmented-row" role="group" aria-label="Reading presets">
+              <button type="button" data-preset="kindle" class="seg-btn">Kindle</button>
+              <button type="button" data-preset="standard" class="seg-btn">Standard</button>
+              <button type="button" data-preset="compact" class="seg-btn">Compact</button>
+              <button type="button" data-preset="wide" class="seg-btn">Wide</button>
+            </div>
+          </div>
+
+          <!-- Eye-Friendly Color Themes -->
+          <div class="settings-section" role="group" aria-label="Reading color theme">
+            <div class="flex items-center justify-between">
+              <span class="settings-label">Color Theme</span>
+              <button type="button" data-theme-choice="auto" aria-pressed="true" class="theme-btn theme-btn-auto">Auto</button>
+            </div>
+            <div class="theme-grid">
+              <button type="button" data-theme-choice="sepia" aria-pressed="false" class="theme-btn" title="Kindle Sepia — Warm e-ink paper">
+                <span class="theme-swatch" aria-hidden="true" style="background: linear-gradient(135deg, #f4ecd8 50%, #8a4b1e 50%)"></span>
+                <span>Sepia</span>
+              </button>
+              <button type="button" data-theme-choice="sage" aria-pressed="false" class="theme-btn" title="Forest Sage — Soft botanical paper">
+                <span class="theme-swatch" aria-hidden="true" style="background: linear-gradient(135deg, #e9efe8 50%, #246652 50%)"></span>
+                <span>Sage</span>
+              </button>
+              <button type="button" data-theme-choice="tokyo-night" aria-pressed="false" class="theme-btn" title="Tokyo Night — Low-glare indigo dark">
+                <span class="theme-swatch" aria-hidden="true" style="background: linear-gradient(135deg, #1a1b26 50%, #7aa2f7 50%)"></span>
+                <span>Tokyo</span>
+              </button>
+              <button type="button" data-theme-choice="nord" aria-pressed="false" class="theme-btn" title="Nord Frost — Calm arctic slate dark">
+                <span class="theme-swatch" aria-hidden="true" style="background: linear-gradient(135deg, #2e3440 50%, #88c0d0 50%)"></span>
+                <span>Nord</span>
+              </button>
+              <button type="button" data-theme-choice="gruvbox" aria-pressed="false" class="theme-btn" title="Gruvbox Warm — Low-blue-light amber dark">
+                <span class="theme-swatch" aria-hidden="true" style="background: linear-gradient(135deg, #282828 50%, #fabd2f 50%)"></span>
+                <span>Gruvbox</span>
+              </button>
+              <button type="button" data-theme-choice="mocha" aria-pressed="false" class="theme-btn" title="Catppuccin Mocha — Velvet pastel dark">
+                <span class="theme-swatch" aria-hidden="true" style="background: linear-gradient(135deg, #1e1e2e 50%, #cba6f7 50%)"></span>
+                <span>Mocha</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Font Family & Text Alignment -->
+          <div class="settings-section grid grid-cols-[1fr_auto] gap-2.5 items-end">
+            <div class="space-y-1.5">
+              <span class="settings-label">Typeface</span>
+              <div class="segmented-row" role="group" aria-label="Font family">
+                <button type="button" data-font-choice="sans" aria-pressed="true" class="seg-btn">Sans</button>
+                <button type="button" data-font-choice="serif" aria-pressed="false" class="seg-btn font-serif">Serif</button>
+                <button type="button" data-font-choice="mono" aria-pressed="false" class="seg-btn font-mono">Mono</button>
+              </div>
+            </div>
+            <div class="space-y-1.5">
+              <span class="settings-label">Align</span>
+              <div class="segmented-row" role="group" aria-label="Text alignment">
+                <button type="button" data-align-choice="start" aria-pressed="true" class="seg-btn" title="Left aligned">Left</button>
+                <button type="button" data-align-choice="justify" aria-pressed="false" class="seg-btn" title="Book justified">Justify</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Typography & Geometry Sliders -->
+          <div class="settings-sliders">
+            <!-- Font Size -->
+            <div class="slider-row">
+              <div class="slider-meta">
+                <label for="pref-font-size" class="slider-label">Font Size</label>
+                <output for="pref-font-size" data-output="fontSize" class="slider-val">17px</output>
+              </div>
+              <div class="slider-control">
+                <button type="button" data-nudge="fontSize" data-delta="-1" class="nudge-btn" aria-label="Decrease font size">A−</button>
+                <input id="pref-font-size" type="range" min="13" max="24" step="1" value="17" data-pref-slider="fontSize" class="reader-slider" />
+                <button type="button" data-nudge="fontSize" data-delta="1" class="nudge-btn" aria-label="Increase font size">A+</button>
+              </div>
+            </div>
+
+            <!-- Line Height -->
+            <div class="slider-row">
+              <div class="slider-meta">
+                <label for="pref-line-height" class="slider-label">Line Height</label>
+                <output for="pref-line-height" data-output="lineHeight" class="slider-val">1.76</output>
+              </div>
+              <div class="slider-control">
+                <button type="button" data-nudge="lineHeight" data-delta="-0.05" class="nudge-btn" aria-label="Tighten line height">−</button>
+                <input id="pref-line-height" type="range" min="1.35" max="2.20" step="0.05" value="1.76" data-pref-slider="lineHeight" class="reader-slider" />
+                <button type="button" data-nudge="lineHeight" data-delta="0.05" class="nudge-btn" aria-label="Relax line height">+</button>
+              </div>
+            </div>
+
+            <!-- Content Width -->
+            <div class="slider-row">
+              <div class="slider-meta">
+                <label for="pref-max-width" class="slider-label">Reading Width</label>
+                <output for="pref-max-width" data-output="maxWidth" class="slider-val">760px</output>
+              </div>
+              <div class="slider-control">
+                <button type="button" data-nudge="maxWidth" data-delta="-40" class="nudge-btn" aria-label="Narrow reading width">−</button>
+                <input id="pref-max-width" type="range" min="540" max="1200" step="20" value="760" data-pref-slider="maxWidth" class="reader-slider" />
+                <button type="button" data-nudge="maxWidth" data-delta="40" class="nudge-btn" aria-label="Widen reading width">+</button>
+              </div>
+            </div>
+
+            <!-- Vertical Height / Spacing Density -->
+            <div class="slider-row">
+              <div class="slider-meta">
+                <label for="pref-density" class="slider-label">Vertical Height &amp; Spacing</label>
+                <output for="pref-density" data-output="density" class="slider-val">1.00×</output>
+              </div>
+              <div class="slider-control">
+                <button type="button" data-nudge="density" data-delta="-0.1" class="nudge-btn" aria-label="Compact vertical spacing">−</button>
+                <input id="pref-density" type="range" min="0.65" max="1.55" step="0.05" value="1.00" data-pref-slider="density" class="reader-slider" />
+                <button type="button" data-nudge="density" data-delta="0.1" class="nudge-btn" aria-label="Expand vertical spacing">+</button>
+              </div>
+            </div>
+
+            <!-- Code Font Size -->
+            <div class="slider-row">
+              <div class="slider-meta">
+                <label for="pref-code-size" class="slider-label">Code Font Size</label>
+                <output for="pref-code-size" data-output="codeSize" class="slider-val">13.5px</output>
+              </div>
+              <div class="slider-control">
+                <button type="button" data-nudge="codeSize" data-delta="-0.5" class="nudge-btn" aria-label="Decrease code font size">−</button>
+                <input id="pref-code-size" type="range" min="11" max="18" step="0.5" value="13.5" data-pref-slider="codeSize" class="reader-slider" />
+                <button type="button" data-nudge="codeSize" data-delta="0.5" class="nudge-btn" aria-label="Increase code font size">+</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Desktop Focus Mode Toggle -->
+          <div class="only-desktop-focus-row items-center justify-between pt-2 border-t border-[var(--border)]">
+            <span class="text-xs text-[var(--foreground)]">Focus Mode (hide sidebar)</span>
+            <button type="button" data-sidebar-toggle aria-pressed="false" class="seg-btn !px-3">
+              <span data-sidebar-state-label>Off</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Main Single-Page Reading Canvas -->
+      <main id="page-content" class="reader-canvas">
+        <!-- {{PAGE_CONTENT}} -->
+
+        <!-- {{PAGE_PAGINATION}} -->
+
+        <footer class="reader-footer">
+          <div class="space-y-1">
+            <div>The 2027 Technical Generalist · Progress &amp; display preferences save locally in your browser.</div>
+            <div class="text-[11px] opacity-80 hidden sm:block">Shortcuts: <kbd class="kbd-chip">/</kbd> filter chapters · <kbd class="kbd-chip">[</kbd> focus sidebar · <kbd class="kbd-chip">Alt</kbd>+<kbd class="kbd-chip">←</kbd>/<kbd class="kbd-chip">→</kbd> prev/next day</div>
+          </div>
+          <div class="flex items-center gap-4 shrink-0">
+            <a href="#page-content" data-scroll-top class="underline text-[var(--muted-foreground)] hover:text-[var(--foreground)]">↑ Back to top</a>
+            <button type="button" data-reset-progress class="underline hover:text-[var(--foreground)] bg-transparent border-0 p-0 cursor-pointer text-[var(--muted-foreground)]">
+              Reset progress
+            </button>
+          </div>
+        </footer>
+      </main>
+    </div>
   </div>
 
   <script>
@@ -136,6 +375,9 @@
       'use strict';
       const STORAGE_KEY = 'generalist_90day_ebook_v1';
       const THEME_KEY = 'playbook27_theme_v1';
+      const PREFS_KEY = 'playbook27_reader_prefs_v1';
+      const TOTAL_BOOK_DAYS = 90;
+
       const THEME_SCHEMES = {
         sepia: 'light',
         sage: 'light',
@@ -144,13 +386,37 @@
         gruvbox: 'dark',
         mocha: 'dark'
       };
-      const TOTAL_BOOK_DAYS = 90;
+
+      const FONT_STACKS = {
+        sans: 'ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+        serif: '"Iowan Old Style", Charter, "Palatino Linotype", Georgia, Cambria, serif',
+        mono: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace'
+      };
+
+      const DEFAULT_PREFS = {
+        fontFamily: 'sans',
+        textAlign: 'start',
+        fontSize: 17,
+        lineHeight: 1.76,
+        maxWidth: 760,
+        density: 1.0,
+        codeSize: 13.5,
+        sidebarCollapsed: false
+      };
+
+      const PRESETS = {
+        kindle:   { fontFamily: 'serif', textAlign: 'start', fontSize: 19, lineHeight: 1.85, maxWidth: 680,  density: 1.10, codeSize: 13.5 },
+        standard: { fontFamily: 'sans',  textAlign: 'start', fontSize: 17, lineHeight: 1.76, maxWidth: 760,  density: 1.00, codeSize: 13.5 },
+        compact:  { fontFamily: 'sans',  textAlign: 'start', fontSize: 15, lineHeight: 1.50, maxWidth: 860,  density: 0.75, codeSize: 12.5 },
+        wide:     { fontFamily: 'sans',  textAlign: 'start', fontSize: 17, lineHeight: 1.72, maxWidth: 1080, density: 1.00, codeSize: 14.0 }
+      };
+
+      const root = document.documentElement;
       const totalBuilt = Number(document.body.dataset.totalBuilt || '0');
-      const dayLinks = Array.from(document.querySelectorAll('a[data-day-link]'));
-      const pageCheck = document.querySelector('input[type="checkbox"][data-day]');
-      const themeButtons = Array.from(document.querySelectorAll('[data-theme-choice]'));
-      const themeSelects = Array.from(document.querySelectorAll('[data-theme-select]'));
       const colorSchemeMeta = document.querySelector('meta[name="color-scheme"]');
+
+      // ---------- 1. Theme Management ----------
+      const themeButtons = Array.from(document.querySelectorAll('[data-theme-choice]'));
 
       function getSavedTheme() {
         try {
@@ -164,32 +430,366 @@
       function applyTheme(theme, persist) {
         const normalized = THEME_SCHEMES[theme] ? theme : 'auto';
         if (normalized === 'auto') {
-          delete document.documentElement.dataset.theme;
+          delete root.dataset.theme;
           if (colorSchemeMeta) colorSchemeMeta.content = 'light dark';
           if (persist) { try { localStorage.removeItem(THEME_KEY); } catch {} }
         } else {
-          document.documentElement.dataset.theme = normalized;
+          root.dataset.theme = normalized;
           if (colorSchemeMeta) colorSchemeMeta.content = THEME_SCHEMES[normalized];
           if (persist) { try { localStorage.setItem(THEME_KEY, normalized); } catch {} }
         }
         themeButtons.forEach(btn => {
           btn.setAttribute('aria-pressed', String(btn.dataset.themeChoice === normalized));
         });
-        themeSelects.forEach(sel => {
-          sel.value = normalized;
-        });
       }
 
       themeButtons.forEach(btn => {
         btn.addEventListener('click', () => applyTheme(btn.dataset.themeChoice, true));
       });
-      themeSelects.forEach(sel => {
-        sel.addEventListener('change', () => applyTheme(sel.value, true));
-      });
-      window.addEventListener('storage', (e) => {
-        if (e.key === THEME_KEY) applyTheme(getSavedTheme(), false);
-      });
       applyTheme(getSavedTheme(), false);
+
+      // ---------- 2. Reader Typography, Width, Height & Layout Controls ----------
+      const sliders = Array.from(document.querySelectorAll('[data-pref-slider]'));
+      const fontButtons = Array.from(document.querySelectorAll('[data-font-choice]'));
+      const alignButtons = Array.from(document.querySelectorAll('[data-align-choice]'));
+      const presetButtons = Array.from(document.querySelectorAll('[data-preset]'));
+      const sidebarToggles = Array.from(document.querySelectorAll('[data-sidebar-toggle]'));
+      const sidebarStateLabels = Array.from(document.querySelectorAll('[data-sidebar-state-label]'));
+
+      function clamp(val, min, max) {
+        return Math.min(max, Math.max(min, val));
+      }
+
+      function loadPrefs() {
+        try {
+          const raw = localStorage.getItem(PREFS_KEY);
+          if (!raw) return { ...DEFAULT_PREFS };
+          const parsed = JSON.parse(raw);
+          return {
+            fontFamily: FONT_STACKS[parsed.fontFamily] ? parsed.fontFamily : DEFAULT_PREFS.fontFamily,
+            textAlign: parsed.textAlign === 'justify' ? 'justify' : 'start',
+            fontSize: clamp(Number(parsed.fontSize) || DEFAULT_PREFS.fontSize, 13, 24),
+            lineHeight: clamp(Number(parsed.lineHeight) || DEFAULT_PREFS.lineHeight, 1.35, 2.20),
+            maxWidth: clamp(Number(parsed.maxWidth) || DEFAULT_PREFS.maxWidth, 540, 1200),
+            density: clamp(Number(parsed.density) || DEFAULT_PREFS.density, 0.65, 1.55),
+            codeSize: clamp(Number(parsed.codeSize) || DEFAULT_PREFS.codeSize, 11, 18),
+            sidebarCollapsed: Boolean(parsed.sidebarCollapsed)
+          };
+        } catch {
+          return { ...DEFAULT_PREFS };
+        }
+      }
+
+      let prefs = loadPrefs();
+
+      function formatPrefValue(key, val) {
+        if (key === 'fontSize' || key === 'maxWidth') return `${Math.round(val)}px`;
+        if (key === 'codeSize') return `${Number(val).toFixed(1).replace(/\.0$/, '')}px`;
+        if (key === 'lineHeight') return Number(val).toFixed(2);
+        if (key === 'density') return `${Number(val).toFixed(2)}×`;
+        return String(val);
+      }
+
+      function syncSliderVars(slider) {
+        slider.style.setProperty('--attr-min', slider.min || '0');
+        slider.style.setProperty('--attr-max', slider.max || '100');
+        slider.style.setProperty('--control-value', slider.value);
+        const key = slider.dataset.prefSlider;
+        slider.setAttribute('aria-valuetext', formatPrefValue(key, slider.value));
+      }
+
+      function applyPrefs(persist) {
+        root.style.setProperty('--reader-font-family', FONT_STACKS[prefs.fontFamily] || FONT_STACKS.sans);
+        root.style.setProperty('--reader-text-align', prefs.textAlign);
+        root.style.setProperty('--reader-font-size', `${prefs.fontSize}px`);
+        root.style.setProperty('--reader-line-height', String(prefs.lineHeight));
+        root.style.setProperty('--reader-max-width', `${prefs.maxWidth}px`);
+        root.style.setProperty('--reader-density', String(prefs.density));
+        root.style.setProperty('--reader-code-size', `${prefs.codeSize}px`);
+
+        if (prefs.sidebarCollapsed) root.dataset.sidebar = 'collapsed';
+        else delete root.dataset.sidebar;
+
+        sliders.forEach(slider => {
+          const key = slider.dataset.prefSlider;
+          slider.value = String(prefs[key]);
+          syncSliderVars(slider);
+          const out = document.querySelector(`[data-output="${key}"]`);
+          if (out) out.textContent = formatPrefValue(key, prefs[key]);
+        });
+
+        fontButtons.forEach(btn => {
+          btn.setAttribute('aria-pressed', String(btn.dataset.fontChoice === prefs.fontFamily));
+        });
+        alignButtons.forEach(btn => {
+          btn.setAttribute('aria-pressed', String(btn.dataset.alignChoice === prefs.textAlign));
+        });
+        sidebarToggles.forEach(btn => {
+          btn.setAttribute('aria-pressed', String(prefs.sidebarCollapsed));
+        });
+        sidebarStateLabels.forEach(el => {
+          el.textContent = prefs.sidebarCollapsed ? 'On' : 'Off';
+        });
+
+        presetButtons.forEach(btn => {
+          const p = PRESETS[btn.dataset.preset];
+          const matches = p &&
+            p.fontFamily === prefs.fontFamily &&
+            Math.abs(p.fontSize - prefs.fontSize) < 0.01 &&
+            Math.abs(p.lineHeight - prefs.lineHeight) < 0.01 &&
+            Math.abs(p.maxWidth - prefs.maxWidth) < 1 &&
+            Math.abs(p.density - prefs.density) < 0.01;
+          btn.setAttribute('aria-pressed', String(Boolean(matches)));
+        });
+
+        if (persist) {
+          try { localStorage.setItem(PREFS_KEY, JSON.stringify(prefs)); } catch {}
+        }
+      }
+
+      sliders.forEach(slider => {
+        slider.addEventListener('input', () => {
+          const key = slider.dataset.prefSlider;
+          prefs[key] = Number(slider.value);
+          applyPrefs(true);
+        });
+      });
+
+      document.querySelectorAll('[data-nudge]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const key = btn.dataset.nudge;
+          const delta = Number(btn.dataset.delta);
+          const slider = document.querySelector(`[data-pref-slider="${key}"]`);
+          if (!slider) return;
+          const min = Number(slider.min);
+          const max = Number(slider.max);
+          const next = Math.round((Number(prefs[key]) + delta) * 100) / 100;
+          prefs[key] = clamp(next, min, max);
+          applyPrefs(true);
+        });
+      });
+
+      fontButtons.forEach(btn => {
+        btn.addEventListener('click', () => {
+          prefs.fontFamily = btn.dataset.fontChoice;
+          applyPrefs(true);
+        });
+      });
+
+      alignButtons.forEach(btn => {
+        btn.addEventListener('click', () => {
+          prefs.textAlign = btn.dataset.alignChoice;
+          applyPrefs(true);
+        });
+      });
+
+      presetButtons.forEach(btn => {
+        btn.addEventListener('click', () => {
+          const preset = PRESETS[btn.dataset.preset];
+          if (!preset) return;
+          prefs = { ...prefs, ...preset };
+          applyPrefs(true);
+        });
+      });
+
+      sidebarToggles.forEach(btn => {
+        btn.addEventListener('click', () => {
+          prefs.sidebarCollapsed = !prefs.sidebarCollapsed;
+          applyPrefs(true);
+        });
+      });
+
+      document.querySelectorAll('[data-reset-prefs]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          prefs = { ...DEFAULT_PREFS };
+          applyPrefs(true);
+        });
+      });
+
+      applyPrefs(false);
+
+      // ---------- 3. Popover Minimal Fallback (Only if native Popover API missing) ----------
+      if (!Object.hasOwn(HTMLElement.prototype, 'popover')) {
+        document.querySelectorAll('[popovertarget]').forEach(trigger => {
+          trigger.addEventListener('click', () => {
+            const target = document.getElementById(trigger.getAttribute('popovertarget'));
+            if (!target) return;
+            const action = trigger.getAttribute('popovertargetaction');
+            if (action === 'hide') target.classList.remove(':popover-open');
+            else target.classList.toggle(':popover-open');
+          });
+        });
+        document.addEventListener('keydown', (e) => {
+          if (e.key === 'Escape') {
+            document.querySelectorAll('[popover].\\:popover-open').forEach(el => el.classList.remove(':popover-open'));
+          }
+        });
+      }
+
+      // ---------- 4. Mobile Slide-Out Navigation Drawer (<dialog>) ----------
+      const drawer = document.getElementById('mobile-nav-dialog');
+      const drawerOpenBtn = document.querySelector('[data-drawer-open]');
+      const drawerCloseBtn = document.querySelector('[data-drawer-close]');
+      if (drawer && drawerOpenBtn) {
+        drawerOpenBtn.addEventListener('click', () => {
+          if (typeof drawer.showModal === 'function') drawer.showModal();
+          else drawer.setAttribute('open', '');
+          drawerOpenBtn.setAttribute('aria-expanded', 'true');
+          const active = drawer.querySelector('a[aria-current="page"]');
+          if (active) active.scrollIntoView({ block: 'center' });
+        });
+        const closeMobileDrawer = () => {
+          if (typeof drawer.close === 'function') drawer.close();
+          else drawer.removeAttribute('open');
+          drawerOpenBtn.setAttribute('aria-expanded', 'false');
+        };
+        if (drawerCloseBtn) drawerCloseBtn.addEventListener('click', closeMobileDrawer);
+        drawer.addEventListener('click', (e) => {
+          if (e.target === drawer) closeMobileDrawer();
+        });
+        drawer.addEventListener('close', () => {
+          drawerOpenBtn.setAttribute('aria-expanded', 'false');
+        });
+      }
+
+      // ---------- 5. Chapter Directory Filter & Expand/Collapse All ----------
+      const navContainers = [document.getElementById('book-sidebar'), drawer].filter(Boolean);
+
+      navContainers.forEach(container => {
+        const filterInput = container.querySelector('[data-nav-filter]');
+        const statusEl = container.querySelector('[data-nav-filter-status]');
+        const toggleAllBtn = container.querySelector('[data-toggle-all-parts]');
+        const groups = Array.from(container.querySelectorAll('details.part-group'));
+        const links = Array.from(container.querySelectorAll('a.toc-link'));
+
+        function syncToggleAllState() {
+          if (!toggleAllBtn || groups.length === 0) return;
+          const visibleGroups = groups.filter(g => !g.hidden);
+          const allOpen = visibleGroups.length > 0 && visibleGroups.every(g => g.open);
+          toggleAllBtn.setAttribute('aria-expanded', String(allOpen));
+        }
+
+        if (toggleAllBtn) {
+          toggleAllBtn.addEventListener('click', () => {
+            const shouldExpand = toggleAllBtn.getAttribute('aria-expanded') !== 'true';
+            groups.forEach(g => { if (!g.hidden) g.open = shouldExpand; });
+            syncToggleAllState();
+          });
+        }
+
+        groups.forEach(g => g.addEventListener('toggle', syncToggleAllState));
+        syncToggleAllState();
+
+        if (filterInput) {
+          filterInput.addEventListener('input', () => {
+            const q = filterInput.value.trim().toLowerCase();
+            if (!q) {
+              links.forEach(a => { a.hidden = false; });
+              groups.forEach(g => {
+                g.hidden = false;
+                g.open = Boolean(g.querySelector('a[aria-current="page"]'));
+              });
+              if (statusEl) statusEl.textContent = `9 Parts · ${totalBuilt} days`;
+              syncToggleAllState();
+              return;
+            }
+            const terms = q.split(/\s+/);
+            let matchCount = 0;
+            groups.forEach(g => {
+              const gLinks = Array.from(g.querySelectorAll('a.toc-link'));
+              let groupMatches = 0;
+              gLinks.forEach(a => {
+                const hay = a.dataset.search || a.textContent.toLowerCase();
+                const hit = terms.every(t => hay.includes(t));
+                a.hidden = !hit;
+                if (hit) groupMatches++;
+              });
+              g.hidden = groupMatches === 0;
+              if (groupMatches > 0) g.open = true;
+              matchCount += groupMatches;
+            });
+            if (statusEl) {
+              statusEl.textContent = matchCount === 0
+                ? 'No matching chapters'
+                : `${matchCount} match${matchCount === 1 ? '' : 'es'}`;
+            }
+            syncToggleAllState();
+          });
+        }
+      });
+
+      // ---------- 6. Dynamic "On This Page" Section Outline & Scrollspy ----------
+      const article = document.querySelector('#page-content article');
+      const outlineTrigger = document.getElementById('outline-trigger');
+      const outlineList = document.querySelector('[data-outline-list]');
+      const outlinePopover = document.getElementById('toc-outline-popover');
+
+      if (article && outlineTrigger && outlineList) {
+        const headings = Array.from(article.querySelectorAll('h2, h3')).filter(h => !h.closest('header'));
+        if (headings.length > 0) {
+          outlineTrigger.classList.remove('hidden');
+          const outlineLinks = [];
+          headings.forEach((h, idx) => {
+            if (!h.id) {
+              const slug = h.textContent.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48);
+              h.id = slug ? `sec-${idx + 1}-${slug}` : `sec-${idx + 1}`;
+            }
+            const a = document.createElement('a');
+            a.href = `#${h.id}`;
+            a.textContent = h.textContent.trim();
+            a.className = h.tagName === 'H3' ? 'outline-link is-sub' : 'outline-link';
+            a.addEventListener('click', () => {
+              if (outlinePopover && typeof outlinePopover.hidePopover === 'function') {
+                try { outlinePopover.hidePopover(); } catch {}
+              }
+            });
+            outlineList.appendChild(a);
+            outlineLinks.push({ heading: h, link: a });
+          });
+
+          if ('IntersectionObserver' in window) {
+            const io = new IntersectionObserver((entries) => {
+              entries.forEach(entry => {
+                if (entry.isIntersecting) {
+                  outlineLinks.forEach(item => {
+                    item.link.classList.toggle('is-active', item.heading === entry.target);
+                  });
+                }
+              });
+            }, { rootMargin: '-12% 0px -72% 0px' });
+            headings.forEach(h => io.observe(h));
+          }
+        }
+      }
+
+      // ---------- 7. Scroll Progress Fallback & Topbar Auto-Hide Fallback ----------
+      const progressBarEl = document.querySelector('[data-scroll-progress]');
+      if (progressBarEl && !CSS.supports('animation-timeline', 'scroll()')) {
+        const updateScrollBar = () => {
+          const scrollable = document.documentElement.scrollHeight - window.innerHeight;
+          const pct = scrollable > 0 ? Math.min(1, Math.max(0, window.scrollY / scrollable)) : 0;
+          progressBarEl.style.transform = `scaleX(${pct})`;
+        };
+        window.addEventListener('scroll', updateScrollBar, { passive: true });
+        window.addEventListener('resize', updateScrollBar, { passive: true });
+        updateScrollBar();
+      }
+
+      const topbar = document.querySelector('[data-reader-topbar]');
+      if (topbar && !CSS.supports('container-type', 'scroll-state')) {
+        let lastY = window.scrollY;
+        window.addEventListener('scroll', () => {
+          const maxScroll = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+          const y = Math.max(0, Math.min(window.scrollY, maxScroll));
+          if (Math.abs(y - lastY) < 6) return;
+          topbar.classList.toggle('is-hidden', y > lastY && y > topbar.offsetHeight + 24);
+          lastY = y;
+        }, { passive: true });
+      }
+
+      // ---------- 8. Reading Progress & Per-Part Completion Badges ----------
+      const dayLinks = Array.from(document.querySelectorAll('a[data-day-link]'));
+      const pageCheck = document.querySelector('input[type="checkbox"][data-day]');
 
       function pad2(n) {
         return String(n).padStart(2, '0');
@@ -239,13 +839,27 @@
           link.classList.toggle('is-completed', done.has(link.dataset.dayLink));
         });
 
+        // Per-part progress pills in collapsible accordions
+        document.querySelectorAll('[data-part-count]').forEach(pill => {
+          const partNum = Number(pill.dataset.partCount);
+          const partTotal = Number(pill.dataset.partTotal || '10');
+          const start = (partNum - 1) * 10 + 1;
+          const end = partNum * 10;
+          let partDone = 0;
+          for (let d = start; d <= end; d++) {
+            if (done.has(String(d))) partDone++;
+          }
+          pill.textContent = `${partDone}/${partTotal}`;
+          pill.classList.toggle('is-part-done', partDone === partTotal && partTotal > 0);
+        });
+
         const nextDay = findNextUnreadDay();
         document.querySelectorAll('[data-continue-link]').forEach(link => {
           if (nextDay !== null) {
             link.textContent = count === 0 ? `Start Day ${nextDay} →` : `Continue: Day ${nextDay} →`;
             link.setAttribute('href', `./day-${pad2(nextDay)}.html`);
           } else if (totalBuilt > 0) {
-            link.textContent = `All ${totalBuilt} built days completed ✓`;
+            link.textContent = `All ${totalBuilt} days completed ✓`;
             link.setAttribute('href', './index.html');
           }
         });
@@ -263,19 +877,20 @@
       document.querySelectorAll('[data-reset-progress]').forEach(btn => {
         let armed = false;
         let timer = null;
+        const originalText = btn.textContent;
         btn.addEventListener('click', () => {
           if (!armed) {
             armed = true;
-            btn.textContent = 'Click again to confirm reset';
+            btn.textContent = 'Confirm reset?';
             timer = setTimeout(() => {
               armed = false;
-              btn.textContent = 'Reset saved progress';
+              btn.textContent = originalText;
             }, 4000);
             return;
           }
           clearTimeout(timer);
           armed = false;
-          btn.textContent = 'Reset saved progress';
+          btn.textContent = originalText;
           done.clear();
           saveDone(done);
           if (pageCheck) pageCheck.checked = false;
@@ -283,9 +898,50 @@
         });
       });
 
-      const activeSidebarLink = document.querySelector('aside a[aria-current="page"]');
+      // ---------- 9. Keyboard Shortcuts & Cross-Tab Sync ----------
+      document.addEventListener('keydown', (e) => {
+        const tag = (e.target && e.target.tagName) || '';
+        const isTyping = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target.isContentEditable;
+
+        if (e.key === '/' && !isTyping && !e.metaKey && !e.ctrlKey && !e.altKey) {
+          const desktopInput = document.getElementById('desktop-chapter-filter');
+          if (desktopInput && window.innerWidth >= 1024) {
+            e.preventDefault();
+            if (prefs.sidebarCollapsed) {
+              prefs.sidebarCollapsed = false;
+              applyPrefs(true);
+            }
+            desktopInput.focus();
+            desktopInput.select();
+          }
+        } else if (e.key === '[' && !isTyping && !e.metaKey && !e.ctrlKey && !e.altKey && window.innerWidth >= 1024) {
+          e.preventDefault();
+          prefs.sidebarCollapsed = !prefs.sidebarCollapsed;
+          applyPrefs(true);
+        } else if (e.altKey && !isTyping && e.key === 'ArrowLeft') {
+          const prev = document.querySelector('[data-shortcut-prev]');
+          if (prev && prev.href) window.location.href = prev.href;
+        } else if (e.altKey && !isTyping && e.key === 'ArrowRight') {
+          const next = document.querySelector('[data-shortcut-next]');
+          if (next && next.href) window.location.href = next.href;
+        }
+      });
+
+      window.addEventListener('storage', (e) => {
+        if (e.key === THEME_KEY) applyTheme(getSavedTheme(), false);
+        if (e.key === PREFS_KEY) { prefs = loadPrefs(); applyPrefs(false); }
+        if (e.key === STORAGE_KEY) {
+          const refreshed = loadDone();
+          done.clear();
+          refreshed.forEach(v => done.add(v));
+          if (pageCheck) pageCheck.checked = done.has(pageCheck.dataset.day);
+          renderProgress();
+        }
+      });
+
+      const activeSidebarLink = document.querySelector('#book-sidebar a[aria-current="page"]');
       if (activeSidebarLink) {
-        activeSidebarLink.scrollIntoView({ block: 'nearest' });
+        activeSidebarLink.scrollIntoView({ block: 'center' });
       }
 
       renderProgress();
