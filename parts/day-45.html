@@ -1,0 +1,479 @@
+<article id="day-45" tabindex="-1" data-part="5" data-nav="Day 45 · AI #5: GPU Training & Checkpointing" data-time="~60 min (80/20)" class="space-y-10">
+  <header class="space-y-3 measure">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 45 of 90 · Part V: AI/ML Infrastructure &amp; Graphs · ~48 min reading + ~12 min coding</p>
+    <h2 class="day-heading font-bold">AI Blueprint #5: GPU Training Data Ingestion, Distributed Checkpointing &amp; Cluster Reliability (NVIDIA / Frontier Lab Bar)</h2>
+    <p class="text-[var(--muted-foreground)]">
+      Master NVIDIA, Meta AI, OpenAI, and xAI's flagship supercomputing infrastructure round: surviving hourly hardware faults across 16,000+ GPUs, 4D parallelism placement over NVLink and GPUDirect InfiniBand, zero-stall async PyTorch Distributed Checkpointing (DCP), deterministic starvation-free data loaders, and Disjoint Set Union (LC #684 &amp; LC #323).
+    </p>
+  </header>
+
+  <section class="nutshell-box measure space-y-2.5">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">At 16,000+ GPUs, hardware failure is a routine hourly event:</strong> With a 3-year per-node MTTF across 2,048 8-GPU nodes, something fails every ~3–6 hours; at ~$50,000/hour cluster burn, <strong class="text-[var(--foreground)]">Effective Training Time Ratio (ETTR &gt; 95%)</strong> and rapid automated recovery matter more than theoretical peak FLOPS!</li>
+      <li><strong class="text-[var(--foreground)]">Align 4D Parallelism strictly to interconnect physics:</strong> Keep chatty <strong class="text-[var(--foreground)]">Tensor Parallelism (TP)</strong> strictly inside the 900–1,800 GB/s intra-node NVLink domain; place <strong class="text-[var(--foreground)]">FSDP/ZeRO, Pipeline (PP), and Context Parallelism (CP)</strong> across 400–800 Gbps InfiniBand / RoCEv2 GPUDirect RDMA fabrics!</li>
+      <li><strong class="text-[var(--foreground)]">Async Decentralized Checkpointing (PyTorch DCP) eliminates 20-minute training stalls:</strong> Never gather a 1 TB optimizer state onto Rank 0! Snapshot each rank's local shard into Host CPU RAM in &lt; 1 second, resume GPU gradient math immediately, and stream shards asynchronously to S3/Lustre—or recover in 15 seconds directly from healthy peers' RAM!</li>
+      <li><strong class="text-[var(--foreground)]">Deterministic sharded data ingestion keeps GPUs &gt; 99% fed and loss curves reproducible:</strong> Pack trillions of tokens into sequential binary shards (WebDataset / MosaicML MDS) prefetched onto local NVMe, checkpointing exact <code class="inline-code">(epoch, shard_id, sample_offset)</code> per worker so crashes never replay duplicate batches!</li>
+      <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Graph Mastery #5 — Disjoint Set Union (Union-Find with Path Compression + Union by Size) solving <em>Redundant Connection</em> (LC #684) and <em>Connected Components</em> (LC #323) in near-constant <code class="inline-code">O(&alpha;(V))</code> per edge!</li>
+    </ul>
+  </section>
+
+  <!-- SECTION 1 -->
+  <section class="measure space-y-4 text-[var(--muted-foreground)]">
+    <h3 class="section-heading font-bold text-[var(--foreground)]">1. Cluster Reliability Math, Failure Economics &amp; Goodput Targets (Meta Llama 3 / MegaScale Bar)</h3>
+    <p>
+      In traditional stateless microservices, one crashed node affects 0.05% of traffic and heals invisibly behind a load balancer. In synchronous distributed deep learning, <strong class="text-[var(--foreground)]">all 16,384 GPUs lock-step inside collective <code class="inline-code">AllReduce</code> barriers every ~2 seconds</strong>—meaning <em>one</em> flaky optical transceiver, <em>one</em> HBM3 uncorrectable ECC bit-flip (<code class="inline-code">Xid 48/95</code>), or <em>one</em> thermally throttled straggler GPU stalls the entire $500M supercomputer simultaneously! Quantify the stakes upfront:
+    </p>
+    <ul class="list-disc pl-5 space-y-1.5">
+      <li><strong class="text-[var(--foreground)]">Cluster Burn &amp; ETTR Math:</strong> A 16,384-GPU H100/B200 training run burns roughly <strong>$45,000–$65,000 per hour (~$1.2M/day)</strong>! Suppose hardware interrupts strike 4 times/day (as Meta publicly documented during Llama 3 405B training: 419 unexpected interrupts over 54 days—roughly one every 3.1 hours!). If each interrupt takes 45 minutes of human paging, node diagnosis, and reloading a 2-hour-old checkpoint, you lose 11 hours/day—collapsing <strong class="text-[var(--foreground)]">Effective Training Time Ratio (ETTR) to 54%</strong> and wasting <strong>$15M+ per training run</strong>! Automating fault isolation, hot-spare replacement, and 15-minute async checkpointing pushes ETTR above <strong>95%</strong>!</li>
+      <li><strong class="text-[var(--foreground)]">Checkpoint Size &amp; Storage Bandwidth Math:</strong> Training a <strong>405B-parameter model</strong> with AdamW mixed-precision stores 16 bytes per parameter across BF16 weights (2B), FP32 master weights (4B), FP32 first/second optimizer moments (8B), and gradients (2B) &rarr; <strong>~6.5 TB per full checkpoint!</strong> Saving 6.5 TB every 15 minutes demands <strong>&gt; 200 GB/sec aggregate parallel write throughput</strong> to Lustre/GPFS/S3 Express—impossible from a single Rank 0 node, trivial when 2,048 nodes stream 3.2 GB each in parallel in ~2 seconds!</li>
+      <li><strong class="text-[var(--foreground)]">Data Ingestion Bandwidth Math:</strong> Feeding 16,384 GPUs processing 16M tokens/step every 2 seconds consumes 8M tokens/sec (~32 MB/s for pure text, easily scaling to <strong>40–100 GB/sec for multimodal video/image-text training</strong>!). Fetching millions of tiny 50 KB JPEGs individually off S3 hits S3 request-rate caps and starves GPUs; packing data into sequential 64–256 MB shards (<code class="inline-code">WebDataset</code> / <code class="inline-code">MosaicML MDS</code>) + multi-worker NVMe prefetch saturates every GPU cleanly!</li>
+    </ul>
+  </section>
+
+  <!-- Figure 45.1: End-to-End 16K-GPU Frontier Training & Reliability Architecture -->
+  <figure class="book-figure">
+    <svg viewBox="0 0 660 250" class="w-full h-auto" role="img" aria-labelledby="fig451-title fig451-desc">
+      <title id="fig451-title">Figure 45.1: End-to-End 16,384-GPU Frontier Training Pipeline, Async PyTorch DCP &amp; Automated Fault Recovery</title>
+      <desc id="fig451-desc">Left shows Deterministic Sharded Dataset on S3/Lustre (64-256MB MDS/WebDataset shards) streaming into per-node NVMe prefetchers with exact step/offset cursors. Center shows 4D Parallel GPU Compute Fabric (Intra-Node 8x GPU NVLink + Inter-Node 400-800Gbps InfiniBand GPUDirect RDMA running NCCL collectives with Flight Recorder enabled). Top-right shows Two-Stage Async PyTorch DCP (1s HBM->Host RAM snapshot -> parallel background S3 flush). Bottom-right shows Automated Health Daemon (DCGM + Straggler Detector + Hot-Spare Pool swapping sick nodes in under 2 minutes).</desc>
+
+      <defs>
+        <marker id="arr451" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--muted-foreground)" />
+        </marker>
+        <marker id="arr451p" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--primary)" />
+        </marker>
+      </defs>
+
+      <!-- Deterministic Data Ingestion -->
+      <rect x="10" y="20" width="136" height="146" rx="8" fill="color-mix(in srgb, var(--primary) 9%, var(--card))" stroke="var(--primary)" stroke-width="1.5" />
+      <text x="78" y="40" text-anchor="middle" fill="var(--primary)" font-size="9.2" font-weight="700">Sharded Data Lake</text>
+      <text x="78" y="57" text-anchor="middle" fill="var(--foreground)" font-size="8.1">S3 / Lustre MDS</text>
+      <text x="78" y="72" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.9">128MB Seq Shards</text>
+      <rect x="20" y="84" width="116" height="34" rx="4" fill="var(--content)" stroke="var(--border)" />
+      <text x="78" y="99" text-anchor="middle" fill="var(--foreground)" font-size="8" font-weight="700">Local NVMe Cache</text>
+      <text x="78" y="112" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.5">Async CPU Prefetch</text>
+      <text x="78" y="138" text-anchor="middle" fill="var(--success)" font-size="8" font-weight="700">Deterministic Cursor</text>
+      <text x="78" y="152" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.5">Zero dup batches!</text>
+
+      <!-- 4D Parallel GPU Fabric -->
+      <rect x="174" y="16" width="212" height="154" rx="8" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" stroke-width="1.6" />
+      <text x="280" y="36" text-anchor="middle" fill="var(--success)" font-size="9.4" font-weight="700">16K GPU SUPERCOMPUTER</text>
+      <text x="280" y="52" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">2,048 Nodes &times; 8 H100/B200</text>
+      <rect x="188" y="62" width="184" height="32" rx="4" fill="var(--content)" stroke="var(--primary)" />
+      <text x="280" y="76" text-anchor="middle" fill="var(--primary)" font-size="8.2" font-weight="700">Intra-Node: NVLink (900–1800 GB/s)</text>
+      <text x="280" y="89" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.6">Tensor Parallelism (TP=8)</text>
+      <rect x="188" y="100" width="184" height="32" rx="4" fill="var(--content)" stroke="var(--chart-2)" />
+      <text x="280" y="114" text-anchor="middle" fill="var(--chart-2)" font-size="8.2" font-weight="700">Inter-Node: NDR/XDR IB RDMA</text>
+      <text x="280" y="127" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.6">FSDP + PP + CP (&gt;92% busbw!)</text>
+      <text x="280" y="154" text-anchor="middle" fill="var(--success)" font-size="8.1" font-weight="700">NCCL Flight Recorder Ring Buffer</text>
+
+      <!-- Async DCP Checkpointing -->
+      <rect x="414" y="16" width="236" height="92" rx="8" fill="color-mix(in srgb, var(--warning) 10%, var(--card))" stroke="var(--warning)" stroke-width="1.5" />
+      <text x="532" y="36" text-anchor="middle" fill="var(--warning)" font-size="9.2" font-weight="700">ASYNC PYTORCH DCP (6.5 TB)</text>
+      <text x="532" y="54" text-anchor="middle" fill="var(--foreground)" font-size="8.1">Stage 1: GPU &rarr; Host RAM copy (&lt;1s stall!)</text>
+      <text x="532" y="70" text-anchor="middle" fill="var(--foreground)" font-size="8.1">Stage 2: Parallel 2K-node flush &rarr; S3/Lustre</text>
+      <text x="532" y="88" text-anchor="middle" fill="var(--success)" font-size="8" font-weight="700">Fast Path: 15s Peer-RAM Weight Copy!</text>
+
+      <!-- Automated Health & Hot-Spare Daemon -->
+      <rect x="414" y="122" width="236" height="114" rx="8" fill="color-mix(in srgb, var(--error) 9%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
+      <text x="532" y="142" text-anchor="middle" fill="var(--error)" font-size="9.2" font-weight="700">HEALTH &amp; HOT-SPARE CONTROL</text>
+      <text x="532" y="160" text-anchor="middle" fill="var(--foreground)" font-size="8.1">&bull; DCGM Xid / ECC + IB Flap Watch</text>
+      <text x="532" y="176" text-anchor="middle" fill="var(--foreground)" font-size="8.1">&bull; NCCL Straggler &amp; Hang Isolation</text>
+      <text x="532" y="192" text-anchor="middle" fill="var(--foreground)" font-size="8.1">&bull; Cordon Sick Node &rarr; Swap Hot Spare</text>
+      <text x="532" y="214" text-anchor="middle" fill="var(--success)" font-size="8.2" font-weight="700">ETTR &gt; 95% · Zero 3 AM Human Pages!</text>
+
+      <!-- Bottom Validation Strip -->
+      <rect x="10" y="186" width="376" height="50" rx="7" fill="var(--content)" stroke="var(--border)" />
+      <text x="198" y="206" text-anchor="middle" fill="var(--chart-3)" font-size="8.8" font-weight="700">PRE-FLIGHT &amp; CONTINUOUS SILENT DATA CORRUPTION (SDC) GUARD</text>
+      <text x="198" y="224" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">Run deterministic GEMM checksum + <tspan font-family="monospace">nccl-tests</tspan> before admitting any spare node!</text>
+
+      <!-- Arrows -->
+      <line x1="146" y1="93" x2="173" y2="93" stroke="var(--primary)" stroke-width="1.6" marker-end="url(#arr451p)" />
+      <line x1="386" y1="62" x2="413" y2="62" stroke="var(--warning)" stroke-width="1.6" marker-end="url(#arr451)" />
+      <line x1="386" y1="145" x2="413" y2="162" stroke="var(--error)" stroke-width="1.5" marker-end="url(#arr451)" />
+    </svg>
+    <figcaption><strong>Figure 45.1.</strong> Frontier training reliability is an automated control loop: detect sick hardware in seconds via DCGM + NCCL Flight Recorders, eject it cleanly, pull a pre-validated Hot Spare, and resume exact training state without waking a human engineer!</figcaption>
+  </figure>
+
+  <!-- SECTION 2 -->
+  <section class="space-y-5">
+    <h3 class="section-heading font-bold">2. 4D Parallelism Physics, Zero-Stall Async Checkpointing &amp; Hunting Silent Data Corruption</h3>
+    <div class="measure space-y-4 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">2.1 4D Parallelism Placement &amp; GPUDirect RDMA Fabric Engineering</h4>
+      <p>
+        Why can't you just wrap a 405B model in simple Data Parallelism? Because neither the model weights nor the 6.5 TB optimizer state fit inside an 80–192 GB GPU! Frontier clusters combine <strong class="text-[var(--foreground)]">4D Parallelism</strong> (Figure 45.2), strictly matching each parallelism axis to the physical interconnect that can sustain its collective communication volume:
+      </p>
+      <ul class="list-disc pl-5 space-y-1.5">
+        <li><strong class="text-[var(--foreground)]">Tensor Parallelism (TP=8 — Strictly Intra-Node NVLink):</strong> Splits every Transformer layer's linear GEMM weight matrices across 8 GPUs on the same motherboard, triggering two blocking <code class="inline-code">AllReduce</code> collectives <em>per layer</em>! Crossing onto slower inter-node Ethernet/IB destroys Model FLOPS Utilization (MFU)—keep TP inside 900–1,800 GB/s NVSwitch domains!</li>
+        <li><strong class="text-[var(--foreground)]">FSDP / ZeRO-3 (Sharded Data Parallelism — Inter-Node GPUDirect RDMA):</strong> Shards weights, gradients, and AdamW optimizer states across replicas and prefetches the next layer's parameters via <code class="inline-code">AllGather</code> / <code class="inline-code">ReduceScatter</code> overlapped asynchronously <em>behind</em> current-layer matrix math over 400–800 Gbps NDR InfiniBand or RoCEv2 (bypassing host CPUs completely via GPUDirect RDMA)!</li>
+        <li><strong class="text-[var(--foreground)]">Pipeline (PP) &amp; Context Parallelism (CP):</strong> Splits Transformer layers sequentially across node groups (passing tiny point-to-point activation tensors with interleaved 1F1B schedules minimizing pipeline bubbles!) and shards ultra-long 128K–1M token sequences across GPUs via Ring Attention (<code class="inline-code">CP</code>) so activation memory never OOMs!</li>
+      </ul>
+    </div>
+
+    <!-- Figure 45.2: 4D Parallelism vs Physical Interconnect Bandwidth -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 186" class="w-full h-auto" role="img" aria-labelledby="fig452-title fig452-desc">
+        <title id="fig452-title">Figure 45.2: 4D Parallelism Hierarchy Aligned to Physical Interconnect Bandwidth</title>
+        <desc id="fig452-desc">Three nested interconnect tiers from fastest to slowest: Inner Tier (Intra-Node NVLink/NVSwitch 900-1800 GB/s bidirectional per GPU) hosts Tensor Parallelism (TP) &amp; Expert Parallelism (EP); Middle Tier (Rack/Rail InfiniBand NDR/XDR 400-800 Gbps GPUDirect RDMA) hosts Context Parallelism (CP) &amp; FSDP/ZeRO-3; Outer Tier (Multi-Pod Spine) hosts Pipeline Parallelism (PP) &amp; Pure Data Parallel AllReduce gradients.</desc>
+
+        <rect x="10" y="14" width="204" height="158" rx="8" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" stroke-width="1.6" />
+        <text x="112" y="34" text-anchor="middle" fill="var(--success)" font-size="9.4" font-weight="700">TIER 1 · INTRA-NODE NVLINK</text>
+        <text x="112" y="54" text-anchor="middle" fill="var(--foreground)" font-size="9" font-weight="700">900 – 1,800 GB/s / GPU</text>
+        <rect x="24" y="68" width="176" height="32" rx="4" fill="var(--content)" stroke="var(--success)" />
+        <text x="112" y="88" text-anchor="middle" fill="var(--success)" font-size="8.4" font-weight="700">Tensor Parallel (TP = 8)</text>
+        <text x="112" y="122" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">2 blocking AllReduces per</text>
+        <text x="112" y="136" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">Transformer layer &rarr; NEVER</text>
+        <text x="112" y="150" text-anchor="middle" fill="var(--error)" font-size="8" font-weight="700">cross slow inter-node NICs!</text>
+
+        <rect x="228" y="14" width="204" height="158" rx="8" fill="color-mix(in srgb, var(--primary) 10%, var(--card))" stroke="var(--primary)" stroke-width="1.5" />
+        <text x="330" y="34" text-anchor="middle" fill="var(--primary)" font-size="9.4" font-weight="700">TIER 2 · RAIL IB / RoCEv2</text>
+        <text x="330" y="54" text-anchor="middle" fill="var(--foreground)" font-size="9" font-weight="700">400 – 800 Gbps GPUDirect</text>
+        <rect x="242" y="68" width="176" height="32" rx="4" fill="var(--content)" stroke="var(--primary)" />
+        <text x="330" y="88" text-anchor="middle" fill="var(--primary)" font-size="8.4" font-weight="700">FSDP / ZeRO + Context (CP)</text>
+        <text x="330" y="122" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">AllGather / ReduceScatter</text>
+        <text x="330" y="136" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">overlapped behind compute;</text>
+        <text x="330" y="150" text-anchor="middle" fill="var(--primary)" font-size="8" font-weight="700">verify &gt;92% busbw!</text>
+
+        <rect x="446" y="14" width="204" height="158" rx="8" fill="color-mix(in srgb, var(--chart-2) 10%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+        <text x="548" y="34" text-anchor="middle" fill="var(--chart-2)" font-size="9.4" font-weight="700">TIER 3 · MULTI-POD SPINE</text>
+        <text x="548" y="54" text-anchor="middle" fill="var(--foreground)" font-size="9" font-weight="700">Lowest Comm/FLOP Ratio</text>
+        <rect x="460" y="68" width="176" height="32" rx="4" fill="var(--content)" stroke="var(--chart-2)" />
+        <text x="548" y="88" text-anchor="middle" fill="var(--chart-2)" font-size="8.4" font-weight="700">Pipeline (PP) + Outer DP</text>
+        <text x="548" y="122" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">Tiny P2P boundary tensors</text>
+        <text x="548" y="136" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">&amp; once-per-step gradient sync;</text>
+        <text x="548" y="150" text-anchor="middle" fill="var(--chart-2)" font-size="8" font-weight="700">tolerates spine oversub!</text>
+      </svg>
+      <figcaption><strong>Figure 45.2.</strong> Always run <code class="inline-code">nccl-tests</code> (<code class="inline-code">all_reduce_perf</code>) before launching a multi-million-dollar training job: a single misconfigured RoCEv2 ECN/PFC switch queue or degraded fiber optic cable can cut cluster-wide bus bandwidth by 40% silently!</figcaption>
+    </figure>
+
+    <!-- Table 45.1 -->
+    <div tabindex="0" role="region" aria-labelledby="t451-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t451-cap">Table 45.1. 4D Distributed Training Parallelism Trade-Off Matrix.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Parallelism Axis</th>
+            <th scope="col">What It Shards</th>
+            <th scope="col">Primary Collective</th>
+            <th scope="col">Topology Rule &amp; Pitfall</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Tensor Parallel (TP)</th>
+            <td data-label="Shards">Intra-layer matrix columns/rows</td>
+            <td data-label="Collective">Blocking <code class="inline-code">AllReduce</code> every layer</td>
+            <td data-label="Rule">Strictly intra-node NVLink (&le; 8 GPUs, or 72 in NVL72 rack!)</td>
+          </tr>
+          <tr>
+            <th scope="row">FSDP / ZeRO-3</th>
+            <td data-label="Shards">Weights + Gradients + AdamW states</td>
+            <td data-label="Collective">Async <code class="inline-code">AllGather</code> + <code class="inline-code">ReduceScatter</code></td>
+            <td data-label="Rule">Use Hybrid Sharding (HSDP) within 64–256 GPU pods to bound traffic</td>
+          </tr>
+          <tr>
+            <th scope="row">Pipeline Parallel (PP)</th>
+            <td data-label="Shards">Contiguous Transformer layer stages</td>
+            <td data-label="Collective">Small P2P <code class="inline-code">Send / Recv</code></td>
+            <td data-label="Rule">Use interleaved 1F1B / ZeroBubble to crush pipeline bubble idle %</td>
+          </tr>
+          <tr>
+            <th scope="row">Context / Expert (CP / EP)</th>
+            <td data-label="Shards">Long sequence tokens / MoE experts</td>
+            <td data-label="Collective">Ring Attention / <code class="inline-code">AllToAll</code></td>
+            <td data-label="Rule">MoE <code class="inline-code">AllToAll</code> requires auxiliary load-balance loss against hot experts!</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="measure space-y-4 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">2.2 Zero-Stall Async PyTorch DCP, Peer-RAM Recovery &amp; Silent Data Corruption (SDC)</h4>
+      <p>
+        Walk through the exact mechanics that turn a 45-minute disaster into a 90-second self-healing blip (Figures 45.3 &amp; 45.4):
+      </p>
+      <ul class="list-disc pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]">Two-Stage Asynchronous Checkpointing (PyTorch DCP — Figure 45.3):</strong> Saving synchronously to S3 freezes 16,384 GPUs for 5–20 minutes. With PyTorch DCP's <code class="inline-code">async_save()</code>, every rank first pins and copies its local ~3.2 GB sharded model + optimizer tensors across PCIe Gen5 into <strong>Host CPU DRAM in &lt; 0.8 seconds</strong>, then immediately unlocks the GPU to begin training Step <code class="inline-code">N + 1</code>! Meanwhile, a background CPU thread pool streams the pinned CPU buffer asynchronously to Lustre/S3 in parallel—and commits an atomic metadata manifest (<code class="inline-code">.metadata</code>) ONLY after all 2,048 nodes confirm durability! Even faster: when just 1 replica node dies in an FSDP/HSDP run, an identical weight replica ALREADY lives in the RAM of healthy peer nodes—allowing <strong class="text-[var(--foreground)]">In-Memory Peer Recovery</strong> (ByteDance MegaScale / NVIDIA Resiliency Ext) to copy weights straight over 400 Gbps RDMA in <strong>&lt; 15 seconds</strong> without reading S3 at all!</li>
+        <li><strong class="text-[var(--foreground)]">NCCL Flight Recorders, Straggler Isolation &amp; Silent Data Corruption (Figure 45.4):</strong> What if GPU #7,412 doesn't crash cleanly—it either slows down 3&times; due to thermal throttling (dragging all 16,384 GPUs down 3&times;!) OR suffers <strong class="text-[var(--foreground)]">Silent Data Corruption (SDC)</strong> where a defective ALU silently outputs wrong FP16/BF16 bits without raising an ECC error, poisoning your training loss curve with mysterious <code class="inline-code">NaN</code> spikes? Enable PyTorch's lightweight in-memory <strong class="text-[var(--foreground)]">NCCL Flight Recorder</strong> (dumps exact pending collective ring traces on timeout so you pinpoint the single hung rank in 3 seconds instead of grepping 2,048 logs!), run per-step p99 barrier-arrival straggler alarms, and automatically pull suspect nodes offline to run a 30-second deterministic matrix-multiply checksum test before either clearing or RMA-ing the GPU!</li>
+      </ul>
+    </div>
+
+    <!-- Figure 45.3: Sync Rank-0 Stall vs Async Decentralized DCP + Peer RAM Recovery -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 186" class="w-full h-auto" role="img" aria-labelledby="fig453-title fig453-desc">
+        <title id="fig453-title">Figure 45.3: Synchronous Checkpoint Stalls vs. Two-Stage Asynchronous PyTorch DCP &amp; Peer-RAM Recovery</title>
+        <desc id="fig453-desc">Top strip (Naive Sync Checkpoint): Every 1,000 steps, all 16K GPUs freeze idle for 12 minutes waiting for slow object-storage writes (burning $10K/checkpoint in idle GPU cost!). Bottom strip (Async PyTorch DCP): GPU copies 3.2GB local shard to Host RAM in 0.8s and IMMEDIATELY resumes Step N+1 while CPU threads stream to S3 asynchronously (near-0% GPU overhead!), plus 15s peer-to-peer RDMA recovery on single-node crash.</desc>
+
+        <rect x="10" y="14" width="640" height="72" rx="8" fill="color-mix(in srgb, var(--error) 8%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
+        <text x="24" y="33" fill="var(--error)" font-size="9.2" font-weight="700">1. NAIVE SYNC CHECKPOINT · ALL 16K GPUS FREEZE IDLE DURING S3 I/O!</text>
+        <rect x="24" y="44" width="146" height="28" rx="4" fill="var(--primary)" /><text x="97" y="62" text-anchor="middle" fill="var(--card)" font-size="8.2" font-weight="700">Train Steps 1..1000</text>
+        <rect x="174" y="44" width="286" height="28" rx="4" fill="color-mix(in srgb, var(--error) 22%, var(--card))" stroke="var(--error)" stroke-dasharray="4 3" /><text x="317" y="62" text-anchor="middle" fill="var(--error)" font-size="8.2" font-weight="700">12 MIN STALL (S3 Flush · $10K Wasted!)</text>
+        <rect x="464" y="44" width="170" height="28" rx="4" fill="var(--primary)" /><text x="549" y="62" text-anchor="middle" fill="var(--card)" font-size="8.2" font-weight="700">Train Steps 1001..</text>
+
+        <rect x="10" y="98" width="640" height="76" rx="8" fill="color-mix(in srgb, var(--success) 9%, var(--card))" stroke="var(--success)" stroke-width="1.6" />
+        <text x="24" y="117" fill="var(--success)" font-size="9.2" font-weight="700">2. ASYNC PYTORCH DCP · &lt;1s GPU COPY + OVERLAPPED BACKGROUND CPU FLUSH*</text>
+        <rect x="24" y="128" width="136" height="22" rx="3" fill="var(--primary)" /><text x="92" y="143" text-anchor="middle" fill="var(--card)" font-size="8" font-weight="700">GPU: Steps 1..1000</text>
+        <rect x="162" y="128" width="32" height="22" rx="3" fill="var(--warning)" /><text x="178" y="143" text-anchor="middle" fill="var(--card)" font-size="7.2" font-weight="700">0.8s</text>
+        <rect x="196" y="128" width="438" height="22" rx="3" fill="var(--success)" /><text x="415" y="143" text-anchor="middle" fill="var(--card)" font-size="8" font-weight="700">GPU IMMEDIATELY RESUMES STEPS 1001..2000 (99.9% MFU!)</text>
+
+        <rect x="196" y="153" width="268" height="15" rx="3" fill="color-mix(in srgb, var(--chart-2) 20%, var(--card))" stroke="var(--chart-2)" />
+        <text x="330" y="164" text-anchor="middle" fill="var(--chart-2)" font-size="7.6" font-weight="700">Background CPU Threads &rarr; Parallel S3 / Lustre Flush</text>
+      </svg>
+      <figcaption><strong>Figure 45.3.</strong> Overlapping checkpoint serialization onto pinned host DRAM lets you checkpoint every 10–15 minutes at virtually zero MFU penalty—capping lost compute per crash at &lt; 15 minutes!</figcaption>
+    </figure>
+
+    <!-- Figure 45.4: Automated Fault Detection & Hot-Spare Swap Loop -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 176" class="w-full h-auto" role="img" aria-labelledby="fig454-title fig454-desc">
+        <title id="fig454-title">Figure 45.4: Automated Self-Healing GPU Cluster Loop (Detect &rarr; Isolate &rarr; Hot-Spare Swap &rarr; Exact Resume)</title>
+        <desc id="fig454-desc">Four-step automated SRE loop completing in under 120 seconds with zero human pages: Step 1 (Detect ~10s) NCCL Flight Recorder + DCGM pinpoint sick rank #7412 (Xid 48 or thermal straggler). Step 2 (Cordon ~5s) Taint node, drain job, schedule offline GEMM SDC diagnostics. Step 3 (Hot-Spare Swap ~30s) Pull pre-warmed validated spare node from 2% cluster reserve pool. Step 4 (Resume ~60s) Re-init NCCL communicator, hydrate weights via DCP/Peer-RAM, restore exact deterministic shard dataloader cursor.</desc>
+
+        <rect x="10" y="24" width="144" height="122" rx="7" fill="color-mix(in srgb, var(--error) 10%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
+        <text x="82" y="45" text-anchor="middle" fill="var(--error)" font-size="9" font-weight="700">1. DETECT (~10s)</text>
+        <text x="82" y="65" text-anchor="middle" fill="var(--foreground)" font-size="8">DCGM Xid / ECC err</text>
+        <text x="82" y="81" text-anchor="middle" fill="var(--foreground)" font-size="8">NCCL Flight Rec.</text>
+        <text x="82" y="97" text-anchor="middle" fill="var(--foreground)" font-size="8">Barrier straggler</text>
+        <text x="82" y="128" text-anchor="middle" fill="var(--error)" font-size="8" font-weight="700">Pinpoints exact GPU!</text>
+
+        <rect x="176" y="24" width="144" height="122" rx="7" fill="color-mix(in srgb, var(--warning) 10%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
+        <text x="248" y="45" text-anchor="middle" fill="var(--warning)" font-size="9" font-weight="700">2. ISOLATE (~5s)</text>
+        <text x="248" y="65" text-anchor="middle" fill="var(--foreground)" font-size="8">Cordon sick host</text>
+        <text x="248" y="81" text-anchor="middle" fill="var(--foreground)" font-size="8">Prevent re-sched!</text>
+        <text x="248" y="97" text-anchor="middle" fill="var(--foreground)" font-size="8">Auto-file RMA +</text>
+        <text x="248" y="112" text-anchor="middle" fill="var(--foreground)" font-size="8">offline SDC check</text>
+        <text x="248" y="132" text-anchor="middle" fill="var(--warning)" font-size="7.8" font-weight="700">No poison lemon loop</text>
+
+        <rect x="342" y="24" width="144" height="122" rx="7" fill="color-mix(in srgb, var(--primary) 10%, var(--card))" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="414" y="45" text-anchor="middle" fill="var(--primary)" font-size="9" font-weight="700">3. SWAP (~30s)</text>
+        <text x="414" y="65" text-anchor="middle" fill="var(--foreground)" font-size="8">Pull pre-validated</text>
+        <text x="414" y="81" text-anchor="middle" fill="var(--foreground)" font-size="8">node from 2% Hot</text>
+        <text x="414" y="97" text-anchor="middle" fill="var(--foreground)" font-size="8">Spare buffer pool</text>
+        <text x="414" y="128" text-anchor="middle" fill="var(--primary)" font-size="8" font-weight="700">Same IB rail topology</text>
+
+        <rect x="508" y="24" width="142" height="122" rx="7" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="579" y="45" text-anchor="middle" fill="var(--success)" font-size="9" font-weight="700">4. RESUME (~60s)</text>
+        <text x="579" y="65" text-anchor="middle" fill="var(--foreground)" font-size="8">Load DCP / Peer-RAM</text>
+        <text x="579" y="81" text-anchor="middle" fill="var(--foreground)" font-size="8">Restore exact shard</text>
+        <text x="579" y="97" text-anchor="middle" fill="var(--foreground)" font-size="8">dataloader cursor!</text>
+        <text x="579" y="128" text-anchor="middle" fill="var(--success)" font-size="8" font-weight="700">MTTR &lt; 2 min total!</text>
+
+        <line x1="154" y1="85" x2="175" y2="85" stroke="var(--error)" stroke-width="1.5" />
+        <line x1="320" y1="85" x2="341" y2="85" stroke="var(--warning)" stroke-width="1.5" />
+        <line x1="486" y1="85" x2="507" y2="85" stroke="var(--success)" stroke-width="1.6" />
+      </svg>
+      <figcaption><strong>Figure 45.4.</strong> Keeping a 2–3% pre-validated Hot-Spare pool looks like "extra cost" to a junior engineer—until you show the CFO it lifts ETTR from 75% to 96%, saving $12M+ on a single frontier training run!</figcaption>
+    </figure>
+
+    <!-- Table 45.2 -->
+    <div tabindex="0" role="region" aria-labelledby="t452-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t452-cap">Table 45.2. Supercomputer Training Failure Taxonomy &amp; Automated Defenses.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Hardware / System Fault</th>
+            <th scope="col">Signature</th>
+            <th scope="col">Automated Defense</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">HBM Uncorrectable ECC (<code class="inline-code">Xid 48/95</code>)</th>
+            <td data-label="Signature">Immediate CUDA device crash; rank aborts NCCL</td>
+            <td data-label="Defense">Auto-cordon node, swap Hot Spare, resume latest async DCP</td>
+          </tr>
+          <tr>
+            <th scope="row">Silent Data Corruption (SDC)</th>
+            <td data-label="Signature">Sudden unexplained loss/grad-norm spike with zero Xid logs!</td>
+            <td data-label="Defense">Checksum canary step + isolate nodes via bisection + deterministic GEMM burn-in</td>
+          </tr>
+          <tr>
+            <th scope="row">Thermal / Optical Straggler</th>
+            <td data-label="Signature">1 GPU runs 35% slower; all 16,383 peers spin waiting in <code class="inline-code">AllReduce</code></td>
+            <td data-label="Defense">Alert on per-rank barrier arrival skew &gt; 20%; auto-evict slow node!</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- Listing 45.1 -->
+    <div>
+      <p class="code-caption">Listing 45.1 · train/async_checkpoint.py — Non-Blocking PyTorch DCP Checkpoint &amp; Deterministic Resumable Shard Loader (Python)</p>
+<pre class="book-code"><code class="language-python">import torch.distributed.checkpoint as dcp
+from torch.distributed.checkpoint.state_dict import get_state_dict, set_state_dict
+
+
+class AsyncClusterCheckpointer:
+    """Overlaps 6.5 TB distributed checkpoint I/O behind ongoing GPU training steps."""
+    def __init__(self, checkpoint_root: str) -&gt; None:
+        self.root = checkpoint_root
+        self._inflight_future = None
+
+    def save_async(self, step: int, model, optimizer, dataloader_cursor: dict) -&gt; None:
+        # Ensure previous background S3/Lustre upload finished before reusing CPU staging RAM
+        if self._inflight_future is not None:
+            self._inflight_future.result()
+
+        model_sd, optim_sd = get_state_dict(model, optimizer)
+        payload = {
+            "model": model_sd,
+            "optimizer": optim_sd,
+            "data_cursor": dataloader_cursor,   # Exact (epoch, shard_id, sample_idx) per rank!
+            "step": step,
+        }
+        # Stage 1 (~0.8s): Fast GPU -&gt; pinned Host DRAM copy; Stage 2: Async parallel storage write
+        self._inflight_future = dcp.async_save(
+            state_dict=payload,
+            checkpoint_id=f"{self.root}/step_{step:08d}",
+        )
+
+    def load_latest(self, checkpoint_id: str, model, optimizer) -&gt; dict:
+        model_sd, optim_sd = get_state_dict(model, optimizer)
+        payload = {"model": model_sd, "optimizer": optim_sd, "data_cursor": {}, "step": 0}
+        dcp.load(state_dict=payload, checkpoint_id=checkpoint_id)
+        set_state_dict(model, optimizer, model_state_dict=payload["model"], optim_state_dict=payload["optimizer"])
+        return payload["data_cursor"]</code></pre>
+    </div>
+  </section>
+
+  <!-- SECTION 3: 20% CODING BLOCK -->
+  <section class="space-y-5 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-2">
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~12 Minutes</p>
+      <h3 class="section-heading font-bold">3. Graph Mastery #5: Disjoint Set Union / Union-Find (<code class="inline-code">Redundant Connection</code> LC #684 &amp; <code class="inline-code">Connected Components</code> LC #323)</h3>
+      <p class="text-[var(--muted-foreground)]">
+        Whenever an undirected graph problem asks about <strong class="text-[var(--foreground)]">dynamic connectivity, cycle detection on edge insertion, or counting connected components</strong> (such as verifying which InfiniBand cluster fabrics stay connected as links arrive!), <strong class="text-[var(--foreground)]">Disjoint Set Union (Union-Find)</strong> beats repeated DFS/BFS hands-down with near-constant <code class="inline-code">O(&alpha;(V))</code> time per operation!
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        Always write BOTH mandatory optimizations cleanly so worst-case chains never degrade to <code class="inline-code">O(V)</code>: (1) <strong class="text-[var(--foreground)]">Path Compression</strong> inside <code class="inline-code">find(x)</code> (repointing visited nodes straight to the root—iterative path halving <code class="inline-code">parent[x] = parent[parent[x]]</code> avoids recursion overhead!); and (2) <strong class="text-[var(--foreground)]">Union by Size/Rank</strong> (attaching the smaller tree under the larger root). In <strong class="text-[var(--foreground)]">LC #684 (Redundant Connection)</strong>, iterate edges in order: the <em>very first</em> edge <code class="inline-code">[u, v]</code> where <code class="inline-code">union(u, v)</code> returns <code class="inline-code">False</code> (already in the same component!) is the exact cycle-closing edge! In <strong class="text-[var(--foreground)]">LC #323 (Connected Components)</strong>, initialize <code class="inline-code">components = n</code> and decrement by 1 on every successful <code class="inline-code">union(u, v)</code>!
+      </p>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 45.2 · Python — Disjoint Set Union (Path Halving + Union by Size) Solving LC #684 &amp; LC #323</p>
+<pre class="book-code"><code class="language-python">class UnionFind:
+    """Near-O(1) amortized O(alpha(N)) dynamic connectivity with path halving + union by size."""
+    def __init__(self, n: int) -&gt; None:
+        self.parent = list(range(n))
+        self.size = [1] * n
+        self.components = n
+
+    def find(self, x: int) -&gt; int:
+        while self.parent[x] != x:
+            self.parent[x] = self.parent[self.parent[x]]  # Iterative path halving!
+            x = self.parent[x]
+        return x
+
+    def union(self, a: int, b: int) -&gt; bool:
+        ra, rb = self.find(a), self.find(b)
+        if ra == rb:
+            return False                  # Already connected -&gt; edge closes a cycle!
+        if self.size[ra] &lt; self.size[rb]:
+            ra, rb = rb, ra
+        self.parent[rb] = ra              # Attach smaller tree under larger root
+        self.size[ra] += self.size[rb]
+        self.components -= 1
+        return True
+
+
+def find_redundant_connection(edges: list[list[int]]) -&gt; list[int]:
+    """LC #684 (1-indexed nodes 1..n): Return first edge connecting already-joined nodes."""
+    uf = UnionFind(len(edges) + 1)
+    for u, v in edges:
+        if not uf.union(u, v):
+            return [u, v]
+    return []
+
+
+def count_components(n: int, edges: list[list[int]]) -&gt; int:
+    """LC #323 (0-indexed nodes 0..n-1): Track remaining disjoint components in O(E * alpha(V))."""
+    uf = UnionFind(n)
+    for u, v in edges:
+        uf.union(u, v)
+    return uf.components</code></pre>
+    </div>
+
+    <!-- Figure 45.5: Union-Find Path Compression & Redundant Cycle Edge Trace -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 192" class="w-full h-auto" role="img" aria-labelledby="fig455-title fig455-desc">
+        <title id="fig455-title">Figure 45.5: Disjoint Set Union (LC #684 &amp; LC #323) — Union by Size, Path Compression &amp; Cycle Detection</title>
+        <desc id="fig455-desc">Left panel traces LC #684 edges [1,2], [1,3], [2,3]: first two unions attach 2 and 3 under Root 1 (size 3); third edge [2,3] checks find(2)==1 == find(3)==1 -> returns False -> [2,3] is the exact redundant cycle edge! Right panel shows Path Compression flattening a deep chain 4->3->2->1 directly onto Root 1 so subsequent lookups run in O(1).</desc>
+
+        <!-- Left: LC #684 Trace -->
+        <rect x="10" y="12" width="310" height="168" rx="8" fill="var(--content)" stroke="var(--border)" />
+        <text x="165" y="31" text-anchor="middle" fill="var(--primary)" font-size="9.4" font-weight="700">LC #684 · CYCLE EDGE DETECTION · O(E &alpha;(V))</text>
+
+        <line x1="165" y1="62" x2="108" y2="112" stroke="var(--primary)" stroke-width="2" />
+        <line x1="165" y1="62" x2="222" y2="112" stroke="var(--primary)" stroke-width="2" />
+        <line x1="122" y1="112" x2="208" y2="112" stroke="var(--error)" stroke-width="2.2" stroke-dasharray="4 3" />
+
+        <g font-family="monospace" text-anchor="middle" font-size="10.5" font-weight="700">
+          <circle cx="165" cy="62" r="14" fill="color-mix(in srgb, var(--primary) 22%, var(--card))" stroke="var(--primary)" stroke-width="1.8" /><text x="165" y="66" fill="var(--primary)">1</text>
+          <circle cx="108" cy="112" r="14" fill="var(--card)" stroke="var(--primary)" /><text x="108" y="116" fill="var(--foreground)">2</text>
+          <circle cx="222" cy="112" r="14" fill="var(--card)" stroke="var(--primary)" /><text x="222" y="116" fill="var(--foreground)">3</text>
+        </g>
+
+        <text x="165" y="144" text-anchor="middle" fill="var(--error)" font-size="8.4" font-weight="700" font-family="monospace">edge [2,3]: find(2)==1 == find(3)!</text>
+        <text x="165" y="164" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">union(2,3) returns False &rarr; Redundant Edge!</text>
+
+        <!-- Right: Path Compression -->
+        <rect x="340" y="12" width="310" height="168" rx="8" fill="var(--content)" stroke="var(--success)" stroke-width="1.4" />
+        <text x="495" y="31" text-anchor="middle" fill="var(--success)" font-size="9.4" font-weight="700">PATH COMPRESSION + UNION BY SIZE</text>
+
+        <!-- Before chain -->
+        <text x="404" y="52" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">Deep Chain</text>
+        <line x1="404" y1="68" x2="404" y2="146" stroke="var(--warning)" stroke-width="1.6" />
+        <g font-family="monospace" text-anchor="middle" font-size="9" font-weight="700">
+          <circle cx="404" cy="68" r="11" fill="var(--card)" stroke="var(--primary)" /><text x="404" y="71" fill="var(--primary)">1</text>
+          <circle cx="404" cy="96" r="11" fill="var(--card)" stroke="var(--warning)" /><text x="404" y="99" fill="var(--foreground)">2</text>
+          <circle cx="404" cy="124" r="11" fill="var(--card)" stroke="var(--warning)" /><text x="404" y="127" fill="var(--foreground)">3</text>
+          <circle cx="404" cy="152" r="11" fill="var(--card)" stroke="var(--warning)" /><text x="404" y="155" fill="var(--foreground)">4</text>
+        </g>
+
+        <text x="454" y="114" text-anchor="middle" fill="var(--success)" font-size="13" font-weight="700">&rarr;</text>
+
+        <!-- Flattened star -->
+        <text x="556" y="52" text-anchor="middle" fill="var(--success)" font-size="8" font-weight="700">After find(4)</text>
+        <line x1="556" y1="74" x2="508" y2="128" stroke="var(--success)" stroke-width="1.8" />
+        <line x1="556" y1="74" x2="556" y2="128" stroke="var(--success)" stroke-width="1.8" />
+        <line x1="556" y1="74" x2="604" y2="128" stroke="var(--success)" stroke-width="1.8" />
+        <g font-family="monospace" text-anchor="middle" font-size="9.5" font-weight="700">
+          <circle cx="556" cy="74" r="12" fill="color-mix(in srgb, var(--success) 22%, var(--card))" stroke="var(--success)" stroke-width="1.8" /><text x="556" y="78" fill="var(--success)">1</text>
+          <circle cx="508" cy="128" r="11" fill="var(--card)" stroke="var(--success)" /><text x="508" y="131" fill="var(--foreground)">2</text>
+          <circle cx="556" cy="128" r="11" fill="var(--card)" stroke="var(--success)" /><text x="556" y="131" fill="var(--foreground)">3</text>
+          <circle cx="604" cy="128" r="11" fill="var(--card)" stroke="var(--success)" /><text x="604" y="131" fill="var(--foreground)">4</text>
+        </g>
+        <text x="556" y="164" text-anchor="middle" fill="var(--success)" font-size="8" font-weight="700">Height &le; 2 &rArr; O(&alpha;(V)) &asymp; O(1)!</text>
+      </svg>
+      <figcaption><strong>Figure 45.5.</strong> Memorize this exact 22-line <code class="inline-code">UnionFind</code> class—you will reuse it straight out of the box for Kruskal's Minimum Spanning Tree (Day 48), Accounts Merge, and dynamic network-connectivity probes!</figcaption>
+    </figure>
+  </section>
+
+  <!-- SECTION 4: RAPID RETENTION CHECK -->
+  <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
+    <h3 class="section-heading font-bold">4. 3-Minute Rapid Retention Check</h3>
+    <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Why must Tensor Parallelism (TP) stay strictly inside an intra-node NVLink domain while FSDP/PP span InfiniBand?</strong> TP runs two blocking <code class="inline-code">AllReduce</code> barriers inside every Transformer layer requiring 900–1,800 GB/s NVLink; FSDP overlaps <code class="inline-code">AllGather</code> behind compute and PP sends small boundary tensors that fit cleanly over 400–800 Gbps GPUDirect RDMA!</li>
+      <li><strong class="text-[var(--foreground)]">How does Asynchronous PyTorch Distributed Checkpointing (DCP) cut checkpoint stalls from 15 minutes to &lt; 1 second?</strong> Every rank copies its local sharded tensor slice across PCIe into pinned Host CPU RAM in &lt; 1s, resumes GPU training immediately, and flushes to S3/Lustre in parallel background CPU threads!</li>
+      <li><strong class="text-[var(--foreground)]">What is Silent Data Corruption (SDC), and how do frontier labs catch it?</strong> A defective GPU ALU silently returns bit-corrupted matrix math without raising a hardware ECC error, poisoning training loss; labs catch it via deterministic GEMM checksums, loss-spike bisection, and pre-flight validation on Hot Spares.</li>
+      <li><strong class="text-[var(--foreground)]">Why does Union-Find require BOTH path compression and union-by-size/rank?</strong> Combining both guarantees amortized <code class="inline-code">O(&alpha;(V))</code> inverse-Ackermann complexity (&le; 4 hops for all atoms in the universe!) rather than degenerating to <code class="inline-code">O(V)</code> skewed chains.</li>
+    </ol>
+  </section>
+
+  <section class="refs-box measure space-y-2 text-sm text-[var(--muted-foreground)]">
+    <h3 class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">Optional Further Reading</h3>
+    <ul class="list-disc pl-5 space-y-1">
+      <li><a href="https://arxiv.org/abs/2407.21783" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Meta AI — The Llama 3 Herd of Models (Section 3.3: 16,384-GPU Training Reliability &amp; Failure Analysis)</a> — Real production breakdown of 419 unexpected faults, NCCL Flight Recorders, and 90%+ ETTR engineering.</li>
+      <li><a href="https://pytorch.org/docs/stable/distributed.checkpoint.html" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">PyTorch Docs — Distributed Checkpointing (DCP) &amp; Async Save</a> — Decentralized parallel rank-local checkpointing and elastic resharding.</li>
+    </ul>
+  </section>
+
+  <label class="day-complete-box">
+    <input type="checkbox" class="day-done-check" data-day="45" />
+    <span class="day-done-body space-y-0.5">
+      <span class="day-done-title block font-semibold text-sm">Mark Day 45 Complete</span>
+      <span class="block text-xs text-[var(--muted-foreground)]">Completed AI Blueprint #5 (16K-GPU Training Reliability, 4D Parallelism, Async PyTorch DCP, Hot Spares) &amp; LC #684/#323 — Halfway through Playbook27!</span>
+    </span>
+  </label>
+</article>
