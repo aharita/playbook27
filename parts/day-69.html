@@ -1,0 +1,460 @@
+<article id="day-69" tabindex="-1" data-part="7" data-nav="Day 69 · Linked Lists & Pointer Hygiene Sprint" data-time="~60 min (80/20)" class="space-y-10">
+  <header class="space-y-3 measure">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 69 of 90 · Part VII: Production Debugging, API Craft, Testing &amp; Dynamic Programming · ~48 min reading + ~12 min coding</p>
+    <h2 class="day-heading font-bold">Linked Lists &amp; Pointer Hygiene Sprint: Systems Invariants, Sentinel Nodes, Floyd Cycle Math &amp; Zero-Bug In-Place Rewiring</h2>
+    <p class="text-[var(--muted-foreground)]">
+      Eliminate null-dereference crashes, infinite cycles, and lost sublists forever! Master the systems engineering behind intrusive linked lists (Linux kernel, Redis/LRU eviction chains, slab freelists), the 4 Pointer Hygiene Laws, Floyd's Tortoise-and-Hare mathematical proof, and all four canonical Meta/Amazon/Google Linked List rounds (LC #206, #141, #143 Reorder List &amp; #138 Copy Random List).
+    </p>
+  </header>
+
+  <section class="nutshell-box measure space-y-2.5">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Always reach for a Dummy Sentinel Node when the head can change:</strong> Prepending <code class="inline-code">dummy = ListNode(0, head)</code> turns deleting, inserting, or partitioning the head node into the exact same uniform pointer code as any middle node—erasing 90% of edge-case bugs!</li>
+      <li><strong class="text-[var(--foreground)]">Obey the Save-Before-Rewire Law &amp; the Clean-Sever Law:</strong> Always save <code class="inline-code">nxt = curr.next</code> BEFORE overwriting <code class="inline-code">curr.next</code>, and ALWAYS set <code class="inline-code">slow.next = None</code> when splitting a list in half (forgetting that single line creates a silent infinite cycle during merge)!</li>
+      <li><strong class="text-[var(--foreground)]">Why Linked Lists still matter in real 2026–2027 systems:</strong> While arrays beat linked lists on L1 cache locality for scans, <strong>intrusive doubly-linked lists</strong> power O(1) eviction in LRU/LFU caches (Redis, Memcached, Envoy), OS scheduler runqueues, and memory-allocator slab freelists!</li>
+      <li><strong class="text-[var(--foreground)]">Compose Reorder List (LC #143) out of 3 Lego bricks:</strong> (1) Find middle via Fast/Slow, (2) Sever &amp; Reverse second half in-place, (3) Zip-merge alternating pointers—strict <code class="inline-code">O(N)</code> time and <code class="inline-code">O(1)</code> space!</li>
+      <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Full 4-Problem Pointer Hygiene Sprint — <code class="inline-code">LC #206</code> (Reverse), <code class="inline-code">LC #141</code> (Cycle), <code class="inline-code">LC #143</code> (Reorder List), and <code class="inline-code">LC #138</code> (Copy Random List in BOTH O(N) map &amp; O(1) interleave)!</li>
+    </ul>
+  </section>
+
+  <!-- SECTION 1 -->
+  <section class="space-y-6">
+    <div class="measure space-y-4">
+      <h3 class="section-heading font-bold">1. Systems Pointer Hygiene &amp; Why Intrusive Linked Lists Power Core Infrastructure</h3>
+      <p class="text-[var(--muted-foreground)]">
+        Many backend engineers dismiss linked list interview problems as outdated trivia because contiguous arrays (<code class="inline-code">std::vector</code>, Python <code class="inline-code">list</code>, Go slices) crush pointer-chasing lists by 10x–50x on modern CPUs due to spatial L1/L2 cache locality and hardware prefetchers. That observation is 100% true for sequential scans—and 100% wrong for <strong class="text-[var(--foreground)]">O(1) arbitrary mid-structure removal and splice operations</strong>!
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        Inside real production infrastructure—Redis's eviction queue, PostgreSQL's shared buffer clock/LRU chains, Linux kernel <code class="inline-code">struct list_head</code> task runqueues, Envoy connection pools, and lock-free memory allocator freelists—<strong class="text-[var(--foreground)]">intrusive doubly-linked lists</strong> remain irreplaceable! Why "intrusive"? Because embedding <code class="inline-code">prev</code> and <code class="inline-code">next</code> pointers directly inside the cached entry struct requires <strong class="text-[var(--foreground)]">zero extra heap allocation</strong> on insertion and unlinks an evicted node in <strong class="text-[var(--foreground)]">two pointer writes (<code class="inline-code">O(1)</code>)</strong> without shifting a million array elements!
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        In Big Tech coding interviews (especially Meta's 35-minute split rounds where pointer bugs eat 12 precious minutes!), interviewers use linked lists as a surgical test of <strong class="text-[var(--foreground)]">pointer-mutation discipline and edge-case rigor</strong>. Adopting the <strong class="text-[var(--foreground)]">Four Laws of Pointer Hygiene</strong> guarantees zero-bug execution on the very first run:
+      </p>
+      <ol class="list-decimal pl-5 space-y-2 text-[var(--muted-foreground)]">
+        <li><strong class="text-[var(--foreground)]">Law 1 — Guard Empty &amp; Single-Node Lists Upfront:</strong> Immediately trace your loop condition mentally on three boundary inputs: <code class="inline-code">None</code> (0 nodes), <code class="inline-code">[1]</code> (1 node), and <code class="inline-code">[1 &rarr; 2]</code> (2 nodes)!</li>
+        <li><strong class="text-[var(--foreground)]">Law 2 — Use a Dummy Sentinel Whenever <code class="inline-code">head</code> Might Change:</strong> Creating <code class="inline-code">dummy = ListNode(0, head)</code> eliminates every fragile <code class="inline-code">if prev is None: head = ...</code> branch cleanly.</li>
+        <li><strong class="text-[var(--foreground)]">Law 3 — Save Before Overwrite, Sever Before Rewire:</strong> Before mutating <code class="inline-code">curr.next = prev</code>, ALWAYS bind <code class="inline-code">nxt = curr.next</code> first. Whenever you split a list into two halves (for Merge Sort or LC #143 Reorder List), explicitly sever the first half's tail (<code class="inline-code">slow.next = None</code>)—otherwise two nodes point back at each other and hang your test runner in an infinite loop!</li>
+        <li><strong class="text-[var(--foreground)]">Law 4 — Lock the Exact Fast/Slow Midpoint Variant:</strong>
+          <br />&bull; Starting <code class="inline-code">slow = fast = head</code> with <code class="inline-code">while fast and fast.next:</code> stops <code class="inline-code">slow</code> at the <strong class="text-[var(--foreground)]">SECOND middle</strong> on even length (<code class="inline-code">[1,2,3,4] &rarr; 3</code>)—ideal for cycle detection!
+          <br />&bull; Starting <code class="inline-code">slow, fast = head, head.next</code> (or looping <code class="inline-code">while fast.next and fast.next.next:</code>) stops <code class="inline-code">slow</code> at the <strong class="text-[var(--foreground)]">FIRST middle</strong> (<code class="inline-code">[1,2,3,4] &rarr; 2</code>)—ideal for splitting cleanly into <code class="inline-code">[1,2]</code> and <code class="inline-code">[3,4]</code> via <code class="inline-code">second = slow.next; slow.next = None</code>!</li>
+      </ol>
+    </div>
+
+    <!-- Figure 69.1: The 4 Pointer Hygiene Laws & Fast/Slow Midpoint Exactness -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 202" class="w-full h-auto" role="img" aria-labelledby="fig691-title fig691-desc">
+        <title id="fig691-title">Figure 69.1: Pointer Hygiene — Exact Fast/Slow Midpoint Split &amp; The Clean-Sever Law</title>
+        <desc id="fig691-desc">Top diagram traces [1 -> 2 -> 3 -> 4] showing why stopping slow at node 2 (via fast = head.next) enables clean O(1) split: second = slow.next (node 3) and slow.next = None! Bottom diagram highlights the infinite-cycle bug caused when slow.next is NOT severed before zip-merging.</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">EXACT MIDPOINT SPLIT · WHY fast = head.next + slow.next = None PREVENTS INFINITE LOOPS</text>
+
+        <!-- Safe Split -->
+        <rect x="12" y="34" width="636" height="82" rx="8" fill="color-mix(in srgb, var(--success) 8%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+        <text x="24" y="51" fill="var(--success)" font-size="8.2" font-weight="700">SAFE SPLIT (EVEN LENGTH [1 &rarr; 2 &rarr; 3 &rarr; 4]): START slow=head, fast=head.next</text>
+
+        <rect x="34" y="64" width="54" height="32" rx="6" fill="var(--card)" stroke="var(--primary)" />
+        <text x="61" y="84" text-anchor="middle" fill="var(--foreground)" font-size="9" font-weight="700">1</text>
+        <text x="104" y="84" text-anchor="middle" fill="var(--primary)" font-size="11">&rarr;</text>
+
+        <rect x="120" y="64" width="66" height="32" rx="6" fill="color-mix(in srgb, var(--success) 16%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="153" y="84" text-anchor="middle" fill="var(--success)" font-size="8.5" font-weight="700">2 (slow)</text>
+
+        <text x="218" y="84" text-anchor="middle" fill="var(--error)" font-size="8.2" font-weight="700">&times; SEVER!</text>
+
+        <rect x="256" y="64" width="76" height="32" rx="6" fill="color-mix(in srgb, var(--chart-2) 16%, var(--card))" stroke="var(--chart-2)" stroke-width="1.5" />
+        <text x="294" y="84" text-anchor="middle" fill="var(--chart-2)" font-size="8.5" font-weight="700">3 (second)</text>
+        <text x="348" y="84" text-anchor="middle" fill="var(--primary)" font-size="11">&rarr;</text>
+
+        <rect x="364" y="64" width="66" height="32" rx="6" fill="var(--card)" stroke="var(--primary)" />
+        <text x="397" y="84" text-anchor="middle" fill="var(--foreground)" font-size="8.5" font-weight="700">4 (fast)</text>
+
+        <text x="448" y="76" fill="var(--foreground)" font-size="7.7" font-family="monospace">second = slow.next</text>
+        <text x="448" y="92" fill="var(--success)" font-size="7.7" font-family="monospace" font-weight="700">slow.next = None  # CRITICAL!</text>
+
+        <!-- Cycle Warning -->
+        <rect x="12" y="128" width="636" height="60" rx="8" fill="color-mix(in srgb, var(--warning) 8%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
+        <text x="24" y="147" fill="var(--warning)" font-size="8.2" font-weight="700">WHY ODD LENGTH [1 &rarr; 2 &rarr; 3] WORKS IDENTICALLY WITH THE SAME CODE:</text>
+        <text x="24" y="167" fill="var(--foreground)" font-size="7.9">Loop stops with slow at node 2 (first half = [1, 2], second half = [3]); reversing [3] gives [3]; zipping yields [1 &rarr; 3 &rarr; 2 &rarr; None]!</text>
+      </svg>
+      <figcaption class="figure-caption">Figure 69.1 — Initializing <code class="inline-code">slow, fast = head, head.next</code> handles BOTH odd and even lengths uniformly with zero off-by-one branches when splitting lists!</figcaption>
+    </figure>
+
+    <!-- Table 69.1: Production Use Cases & Complexity Trade-offs -->
+    <div tabindex="0" role="region" aria-labelledby="tbl691-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="tbl691-cap" class="text-left text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)] pb-2">Table 69.1 · Contiguous Arrays vs. Intrusive Linked Lists in Production Systems</caption>
+        <thead>
+          <tr>
+            <th scope="col">Operation / Property</th>
+            <th scope="col">Contiguous Array / Slice</th>
+            <th scope="col">Intrusive Doubly-Linked List</th>
+            <th scope="col">Real-World System Choice</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td data-label="Operation / Property"><strong>Sequential Scan / Filter</strong></td>
+            <td data-label="Contiguous Array / Slice"><strong>O(N) · Blazing L1 prefetch</strong></td>
+            <td data-label="Intrusive Doubly-Linked List">O(N) · Pointer-chase cache misses</td>
+            <td data-label="Real-World System Choice">Arrays / columnar buffers (Arrow, DuckDB)</td>
+          </tr>
+          <tr>
+            <td data-label="Operation / Property"><strong>Unlink Known Middle Node</strong></td>
+            <td data-label="Contiguous Array / Slice">O(N) element shift (or swap-pop breaks order)</td>
+            <td data-label="Intrusive Doubly-Linked List"><strong>Strict O(1) (2 pointer writes!)</strong></td>
+            <td data-label="Real-World System Choice">Hash Map + Intrusive DLL = O(1) LRU/LFU Cache!</td>
+          </tr>
+          <tr>
+            <td data-label="Operation / Property"><strong>Splice / Move Sublist</strong></td>
+            <td data-label="Contiguous Array / Slice">O(N) copy + realloc</td>
+            <td data-label="Intrusive Doubly-Linked List"><strong>Strict O(1) constant re-link</strong></td>
+            <td data-label="Real-World System Choice">Linux kernel runqueues, slab freelists, timer wheels</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- SECTION 2 -->
+  <section class="space-y-6 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-4">
+      <h3 class="section-heading font-bold">2. Deep Mastery of Floyd's Cycle Proof &amp; O(1)-Space Pointer Interleaving</h3>
+      <p class="text-[var(--muted-foreground)]">
+        Two pointer algorithms appear repeatedly across senior coding screens because they reward crisp invariant thinking over brute-force hash sets:
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">1. Floyd's Tortoise &amp; Hare Cycle Detection (LC #141 &amp; Follow-Up #142):</strong> Advance <code class="inline-code">slow</code> by 1 step and <code class="inline-code">fast</code> by 2 steps per iteration. If there is no cycle, <code class="inline-code">fast</code> hits <code class="inline-code">None</code> cleanly in <code class="inline-code">N/2</code> steps. If there IS a cycle, once both pointers enter the cycle, the gap between <code class="inline-code">fast</code> and <code class="inline-code">slow</code> shrinks by <strong class="text-[var(--foreground)]">strictly 1 step per iteration</strong>—guaranteeing they MUST collide on the exact same node (never "jumping over" each other!) in at most <code class="inline-code">C</code> iterations (where <code class="inline-code">C</code> is cycle length)!
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        <em>Interview Follow-Up (LC #142 — Find exact cycle entry node in O(1) space):</em> Suppose the straight stem before the cycle has length <code class="inline-code">a</code>, and the collision happens <code class="inline-code">b</code> steps past the cycle entry (inside cycle of circumference <code class="inline-code">C</code>). At collision, <code class="inline-code">fast</code> traveled twice as far as <code class="inline-code">slow</code>: <code class="inline-code">2(a + b) = a + b + k*C</code> &rArr; <code class="inline-code">a = k*C - b</code>! That means resetting ONE pointer back to <code class="inline-code">head</code> and advancing BOTH pointers at speed 1 causes them to meet <strong class="text-[var(--foreground)]">precisely at the cycle entry node</strong> after <code class="inline-code">a</code> steps!
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">2. Deep Copy List With Random Pointer (LC #138 — O(N) Map vs. O(1) Space Interleaving):</strong> Each node has BOTH a <code class="inline-code">next</code> pointer and an arbitrary <code class="inline-code">random</code> pointer (possibly pointing forward, backward, to itself, or <code class="inline-code">None</code>). Approach A uses a clean 2-pass Hash Map (<code class="inline-code">old_to_new[node] = Node(node.val)</code>) in <code class="inline-code">O(N)</code> time / <code class="inline-code">O(N)</code> space—always mention and write this cleanly if speed matters! When the interviewer asks <em>"Can you do it in O(1) extra space?"</em>, unleash <strong class="text-[var(--foreground)]">3-Pass Pointer Interleaving</strong>:
+      </p>
+      <ol class="list-decimal pl-5 space-y-1.5 text-[var(--muted-foreground)]">
+        <li><strong class="text-[var(--foreground)]">Pass 1 (Interleave Clones):</strong> Insert each clone immediately AFTER its original: <code class="inline-code">A &rarr; A' &rarr; B &rarr; B' &rarr; C &rarr; C'</code>! Now every node's clone lives at <code class="inline-code">orig.next</code>—replacing the hash map with a single pointer hop!</li>
+        <li><strong class="text-[var(--foreground)]">Pass 2 (Wire Random Pointers):</strong> For each original node, if <code class="inline-code">orig.random</code> exists, set <code class="inline-code">orig.next.random = orig.random.next</code>!</li>
+        <li><strong class="text-[var(--foreground)]">Pass 3 (Unweave Cleanly):</strong> Restore the original list's <code class="inline-code">next</code> pointers AND extract the cloned list's <code class="inline-code">next</code> pointers—NEVER leave the caller's input list mutated!</li>
+      </ol>
+    </div>
+
+    <!-- Figure 69.2: Floyd's Cycle Entry Proof -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 184" class="w-full h-auto" role="img" aria-labelledby="fig692-title fig692-desc">
+        <title id="fig692-title">Figure 69.2: Floyd's Tortoise &amp; Hare — Why 2(a + b) = a + b + kC Finds Cycle Entry in O(1) Space</title>
+        <desc id="fig692-desc">Diagram showing stem length a from head to Cycle Entry, and cycle loop of circumference C with collision point at offset b past entry. Equation card derives a = kC - b, proving that walking one pointer from head and one from meeting point at speed 1 collides right at Entry!</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">FLOYD'S TORTOISE &amp; HARE · O(1)-SPACE CYCLE DETECTION &amp; ENTRY PROOF</text>
+
+        <!-- Diagram Left -->
+        <rect x="14" y="34" width="320" height="136" rx="8" fill="var(--content)" stroke="var(--primary)" stroke-width="1.4" />
+        <!-- Stem -->
+        <circle cx="42" cy="102" r="10" fill="var(--card)" stroke="var(--primary)" stroke-width="1.5" />
+        <text x="42" y="105" text-anchor="middle" fill="var(--primary)" font-size="7.2" font-weight="700">H</text>
+        <line x1="52" y1="102" x2="146" y2="102" stroke="var(--primary)" stroke-width="1.8" />
+        <text x="99" y="94" text-anchor="middle" fill="var(--primary)" font-size="8" font-weight="700">stem = a</text>
+
+        <!-- Cycle Circle -->
+        <circle cx="222" cy="102" r="54" fill="none" stroke="var(--chart-2)" stroke-width="1.8" />
+        <!-- Entry dot -->
+        <circle cx="168" cy="102" r="11" fill="color-mix(in srgb, var(--success) 20%, var(--card))" stroke="var(--success)" stroke-width="1.6" />
+        <text x="168" y="105" text-anchor="middle" fill="var(--success)" font-size="7.2" font-weight="700">E</text>
+        <text x="168" y="128" text-anchor="middle" fill="var(--success)" font-size="7.2" font-weight="700">Entry</text>
+
+        <!-- Meeting dot -->
+        <circle cx="268" cy="72" r="11" fill="color-mix(in srgb, var(--warning) 22%, var(--card))" stroke="var(--warning)" stroke-width="1.6" />
+        <text x="268" y="75" text-anchor="middle" fill="var(--warning)" font-size="7.2" font-weight="700">M</text>
+        <text x="298" y="75" fill="var(--warning)" font-size="7.2" font-weight="700">Meet</text>
+
+        <text x="218" y="64" text-anchor="middle" fill="var(--foreground)" font-size="7.6" font-weight="700">arc = b</text>
+        <text x="234" y="144" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.6">remaining = C - b</text>
+
+        <!-- Proof Right -->
+        <rect x="348" y="34" width="300" height="136" rx="8" fill="var(--card)" stroke="var(--success)" stroke-width="1.4" />
+        <text x="498" y="53" text-anchor="middle" fill="var(--success)" font-size="8.4" font-weight="700">2-LINE ALGEBRAIC PROOF</text>
+        <text x="362" y="76" fill="var(--foreground)" font-size="8" font-family="monospace">dist(slow) = a + b</text>
+        <text x="362" y="93" fill="var(--foreground)" font-size="8" font-family="monospace">dist(fast) = 2(a + b) = a + b + k*C</text>
+        <text x="362" y="114" fill="var(--success)" font-size="8.2" font-family="monospace" font-weight="700">&rArr; a = k*C - b = (k-1)*C + (C - b)!</text>
+        <text x="362" y="138" fill="var(--muted-foreground)" font-size="7.6">Reset ptr1=head, keep ptr2=M, step +1:</text>
+        <text x="362" y="153" fill="var(--foreground)" font-size="7.6" font-weight="700">Both arrive at Entry E simultaneously!</text>
+      </svg>
+      <figcaption class="figure-caption">Figure 69.2 — Knowing this 2-line proof turns LC #141 (Detect Cycle) AND LC #142 (Find Cycle Entry) AND LC #287 (Find Duplicate Number!) into instant O(1)-space solves!</figcaption>
+    </figure>
+
+    <!-- Figure 69.3: LC #138 3-Pass Interleave Visualization -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 184" class="w-full h-auto" role="img" aria-labelledby="fig693-title fig693-desc">
+        <title id="fig693-title">Figure 69.3: LC #138 Copy List With Random Pointer — 3-Pass O(1)-Space Interleaving</title>
+        <desc id="fig693-desc">Three horizontal passes showing Pass 1 weaving clones right after originals (A -> A' -> B -> B'), Pass 2 setting A'.random = A.random.next in O(1) without a hash table, and Pass 3 cleanly unweaving into restored A -> B and independent clone A' -> B'.</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">LC #138 O(1)-SPACE INTERLEAVING · USING orig.next AS AN IMPLICIT HASH MAP</text>
+
+        <!-- Pass 1 -->
+        <rect x="14" y="34" width="632" height="42" rx="6" fill="var(--content)" stroke="var(--primary)" stroke-width="1.3" />
+        <text x="26" y="59" fill="var(--primary)" font-size="8.2" font-weight="700">PASS 1 (WEAVE):</text>
+        <text x="150" y="59" fill="var(--foreground)" font-size="8.4" font-family="monospace">A &rarr; <tspan fill="var(--chart-2)" font-weight="700">A'</tspan> &rarr; B &rarr; <tspan fill="var(--chart-2)" font-weight="700">B'</tspan> &rarr; C &rarr; <tspan fill="var(--chart-2)" font-weight="700">C'</tspan> &rarr; None</text>
+
+        <!-- Pass 2 -->
+        <rect x="14" y="84" width="632" height="42" rx="6" fill="color-mix(in srgb, var(--warning) 9%, var(--card))" stroke="var(--warning)" stroke-width="1.3" />
+        <text x="26" y="109" fill="var(--warning)" font-size="8.2" font-weight="700">PASS 2 (RANDOM):</text>
+        <text x="150" y="109" fill="var(--foreground)" font-size="8.2" font-family="monospace">if curr.random: curr.next.random = curr.random.next</text>
+
+        <!-- Pass 3 -->
+        <rect x="14" y="134" width="632" height="42" rx="6" fill="color-mix(in srgb, var(--success) 9%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+        <text x="26" y="159" fill="var(--success)" font-size="8.2" font-weight="700">PASS 3 (UNWEAVE):</text>
+        <text x="150" y="159" fill="var(--foreground)" font-size="8.3" font-family="monospace">Orig restored: A &rarr; B &rarr; C  |  Clone: <tspan fill="var(--success)" font-weight="700">A' &rarr; B' &rarr; C'</tspan></text>
+      </svg>
+      <figcaption class="figure-caption">Figure 69.3 — Pass 3 MUST restore the original list's pointers back to <code class="inline-code">A &rarr; B &rarr; C</code>! Leaving the caller's list corrupted fails production review and LeetCode's deep-copy validator.</figcaption>
+    </figure>
+
+    <!-- Table 69.2: Linked List Sprint Summary -->
+    <div tabindex="0" role="region" aria-labelledby="tbl692-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="tbl692-cap" class="text-left text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)] pb-2">Table 69.2 · Complete Linked List Pointer Sprint Reference Matrix</caption>
+        <thead>
+          <tr>
+            <th scope="col">Problem</th>
+            <th scope="col">Core Pattern</th>
+            <th scope="col">Time / Space</th>
+            <th scope="col">Fatal Bug to Avoid</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td data-label="Problem"><strong>LC #206 Reverse List</strong></td>
+            <td data-label="Core Pattern">3-pointer iterative (<code class="inline-code">prev, curr, nxt</code>)</td>
+            <td data-label="Time / Space">O(N) / O(1)</td>
+            <td data-label="Fatal Bug to Avoid">Forgetting to save <code class="inline-code">nxt = curr.next</code> before flipping arrow</td>
+          </tr>
+          <tr>
+            <td data-label="Problem"><strong>LC #141 Cycle Detect</strong></td>
+            <td data-label="Core Pattern">Floyd's Fast (+2) &amp; Slow (+1)</td>
+            <td data-label="Time / Space">O(N) / O(1)</td>
+            <td data-label="Fatal Bug to Avoid">Checking <code class="inline-code">fast.next.next</code> without guarding <code class="inline-code">while fast and fast.next</code></td>
+          </tr>
+          <tr>
+            <td data-label="Problem"><strong>LC #143 Reorder List</strong></td>
+            <td data-label="Core Pattern">Split Mid + Reverse 2nd + Zip Merge</td>
+            <td data-label="Time / Space">O(N) / O(1)</td>
+            <td data-label="Fatal Bug to Avoid">Omitting <code class="inline-code">slow.next = None</code> causes infinite cycle during zip!</td>
+          </tr>
+          <tr>
+            <td data-label="Problem"><strong>LC #138 Copy Random</strong></td>
+            <td data-label="Core Pattern">3-Pass Clone Interleave (or Hash Map)</td>
+            <td data-label="Time / Space">O(N) / O(1)</td>
+            <td data-label="Fatal Bug to Avoid">Forgetting <code class="inline-code">if curr.random</code> null guard or corrupting original list</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- SECTION 3: 20% CODING BLOCK -->
+  <section class="space-y-5 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-2">
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · 4-Problem Pointer Hygiene Sprint · ~12 Minutes</p>
+      <h3 class="section-heading font-bold">3. Complete O(1)-Space Python Suite (<code class="inline-code">LC #206</code>, <code class="inline-code">#141</code>, <code class="inline-code">#143</code> &amp; <code class="inline-code">#138</code>)</h3>
+      <p class="text-[var(--muted-foreground)]">
+        Notice how clean, idiomatic, and composable all four solutions become once you lock in the exact pointer invariants! Drill writing all four from memory in under 15 minutes total so pointer manipulation becomes effortless muscle memory.
+      </p>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 69.1 · Python — LC #206 Reverse, LC #141 Cycle, LC #143 Reorder List &amp; LC #138 Copy Random List (All O(N) Time / O(1) Space!)</p>
+<pre class="book-code"><code class="language-python">from __future__ import annotations
+from typing import Optional
+
+
+class ListNode:
+    def __init__(self, val: int = 0, next: Optional[ListNode] = None, random: Optional[ListNode] = None):
+        self.val = val
+        self.next = next
+        self.random = random
+
+
+def reverse_list(head: Optional[ListNode]) -&gt; Optional[ListNode]:
+    """LC #206: Iterative 3-pointer in-place reversal. Time: O(N) | Space: O(1)."""
+    prev, curr = None, head
+    while curr:
+        nxt = curr.next                 # 1. Save next BEFORE overwriting!
+        curr.next = prev                # 2. Reverse arrow
+        prev, curr = curr, nxt          # 3. Advance both pointers
+    return prev
+
+
+def has_cycle(head: Optional[ListNode]) -&gt; bool:
+    """LC #141: Floyd's Tortoise &amp; Hare. Time: O(N) | Space: O(1)."""
+    slow = fast = head
+    while fast and fast.next:
+        slow = slow.next                # type: ignore[union-attr]
+        fast = fast.next.next
+        if slow is fast:
+            return True
+    return False
+
+
+def reorder_list(head: Optional[ListNode]) -&gt; None:
+    """LC #143: L0 -&gt; Ln -&gt; L1 -&gt; L(n-1) ... in-place. Time: O(N) | Space: O(1)."""
+    if not head or not head.next:
+        return
+
+    # 1. Find FIRST midpoint so both odd &amp; even lengths split cleanly!
+    slow, fast = head, head.next
+    while fast and fast.next:
+        slow = slow.next                # type: ignore[union-attr]
+        fast = fast.next.next
+
+    # 2. Sever first half cleanly &amp; reverse second half in-place
+    second = reverse_list(slow.next)    # type: ignore[union-attr]
+    slow.next = None                    # type: ignore[union-attr]  # CRITICAL: prevents infinite cycle!
+
+    # 3. Alternating zip-merge until shorter second half exhausts
+    first = head
+    while second:
+        tmp1, tmp2 = first.next, second.next  # type: ignore[union-attr]
+        first.next = second                   # type: ignore[union-attr]
+        second.next = tmp1
+        first, second = tmp1, tmp2
+
+
+def copy_random_list(head: Optional[ListNode]) -&gt; Optional[ListNode]:
+    """LC #138: 3-Pass Interleave Deep Copy (Restores original list!). Time: O(N) | Space: O(1)."""
+    if not head:
+        return None
+
+    # Pass 1: Weave cloned node immediately after each original node (A -&gt; A' -&gt; B -&gt; B')
+    curr: Optional[ListNode] = head
+    while curr:
+        clone = ListNode(curr.val, curr.next)
+        curr.next = clone
+        curr = clone.next
+
+    # Pass 2: Wire clone.random via orig.random.next in O(1)!
+    curr = head
+    while curr:
+        if curr.random:
+            curr.next.random = curr.random.next  # type: ignore[union-attr]
+        curr = curr.next.next                    # type: ignore[union-attr]
+
+    # Pass 3: Unweave cleanly into original list AND cloned list
+    dummy = ListNode(0)
+    copy_tail = dummy
+    curr = head
+    while curr:
+        clone = curr.next                        # type: ignore[assignment]
+        curr.next = clone.next                   # Restore original link!
+        copy_tail.next = clone
+        copy_tail = clone
+        curr = curr.next
+
+    return dummy.next</code></pre>
+    </div>
+
+    <!-- Figure 69.4 & 69.5: In-Place Reversal Step Diagram + Reorder List 3-Brick Flow -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 152" class="w-full h-auto" role="img" aria-labelledby="fig694-title fig694-desc">
+        <title id="fig694-title">Figure 69.4: LC #206 Iterative 3-Pointer Reversal — Exact Mutation Order</title>
+        <desc id="fig694-desc">Pointer rewiring diagram showing prev pointing to reversed prefix (1 -> None), curr at node 2, and nxt saved at node 3 before flipping curr.next back to prev and stepping prev, curr forward.</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">LC #206 IN-PLACE REVERSAL · SAVE nxt FIRST, THEN FLIP curr.next &rarr; prev</text>
+
+        <rect x="14" y="34" width="632" height="104" rx="8" fill="var(--content)" stroke="var(--primary)" stroke-width="1.4" />
+
+        <text x="58" y="88" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5" font-family="monospace">None &larr;</text>
+        <rect x="96" y="68" width="76" height="32" rx="6" fill="color-mix(in srgb, var(--success) 14%, var(--card))" stroke="var(--success)" />
+        <text x="134" y="88" text-anchor="middle" fill="var(--success)" font-size="8.5" font-weight="700">1 (prev)</text>
+
+        <text x="198" y="88" text-anchor="middle" fill="var(--warning)" font-size="10" font-weight="700">&larr; flip!</text>
+
+        <rect x="226" y="68" width="76" height="32" rx="6" fill="color-mix(in srgb, var(--warning) 16%, var(--card))" stroke="var(--warning)" stroke-width="1.5" />
+        <text x="264" y="88" text-anchor="middle" fill="var(--warning)" font-size="8.5" font-weight="700">2 (curr)</text>
+
+        <text x="330" y="88" text-anchor="middle" fill="var(--muted-foreground)" font-size="9" stroke-dasharray="2 2">saved:</text>
+
+        <rect x="358" y="68" width="76" height="32" rx="6" fill="color-mix(in srgb, var(--chart-2) 14%, var(--card))" stroke="var(--chart-2)" />
+        <text x="396" y="88" text-anchor="middle" fill="var(--chart-2)" font-size="8.5" font-weight="700">3 (nxt)</text>
+
+        <text x="454" y="88" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">&rarr; 4</text>
+
+        <text x="560" y="74" text-anchor="middle" fill="var(--foreground)" font-size="7.7" font-family="monospace">1. nxt = curr.next</text>
+        <text x="560" y="90" text-anchor="middle" fill="var(--warning)" font-size="7.7" font-family="monospace">2. curr.next = prev</text>
+        <text x="560" y="106" text-anchor="middle" fill="var(--success)" font-size="7.7" font-family="monospace">3. prev,curr = curr,nxt</text>
+      </svg>
+      <figcaption class="figure-caption">Figure 69.4 — Iterative reversal uses O(1) stack space and never overflows Python's 1,000-frame recursion limit on 100,000-node lists!</figcaption>
+    </figure>
+
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 156" class="w-full h-auto" role="img" aria-labelledby="fig695-title fig695-desc">
+        <title id="fig695-title">Figure 69.5: LC #143 Reorder List — 3 Composable O(1)-Space Building Blocks</title>
+        <desc id="fig695-desc">Three-step trace on [1, 2, 3, 4, 5]: Step 1 Midpoint Split into [1 -> 2 -> 3] and [4 -> 5]; Step 2 Reverse 2nd half into [5 -> 4]; Step 3 Alternating zip-merge producing [1 -> 5 -> 2 -> 4 -> 3].</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">LC #143 REORDER LIST · 3 LEGO BRICKS ON [1 &rarr; 2 &rarr; 3 &rarr; 4 &rarr; 5]</text>
+
+        <rect x="12" y="38" width="194" height="102" rx="8" fill="var(--content)" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="109" y="56" text-anchor="middle" fill="var(--primary)" font-size="8.2" font-weight="700">1. SPLIT &amp; SEVER</text>
+        <text x="109" y="80" text-anchor="middle" fill="var(--foreground)" font-size="8.2" font-family="monospace">first:  1 &rarr; 2 &rarr; 3</text>
+        <text x="109" y="98" text-anchor="middle" fill="var(--chart-2)" font-size="8.2" font-family="monospace">second: 4 &rarr; 5</text>
+        <text x="109" y="124" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.4">3.next = None!</text>
+
+        <text x="218" y="92" text-anchor="middle" fill="var(--primary)" font-size="12" font-weight="700">&rarr;</text>
+
+        <rect x="230" y="38" width="194" height="102" rx="8" fill="color-mix(in srgb, var(--warning) 9%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
+        <text x="327" y="56" text-anchor="middle" fill="var(--warning)" font-size="8.2" font-weight="700">2. REVERSE 2ND HALF</text>
+        <text x="327" y="80" text-anchor="middle" fill="var(--foreground)" font-size="8.2" font-family="monospace">first:  1 &rarr; 2 &rarr; 3</text>
+        <text x="327" y="98" text-anchor="middle" fill="var(--warning)" font-size="8.2" font-family="monospace" font-weight="700">second: 5 &rarr; 4</text>
+        <text x="327" y="124" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.4">Reuses LC #206!</text>
+
+        <text x="436" y="92" text-anchor="middle" fill="var(--success)" font-size="12" font-weight="700">&rarr;</text>
+
+        <rect x="448" y="38" width="198" height="102" rx="8" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="547" y="56" text-anchor="middle" fill="var(--success)" font-size="8.2" font-weight="700">3. ALTERNATING ZIP</text>
+        <text x="547" y="86" text-anchor="middle" fill="var(--success)" font-size="8.6" font-family="monospace" font-weight="700">1 &rarr; 5 &rarr; 2 &rarr; 4 &rarr; 3</text>
+        <text x="547" y="114" text-anchor="middle" fill="var(--foreground)" font-size="7.5">Stops when `second` is None!</text>
+        <text x="547" y="128" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.3">Strict O(N) / O(1) space!</text>
+      </svg>
+      <figcaption class="figure-caption">Figure 69.5 — Reorder List (LC #143) is also the exact same 3-brick composition behind Palindrome Linked List (LC #234) and Merge Sort on Linked Lists (LC #148)!</figcaption>
+    </figure>
+  </section>
+
+  <!-- RAPID RETENTION CHECK -->
+  <section class="space-y-4 pt-4 border-t border-[var(--border)] measure">
+    <h3 class="section-heading font-bold">4. 3-Minute Rapid Retention Check</h3>
+    <div class="space-y-3 text-sm text-[var(--muted-foreground)]">
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q1: Where do linked lists STILL beat contiguous arrays in real high-scale production systems?</p>
+        <p>Intrusive doubly-linked lists win whenever you need O(1) arbitrary mid-structure unlinking or splicing with zero extra heap allocation—powering LRU/LFU eviction queues (Redis, Memcached), OS scheduler runqueues, connection pools, and slab allocator freelists.</p>
+      </div>
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q2: In LC #143 (Reorder List), why does forgetting <code class="inline-code">slow.next = None</code> break the merge?</p>
+        <p>Without severing <code class="inline-code">slow.next = None</code>, the tail of the first half still points into the now-reversed tail of the second half—creating a two-node cycle when the zip loop rewires <code class="inline-code">second.next = tmp1</code>!</p>
+      </div>
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q3: In Floyd's cycle algorithm, why can <code class="inline-code">fast</code> (+2) NEVER skip past <code class="inline-code">slow</code> (+1) inside a cycle without landing on it?</p>
+        <p>Every iteration changes the relative distance between <code class="inline-code">fast</code> and <code class="inline-code">slow</code> modulo cycle length by <code class="inline-code">(2 - 1) = +1</code>—closing the gap by strictly 1 node per step until distance reaches exactly 0!</p>
+      </div>
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q4: How does LC #138 (Copy Random List) eliminate the O(N) hash map in O(1) auxiliary space?</p>
+        <p>Pass 1 weaves each clone directly after its original (<code class="inline-code">A &rarr; A' &rarr; B &rarr; B'</code>) so <code class="inline-code">orig.next</code> acts as an implicit O(1) lookup table; Pass 2 sets <code class="inline-code">orig.next.random = orig.random.next</code>; Pass 3 unweaves and cleanly restores the original list!</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- FURTHER READING -->
+  <section class="space-y-3 pt-4 border-t border-[var(--border)] measure">
+    <h3 class="section-heading font-bold">Optional Further Reading</h3>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><a href="https://www.kernel.org/doc/html/latest/core-api/kernel-api.html" target="_blank" rel="noopener noreferrer" class="underline text-[var(--primary)]">Linux Kernel Documentation · Intrusive Doubly-Linked Lists (<code class="inline-code">list_head</code>)</a> — Classic real-world systems example of zero-allocation O(1) intrusive pointer lists.</li>
+      <li><a href="https://cp-algorithms.com/others/tortoise_and_hare.html" target="_blank" rel="noopener noreferrer" class="underline text-[var(--primary)]">CP-Algorithms · Floyd's Cycle-Finding Algorithm</a> — Complete mathematical proof of tortoise-and-hare collision and cycle entry recovery.</li>
+      <li><a href="https://en.cppreference.com/w/cpp/container/list" target="_blank" rel="noopener noreferrer" class="underline text-[var(--primary)]">C++ Reference · Linked List Iterator Stability &amp; O(1) Splicing</a> — Clear complexity trade-offs comparing node-based lists against contiguous vectors.</li>
+    </ul>
+  </section>
+
+  <label class="day-complete-box">
+    <input type="checkbox" class="day-done-check" data-day="69" />
+    <span class="day-done-body space-y-0.5">
+      <span class="day-done-title block font-semibold text-sm">Mark Day 69 Complete</span>
+      <span class="block text-xs text-[var(--muted-foreground)]">Completed Pointer Hygiene Laws, Intrusive Lists, Floyd Proof &amp; 4-Problem Sprint (LC #206, #141, #143, #138).</span>
+    </span>
+  </label>
+</article>
