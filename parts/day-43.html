@@ -1,0 +1,497 @@
+<article id="day-43" tabindex="-1" data-part="5" data-nav="Day 43 · AI #3: Durable Agent Orchestrator" data-time="~60 min (80/20)" class="space-y-10">
+  <header class="space-y-3 measure">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 43 of 90 · Part V: AI/ML Infrastructure &amp; Graphs · ~48 min reading + ~12 min coding</p>
+    <h2 class="day-heading font-bold">AI Blueprint #3: Durable Multi-Step AI Agent Orchestrator (Temporal State Machines, Firecracker Sandboxes, HITL &amp; Checkpoints)</h2>
+    <p class="text-[var(--muted-foreground)]">
+      Master Anthropic, OpenAI, Cognition, and Stripe's flagship 2026–2027 agentic infrastructure round: turning fragile multi-minute <code class="inline-code">while(true)</code> loops into crash-proof Temporal workflows, isolating untrusted agent-generated code inside 150 ms Firecracker/E2B microVMs with S3 memory-snapshot pause/resume, zero-compute human-in-the-loop approval signals, and Kahn's Topological Sort (LC #207 &amp; LC #210).
+    </p>
+  </header>
+
+  <section class="nutshell-box measure space-y-2.5">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Never run long-lived agents inside a raw HTTP request or in-memory loop:</strong> A 15-step coding or finance agent spans minutes to days across flaky LLM APIs and rolling Kubernetes deploys; wrap every LLM step and tool call as a durable <strong class="text-[var(--foreground)]">Temporal Activity</strong> so pod crashes replay Steps 1–6 deterministically from event history in 5 ms and resume cleanly at Step 7!</li>
+      <li><strong class="text-[var(--foreground)]">Plain Docker (<code class="inline-code">runc</code>) is NOT a security boundary for agent-generated code:</strong> Shared host Linux kernels allow trivial container escapes and noisy-neighbor fork bombs; run untrusted agent code strictly inside <strong class="text-[var(--foreground)]">Firecracker microVMs (e.g., E2B)</strong> (~150 ms boot, dedicated guest kernel, strict egress allowlists, S3 pause/resume memory snapshots)!</li>
+      <li><strong class="text-[var(--foreground)]">Human-in-the-Loop (HITL) must cost $0 idle compute:</strong> Never block an OS thread or hold a live microVM open for 18 hours waiting for a manager to approve a PR or wire transfer; snapshot the microVM to S3, yield on a <strong class="text-[var(--foreground)]">Temporal Signal</strong>, and wake sub-second when the human clicks Approve!</li>
+      <li><strong class="text-[var(--foreground)]">Bound every autonomous loop with hard circuit breakers:</strong> Enforce strict <code class="inline-code">max_steps</code>, <code class="inline-code">max_micro_usd</code>, idempotent side-effect keys (<code class="inline-code">workflow_id:step_n</code>), and repeated-error cycle detection before letting an agent retry infinitely!</li>
+      <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Graph Mastery #3 — Directed Acyclic Graph (DAG) Dependency Ordering &amp; Cycle Detection via <strong class="text-[var(--foreground)]">Kahn's BFS Topological Sort</strong> (<em>Course Schedule</em>, LC #207 &amp; <em>Course Schedule II</em>, LC #210).</li>
+    </ul>
+  </section>
+
+  <!-- SECTION 1 -->
+  <section class="measure space-y-4 text-[var(--muted-foreground)]">
+    <h3 class="section-heading font-bold text-[var(--foreground)]">1. Requirements, Reliability Math &amp; Why Toy Agent Frameworks Melt in Production</h3>
+    <p>
+      "Design an Autonomous Coding / Data-Ops / Enterprise AI Agent Platform (like Devin, Claude Code Cloud, or Internal Workflow Agents)" is the defining systems architecture interview of 2026–2027. Most candidates sketch a Python <code class="inline-code">while not done: call_llm(); exec_tool()</code> loop inside FastAPI—which shatters immediately under four harsh production realities: (1) <strong class="text-[var(--foreground)]">Kubernetes pods recycle every few hours</strong>, killing mid-flight agents and losing $4.00 of accumulated context; (2) <strong class="text-[var(--foreground)]">compounding multi-step failure probability</strong>—if each tool/LLM call has 98% reliability, a 25-step agent fails <code class="inline-code">1 - 0.98<sup>25</sup> = 40%</code> of the time without durable per-step retries!; (3) <strong class="text-[var(--foreground)]">arbitrary code execution</strong> turns prompt injection into full VPC compromise; and (4) <strong class="text-[var(--foreground)]">non-idempotent retries</strong> duplicate Jira tickets, Slack blasts, or database writes! Anchor your design with crisp sizing targets:
+    </p>
+    <ul class="list-disc pl-5 space-y-1.5">
+      <li><strong class="text-[var(--foreground)]">Concurrency &amp; Duration Profile:</strong> <strong>50,000 concurrently active agent workflows</strong> globally, of which <strong>5,000 are actively executing</strong> an LLM/tool step at any instant while <strong>45,000 sit paused</strong> waiting for external webhooks, CI builds, or human approvals (ranging from 30 seconds to 7 days!). Average completed task runs 15–40 steps across 4–20 minutes.</li>
+      <li><strong class="text-[var(--foreground)]">Sandbox Boot &amp; Compute Economics:</strong> Spinning up a fresh isolated coding workspace per task demands <strong>&lt; 250 ms warm boot</strong> (Firecracker microVM snapshot restore) with 2 vCPU / 4 GB RAM per active sandbox. Keeping 45,000 paused sandboxes running in RAM would burn <strong>180 TB of idle EC2 RAM (~$600,000/month wasted!)</strong>; checkpointing memory + filesystem diffs to S3 after 2 minutes of inactivity cuts idle sandbox compute to <strong>$0/hr</strong> (~$0.05/GB-month storage)!</li>
+      <li><strong class="text-[var(--foreground)]">Strict Security &amp; Governance Invariants:</strong> Zero host-kernel sharing; zero ambient cloud IAM metadata access (<code class="inline-code">169.254.169.254</code> blocked at virtual NIC); deterministic tool-risk tiering so mutating external actions (DB migrations, payouts, prod deploys) MUST pass a signed Human-in-the-Loop approval gate!</li>
+    </ul>
+  </section>
+
+  <!-- Figure 43.1: End-to-End Durable AI Agent Orchestrator Architecture -->
+  <figure class="book-figure">
+    <svg viewBox="0 0 660 250" class="w-full h-auto" role="img" aria-labelledby="fig431-title fig431-desc">
+      <title id="fig431-title">Figure 43.1: End-to-End Durable Multi-Step AI Agent Orchestrator (Temporal + Firecracker/E2B MicroVMs + HITL Gate)</title>
+      <desc id="fig431-desc">Client submits task to Agent Control API which starts a Temporal Durable Workflow. Temporal coordinates deterministic state transitions across three isolated execution lanes: (1) Stateless LLM Planning Activities (via Day 42 LLM Gateway + Context Compactor), (2) Hardware-Isolated Firecracker/E2B MicroVM Sandboxes with S3 memory/disk snapshot pause/resume, and (3) Risk-Tiered Policy &amp; HITL Gate routing read-only MCP tools immediately while pausing destructive prod writes at $0 compute cost until a human reviewer sends a signed Temporal Signal.</desc>
+
+      <defs>
+        <marker id="arr431" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--muted-foreground)" />
+        </marker>
+        <marker id="arr431p" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--primary)" />
+        </marker>
+      </defs>
+
+      <!-- Task API & Stream -->
+      <rect x="10" y="34" width="116" height="114" rx="7" fill="var(--content)" stroke="var(--border)" stroke-width="1.4" />
+      <text x="68" y="55" text-anchor="middle" fill="var(--foreground)" font-size="9.4" font-weight="700">Agent API &amp; UI</text>
+      <text x="68" y="73" text-anchor="middle" fill="var(--primary)" font-size="8.2">POST /v1/runs</text>
+      <text x="68" y="89" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">SSE Live Step Feed</text>
+      <text x="68" y="105" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">HITL Approve UI</text>
+      <text x="68" y="122" text-anchor="middle" fill="var(--success)" font-size="8" font-weight="700">Time-Travel Audit</text>
+
+      <!-- Temporal Durable Engine -->
+      <rect x="152" y="16" width="176" height="150" rx="8" fill="color-mix(in srgb, var(--primary) 10%, var(--card))" stroke="var(--primary)" stroke-width="1.6" />
+      <text x="240" y="36" text-anchor="middle" fill="var(--primary)" font-size="9.5" font-weight="700">TEMPORAL ORCHESTRATOR</text>
+      <text x="240" y="52" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">Durable Event-Sourced State</text>
+      <rect x="164" y="62" width="152" height="24" rx="4" fill="var(--content)" stroke="var(--border)" />
+      <text x="240" y="78" text-anchor="middle" fill="var(--foreground)" font-size="8">Deterministic Step Replay</text>
+      <rect x="164" y="92" width="152" height="24" rx="4" fill="var(--content)" stroke="var(--border)" />
+      <text x="240" y="108" text-anchor="middle" fill="var(--foreground)" font-size="8">Step/Budget/Loop Guardrails</text>
+      <rect x="164" y="122" width="152" height="28" rx="4" fill="color-mix(in srgb, var(--warning) 14%, var(--card))" stroke="var(--warning)" />
+      <text x="240" y="139" text-anchor="middle" fill="var(--warning)" font-size="8" font-weight="700">Zero-Cost HITL Signals!</text>
+
+      <!-- Execution Lane 1: LLM Planner -->
+      <rect x="358" y="14" width="292" height="48" rx="6" fill="color-mix(in srgb, var(--chart-2) 10%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+      <text x="504" y="33" text-anchor="middle" fill="var(--chart-2)" font-size="9" font-weight="700">1. LLM PLANNER ACTIVITY (DAY 42 GATEWAY)</text>
+      <text x="504" y="49" text-anchor="middle" fill="var(--foreground)" font-size="8">Cached system prefix + auto context compaction (&gt;60% window)</text>
+
+      <!-- Execution Lane 2: Firecracker MicroVM Sandbox -->
+      <rect x="358" y="72" width="292" height="60" rx="6" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+      <text x="504" y="90" text-anchor="middle" fill="var(--success)" font-size="9" font-weight="700">2. FIRECRACKER / E2B MICROVM SANDBOXES</text>
+      <text x="504" y="106" text-anchor="middle" fill="var(--foreground)" font-size="8">150ms boot · Dedicated KVM kernel · Egress proxy allowlist</text>
+      <text x="504" y="121" text-anchor="middle" fill="var(--success)" font-size="7.9" font-weight="700">Idle &gt;2m &rarr; Freeze RAM + Disk diff snapshot to S3 ($0 idle!)</text>
+
+      <!-- Execution Lane 3: Policy & MCP Tools -->
+      <rect x="358" y="142" width="292" height="54" rx="6" fill="color-mix(in srgb, var(--error) 9%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
+      <text x="504" y="160" text-anchor="middle" fill="var(--error)" font-size="9" font-weight="700">3. POLICY-GATED MCP / EXTERNAL TOOLS</text>
+      <text x="504" y="176" text-anchor="middle" fill="var(--foreground)" font-size="8">Read-only = Auto | Destructive Write = HITL Signal + Idem Key</text>
+      <text x="504" y="189" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.7">Scoped OAuth 2.1 tokens (Day 4) — zero raw host secrets!</text>
+
+      <!-- Bottom Audit & Snapshot Strip -->
+      <rect x="10" y="206" width="640" height="34" rx="6" fill="var(--content)" stroke="var(--border)" />
+      <text x="330" y="227" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.2"><tspan fill="var(--foreground)" font-weight="700">S3 ARTIFACTS &amp; CHECKPOINT STORE:</tspan> Large tool outputs (&gt;16 KB) stored by pointer in S3 (never bloat Temporal Event History!) + VM snapshots</text>
+
+      <!-- Arrows -->
+      <line x1="126" y1="91" x2="151" y2="91" stroke="var(--primary)" stroke-width="1.6" marker-end="url(#arr431p)" />
+      <line x1="328" y1="56" x2="357" y2="38" stroke="var(--chart-2)" stroke-width="1.5" marker-end="url(#arr431)" />
+      <line x1="328" y1="98" x2="357" y2="102" stroke="var(--success)" stroke-width="1.6" marker-end="url(#arr431)" />
+      <line x1="328" y1="142" x2="357" y2="168" stroke="var(--error)" stroke-width="1.5" marker-end="url(#arr431)" />
+    </svg>
+    <figcaption><strong>Figure 43.1.</strong> Notice the critical Temporal scaling detail at the bottom: never dump 5 MB terminal logs or scraped HTML directly into Temporal's event history (hits the 50 MB history cap!)—write large tool payloads to S3 and pass strictly compact S3 pointers + summaries between workflow steps!</figcaption>
+  </figure>
+
+  <!-- SECTION 2 -->
+  <section class="space-y-5">
+    <h3 class="section-heading font-bold">2. Deterministic Replay, Firecracker Snapshots, Context Hygiene &amp; Guardrails</h3>
+    <div class="measure space-y-4 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">2.1 Durable Execution Replay vs. Fragile Loops (Zero Duplicate Side-Effects!)</h4>
+      <p>
+        Consider what happens when an enterprise agent running Step 7 (editing a GitHub PR after spending 6 minutes analyzing 40 files and running tests) hits an AWS Spot termination or OOM kill (Figure 43.2). With an in-memory loop, all intermediate tool observations vanish and retrying from Step 1 burns another $4.00 in LLM tokens—or worse, executes Step 5 (<em>"Post invoice to Stripe"</em>) a <em>second time</em>!
+      </p>
+      <p>
+        With <strong class="text-[var(--foreground)]">Temporal Durable Execution</strong>, the agent loop itself is pure deterministic orchestration code, while every non-deterministic I/O call (LLM inference, bash execution, external REST API) runs inside a tracked <strong class="text-[var(--foreground)]">Activity</strong> whose result is persisted to Temporal's append-only Event History. When Worker Pod A dies mid-Step 7, Worker Pod B picks up the workflow, fast-forwards Steps 1–6 directly from the stored history results in ~5 ms (zero duplicate LLM bills, zero duplicate Stripe calls!), and executes strictly Step 7 using a deterministic <strong class="text-[var(--foreground)]">idempotency key</strong> (<code class="inline-code">f"{workflow_id}:step_{step_num}:{tool_call_id}"</code>) so even a mid-network crash inside Step 7 cannot double-mutate external state!
+      </p>
+    </div>
+
+    <!-- Figure 43.2: In-Memory Loop Crash vs Temporal Deterministic Replay -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 190" class="w-full h-auto" role="img" aria-labelledby="fig432-title fig432-desc">
+        <title id="fig432-title">Figure 43.2: Fragile In-Memory Agent Loop Crash vs. Temporal Event-Sourced Deterministic Replay</title>
+        <desc id="fig432-desc">Top strip (Naive In-Memory Loop): Steps 1..6 succeed ($3.50 spent + email sent), pod crashes on Step 7 -> loses all RAM state, restarts from Step 1, wastes $3.50 AND sends duplicate email! Bottom strip (Temporal Durable Execution): Steps 1..6 results persisted in Event History; pod crashes on Step 7 -> Worker B replays Steps 1..6 locally from history in 5ms (0 LLM cost, 0 duplicate tools) and resumes cleanly at Step 7 with deterministic idempotency key.</desc>
+
+        <!-- Naive Loop -->
+        <rect x="10" y="14" width="640" height="74" rx="8" fill="color-mix(in srgb, var(--error) 8%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
+        <text x="24" y="33" fill="var(--error)" font-size="9.2" font-weight="700">1. NAIVE IN-MEMORY LOOP · POD CRASH AT STEP 7 &rArr; LOST CONTEXT + DUPLICATE SIDE-EFFECTS!</text>
+        <rect x="24" y="44" width="136" height="30" rx="4" fill="var(--content)" stroke="var(--border)" />
+        <text x="92" y="63" text-anchor="middle" fill="var(--foreground)" font-size="8.2">Steps 1–6 ($3.50)</text>
+        <rect x="174" y="44" width="102" height="30" rx="4" fill="color-mix(in srgb, var(--error) 20%, var(--card))" stroke="var(--error)" />
+        <text x="225" y="63" text-anchor="middle" fill="var(--error)" font-size="8.2" font-weight="700">Step 7 CRASH!</text>
+        <rect x="292" y="44" width="342" height="30" rx="4" fill="var(--content)" stroke="var(--error)" stroke-dasharray="3 2" />
+        <text x="463" y="63" text-anchor="middle" fill="var(--error)" font-size="8.2">RAM wiped &rarr; Re-runs Steps 1–6 (2&times; LLM bill + dup Jira/Email!)</text>
+
+        <!-- Temporal Replay -->
+        <rect x="10" y="100" width="640" height="78" rx="8" fill="color-mix(in srgb, var(--success) 9%, var(--card))" stroke="var(--success)" stroke-width="1.6" />
+        <text x="24" y="119" fill="var(--success)" font-size="9.2" font-weight="700">2. TEMPORAL DURABLE EXECUTION · CRASH AT STEP 7 &rArr; 5ms HISTORY REPLAY + EXACT RESUME*</text>
+        <rect x="24" y="130" width="176" height="34" rx="4" fill="color-mix(in srgb, var(--primary) 14%, var(--card))" stroke="var(--primary)" />
+        <text x="112" y="145" text-anchor="middle" fill="var(--primary)" font-size="8.2" font-weight="700">Event History [Steps 1..6]</text>
+        <text x="112" y="158" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.6">Replayed in RAM in 5ms ($0)</text>
+
+        <text x="214" y="151" text-anchor="middle" fill="var(--success)" font-size="13" font-weight="700">&rarr;</text>
+
+        <rect x="228" y="130" width="194" height="34" rx="4" fill="color-mix(in srgb, var(--success) 16%, var(--card))" stroke="var(--success)" />
+        <text x="325" y="145" text-anchor="middle" fill="var(--success)" font-size="8.2" font-weight="700">Worker B Resumes Step 7</text>
+        <text x="325" y="158" text-anchor="middle" fill="var(--foreground)" font-size="7.6" font-family="monospace">idem_key = wf_91:step_7</text>
+
+        <text x="436" y="151" text-anchor="middle" fill="var(--success)" font-size="13" font-weight="700">&rarr;</text>
+
+        <rect x="450" y="130" width="184" height="34" rx="4" fill="var(--content)" stroke="var(--border)" />
+        <text x="542" y="145" text-anchor="middle" fill="var(--foreground)" font-size="8.2" font-weight="700">Steps 8..12 Complete!</text>
+        <text x="542" y="158" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.6">Continue-As-New if &gt;500 steps</text>
+      </svg>
+      <figcaption><strong>Figure 43.2.</strong> For ultra-long autonomous agents (e.g., 500+ coding iterations), call Temporal's <code class="inline-code">Continue-As-New</code> passing a compacted summary + S3 state pointer so Event History stays bounded and replay remains sub-10ms!</figcaption>
+    </figure>
+
+    <!-- Table 43.1 -->
+    <div tabindex="0" role="region" aria-labelledby="t431-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t431-cap">Table 43.1. Agent Code-Execution Sandbox Isolation Trade-Offs (2026 Security Bar).</caption>
+        <thead>
+          <tr>
+            <th scope="col">Sandbox Runtime</th>
+            <th scope="col">Cold / Warm Boot</th>
+            <th scope="col">Kernel &amp; Security Boundary</th>
+            <th scope="col">Production Agent Verdict</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Plain Docker (<code class="inline-code">runc</code>)</th>
+            <td data-label="Boot">~300 ms</td>
+            <td data-label="Security"><strong>WEAK</strong> — shares host Linux kernel (CVE escapes!)</td>
+            <td data-label="Verdict">Unacceptable for multi-tenant untrusted LLM code execution</td>
+          </tr>
+          <tr>
+            <th scope="row">gVisor (<code class="inline-code">runsc</code>)</th>
+            <td data-label="Boot">~200 ms</td>
+            <td data-label="Security">Strong user-space syscall sentry intercepting kernel</td>
+            <td data-label="Verdict">Good for pure Python/Node scripts; syscall overhead slows builds</td>
+          </tr>
+          <tr>
+            <th scope="row">Firecracker microVM (E2B / Modal)</th>
+            <td data-label="Boot"><strong>~150 ms</strong> (50ms snap)</td>
+            <td data-label="Security"><strong>HARDWARE KVM</strong> — dedicated guest kernel + virtual NIC</td>
+            <td data-label="Verdict"><strong>2026 Gold Standard</strong> — full Linux/Docker-in-VM + S3 pause/resume!</td>
+          </tr>
+          <tr>
+            <th scope="row">WASM / V8 Isolate</th>
+            <td data-label="Boot"><strong>&lt; 5 ms</strong></td>
+            <td data-label="Security">Memory-safe linear sandbox; zero syscall surface</td>
+            <td data-label="Verdict">Ideal for pure JS/TS data-transform plugins; cannot run arbitrary Linux/C++</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="measure space-y-4 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">2.2 Firecracker Pause/Resume Checkpointing, Risk-Tiered HITL &amp; Loop Kill-Switches</h4>
+      <p>
+        Combine two modern patterns to nail both <strong class="text-[var(--foreground)]">FinOps</strong> and <strong class="text-[var(--foreground)]">Enterprise Security</strong> (Figures 43.3 &amp; 43.4):
+      </p>
+      <ul class="list-disc pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]">MicroVM Snapshot Pause/Resume (Figure 43.3):</strong> Suppose a coding agent spends 3 minutes installing <code class="inline-code">npm</code> packages, compiling a Rust binary, and opening a draft PR—then pauses 14 hours waiting for a Staff engineer's review comment. Rather than paying for an idle VM all night OR losing all compiled artifacts by destroying the box, Firecracker freezes vCPU registers, writes dirty RAM pages + copy-on-write rootfs diff to S3 (<code class="inline-code">snap_step14.zst</code>), and frees the host slot in ~200 ms! When the reviewer replies via webhook the next morning, Firecracker hydrates the exact running memory state on <em>any</em> host in ~150 ms!</li>
+        <li><strong class="text-[var(--foreground)]">Deterministic Risk-Tiered HITL &amp; Anti-Loop Circuit Breakers (Figure 43.4):</strong> Classify every registered tool into three mandatory risk tiers enforced outside the prompt: <code class="inline-code">Tier 0 (Read-Only)</code> executes automatically; <code class="inline-code">Tier 1 (Reversible Sandbox/Draft)</code> executes automatically inside the microVM with audit logging; <code class="inline-code">Tier 2 (Irreversible Prod/Money/External Send)</code> pauses the Temporal workflow, emits a structured Slack/UI Approval Card showing the exact diff/SQL/amount, and resumes <em>only</em> upon receiving a cryptographically authenticated <code class="inline-code">humanApproval</code> Signal! Simultaneously, hash every <code class="inline-code">(tool_name, normalized_args, error_signature)</code> tuple: if the agent triggers the exact same failing tool call 3 times consecutively, trip a <strong class="text-[var(--foreground)]">Doom-Loop Circuit Breaker</strong> immediately—injecting a reflection hint once, then escalating cleanly to a human instead of burning $50 repeating the same syntax error 40 times!</li>
+      </ul>
+    </div>
+
+    <!-- Figure 43.3: Firecracker MicroVM Snapshot Pause/Resume Lifecycle -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 182" class="w-full h-auto" role="img" aria-labelledby="fig433-title fig433-desc">
+        <title id="fig433-title">Figure 43.3: Firecracker / E2B MicroVM Memory &amp; Disk Snapshot Pause/Resume Across Multi-Hour HITL Waits</title>
+        <desc id="fig433-desc">Four-stage sandbox lifecycle: (1) Warm Clone from base template in 150ms -> (2) Active Agent Execution installs deps &amp; builds code inside KVM boundary with egress allowlist -> (3) HITL Gate / 2m Idle triggers Firecracker Pause dumping RAM + CoW disk diff to S3 ($0/hr compute!) -> (4) Human Signal 14h later restores exact memory/filesystem state on any worker host in ~150ms without rebuilding!</desc>
+
+        <rect x="10" y="26" width="144" height="122" rx="7" fill="color-mix(in srgb, var(--primary) 10%, var(--card))" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="82" y="47" text-anchor="middle" fill="var(--primary)" font-size="9" font-weight="700">1. WARM CLONE</text>
+        <text x="82" y="67" text-anchor="middle" fill="var(--foreground)" font-size="8.2">~150 ms KVM boot</text>
+        <text x="82" y="83" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.9">Pre-baked Node/Py</text>
+        <text x="82" y="98" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.9">Dedicated guest OS</text>
+        <text x="82" y="128" text-anchor="middle" fill="var(--primary)" font-size="8" font-weight="700">Zero shared kernel</text>
+
+        <rect x="176" y="26" width="144" height="122" rx="7" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+        <text x="248" y="47" text-anchor="middle" fill="var(--success)" font-size="9" font-weight="700">2. ACTIVE EXEC</text>
+        <text x="248" y="67" text-anchor="middle" fill="var(--foreground)" font-size="8.2">Run tests &amp; builds</text>
+        <text x="248" y="83" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.9">169.254.* blocked</text>
+        <text x="248" y="98" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.9">Egress allowlist</text>
+        <text x="248" y="128" text-anchor="middle" fill="var(--success)" font-size="8" font-weight="700">Hits Tier-2 Action</text>
+
+        <rect x="342" y="26" width="144" height="122" rx="7" fill="color-mix(in srgb, var(--warning) 10%, var(--card))" stroke="var(--warning)" stroke-width="1.5" />
+        <text x="414" y="47" text-anchor="middle" fill="var(--warning)" font-size="9" font-weight="700">3. PAUSE &rarr; S3</text>
+        <text x="414" y="67" text-anchor="middle" fill="var(--foreground)" font-size="8.2">Freeze RAM + CoW</text>
+        <text x="414" y="83" text-anchor="middle" fill="var(--foreground)" font-size="8.2">Stream diff &rarr; S3</text>
+        <text x="414" y="102" text-anchor="middle" fill="var(--warning)" font-size="8.4" font-weight="700">$0.00/hr Compute!</text>
+        <text x="414" y="128" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">Waits hours or days</text>
+
+        <rect x="508" y="26" width="142" height="122" rx="7" fill="color-mix(in srgb, var(--chart-2) 10%, var(--card))" stroke="var(--chart-2)" stroke-width="1.5" />
+        <text x="579" y="47" text-anchor="middle" fill="var(--chart-2)" font-size="9" font-weight="700">4. SIGNAL RESUME</text>
+        <text x="579" y="67" text-anchor="middle" fill="var(--foreground)" font-size="8.2">Human clicks OK!</text>
+        <text x="579" y="83" text-anchor="middle" fill="var(--foreground)" font-size="8.2">Hydrate VM ~150ms</text>
+        <text x="579" y="98" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.9">Exact files &amp; PIDs</text>
+        <text x="579" y="128" text-anchor="middle" fill="var(--chart-2)" font-size="8" font-weight="700">Destroy on finish</text>
+
+        <line x1="154" y1="87" x2="175" y2="87" stroke="var(--primary)" stroke-width="1.5" />
+        <line x1="320" y1="87" x2="341" y2="87" stroke="var(--warning)" stroke-width="1.5" />
+        <line x1="486" y1="87" x2="507" y2="87" stroke="var(--chart-2)" stroke-width="1.5" />
+      </svg>
+      <figcaption><strong>Figure 43.3.</strong> Decoupling sandbox state durability (S3 snapshots) from active compute slots slashes idle infrastructure spend by &gt;90% across thousands of paused multi-day agent workflows.</figcaption>
+    </figure>
+
+    <!-- Figure 43.4: Risk-Tiered Tool Gate & Doom-Loop Guardrails -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 184" class="w-full h-auto" role="img" aria-labelledby="fig434-title fig434-desc">
+        <title id="fig434-title">Figure 43.4: Deterministic Tool-Risk Policy Router &amp; Autonomous Loop Safety Circuit Breakers</title>
+        <desc id="fig434-desc">Left shows 4 mandatory pre-step guardrails checked on every workflow iteration: Step Cap (<= 40), Dollar Budget Cap (<= $5.00), Doom-Loop Hash (<= 3 identical errors), and Context Auto-Compaction (> 60% window). Right shows Risk-Tiered Tool Policy Router splitting LLM tool calls into Tier 0 Read (Auto), Tier 1 Sandbox/Draft (Auto + Audit), and Tier 2 Prod/Money/External Send (Mandatory Temporal Signal HITL Gate).</desc>
+
+        <rect x="10" y="14" width="302" height="156" rx="8" fill="color-mix(in srgb, var(--warning) 8%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
+        <text x="161" y="34" text-anchor="middle" fill="var(--warning)" font-size="9.4" font-weight="700">1. HARD WORKFLOW LOOP GUARDRAILS</text>
+        <text x="24" y="57" fill="var(--foreground)" font-size="8.3">&bull; <tspan font-weight="700">Step Cap:</tspan> Abort &amp; escalate if <tspan font-family="monospace">step &gt; 40</tspan></text>
+        <text x="24" y="77" fill="var(--foreground)" font-size="8.3">&bull; <tspan font-weight="700">Spend Cap:</tspan> Hard stop at <tspan font-family="monospace">run_usd &gt; $5.00</tspan></text>
+        <text x="24" y="97" fill="var(--foreground)" font-size="8.3">&bull; <tspan font-weight="700">Doom-Loop Hash:</tspan> Same failing call 3&times; &rarr; halt!</text>
+        <text x="24" y="117" fill="var(--foreground)" font-size="8.3">&bull; <tspan font-weight="700">Context Compaction:</tspan> Summarize old tool logs</text>
+        <text x="34" y="132" fill="var(--muted-foreground)" font-size="7.9">into S3 pointer once prompt hits 60% max window</text>
+        <text x="161" y="156" text-anchor="middle" fill="var(--warning)" font-size="8.2" font-weight="700">Enforced in deterministic code — NOT prompt text!</text>
+
+        <rect x="330" y="14" width="320" height="156" rx="8" fill="color-mix(in srgb, var(--primary) 8%, var(--card))" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="490" y="34" text-anchor="middle" fill="var(--primary)" font-size="9.4" font-weight="700">2. RISK-TIERED TOOL POLICY ROUTER</text>
+
+        <rect x="344" y="46" width="292" height="30" rx="5" fill="color-mix(in srgb, var(--success) 14%, var(--card))" stroke="var(--success)" />
+        <text x="490" y="65" text-anchor="middle" fill="var(--success)" font-size="8.2" font-weight="700">Tier 0 (Read / Search / Fetch) &rarr; Auto-Execute</text>
+
+        <rect x="344" y="84" width="292" height="30" rx="5" fill="color-mix(in srgb, var(--primary) 14%, var(--card))" stroke="var(--primary)" />
+        <text x="490" y="103" text-anchor="middle" fill="var(--primary)" font-size="8.2" font-weight="700">Tier 1 (Sandbox Code / Draft PR) &rarr; MicroVM + Log</text>
+
+        <rect x="344" y="122" width="292" height="34" rx="5" fill="color-mix(in srgb, var(--error) 14%, var(--card))" stroke="var(--error)" />
+        <text x="490" y="137" text-anchor="middle" fill="var(--error)" font-size="8.2" font-weight="700">Tier 2 (Prod Deploy / Refund / Email)</text>
+        <text x="490" y="150" text-anchor="middle" fill="var(--foreground)" font-size="7.8">&rarr; Pause Workflow + Signed Human Signal Required!</text>
+      </svg>
+      <figcaption><strong>Figure 43.4.</strong> Never trust prompt instructions like <em>"Ask the user before deleting production tables"</em>—an indirect prompt injection inside a GitHub issue comment will override it instantly unless Tier 2 gates sit outside the LLM!</figcaption>
+    </figure>
+
+    <!-- Table 43.2 -->
+    <div tabindex="0" role="region" aria-labelledby="t432-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t432-cap">Table 43.2. Autonomous Agent 3 AM Production Failure Modes &amp; Fixes.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Failure Mode</th>
+            <th scope="col">Production Blast Radius</th>
+            <th scope="col">Staff-Level Fix</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">History Payload Bloat</th>
+            <td data-label="Blast Radius">5 MB verbose <code class="inline-code">pytest</code> output crashes Temporal 50 MB history limit</td>
+            <td data-label="Fix">Truncate tool output to 4 KB head/tail for LLM + spill full log to S3 URI</td>
+          </tr>
+          <tr>
+            <th scope="row">SSRF / Cloud Metadata Theft</th>
+            <td data-label="Blast Radius">Agent fetches AWS <code class="inline-code">169.254.169.254</code> stealing IAM cluster role!</td>
+            <td data-label="Fix">Block RFC 1918 + link-local CIDRs at microVM host tap interface; route all egress via strict proxy</td>
+          </tr>
+          <tr>
+            <th scope="row">Non-Deterministic Replay Bug</th>
+            <td data-label="Blast Radius">Calling <code class="inline-code">Math.random()</code> or <code class="inline-code">Date.now()</code> directly in workflow breaks replay!</td>
+            <td data-label="Fix">Use Temporal deterministic <code class="inline-code">workflow.now()</code> / seeded RNG and isolate ALL I/O inside Activities</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- Listing 43.1 -->
+    <div>
+      <p class="code-caption">Listing 43.1 · src/agent/durable-workflow.ts — Temporal Durable Agent Workflow With Doom-Loop Guard, MicroVM Pause &amp; HITL Signal (TypeScript)</p>
+<pre class="book-code"><code class="language-typescript">import { proxyActivities, defineSignal, setHandler, condition, workflowInfo } from "@temporalio/workflow";
+
+const humanApprovalSignal = defineSignal&lt;[{ approved: boolean; comment?: string }]&gt;("humanApproval");
+const acts = proxyActivities&lt;AgentActivities&gt;({
+  startToCloseTimeout: "5 minutes",
+  retry: { maximumAttempts: 4, initialInterval: "2s", backoffCoefficient: 2 },
+});
+
+export async function autonomousAgentWorkflow(task: AgentTask): Promise&lt;AgentResult&gt; {
+  let decision: { approved: boolean; comment?: string } | null = null;
+  setHandler(humanApprovalSignal, (sig) =&gt; { decision = sig; });
+
+  const wfId = workflowInfo().workflowId;
+  let sandboxId = await acts.provisionFirecrackerSandbox(task.repoUrl);
+  let snapshotUri: string | null = null;
+  const messages: MessageRef[] = [{ role: "user", s3Uri: task.promptUri }];
+  const errorCounts = new Map&lt;string, number&gt;();
+  let spentMicroUsd = 0;
+
+  try {
+    for (let step = 1; step &lt;= 40; step++) {
+      if (spentMicroUsd &gt; task.maxMicroUsd) return { status: "BUDGET_EXCEEDED" };
+
+      // 1. Durable LLM planning step (replayed cleanly at $0 on worker crash!)
+      const plan = await acts.planNextAction(messages, { idempotencyKey: `${wfId}:plan:${step}` });
+      spentMicroUsd += plan.microUsd;
+      if (plan.done) return { status: "COMPLETED", summary: plan.finalAnswer };
+
+      // 2. Deterministic Risk-Tiered HITL Gate (Tier-2 actions pause at $0 compute!)
+      if (plan.tool.riskTier === "TIER_2_DESTRUCTIVE") {
+        snapshotUri = await acts.pauseSandboxToS3(sandboxId); // Free host RAM immediately!
+        sandboxId = "";
+        decision = null;
+        await acts.notifyHumanReviewer(wfId, plan.tool);
+
+        const responded = await condition(() =&gt; decision !== null, "48 hours");
+        if (!responded || !decision!.approved) {
+          return { status: "REJECTED_BY_HUMAN", reason: decision?.comment ?? "Timed out" };
+        }
+        sandboxId = await acts.resumeSandboxFromS3(snapshotUri); // ~150ms warm restore!
+      }
+
+      // 3. Execute idempotent tool inside isolated Firecracker microVM / scoped MCP
+      const obs = await acts.executeTool(sandboxId, plan.tool, `${wfId}:tool:${step}`);
+      messages.push({ role: "tool", s3Uri: obs.s3LogUri, compactSummary: obs.summary });
+
+      // 4. Doom-Loop Circuit Breaker: stop repeating identical failing calls!
+      if (obs.errorSig) {
+        const key = `${plan.tool.name}:${obs.errorSig}`;
+        const hits = (errorCounts.get(key) ?? 0) + 1;
+        errorCounts.set(key, hits);
+        if (hits &gt;= 3) return { status: "HALTED_DOOM_LOOP", lastError: obs.errorSig };
+      }
+    }
+    return { status: "MAX_STEPS_EXCEEDED" };
+  } finally {
+    if (sandboxId) await acts.destroySandbox(sandboxId);
+  }
+}</code></pre>
+    </div>
+  </section>
+
+  <!-- SECTION 3: 20% CODING BLOCK -->
+  <section class="space-y-5 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-2">
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~12 Minutes</p>
+      <h3 class="section-heading font-bold">3. Graph Mastery #3: DAG Dependency Ordering &amp; Cycle Detection (<code class="inline-code">Course Schedule I &amp; II</code> LC #207 &amp; LC #210)</h3>
+      <p class="text-[var(--muted-foreground)]">
+        Multi-step agent DAGs, build systems (Bazel/Makefile), and database migration planners all share one foundational algorithm: <strong class="text-[var(--foreground)]">Kahn's BFS Topological Sort</strong>—the exact engine behind <strong class="text-[var(--foreground)]">Course Schedule (LC #207)</strong> and <strong class="text-[var(--foreground)]">Course Schedule II (LC #210)</strong>!
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        Watch edge direction carefully (the #1 interview fumble!): pair <code class="inline-code">[course, prereq]</code> means <code class="inline-code">prereq &rarr; course</code>, so increment <code class="inline-code">in_degree[course] += 1</code> and store <code class="inline-code">adj[prereq].append(course)</code>. Seed a queue with every node having <code class="inline-code">in_degree == 0</code> (no unmet prerequisites!). Pop a ready node, append it to <code class="inline-code">order</code>, decrement each dependent neighbor's <code class="inline-code">in_degree</code>, and push any neighbor whose <code class="inline-code">in_degree</code> hits <code class="inline-code">0</code>. When the queue empties: if <code class="inline-code">len(order) == num_courses</code>, you found a valid topological schedule; if <code class="inline-code">len(order) &lt; num_courses</code>, the unvisited nodes are mathematically guaranteed to contain a <strong class="text-[var(--foreground)]">directed cycle</strong>!
+      </p>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 43.2 · Python — LC #210 Course Schedule II (Kahn's BFS Topological Sort · Solves LC #207 Simultaneously!)</p>
+<pre class="book-code"><code class="language-python">from collections import deque
+
+
+def find_order(num_courses: int, prerequisites: list[list[int]]) -&gt; list[int]:
+    """
+    LC #210 (and LC #207 via `bool(find_order(...))` when num_courses &gt; 0):
+    Kahn's BFS Topological Sort.
+    Edge direction: [course, prereq] =&gt; prereq -&gt; course (in_degree[course] += 1).
+    Time: O(V + E) | Space: O(V + E)
+    """
+    adj: list[list[int]] = [[] for _ in range(num_courses)]
+    in_degree = [0] * num_courses
+
+    for course, prereq in prerequisites:
+        adj[prereq].append(course)
+        in_degree[course] += 1
+
+    q = deque(i for i in range(num_courses) if in_degree[i] == 0)
+    order: list[int] = []
+
+    while q:
+        curr = q.popleft()
+        order.append(curr)
+        for nxt in adj[curr]:
+            in_degree[nxt] -= 1
+            if in_degree[nxt] == 0:
+                q.append(nxt)
+
+    return order if len(order) == num_courses else []
+
+
+def can_finish(num_courses: int, prerequisites: list[list[int]]) -&gt; bool:
+    """LC #207: True iff DAG has zero directed cycles."""
+    return len(find_order(num_courses, prerequisites)) == num_courses</code></pre>
+    </div>
+
+    <!-- Figure 43.5: Kahn's BFS Topological Sort & Cycle Proof -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 194" class="w-full h-auto" role="img" aria-labelledby="fig435-title fig435-desc">
+        <title id="fig435-title">Figure 43.5: Kahn's BFS Topological Sort (LC #207 &amp; LC #210) Peeling Zero In-Degree Nodes vs. Cycle Deadlock</title>
+        <desc id="fig435-desc">Left panel shows valid 4-node DAG (0->1, 0->2, 1->3, 2->3): Node 0 starts with in_degree=0, peels to unlock 1 and 2, which peel to unlock 3 -> valid order [0, 1, 2, 3] (len == 4!). Right panel shows a cycle (1->2->1 depending on 0): after peeling 0, both 1 and 2 still have in_degree=1 -> queue empties at len(order)=1 != 3 proving a cycle!</desc>
+
+        <!-- Left: Valid DAG -->
+        <rect x="10" y="12" width="320" height="170" rx="8" fill="var(--content)" stroke="var(--success)" stroke-width="1.4" />
+        <text x="170" y="31" text-anchor="middle" fill="var(--success)" font-size="9.4" font-weight="700">VALID DAG · PEELS TO len(order) == V</text>
+
+        <line x1="68" y1="90" x2="146" y2="62" stroke="var(--primary)" stroke-width="1.8" />
+        <line x1="68" y1="90" x2="146" y2="118" stroke="var(--primary)" stroke-width="1.8" />
+        <line x1="168" y1="62" x2="246" y2="90" stroke="var(--success)" stroke-width="1.8" />
+        <line x1="168" y1="118" x2="246" y2="90" stroke="var(--success)" stroke-width="1.8" />
+
+        <g font-family="monospace" text-anchor="middle" font-size="10.5" font-weight="700">
+          <circle cx="56" cy="90" r="14" fill="color-mix(in srgb, var(--primary) 22%, var(--card))" stroke="var(--primary)" stroke-width="1.8" /><text x="56" y="94" fill="var(--primary)">0</text>
+          <circle cx="158" cy="60" r="14" fill="var(--card)" stroke="var(--primary)" /><text x="158" y="64" fill="var(--foreground)">1</text>
+          <circle cx="158" cy="120" r="14" fill="var(--card)" stroke="var(--primary)" /><text x="158" y="124" fill="var(--foreground)">2</text>
+          <circle cx="258" cy="90" r="14" fill="color-mix(in srgb, var(--success) 20%, var(--card))" stroke="var(--success)" /><text x="258" y="94" fill="var(--success)">3</text>
+        </g>
+        <text x="56" y="118" text-anchor="middle" fill="var(--primary)" font-size="7.8" font-family="monospace">in=0</text>
+        <text x="158" y="42" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8" font-family="monospace">in=1&rarr;0</text>
+        <text x="158" y="146" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8" font-family="monospace">in=1&rarr;0</text>
+        <text x="258" y="118" text-anchor="middle" fill="var(--success)" font-size="7.8" font-family="monospace">in=2&rarr;0</text>
+
+        <text x="170" y="168" text-anchor="middle" fill="var(--success)" font-size="8.4" font-weight="700">Queue pops: [0, 1, 2, 3] &rarr; True!</text>
+
+        <!-- Right: Directed Cycle Deadlock -->
+        <rect x="342" y="12" width="308" height="170" rx="8" fill="var(--content)" stroke="var(--error)" stroke-width="1.4" />
+        <text x="496" y="31" text-anchor="middle" fill="var(--error)" font-size="9.4" font-weight="700">DIRECTED CYCLE · DEADLOCK AT in &ge; 1</text>
+
+        <line x1="400" y1="90" x2="474" y2="90" stroke="var(--primary)" stroke-width="1.8" />
+        <path d="M 502 78 Q 544 52 586 78" fill="none" stroke="var(--error)" stroke-width="2" />
+        <path d="M 586 102 Q 544 128 502 102" fill="none" stroke="var(--error)" stroke-width="2" />
+
+        <g font-family="monospace" text-anchor="middle" font-size="10.5" font-weight="700">
+          <circle cx="388" cy="90" r="14" fill="color-mix(in srgb, var(--primary) 20%, var(--card))" stroke="var(--primary)" /><text x="388" y="94" fill="var(--primary)">0</text>
+          <circle cx="490" cy="90" r="14" fill="color-mix(in srgb, var(--error) 20%, var(--card))" stroke="var(--error)" stroke-width="1.8" /><text x="490" y="94" fill="var(--error)">1</text>
+          <circle cx="598" cy="90" r="14" fill="color-mix(in srgb, var(--error) 20%, var(--card))" stroke="var(--error)" stroke-width="1.8" /><text x="598" y="94" fill="var(--error)">2</text>
+        </g>
+        <text x="388" y="118" text-anchor="middle" fill="var(--primary)" font-size="7.8" font-family="monospace">in=0</text>
+        <text x="490" y="128" text-anchor="middle" fill="var(--error)" font-size="7.8" font-family="monospace">in=2&rarr;1 (stuck!)</text>
+        <text x="598" y="128" text-anchor="middle" fill="var(--error)" font-size="7.8" font-family="monospace">in=1 (stuck!)</text>
+
+        <text x="496" y="168" text-anchor="middle" fill="var(--error)" font-size="8.4" font-weight="700">Queue stops at [0] (1 &ne; 3) &rarr; Cycle = []!</text>
+      </svg>
+      <figcaption><strong>Figure 43.5.</strong> Kahn's BFS naturally unlocks parallel execution too: every wave sitting simultaneously in <code class="inline-code">q</code> represents independent tasks (like parallel agent tool calls!) that can run concurrently in the exact same DAG level!</figcaption>
+    </figure>
+  </section>
+
+  <!-- SECTION 4: RAPID RETENTION CHECK -->
+  <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
+    <h3 class="section-heading font-bold">4. 3-Minute Rapid Retention Check</h3>
+    <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Why does Temporal Durable Execution beat an in-memory Python loop for 25-step autonomous agents?</strong> Each LLM and tool step persists into an append-only event log; on pod crash, another worker deterministically replays completed steps in 5 ms at $0 LLM cost without duplicating non-idempotent side-effects!</li>
+      <li><strong class="text-[var(--foreground)]">Why should agent-generated code run in Firecracker microVMs (e.g., E2B) instead of standard Docker (<code class="inline-code">runc</code>) containers?</strong> Docker shares the host Linux kernel (exposing container-escape CVEs); Firecracker boots a dedicated hardware-isolated KVM guest kernel in ~150 ms AND supports S3 memory/disk snapshot pause-and-resume for $0 idle waits!</li>
+      <li><strong class="text-[var(--foreground)]">Why must Tier-2 Human-in-the-Loop approvals live in deterministic orchestration code instead of the LLM system prompt?</strong> Indirect prompt injection embedded in external emails, issues, or web pages can override prompt instructions, whereas a deterministic Temporal Signal gate physically halts execution outside the model's control!</li>
+      <li><strong class="text-[var(--foreground)]">In Kahn's BFS Topological Sort (LC #207 / #210), how do you detect a directed cycle in O(1) after the queue empties?</strong> Simply check <code class="inline-code">len(order) == num_courses</code>—every node trapped in a cycle retains <code class="inline-code">in_degree &ge; 1</code> forever and can never enter the queue!</li>
+    </ol>
+  </section>
+
+  <section class="refs-box measure space-y-2 text-sm text-[var(--muted-foreground)]">
+    <h3 class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">Optional Further Reading</h3>
+    <ul class="list-disc pl-5 space-y-1">
+      <li><a href="https://temporal.io/blog/build-durable-ai-agents-with-temporal" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Temporal Engineering — Building Durable, Crash-Proof AI Agents &amp; Human-in-the-Loop Workflows</a> — Event history replay, Signals, and <code class="inline-code">Continue-As-New</code> patterns.</li>
+      <li><a href="https://firecracker-microvm.github.io/" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">AWS Firecracker — Lightweight Hardware-Virtualized MicroVMs</a> — Sub-200ms KVM isolation and memory-snapshot checkpointing used by Lambda and E2B.</li>
+    </ul>
+  </section>
+
+  <label class="day-complete-box">
+    <input type="checkbox" class="day-done-check" data-day="43" />
+    <span class="day-done-body space-y-0.5">
+      <span class="day-done-title block font-semibold text-sm">Mark Day 43 Complete</span>
+      <span class="block text-xs text-[var(--muted-foreground)]">Completed AI Blueprint #3 (Durable Temporal Agent Orchestrator, Firecracker S3 Pause/Resume, HITL Signals) &amp; LC #207/#210.</span>
+    </span>
+  </label>
+</article>
