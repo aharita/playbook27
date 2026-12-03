@@ -1,0 +1,390 @@
+<article id="day-72" tabindex="-1" data-part="8" data-nav="Day 72 · DX Core 4, DORA 5 QBRs & LC #39" data-time="~60 min (80/20)" class="space-y-10">
+  <header class="space-y-3 measure">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 72 of 90 · Part VIII: Flattened Org Leadership, Business ROI, Talent Density &amp; Staff Alignment · ~48 min reading + ~12 min coding</p>
+    <h2 class="day-heading font-bold">Measuring Engineering Performance Without "Tokenmaxxing": DX Core 4 &times; DORA 5 Dashboards &amp; Executive QBRs</h2>
+    <p class="text-[var(--muted-foreground)]">
+      Avoid Goodhart's Law traps in the AI-assisted engineering era: why rewarding lines of code, PR volume, or raw LLM token consumption destroys reliability, how to build a balanced DX Core 4 &times; DORA 5 executive scorecard catching AI rework early, how to run a CFO-ready Quarterly Business Review, and Backtracking with Sorted Pruning (LC #39 Combination Sum).
+    </p>
+  </header>
+
+  <section class="nutshell-box measure space-y-2.5">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Never incentivize "Tokenmaxxing" or raw LOC/PR counts:</strong> In 2026–2027, AI assistants inflate raw diffs effortlessly—yet DORA's empirical research proves unchecked AI output spikes 14-day code churn, clogs senior review queues, and raises Change Failure Rate!</li>
+      <li><strong class="text-[var(--foreground)]">Measure engineering as a balanced 4-pillar system (DX Core 4 &times; DORA 5):</strong> Pair <strong>Speed</strong> (Lead Time, Deploy Freq) with <strong>Effectiveness</strong> (DXI, Inner-Loop %, CI wait), <strong>Quality</strong> (Change Failure Rate, Rework Rate, Recovery Time), and <strong>Impact</strong> (Strategic vs. KTLO %, Business Outcomes)!</li>
+      <li><strong class="text-[var(--foreground)]">Golden Rule of Measurement Ethics:</strong> Use delivery telemetry strictly at the <em>team and system level</em> to diagnose bottlenecks—NEVER stack-rank individuals by commits, PRs, or AI token usage (which instantly triggers gaming and destroys psychological safety)!</li>
+      <li><strong class="text-[var(--foreground)]">Turn QBRs into investment-allocation decisions, not vanity slide dumps:</strong> If Speed is green (AI coding) while Effectiveness is red (45-min CI + 3-day PR review queue), pitch reallocating budget toward CI speed and Pact tests rather than buying extra AI seats!</li>
+      <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Backtracking Mastery #2 — Unbounded Reuse with Sorted Early Pruning (<em>Combination Sum</em>, LC #39)!</li>
+    </ul>
+  </section>
+
+  <!-- SECTION 1 -->
+  <section class="space-y-6">
+    <div class="measure space-y-4">
+      <h3 class="section-heading font-bold">1. The AI Paradox &amp; Goodhart's Law: Why "Tokenmaxxing" Backfires</h3>
+      <p class="text-[var(--muted-foreground)]">
+        Every few years, executives demand a single silver-bullet metric for developer productivity—first lines of code, then story points, then PR count, and in 2025–2026, <strong class="text-[var(--foreground)]">"AI adoption %" and LLM token consumption ("tokenmaxxing")</strong>! Goodhart's Law strikes with brutal speed: <em>"When a measure becomes a target, it ceases to be a good measure."</em> The moment leadership ties performance bonuses or org rankings to raw AI code percentage or PR volume, engineers rationally optimize the scoreboard—generating verbose 900-line AI wrappers, duplicating utilities instead of deleting legacy code, splitting trivial edits into five micro-PRs, and burning thousands of agent tokens on low-value boilerplate!
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        Google Cloud DORA's empirical research exposed this exact <strong class="text-[var(--foreground)]">AI Productivity Paradox</strong>: while AI coding tools accelerate <em>local typing speed</em> (inner-loop drafting), unconstrained AI generation enlarges batch sizes and increases <strong class="text-[var(--foreground)]">Rework Rate</strong> (code rewritten, reverted, or patched within 14 days of merge—now recognized as DORA's critical 5th operational stability signal alongside Change Failure Rate!). Worse, if your CI takes 35 minutes and Senior engineers drown reviewing giant AI diffs, <strong class="text-[var(--foreground)]">end-to-end Lead Time for Changes actually gets SLOWER</strong> despite engineers spending $200/month each on coding agents!
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        High-caliber M1/M2 Engineering Managers never measure output in isolation. They pair <strong class="text-[var(--foreground)]">Speed</strong> against counterbalancing <strong class="text-[var(--foreground)]">Quality, Friction, and Business Impact</strong> metrics using the unified <strong class="text-[var(--foreground)]">DX Core 4 &times; DORA 5</strong> framework—making it mathematically impossible to game one pillar without lighting up a warning counter-metric on another!
+      </p>
+    </div>
+
+    <!-- Figure 72.1: The DX Core 4 x DORA 5 Counter-Balanced Scorecard -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 222" class="w-full h-auto" role="img" aria-labelledby="fig721-title fig721-desc">
+        <title id="fig721-title">Figure 72.1: DX Core 4 &times; DORA 5 Balanced Engineering Scorecard (Defeating Metric Gaming)</title>
+        <desc id="fig721-desc">Four-quadrant balanced scorecard linking Speed (Deploy Freq, Lead Time, Diffs/Eng), Effectiveness (DXI survey, Inner-Loop Ratio ~70%, CI p90), Quality (Change Failure Rate, Failed Deploy Recovery, 14-Day Rework/Churn), and Business Impact (60/20/20 Capacity Split, Time-to-10th-PR, Customer Outcome KPIs), with center arrows showing how counter-metrics block Goodhart gaming.</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">DX CORE 4 &times; DORA 5 · FOUR COUNTER-BALANCED PILLARS THAT DEFEAT TOKENMAXXING</text>
+
+        <!-- Q1: Speed -->
+        <rect x="12" y="34" width="310" height="84" rx="8" fill="color-mix(in srgb, var(--primary) 9%, var(--card))" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="24" y="51" fill="var(--primary)" font-size="8.4" font-weight="700">1. SPEED (DELIVERY THROUGHPUT)</text>
+        <text x="24" y="68" fill="var(--foreground)" font-size="7.6">&bull; DORA Deployment Frequency &amp; Lead Time for Changes</text>
+        <text x="24" y="83" fill="var(--foreground)" font-size="7.6">&bull; Merged Diffs / Engineer + Median PR Size (&le;300 LOC)</text>
+        <text x="24" y="102" fill="var(--muted-foreground)" font-size="7.3">Counter-Check: Watch Quality so Speed never hides rework!</text>
+
+        <!-- Q2: Effectiveness -->
+        <rect x="338" y="34" width="310" height="84" rx="8" fill="color-mix(in srgb, var(--chart-2) 9%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+        <text x="350" y="51" fill="var(--chart-2)" font-size="8.4" font-weight="700">2. EFFECTIVENESS (FLOW &amp; FRICTION)</text>
+        <text x="350" y="68" fill="var(--foreground)" font-size="7.6">&bull; Developer Experience Index (DXI quarterly survey)</text>
+        <text x="350" y="83" fill="var(--foreground)" font-size="7.6">&bull; Inner-Loop Focus (~70%) vs. CI / PR Wait Time</text>
+        <text x="350" y="102" fill="var(--muted-foreground)" font-size="7.3">Exposes: Flaky CI, review queues &amp; context-switch tax!</text>
+
+        <!-- Q3: Quality -->
+        <rect x="12" y="130" width="310" height="82" rx="8" fill="color-mix(in srgb, var(--warning) 9%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
+        <text x="24" y="147" fill="var(--warning)" font-size="8.4" font-weight="700">3. QUALITY (STABILITY &amp; REWORK)</text>
+        <text x="24" y="164" fill="var(--foreground)" font-size="7.6">&bull; DORA Change Failure Rate (&lt;5%) &amp; Recovery Time (&lt;1h)</text>
+        <text x="24" y="179" fill="var(--foreground)" font-size="7.6">&bull; DORA #5: 14-Day Rework / Code Churn Rate</text>
+        <text x="24" y="198" fill="var(--error)" font-size="7.3" font-weight="700">Catches AI-slop &amp; unreviewed mega-PR regressions instantly!</text>
+
+        <!-- Q4: Impact -->
+        <rect x="338" y="130" width="310" height="82" rx="8" fill="color-mix(in srgb, var(--success) 9%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="350" y="147" fill="var(--success)" font-size="8.4" font-weight="700">4. BUSINESS IMPACT (OUTCOMES)</text>
+        <text x="350" y="164" fill="var(--foreground)" font-size="7.6">&bull; % R&amp;D Capacity on Roadmap vs. KTLO / Incidents</text>
+        <text x="350" y="179" fill="var(--foreground)" font-size="7.6">&bull; Time-to-10th-PR (Onboarding) &amp; Feature ARR / Adoption</text>
+        <text x="350" y="198" fill="var(--success)" font-size="7.3" font-weight="700">Answers CEO: "Did faster shipping move revenue/margin?"</text>
+      </svg>
+      <figcaption class="figure-caption">Figure 72.1 — Every metric on a Staff/EM dashboard must have a counter-metric: Speed is checked by Quality/Rework, AI token spend is checked by Lead Time &amp; Churn, and Activity is checked by Business Impact!</figcaption>
+    </figure>
+  </section>
+
+  <!-- SECTION 2 -->
+  <section class="space-y-6 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-4">
+      <h3 class="section-heading font-bold">2. System Diagnostics, Ethics Guardrails &amp; Running an Executive QBR</h3>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">1. Diagnosing True Org Bottlenecks (Theory of Constraints):</strong> Suppose your VP of Engineering notices your org's AI coding license spend doubled this quarter while product roadmap milestones STILL slipped by three weeks. Pulling your DX Core 4 dashboard tells the exact forensic story in 60 seconds:
+      </p>
+      <ul class="list-disc pl-5 space-y-2 text-[var(--muted-foreground)]">
+        <li><strong class="text-[var(--foreground)]">Pattern A — Green Speed (Drafting), Red Effectiveness (Review/CI):</strong> Engineers draft PRs 40% faster with AI, but average PR size jumped from 190 LOC to 640 LOC, review wait time tripled from 4 hours to 29 hours, and flaky E2E CI requires 2.4 re-runs per merge! <em>Executive Action:</em> Cap AI PR sizes, invest 1 sprint fixing top 10 CI flakes, and enforce a 4-hour review SLA—NOT buying more LLM tokens!</li>
+        <li><strong class="text-[var(--foreground)]">Pattern B — Green Speed, Red Quality (Churn + CFR):</strong> Deploys doubled, yet 14-day code churn jumped from 8% to 24% and Change Failure Rate climbed from 3% to 14%! <em>Executive Action:</em> Tighten characterization tests, codify repository invariants in <code class="inline-code">AGENTS.md</code>, and institute Pact contract checks before expanding autonomous agent scope!</li>
+        <li><strong class="text-[var(--foreground)]">Pattern C — Green Speed + Quality, Flat Impact:</strong> Engineering is shipping flawlessly, yet customer activation/ARR barely moved! <em>Executive Action:</em> Engineering isn't the bottleneck—partner with Product Management on discovery, instrumentation, and killing low-ROI roadmap bets!</li>
+      </ul>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">2. The Five-Slide Executive Quarterly Business Review (QBR) Blueprint:</strong> Executives have zero patience for 35-slide Jira burndown recitals. An elite M2/Director QBR fits cleanly onto five crisp narrative slides (or a 2-page Amazon memo):
+      </p>
+      <ol class="list-decimal pl-5 space-y-1.5 text-[var(--muted-foreground)]">
+        <li><strong class="text-[var(--foreground)]">Business Outcomes &amp; Bet Scorecard:</strong> Top 3 Q-goals graded Green/Yellow/Red against customer/financial KPIs—stating misses candidly in the first 30 seconds!</li>
+        <li><strong class="text-[var(--foreground)]">DX Core 4 &times; DORA 5 Trend Snapshot:</strong> Quarter-over-quarter trend lines (never vanity single-point numbers) explicitly linking AI adoption to Lead Time AND Quality/Rework!</li>
+        <li><strong class="text-[var(--foreground)]">Investment Mix &amp; Cloud/AI Unit Economics:</strong> Actual vs. target 60/20/20 engineering allocation + cost per transaction / LLM inference gross margin trend.</li>
+        <li><strong class="text-[var(--foreground)]">Top 2 Systemic Bottlenecks &amp; Root-Cause Fixes:</strong> Exactly what slowed the org down this quarter (e.g., CI flakes, hero-engineer PR queue) and the concrete fix already underway.</li>
+        <li><strong class="text-[var(--foreground)]">Next-Quarter Trade-Off Decisions Required From Leadership:</strong> Specific binary/menu decisions needing VP/CFO alignment today (e.g., headcount unlock, scope cut, or platform investment)!</li>
+      </ol>
+    </div>
+
+    <div class="measure space-y-4">
+      <h4 class="subsection-heading font-semibold">2.1 Running High-Signal DXI Surveys &amp; Framing Misses With Executive Credibility</h4>
+      <p class="text-[var(--muted-foreground)]">
+        Pure telemetry from GitHub, Datadog, and Jira still misses the largest invisible drag on engineering productivity: <strong class="text-[var(--foreground)]">unclear product requirements, slow architectural decision-making, and cognitive load from messy legacy abstractions</strong>. That is why DX Core 4 pairs objective DORA system logs with a concise quarterly <strong class="text-[var(--foreground)]">Developer Experience Index (DXI)</strong> pulse (just 10–14 targeted 5-point Likert items covering deep-work blocks, local build speed, PR review turnaround, requirement clarity, and technical debt drag, requiring under 4 minutes to complete). To preserve candid response rates above 85%, enforce two non-negotiable norms: (1) aggregate responses strictly above minimum group thresholds (at least 5 respondents per slice so nobody fears deanonymization), and (2) publicly close the feedback loop within two weeks by shipping at least one visible friction fix voted #1 by engineers—otherwise survey fatigue kills participation by Quarter 2!
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        Finally, notice how senior Directors and M2 Engineering Managers present missed goals during a QBR: never bury a red metric on Slide 19 or blame sibling teams defensively. Open Slide 1 with crisp ownership—<em>"Multi-region rollout slipped 3 weeks because we underestimated legacy migration validation; we caught 4 parity bugs during Scientist dark-run before any customer was impacted, revised our cutover checklist, and locked the updated launch date of July 18."</em> Radical transparency backed by systemic telemetry turns executive reviews from adversarial interrogations into collaborative capital-allocation sessions!
+      </p>
+    </div>
+
+    <!-- Table 72.1: Vanity vs High-Signal Engineering Metrics -->
+    <div tabindex="0" role="region" aria-labelledby="tbl721-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="tbl721-cap" class="text-left text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)] pb-2">Table 72.1 · Vanity Metrics to Ban vs. High-Signal DX Core 4 / DORA 5 Replacements</caption>
+        <thead>
+          <tr>
+            <th scope="col">Vanity / Gameable Metric (BAN!)</th>
+            <th scope="col">How Teams Game It</th>
+            <th scope="col">High-Signal Balanced Replacement</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td data-label="Vanity / Gameable Metric (BAN!)"><strong>Lines of Code / AI % Generated</strong></td>
+            <td data-label="How Teams Game It">Verbose AI boilerplate; zero refactoring/deletion</td>
+            <td data-label="High-Signal Balanced Replacement">Lead Time for Changes + 14-Day Rework/Churn Rate</td>
+          </tr>
+          <tr>
+            <td data-label="Vanity / Gameable Metric (BAN!)"><strong>Individual PR Count Leaderboard</strong></td>
+            <td data-label="How Teams Game It">Splits 1 clean fix into 6 micro-PRs; refuses to review peers!</td>
+            <td data-label="High-Signal Balanced Replacement">Team-level Cycle Time + PR First-Response SLA (&le;4h)</td>
+          </tr>
+          <tr>
+            <td data-label="Vanity / Gameable Metric (BAN!)"><strong>Story Points Velocity</strong></td>
+            <td data-label="How Teams Game It">Point inflation ("3-pointers become 8-pointers overnight!")</td>
+            <td data-label="High-Signal Balanced Replacement">Milestone predictability % + Customer KPI realization</td>
+          </tr>
+          <tr>
+            <td data-label="Vanity / Gameable Metric (BAN!)"><strong>Raw LLM Token Spend ("Tokenmaxxing")</strong></td>
+            <td data-label="How Teams Game It">Burning huge context loops with low acceptance / high churn</td>
+            <td data-label="High-Signal Balanced Replacement">DXI score + Stable Deploy Frequency + Cost/Outcome ROI</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- Figure 72.2: Bottleneck Diagnosis Matrix -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 176" class="w-full h-auto" role="img" aria-labelledby="fig722-title fig722-desc">
+        <title id="fig722-title">Figure 72.2: Theory of Constraints — Using DX Core 4 Signals to Pick the Right Executive Investment</title>
+        <desc id="fig722-desc">Three diagnostic columns mapping metric patterns directly to budget action: Speed Green + Flow Red -> invest in CI speed &amp; review SLAs; Speed Green + Quality Red -> invest in tests, AGENTS.md invariants &amp; Pact; Speed/Quality Green + Impact Flat -> fix product discovery &amp; ruthless scope pruning.</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">BOTTLENECK ROUTER · DON'T BUY MORE AI SEATS WHEN CI &amp; REVIEWS ARE THE CONSTRAINT!</text>
+
+        <rect x="12" y="34" width="204" height="128" rx="8" fill="color-mix(in srgb, var(--warning) 9%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
+        <text x="114" y="53" text-anchor="middle" fill="var(--warning)" font-size="8.1" font-weight="700">DRAFT FAST, MERGE SLOW</text>
+        <text x="24" y="74" fill="var(--foreground)" font-size="7.5">Speed: Green (AI coding)</text>
+        <text x="24" y="89" fill="var(--error)" font-size="7.5" font-weight="700">Effectiveness: RED (CI/Review)</text>
+        <text x="24" y="112" fill="var(--muted-foreground)" font-size="7.4">Fix: Cap PR size &le;300 LOC,</text>
+        <text x="24" y="126" fill="var(--muted-foreground)" font-size="7.4">quarantine flaky tests, cut CI</text>
+        <text x="24" y="140" fill="var(--warning)" font-size="7.4" font-weight="700">to &lt;8m + 4h review SLA!</text>
+
+        <rect x="228" y="34" width="204" height="128" rx="8" fill="color-mix(in srgb, var(--error) 8%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
+        <text x="330" y="53" text-anchor="middle" fill="var(--error)" font-size="8.1" font-weight="700">SHIP FAST, BREAK OFTEN</text>
+        <text x="240" y="74" fill="var(--foreground)" font-size="7.5">Speed: Green (High deploys)</text>
+        <text x="240" y="89" fill="var(--error)" font-size="7.5" font-weight="700">Quality: RED (Churn/CFR up!)</text>
+        <text x="240" y="112" fill="var(--muted-foreground)" font-size="7.4">Fix: Add real-DB integration</text>
+        <text x="240" y="126" fill="var(--muted-foreground)" font-size="7.4">tests, Pact contracts, repo</text>
+        <text x="240" y="140" fill="var(--error)" font-size="7.4" font-weight="700">AGENTS.md invariant rules!</text>
+
+        <rect x="444" y="34" width="204" height="128" rx="8" fill="color-mix(in srgb, var(--primary) 8%, var(--card))" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="546" y="53" text-anchor="middle" fill="var(--primary)" font-size="8.1" font-weight="700">DELIVER WELL, ZERO ROI</text>
+        <text x="456" y="74" fill="var(--success)" font-size="7.5">Speed + Quality: Both Green</text>
+        <text x="456" y="89" fill="var(--warning)" font-size="7.5" font-weight="700">Impact: FLAT (No ARR lift!)</text>
+        <text x="456" y="112" fill="var(--muted-foreground)" font-size="7.4">Fix: Stop building feature</text>
+        <text x="456" y="126" fill="var(--muted-foreground)" font-size="7.4">factory tickets! Co-own</text>
+        <text x="456" y="140" fill="var(--primary)" font-size="7.4" font-weight="700">PM discovery &amp; kill duds!</text>
+      </svg>
+      <figcaption class="figure-caption">Figure 72.2 — Showing your CFO *why* fixing a 35-minute flaky CI pipeline yields 4x more throughput ROI than adding headcount or extra AI seats is peak M2 executive judgment!</figcaption>
+    </figure>
+
+    <!-- Listing 72.1: Executive QBR Narrative Memo Template -->
+    <div>
+      <p class="code-caption">Listing 72.1 · playbook/qbr-scorecard.md — Concise 1-Page Executive Engineering QBR Summary (Team-Level Telemetry Only)</p>
+<pre class="book-code"><code class="language-markdown">## Q2 Engineering Business Review · Core Commerce Platform (14 Engineers)
+- **Business Outcomes:** Checkout conversion +1.8% (+$2.4M ARR annualized); Multi-currency launch shipped 1 week early.
+- **DX Core 4 &times; DORA 5 Trends (Q1 -&gt; Q2):**
+  - Speed: Lead Time 41h -&gt; 14h (-66%) | Deploy Freq: 6/wk -&gt; 19/wk | Median PR Size: 240 LOC (capped &lt;=300)
+  - Effectiveness: DXI 68 -&gt; 79 (+11) | Inner-Loop Focus: 58% -&gt; 71% | CI p90: 28m -&gt; 7.5m
+  - Quality: Change Failure Rate 7.2% -&gt; 2.8% | 14-Day Rework Churn: 15% -&gt; 7.4% (AI guardrails working!)
+  - Allocation: 62% Product Roadmap / 21% Platform Hardening / 17% KTLO (on target!)
+- **Q3 Executive Decision Needed:** Approve 2-week deprecate-and-delete window for legacy v1 pricing engine
+  to recover ~$420k/yr cloud spend &amp; cut KTLO by 4% before Q4 peak!</code></pre>
+    </div>
+
+    <!-- Table 72.2: Individual vs Team Metrics Boundary -->
+    <div tabindex="0" role="region" aria-labelledby="tbl722-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="tbl722-cap" class="text-left text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)] pb-2">Table 72.2 · Team System Telemetry vs. Individual Performance Evaluation Boundary</caption>
+        <thead>
+          <tr>
+            <th scope="col">Evaluation Scope</th>
+            <th scope="col">Correct Evidence Sources</th>
+            <th scope="col">Strictly Forbidden Practice</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td data-label="Evaluation Scope"><strong>Team / Org Health (QBR)</strong></td>
+            <td data-label="Correct Evidence Sources">Aggregated DX Core 4, DORA 5, SLO burn, CI p90, DXI survey</td>
+            <td data-label="Strictly Forbidden Practice">Comparing raw PR counts across dissimilar teams (Infra vs. UI)</td>
+          </tr>
+          <tr>
+            <td data-label="Evaluation Scope"><strong>Individual Calibration</strong></td>
+            <td data-label="Correct Evidence Sources">Scope, architectural RFCs, PR quality, mentoring, incident ownership, peer 360</td>
+            <td data-label="Strictly Forbidden Practice">Auto-ranking ICs by commits, LOC, Jira tickets, or LLM token usage!</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- SECTION 3: 20% CODING BLOCK -->
+  <section class="space-y-5 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-2">
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · Backtracking Mastery #2 · ~12 Minutes</p>
+      <h3 class="section-heading font-bold">3. Unbounded Combinations With Sorted Early Pruning (<code class="inline-code">LC #39 Combination Sum</code>)</h3>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">LC #39 (Combination Sum)</strong> bridges Day 71's Subsets template directly into constrained combinatorial search! Given distinct positive integers <code class="inline-code">candidates</code> and a <code class="inline-code">target</code>, return ALL unique combinations that sum to <code class="inline-code">target</code>—where the <strong class="text-[var(--foreground)]">same candidate may be chosen unlimited times</strong>, and order does NOT matter (<code class="inline-code">[2, 2, 3]</code> and <code class="inline-code">[3, 2, 2]</code> count as ONE combination!).
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        Two clean techniques make this solution crisp and blazingly fast:
+      </p>
+      <ol class="list-decimal pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+        <li><strong class="text-[var(--foreground)]">Pass <code class="inline-code">i</code> (NOT <code class="inline-code">i + 1</code>, NOT <code class="inline-code">0</code>!):</strong> Passing <code class="inline-code">i</code> allows reusing <code class="inline-code">candidates[i]</code> unlimited times while forbidding looking backward at earlier indices—eliminating order duplicates automatically!</li>
+        <li><strong class="text-[var(--foreground)]">Sort <code class="inline-code">candidates</code> Upfront for Immediate Branch Pruning:</strong> Once sorted ascending, the moment <code class="inline-code">candidates[i] &gt; remaining</code>, EVERY subsequent candidate is ALSO too large—so <code class="inline-code">break</code> immediately prunes the entire remaining subtree!</li>
+      </ol>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 72.2 · Python — LC #39 Combination Sum (Forward Reuse + Sorted Early Break Pruning)</p>
+<pre class="book-code"><code class="language-python">def combination_sum(candidates: list[int], target: int) -&gt; list[list[int]]:
+    """
+    LC #39: Unique combinations summing to `target` with UNLIMITED reuse.
+    Key invariants:
+      1) Sort ascending so `if val &gt; remaining: break` prunes whole subtrees!
+      2) Recurse with `start = i` (NOT `i + 1` -&gt; allows reuse; NOT `0` -&gt; avoids duplicates!).
+    Time: O(N^(T/M + 1)) worst case (heavily pruned) | Space: O(T/M) stack depth
+    """
+    candidates.sort()
+    res: list[list[int]] = []
+    path: list[int] = []
+
+    def backtrack(start: int, remaining: int) -&gt; None:
+        if remaining == 0:
+            res.append(path[:])
+            return
+
+        for i in range(start, len(candidates)):
+            val = candidates[i]
+            if val &gt; remaining:             # Sorted array -&gt; all remaining items exceed target!
+                break
+            path.append(val)                # 1. Choose
+            backtrack(i, remaining - val)   # 2. Explore (pass `i` to allow reusing `val`!)
+            path.pop()                      # 3. Unchoose!
+
+    backtrack(0, target)
+    return res</code></pre>
+    </div>
+
+    <!-- Figure 72.3, 72.4 & 72.5: QBR Slide Flow + LC #39 Pruned Tree + Duplicate Variant Comparison -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 150" class="w-full h-auto" role="img" aria-labelledby="fig723-title fig723-desc">
+        <title id="fig723-title">Figure 72.3: The 5-Slide Executive Engineering QBR Structure</title>
+        <desc id="fig723-desc">Five horizontal cards representing the concise Executive QBR deck: 1 Business Outcomes &amp; Honest Misses, 2 DX Core 4 x DORA 5 Trends, 3 60/20/20 Mix &amp; Cloud/AI Margin, 4 Top 2 System Bottlenecks, and 5 Decisions Needed From Leadership.</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">EXECUTIVE QBR ARCHITECTURE · 5 HIGH-SIGNAL SLIDES (ZERO JIRA VANITY DECKS!)</text>
+
+        <rect x="10" y="38" width="120" height="96" rx="7" fill="var(--content)" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="70" y="57" text-anchor="middle" fill="var(--primary)" font-size="8" font-weight="700">1. OUTCOMES</text>
+        <text x="70" y="77" text-anchor="middle" fill="var(--foreground)" font-size="7.3">ARR / SLO impact</text>
+        <text x="70" y="93" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.2">State misses early</text>
+        <text x="70" y="114" text-anchor="middle" fill="var(--primary)" font-size="7.2" font-weight="700">Builds trust!</text>
+
+        <rect x="140" y="38" width="120" height="96" rx="7" fill="var(--content)" stroke="var(--chart-2)" stroke-width="1.4" />
+        <text x="200" y="57" text-anchor="middle" fill="var(--chart-2)" font-size="8" font-weight="700">2. CORE 4 TREND</text>
+        <text x="200" y="77" text-anchor="middle" fill="var(--foreground)" font-size="7.3">QoQ Lead Time,</text>
+        <text x="200" y="93" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.2">DXI, CFR &amp; Churn</text>
+        <text x="200" y="114" text-anchor="middle" fill="var(--chart-2)" font-size="7.2" font-weight="700">AI ROI proof!</text>
+
+        <rect x="270" y="38" width="120" height="96" rx="7" fill="var(--content)" stroke="var(--warning)" stroke-width="1.4" />
+        <text x="330" y="57" text-anchor="middle" fill="var(--warning)" font-size="8" font-weight="700">3. MIX &amp; P&amp;L</text>
+        <text x="330" y="77" text-anchor="middle" fill="var(--foreground)" font-size="7.3">60/20/20 actuals</text>
+        <text x="330" y="93" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.2">Unit cloud/AI cost</text>
+        <text x="330" y="114" text-anchor="middle" fill="var(--warning)" font-size="7.2" font-weight="700">CFO language!</text>
+
+        <rect x="400" y="38" width="120" height="96" rx="7" fill="var(--content)" stroke="var(--error)" stroke-width="1.4" />
+        <text x="460" y="57" text-anchor="middle" fill="var(--error)" font-size="8" font-weight="700">4. BOTTLENECKS</text>
+        <text x="460" y="77" text-anchor="middle" fill="var(--foreground)" font-size="7.3">Top 2 constraints</text>
+        <text x="460" y="93" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.2">(CI / dep / debt)</text>
+        <text x="460" y="114" text-anchor="middle" fill="var(--error)" font-size="7.2" font-weight="700">Fix in motion!</text>
+
+        <rect x="530" y="38" width="120" height="96" rx="7" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="590" y="57" text-anchor="middle" fill="var(--success)" font-size="8" font-weight="700">5. DECISIONS</text>
+        <text x="590" y="77" text-anchor="middle" fill="var(--foreground)" font-size="7.3">Trade-off menu</text>
+        <text x="590" y="93" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.2">for VP / CFO</text>
+        <text x="590" y="114" text-anchor="middle" fill="var(--success)" font-size="7.2" font-weight="700">Unblocks next Q!</text>
+      </svg>
+      <figcaption class="figure-caption">Figure 72.3 — Executives judge senior EMs by whether their QBR drives crisp resource decisions rather than reciting Jira ticket counts.</figcaption>
+    </figure>
+
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 162" class="w-full h-auto" role="img" aria-labelledby="fig724-title fig724-desc">
+        <title id="fig724-title">Figure 72.4: LC #39 Combination Sum Pruned Recursion Tree — candidates = [2, 3, 6, 7], target = 7</title>
+        <desc id="fig724-desc">Pruned backtracking tree rooted at rem=7 finding valid leaves [2, 2, 3] and [7], while sorted early break immediately cuts off hopeless branches like 2+2+2+2 &gt; 7 or 3+6 &gt; 7.</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">LC #39 TREE · candidates = [2, 3, 6, 7], target = 7 (SORTED EARLY BREAK PRUNING)</text>
+
+        <rect x="14" y="34" width="632" height="114" rx="8" fill="var(--content)" stroke="var(--primary)" stroke-width="1.4" />
+
+        <text x="28" y="56" fill="var(--foreground)" font-size="8.2" font-family="monospace">start=0 (val=2): [2] rem=5 &rarr; [2,2] rem=3 &rarr; [2,2,2] rem=1 (2&gt;1 BREAK!)</text>
+        <text x="28" y="76" fill="var(--success)" font-size="8.2" font-family="monospace" font-weight="700">                           &rarr; [2,2,3] rem=0 &rArr; SAVE [2, 2, 3]!</text>
+        <text x="28" y="96" fill="var(--muted-foreground)" font-size="8.2" font-family="monospace">                 [2,3] rem=2 (next val=3 &gt; 2 BREAK!)</text>
+        <text x="28" y="114" fill="var(--muted-foreground)" font-size="8.2" font-family="monospace">start=1 (val=3): [3] rem=4 &rarr; [3,3] rem=1 (3&gt;1 BREAK!) | start=2 (val=6): rem=1 BREAK!</text>
+        <text x="28" y="134" fill="var(--success)" font-size="8.2" font-family="monospace" font-weight="700">start=3 (val=7): [7] rem=0 &rArr; SAVE [7]!  Final Answer: [[2, 2, 3], [7]]</text>
+      </svg>
+      <figcaption class="figure-caption">Figure 72.4 — Notice we NEVER generate <code class="inline-code">[3, 2, 2]</code> because at <code class="inline-code">start=1 (val=3)</code> the loop only considers indices <code class="inline-code">&ge; 1</code>!</figcaption>
+    </figure>
+
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 140" class="w-full h-auto" role="img" aria-labelledby="fig725-title fig725-desc">
+        <title id="fig725-title">Figure 72.5: Handling Duplicate Input Candidates (Follow-Up: Combination Sum II — LC #40)</title>
+        <desc id="fig725-desc">Two-card comparison showing how adding ONE duplicate-skip guard (if i &gt; start and nums[i] == nums[i-1]: continue) plus passing i + 1 solves Combination Sum II (LC #40) and Subsets II (LC #90) without needing a slow set of tuples.</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">FOLLOW-UP MASTER KEY · SKIPPING DUPLICATE INPUTS AT THE SAME TREE LEVEL (LC #40 / #90)</text>
+
+        <rect x="14" y="34" width="308" height="92" rx="8" fill="var(--card)" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="168" y="53" text-anchor="middle" fill="var(--primary)" font-size="8.2" font-weight="700">LC #39 (DISTINCT, REUSE OK)</text>
+        <text x="168" y="75" text-anchor="middle" fill="var(--foreground)" font-size="8" font-family="monospace">backtrack(i, rem - val)</text>
+        <text x="168" y="98" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.5">Same index `i` stays eligible</text>
+
+        <rect x="338" y="34" width="308" height="92" rx="8" fill="var(--card)" stroke="var(--warning)" stroke-width="1.4" />
+        <text x="492" y="53" text-anchor="middle" fill="var(--warning)" font-size="8.2" font-weight="700">LC #40 (DUPLICATE INPUTS, USE ONCE)</text>
+        <text x="492" y="75" text-anchor="middle" fill="var(--foreground)" font-size="7.7" font-family="monospace">if i &gt; start and a[i] == a[i-1]: continue</text>
+        <text x="492" y="98" text-anchor="middle" fill="var(--success)" font-size="7.5" font-weight="700">backtrack(i + 1, rem - val) &rarr; 0 dupes!</text>
+      </svg>
+      <figcaption class="figure-caption">Figure 72.5 — Notice <code class="inline-code">i &gt; start</code> (NOT <code class="inline-code">i &gt; 0</code>!): that lets identical numbers appear across DIFFERENT depth levels (<code class="inline-code">[1, 1, 6]</code>) while banning identical sibling choices at the SAME depth!</figcaption>
+    </figure>
+  </section>
+
+  <!-- RAPID RETENTION CHECK -->
+  <section class="space-y-4 pt-4 border-t border-[var(--border)] measure">
+    <h3 class="section-heading font-bold">4. 3-Minute Rapid Retention Check</h3>
+    <div class="space-y-3 text-sm text-[var(--muted-foreground)]">
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q1: Why is rewarding engineers for "AI code %" or token spend ("tokenmaxxing") actively harmful?</p>
+        <p>By Goodhart's Law, it incentivizes verbose AI boilerplate, enlarged PR batches, higher 14-day rework/code churn, review bottlenecks, and increased Change Failure Rate—slowing true end-to-end delivery!</p>
+      </div>
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q2: What are the four pillars of DX Core 4, and which DORA metrics anchor Speed and Quality?</p>
+        <p>Speed (Deployment Frequency, Lead Time for Changes, Diffs/Eng), Effectiveness (DXI, Inner-Loop %, CI wait), Quality (Change Failure Rate, Failed Deploy Recovery Time, 14-Day Rework Rate), and Impact (Roadmap vs. KTLO %, Business KPIs).</p>
+      </div>
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q3: Why should DX Core 4 / DORA dashboards NEVER be used to stack-rank individual engineers?</p>
+        <p>Individual commit/PR leaderboards punish high-leverage Staff behaviors (mentoring, deleting dead code, reviewing hard PRs, resolving Sev-1s) and immediately provoke gaming that corrupts your team-level system telemetry.</p>
+      </div>
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q4: In LC #39 (Combination Sum), why do we sort <code class="inline-code">candidates</code> and recurse with <code class="inline-code">start = i</code>?</p>
+        <p>Sorting lets <code class="inline-code">if val &gt; remaining: break</code> prune all remaining larger branches immediately, while passing <code class="inline-code">start = i</code> allows reusing the current number unlimited times without ever revisiting earlier indices to create duplicate permutations!</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- FURTHER READING -->
+  <section class="space-y-3 pt-4 border-t border-[var(--border)] measure">
+    <h3 class="section-heading font-bold">Optional Further Reading</h3>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><a href="https://getdx.com/research/measuring-developer-productivity-with-the-dx-core-4/" target="_blank" rel="noopener noreferrer" class="underline text-[var(--primary)]">DX Research (Abi Noda, Nicole Forsgren &amp; Margaret-Anne Storey) · The DX Core 4 Framework</a> — Unified Speed, Effectiveness, Quality, and Impact measurement standard.</li>
+      <li><a href="https://dora.dev/research/" target="_blank" rel="noopener noreferrer" class="underline text-[var(--primary)]">Google Cloud DORA · Accelerate State of DevOps &amp; AI Impact Reports</a> — Empirical findings on AI adoption, batch sizes, and rework rate.</li>
+      <li><a href="https://queue.acm.org/detail.cfm?id=3454124" target="_blank" rel="noopener noreferrer" class="underline text-[var(--primary)]">ACM Queue · The SPACE of Developer Productivity</a> — Foundational paper explaining why single-metric productivity targets always fail.</li>
+    </ul>
+  </section>
+
+  <label class="day-complete-box">
+    <input type="checkbox" class="day-done-check" data-day="72" />
+    <span class="day-done-body space-y-0.5">
+      <span class="day-done-title block font-semibold text-sm">Mark Day 72 Complete</span>
+      <span class="block text-xs text-[var(--muted-foreground)]">Completed DX Core 4 &times; DORA 5 Dashboards, Anti-Tokenmaxxing Guardrails, Executive QBRs &amp; LC #39 Combination Sum.</span>
+    </span>
+  </label>
+</article>
