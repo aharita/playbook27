@@ -1,6 +1,6 @@
-<article id="day-52" tabindex="-1" data-part="6" data-nav="Day 52 · PR Audit #2: Payment Webhook & Outbox" data-time="~60 min (80/20)" class="space-y-10">
+<article id="day-52" tabindex="-1" data-part="6" data-nav="Day 52 · PR Audit #2: Payment Webhook & Outbox" data-time="~30 min (18m read · 12m code)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 52 of 90 · Part VI: Brownfield Reviews, Concurrency &amp; Intervals/Heaps · ~48 min reading + ~12 min coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 52 of 90 · Part VI: Brownfield Reviews, Concurrency &amp; Intervals/Heaps · ~18 min reading + ~12 min coding (~30 min total)</p>
     <h2 class="day-heading font-bold">Live Code Review Workshop #2: Auditing a Payment Webhook, Ledger &amp; Outbox PR (Replay Attacks, Rounding &amp; Non-Atomic Writes)</h2>
     <p class="text-[var(--muted-foreground)]">
       Master Stripe, Square, and fintech Staff/EM code reviews: catching nine catastrophic payment defects hidden inside a 45-line webhook handler (timing-attack HMAC <code class="inline-code">===</code>, parsed-body signature bugs, missing replay windows, IEEE 754 float-penny drift, dual-write DB/Kafka corruption, and out-of-order state regressions) plus Interval Scheduling (LC #253 &amp; LC #435).
@@ -8,7 +8,7 @@
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~18 Min Reading / ~12 Min Coding</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Verify webhook HMACs over raw unparsed bytes using constant-time equality:</strong> Computing HMAC over <code class="inline-code">JSON.stringify(req.body)</code> fails silently on whitespace/key-order differences, comparing with <code class="inline-code">===</code> leaks signature bytes via timing side-channels (use <code class="inline-code">crypto.timingSafeEqual</code>!), and omitting a 300-second timestamp check allows infinite webhook replay attacks!</li>
       <li><strong class="text-[var(--foreground)]">Never process money with JavaScript <code class="inline-code">Number</code> floats:</strong> Expressions like <code class="inline-code">amount * 0.029</code> suffer IEEE 754 binary rounding drift and create unbalanced multi-leg journal entries; parse strictly integer minor units (<code class="inline-code">BigInt</code>) and assign the remainder leg deterministically (<code class="inline-code">merchant = gross - fee</code>)!</li>

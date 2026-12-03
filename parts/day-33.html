@@ -1,6 +1,6 @@
-<article id="day-33" tabindex="-1" data-part="4" data-nav="Day 33 · Blueprint #3: Distributed Job Scheduler" data-time="~60 min (80/20)" class="space-y-10">
+<article id="day-33" tabindex="-1" data-part="4" data-nav="Day 33 · Blueprint #3: Distributed Job Scheduler" data-time="~50 min (23m read · 27m code)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 33 of 90 · Part IV: Classic Scale Architectures &amp; Trees · ~48 min reading + ~12 min coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 33 of 90 · Part IV: Classic Scale Architectures &amp; Trees · ~23 min reading + ~27 min coding (~50 min total)</p>
     <h2 class="day-heading font-bold">Blueprint #3: Distributed Job Scheduler &amp; Durable Cron (Delay Queues, Leases &amp; Zombie Reapers)</h2>
     <p class="text-[var(--muted-foreground)]">
       Design a production distributed scheduler executing 10M daily one-time and recurring cron jobs with sub-2-second trigger jitter: time-bucketed Postgres <code class="inline-code">SKIP LOCKED</code> shards vs. Hierarchical Timing Wheels, monotonic lease fencing &amp; Zombie Reapers, deterministic 00:00 UTC jitter spreading, shuffle-sharded multi-tenant fairness, and BFS tree waves.
@@ -8,7 +8,7 @@
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~23 Min Reading / ~27 Min Coding</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Average QPS hides the 00:00 UTC Cron Cliff:</strong> 10M jobs/day averages just 116 jobs/sec, yet <code class="inline-code">0 0 * * *</code> defaults trigger an <strong>860&times; burst</strong> (100K jobs in 1 second!)—decouple schedule storage from worker execution queues.</li>
       <li><strong class="text-[var(--foreground)]">Shard by time bucket &amp; claim lock-free via <code class="inline-code">SKIP LOCKED</code>:</strong> Naive polling (<code class="inline-code">WHERE next_run_at &le; NOW()</code>) causes lock contention and MVCC bloat; use partial composite indexes on <code class="inline-code">(shard_id, run_bucket_minute, next_run_at)</code> or preload 60s windows into Hierarchical Timing Wheels.</li>

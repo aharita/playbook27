@@ -1,6 +1,6 @@
-<article id="day-34" tabindex="-1" data-part="4" data-nav="Day 34 · Blueprint #4: Global Payment Ledger" data-time="~60 min (80/20)" class="space-y-10">
+<article id="day-34" tabindex="-1" data-part="4" data-nav="Day 34 · Blueprint #4: Global Payment Ledger" data-time="~50 min (25m read · 25m code)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 34 of 90 · Part IV: Classic Scale Architectures &amp; Trees · ~48 min reading + ~12 min coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 34 of 90 · Part IV: Classic Scale Architectures &amp; Trees · ~25 min reading + ~25 min coding (~50 min total)</p>
     <h2 class="day-heading font-bold">Blueprint #4: Multi-Region Payment Ledger &amp; Settlement Engine (Double-Entry ACID, Split-Plane Ledgers, Reconciliation &amp; PCI)</h2>
     <p class="text-[var(--muted-foreground)]">
       Master Stripe, Square, and Adyen's flagship staff-level architecture round: immutable double-entry accounting in integer minor units, defeating hot platform-account lock contention, 2026 split-plane ledger engines (TigerBeetle vs. managed payment ops control planes), PCI DSS v4.0 tokenization boundaries, automated 3-way T+0/T+1 reconciliation, and Lowest Common Ancestor tree traversals.
@@ -8,7 +8,7 @@
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~25 Min Reading / ~25 Min Coding</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Never store money as floating-point or mutable balance rows:</strong> Represent currency in integer minor units (or fixed-precision 128-bit integers for sub-cent FX/crypto) and enforce immutable double-entry journal entries where <code class="inline-code">SUM(debits) == SUM(credits)</code> per currency on every atomic commit—correct mistakes solely via compensating reversing entries.</li>
       <li><strong class="text-[var(--foreground)]">Solve the Hot Account Bottleneck proactively:</strong> A single <code class="inline-code">platform_fee_revenue</code> account locked on every checkout caps Postgres throughput at ~800 TPS; shard hot omnibus accounts into N sub-accounts (e.g., <code class="inline-code">fee_shard_00..63</code>) or adopt a deterministic batching engine like TigerBeetle (1M+ TPS via strict Viewstamped Replication).</li>

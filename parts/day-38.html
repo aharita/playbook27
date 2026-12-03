@@ -1,6 +1,6 @@
-<article id="day-38" tabindex="-1" data-part="4" data-nav="Day 38 · Blueprint #8: Geospatial Dispatch & H3" data-time="~60 min (80/20)" class="space-y-10">
+<article id="day-38" tabindex="-1" data-part="4" data-nav="Day 38 · Blueprint #8: Geospatial Dispatch & H3" data-time="~35 min (20m read · 15m code)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 38 of 90 · Part IV: Classic Scale Architectures &amp; Trees · ~48 min reading + ~12 min coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 38 of 90 · Part IV: Classic Scale Architectures &amp; Trees · ~20 min reading + ~15 min coding (~35 min total)</p>
     <h2 class="day-heading font-bold">Blueprint #8: Geospatial Dispatch &amp; Proximity Matching (Uber H3 Hexagons, Geohash, PostGIS &amp; Moving-Object Updates)</h2>
     <p class="text-[var(--muted-foreground)]">
       Master Uber, Lyft, DoorDash, and Instacart's flagship architecture round: ingesting 1.25M moving GPS pings/sec without melting PostGIS MVCC, why Uber H3 hexagons beat Geohash squares for spatial indexing and surge heatmaps, road-network ETA reranking, batched bipartite dispatch with atomic driver locks, and lossless Binary Tree Serialization (LC #297).
@@ -8,7 +8,7 @@
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~20 Min Reading / ~15 Min Coding</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Never write 1M+ moving GPS pings/sec into PostGIS:</strong> Updating a PostgreSQL GiST/R-Tree spatial index at 1.25M writes/sec triggers catastrophic MVCC dead-tuple bloat and WAL write amplification; keep live moving vehicles in an <strong class="text-[var(--foreground)]">in-memory H3-sharded spatial store</strong> (Valkey/Go/Ringpop) and reserve PostGIS strictly for slow-changing complex geofence polygons (airports, toll zones, delivery zones)!</li>
       <li><strong class="text-[var(--foreground)]">Why Uber H3 Hexagons beat Geohash &amp; Quadtrees:</strong> Geohash squares suffer from severe latitude distortion and 2 unequal neighbor distances (4 edges at 1.0<em>d</em>, 4 diagonal corners at 1.414<em>d</em>); H3's 16-resolution hexagonal grid gives <strong>6 strictly equidistant neighbors</strong>, fast integer 64-bit <code class="inline-code">gridDisk(k)</code> lookups, and seamless integration into ClickHouse (<code class="inline-code">geoToH3</code>) for real-time surge pricing!</li>

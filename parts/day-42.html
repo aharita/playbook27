@@ -1,6 +1,6 @@
-<article id="day-42" tabindex="-1" data-part="5" data-nav="Day 42 · AI #2: Multi-Tenant LLM Gateway" data-time="~60 min (80/20)" class="space-y-10">
+<article id="day-42" tabindex="-1" data-part="5" data-nav="Day 42 · AI #2: Multi-Tenant LLM Gateway" data-time="~40 min (20m read · 20m code)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 42 of 90 · Part V: AI/ML Infrastructure &amp; Graphs · ~48 min reading + ~12 min coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 42 of 90 · Part V: AI/ML Infrastructure &amp; Graphs · ~20 min reading + ~20 min coding (~40 min total)</p>
     <h2 class="day-heading font-bold">AI Blueprint #2: Multi-Tenant LLM Gateway &amp; Token Rate Limiter (Streaming SSE, Semantic Caching, Multi-Provider Failover &amp; Chargeback)</h2>
     <p class="text-[var(--muted-foreground)]">
       Master the core AI platform engineering round across Fortune 500s and AI labs: building a sub-10ms overhead LLM proxy handling 100K+ concurrent SSE streams, two-phase token-budget reservation/settlement, tenant-safe semantic caching, prefix-affinity multi-provider failover without thrashing KV caches, and Graph Cloning + Multi-Source BFS (LC #133 &amp; LC #994).
@@ -8,7 +8,7 @@
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~20 Min Reading / ~20 Min Coding</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Requests-Per-Minute (RPM) rate limits are meaningless for LLMs:</strong> One 100-token classify call costs $0.0001 while one 150K-token reasoning request costs $2.50 (25,000&times; variance!); gate every call with <strong class="text-[var(--foreground)]">Two-Phase Token Reservation &amp; Settlement</strong> (reserve estimated worst-case tokens upfront, then refund unused output tokens atomically on stream close!).</li>
       <li><strong class="text-[var(--foreground)]">Stream SSE with zero-copy backpressure &amp; abort propagation:</strong> Proxy upstream chunks immediately without buffering full JSON bodies; crucially, propagate downstream client TCP disconnects to upstream <code class="inline-code">AbortController</code> immediately so abandoned browser tabs don't keep burning $15/1M output tokens!</li>

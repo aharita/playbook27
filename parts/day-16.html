@@ -1,6 +1,6 @@
-<article id="day-16" tabindex="-1" data-part="2" data-nav="Day 16 · Hot Keys, Singleflight &amp; Stampedes" data-time="~60 min (80/20)" class="space-y-10">
+<article id="day-16" tabindex="-1" data-part="2" data-nav="Day 16 · Hot Keys, Singleflight &amp; Stampedes" data-time="~35 min (20m read · 15m code)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 16 of 90 · Part II: Storage, Replication, Sharding &amp; Systems · ~48 min reading + ~12 min coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 16 of 90 · Part II: Storage, Replication, Sharding &amp; Systems · ~20 min reading + ~15 min coding (~35 min total)</p>
     <h2 class="day-heading font-bold">Defeating Hot Keys &amp; Cache Stampedes: Write Salting, Singleflight, XFetch &amp; Valkey/Vitess Patterns</h2>
     <p class="text-[var(--muted-foreground)]">
       Solve the #1 real-world killer of sharded databases and Redis/Valkey clusters: access skew and thundering-herd cache expirations. Master Singleflight coalescing, Probabilistic Early Expiration (XFetch), write salting, Vitess hot-row protection, and timestamp upper-bound binary search.
@@ -8,7 +8,7 @@
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~20 Min Reading / ~15 Min Coding</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Adding more shards never fixes a single hot key:</strong> A viral celebrity post, global feature flag, or flash-sale SKU hashes to ONE shard or Redis slot—saturating that node while 99% of your fleet sits idle.</li>
       <li><strong class="text-[var(--foreground)]">Separate Hot Reads from Hot Writes:</strong> Absorb hot reads with short-TTL local L1 memory caches + replicated read-through Valkey/Redis; split hot writes across <em>N</em> salted keys (<code class="inline-code">sku#0..sku#9</code>) and aggregate asynchronously.</li>
@@ -76,7 +76,7 @@
 
       <rect x="418" y="116" width="228" height="76" rx="8" fill="color-mix(in srgb, var(--success) 11%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
       <text x="432" y="136" fill="var(--success)" font-size="10" font-weight="700">IF HOT WRITE KEY:</text>
-      <text x="432" y="154" fill="var(--foreground)" font-size="9.5">&bull; Write Salting (<code class="inline-code">key#0 .. key#9</code>)</text>
+      <text x="432" y="154" fill="var(--foreground)" font-size="9.5">&bull; Write Salting (<tspan font-family="ui-monospace, monospace">key#0 .. key#9</tspan>)</text>
       <text x="432" y="170" fill="var(--foreground)" font-size="9.5">&bull; Write coalescing / Vitess row queue</text>
     </svg>
     <figcaption><strong>Figure 16.1.</strong> Note the collateral-damage effect: every innocent tenant whose keys happen to hash onto Shard 2 suffers outage-level latency because one hot key saturated Shard 2's IOPS and CPU.</figcaption>

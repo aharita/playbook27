@@ -109,6 +109,25 @@ for (const file of partFiles) {
   if (/\\\$|\$O\(|\\times|\\ll|\\cdot/.test(html)) {
     errors.push(`${file}: Raw LaTeX/escaped-dollar leak found in HTML.`);
   }
+  for (const m of html.matchAll(/<pre\b[^>]*><code[^>]*>([\s\S]*?)<\/code><\/pre>/gi)) {
+    if (/<[\s=0-9a-zA-Z_]/.test(m[1])) {
+      errors.push(`${file}: Unescaped '<' inside <pre><code> block (must use &lt;).`);
+      break;
+    }
+  }
+  for (const m of html.matchAll(/<text\b[^>]*>([\s\S]*?)<\/text>/gi)) {
+    if (/<code\b/i.test(m[1])) {
+      errors.push(`${file}: Invalid HTML <code> inside SVG <text> (use <tspan>).`);
+      break;
+    }
+  }
+  const proseNoPreCodeSvg = html
+    .replace(/<pre\b[\s\S]*?<\/pre>/gi, " ")
+    .replace(/<code\b[\s\S]*?<\/code>/gi, " ")
+    .replace(/<svg\b[\s\S]*?<\/svg>/gi, " ");
+  if (/`[^`\n]{1,70}`/.test(proseNoPreCodeSvg)) {
+    errors.push(`${file}: Raw Markdown backticks leaked into HTML prose (use <code class="inline-code">).`);
+  }
 
   const dayRegex = /<article\b([^>]*)>([\s\S]*?)<\/article>/g;
   let match;

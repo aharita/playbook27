@@ -1,6 +1,6 @@
-<article id="day-62" tabindex="-1" data-part="7" data-nav="Day 62 · Memory Leaks, Pool Starvation & DP" data-time="~60 min (80/20)" class="space-y-10">
+<article id="day-62" tabindex="-1" data-part="7" data-nav="Day 62 · Memory Leaks, Pool Starvation & DP" data-time="~35 min (22m read · 13m code)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 62 of 90 · Part VII: Production Debugging, API Craft, Testing &amp; Dynamic Programming · ~48 min reading + ~12 min coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 62 of 90 · Part VII: Production Debugging, API Craft, Testing &amp; Dynamic Programming · ~22 min reading + ~13 min coding (~35 min total)</p>
     <h2 class="day-heading font-bold">Production Debugging Playbook #2: Hunting Memory Leaks, Heap Bloat &amp; Connection-Pool Starvation (Node / JVM / Postgres / Redis)</h2>
     <p class="text-[var(--muted-foreground)]">
       Master the cross-layer 3 AM cascade where memory leaks, PostgreSQL/PgBouncer pool exhaustion, and Redis cache eviction storms amplify each other into OOMKills: diagnosing RSS vs. V8 heap vs. native buffers, the Three-Snapshot Retainer Diff technique, killing zombie <code class="inline-code">idle in transaction</code> sessions, and solving LC #213 (House Robber II) + LC #5 (Longest Palindromic Substring).
@@ -8,7 +8,7 @@
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~22 Min Reading / ~13 Min Coding</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Never look only at container RSS—split Heap vs. Native/External Memory:</strong> A climbing sawtooth trough in V8 <code class="inline-code">heapUsed</code> (or JVM Old Gen / Go <code class="inline-code">inuse_space</code>) is a managed object leak; flat heap with rising RSS means native C++ buffers, unclosed TLS/DB sockets, or glibc arena fragmentation!</li>
       <li><strong class="text-[var(--foreground)]">Pinpoint managed leaks with the Three-Snapshot Comparison Technique:</strong> Capture Baseline (S1) &rarr; Under Load (S2) &rarr; After Cool-Down (S3), diff objects allocated between S1 and S2 that STILL survive in S3, and trace their exact <strong>Retainers</strong> root path!</li>

@@ -1,6 +1,6 @@
-<article id="day-51" tabindex="-1" data-part="6" data-nav="Day 51 · PR Audit #1: Cache & Session Races" data-time="~60 min (80/20)" class="space-y-10">
+<article id="day-51" tabindex="-1" data-part="6" data-nav="Day 51 · PR Audit #1: Cache & Session Races" data-time="~30 min (18m read · 12m code)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 51 of 90 · Part VI: Brownfield Reviews, Concurrency &amp; Intervals/Heaps · ~48 min reading + ~12 min coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 51 of 90 · Part VI: Brownfield Reviews, Concurrency &amp; Intervals/Heaps · ~18 min reading + ~12 min coding (~30 min total)</p>
     <h2 class="day-heading font-bold">Live Code Review Workshop #1: Auditing a Distributed Cache &amp; Session Invalidation PR (Stale Reads, Races &amp; Memory Leaks)</h2>
     <p class="text-[var(--muted-foreground)]">
       Master Google, Stripe, and Meta's high-signal Staff/EM Live PR Review round: dissecting a deceptively clean 45-line TypeScript caching PR hiding eight P0/P1 production disasters (cache-aside read/write interleaving, <code class="inline-code">KEYS *</code> Redis freezes, unbounded L1 Map leaks, stale session revocations, and cache stampedes) plus Interval Mastery (LC #56 &amp; LC #57).
@@ -8,7 +8,7 @@
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~18 Min Reading / ~12 Min Coding</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Never start a code review with formatting or naming nitpicks:</strong> In Google L6/L7 and EM PR-review loops, opening with variable renames while missing a P0 race condition or Redis O(N) freeze triggers an immediate down-level; sweep in strict severity order: <strong>Correctness/Races &rarr; Resource Leaks/Scale &rarr; Security/Privacy &rarr; Maintainability!</strong></li>
       <li><strong class="text-[var(--foreground)]">Cache-Aside writes create silent permanent stale poisons:</strong> If Thread A misses cache, reads DB v1, pauses during GC, while Thread B writes DB v2 and deletes the cache key, Thread A wakes up and overwrites Valkey with stale v1! Fix with versioned Lua compare-and-set (<code class="inline-code">v_new &gt; v_cached</code>) or bounded TTL + DB-first invalidation!</li>

@@ -1,6 +1,6 @@
-<article id="day-39" tabindex="-1" data-part="4" data-nav="Day 39 · Blueprint #9: Global File Sync & Media" data-time="~60 min (80/20)" class="space-y-10">
+<article id="day-39" tabindex="-1" data-part="4" data-nav="Day 39 · Blueprint #9: Global File Sync & Media" data-time="~35 min (17m read · 18m code)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 39 of 90 · Part IV: Classic Scale Architectures &amp; Trees · ~48 min reading + ~12 min coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 39 of 90 · Part IV: Classic Scale Architectures &amp; Trees · ~17 min reading + ~18 min coding (~35 min total)</p>
     <h2 class="day-heading font-bold">Blueprint #9: Global File Sync &amp; Deduplicated Media Pipeline (Content-Addressable Chunks, Presigned S3 URLs, CDN &amp; Delta Sync)</h2>
     <p class="text-[var(--muted-foreground)]">
       Master Dropbox, Google Drive, iCloud, and YouTube Upload's signature storage-engineering round: separating control-plane metadata from zero-proxy direct S3/R2 uploads, Content-Defined Chunking (FastCDC) vs. fixed 4 MB blocks, preventing cross-tenant deduplication side-channel attacks, safe CAS garbage collection, and Trie-pruned backtracking (LC #212).
@@ -8,7 +8,7 @@
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~17 Min Reading / ~18 Min Coding</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Split Control Plane from Data Plane strictly:</strong> Never stream 4 GB video uploads through stateless API pods (wastes 2&times; NIC bandwidth and OOMs buffers); clients authenticate to your Metadata Service, receive short-lived <strong class="text-[var(--foreground)]">Presigned Object Storage URLs</strong>, and upload chunks straight to S3/GCS/R2 over TLS!</li>
       <li><strong class="text-[var(--foreground)]">Content-Addressable Storage (CAS) + FastCDC unlocks delta sync:</strong> Split large files into ~4 MB immutable chunks keyed by <code class="inline-code">SHA-256(chunk_bytes)</code> using <strong class="text-[var(--foreground)]">Content-Defined Chunking (FastCDC / Rabin rolling hash)</strong> so editing 1 byte at the front of a 500 MB file only re-uploads 1 chunk instead of invalidating all 125 blocks!</li>

@@ -1,6 +1,6 @@
-<article id="day-26" tabindex="-1" data-part="3" data-nav="Day 26 · Idempotency Keys &amp; Double-Entry Ledgers" data-time="~60 min (80/20)" class="space-y-10">
+<article id="day-26" tabindex="-1" data-part="3" data-nav="Day 26 · Idempotency Keys &amp; Double-Entry Ledgers" data-time="~40 min (20m read · 20m code)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 26 of 90 · Part III: Transactions, Consensus &amp; Stateful Design · ~48 min reading + ~12 min coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 26 of 90 · Part III: Transactions, Consensus &amp; Stateful Design · ~20 min reading + ~20 min coding (~40 min total)</p>
     <h2 class="day-heading font-bold">Exactly-Once Semantics Myth: Atomic Idempotency Keys, Double-Entry Ledgers &amp; Webhook Deduplication</h2>
     <p class="text-[var(--muted-foreground)]">
       Learn why true network "exactly-once delivery" is impossible, implement Stripe-grade atomic idempotency keys with payload fingerprinting, build immutable zero-sum double-entry financial ledgers that survive audits and retries, harden webhook ingestion against replays, and master <code class="inline-code">O(1)</code> swap-with-last randomized sets.
@@ -8,7 +8,7 @@
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~20 Min Reading / ~20 Min Coding</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Effectively-Once = At-Least-Once Delivery + Atomic Idempotent Receiver:</strong> Because a network can always drop an ACK after a database commits, callers <em>must</em> retry—and receivers <em>must</em> make duplicate executions harmless inside one ACID transaction.</li>
       <li><strong class="text-[var(--foreground)]">Idempotency keys need a 3-state machine + payload hash:</strong> Guard concurrent in-flight retries (<code class="inline-code">409 Conflict</code>), cache exact responses on completion, and reject reused keys carrying different amounts/bodies (<code class="inline-code">422</code>).</li>
@@ -164,7 +164,7 @@
         <li><strong class="text-[var(--foreground)]">Append-Only Corrections:</strong> Never <code class="inline-code">UPDATE</code> or <code class="inline-code">DELETE</code> a posted ledger row. Refunds and chargebacks append a brand-new linked reversing transaction referencing <code class="inline-code">reverses_tx_id</code>. Maintain a cached <code class="inline-code">account_balances</code> table updated in deterministic <code class="inline-code">ORDER BY account_id ASC</code> lock order (Day 22) inside the same ACID transaction—and run nightly automated reconciliation asserting <code class="inline-code">cached_balance == SUM(ledger_entries)</code>!</li>
       </ul>
       <p>
-        <strong class="text-[var(--foreground)]">Hardening Inbound Webhooks (Stripe / ERP / EDI Events):</strong> External partners deliver webhooks with At-Least-Once guarantees (and often out of order!). Protect every webhook endpoint with three deterministic gates: (1) verify the <code class="inline-code">HMAC-SHA256</code> signature over the <em>raw unparsed byte body</em> using <code class="inline-code">crypto.timingSafeEqual</code> (preventing timing side-channels), (2) reject headers whose timestamp deviates &gt; 5 minutes from server time (blocking replay attacks), and (3) claim <code class="inline-code">provider_event_id</code> inside an indexed <code class="inline-code">webhook_inbox</code> table (`ON CONFLICT DO NOTHING`) before queuing background work and returning <code class="inline-code">200 OK</code> in &lt; 100ms!
+        <strong class="text-[var(--foreground)]">Hardening Inbound Webhooks (Stripe / ERP / EDI Events):</strong> External partners deliver webhooks with At-Least-Once guarantees (and often out of order!). Protect every webhook endpoint with three deterministic gates: (1) verify the <code class="inline-code">HMAC-SHA256</code> signature over the <em>raw unparsed byte body</em> using <code class="inline-code">crypto.timingSafeEqual</code> (preventing timing side-channels), (2) reject headers whose timestamp deviates &gt; 5 minutes from server time (blocking replay attacks), and (3) claim <code class="inline-code">provider_event_id</code> inside an indexed <code class="inline-code">webhook_inbox</code> table (<code class="inline-code">ON CONFLICT DO NOTHING</code>) before queuing background work and returning <code class="inline-code">200 OK</code> in &lt; 100ms!
       </p>
     </div>
 

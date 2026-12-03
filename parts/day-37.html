@@ -1,6 +1,6 @@
-<article id="day-37" tabindex="-1" data-part="4" data-nav="Day 37 · Blueprint #7: Global Notification Fan-Out" data-time="~60 min (80/20)" class="space-y-10">
+<article id="day-37" tabindex="-1" data-part="4" data-nav="Day 37 · Blueprint #7: Global Notification Fan-Out" data-time="~35 min (22m read · 13m code)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 37 of 90 · Part IV: Classic Scale Architectures &amp; Trees · ~48 min reading + ~12 min coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 37 of 90 · Part IV: Classic Scale Architectures &amp; Trees · ~22 min reading + ~13 min coding (~35 min total)</p>
     <h2 class="day-heading font-bold">Blueprint #7: Global Notification &amp; Push Fan-Out Platform (Priority Lanes, Provider Rate Limits, Quiet Hours &amp; Deduplication)</h2>
     <p class="text-[var(--muted-foreground)]">
       Master Amazon, Uber, and Meta's classic multi-channel messaging round: isolating sub-2-second OTP alerts from 50M-user marketing blasts via dedicated priority bulkheads, enforcing user preferences, local quiet hours, and fatigue caps, surviving third-party APNs/FCM/SMS outages with multi-vendor failover, and conquering Binary Tree Maximum Path Sum (LC #124).
@@ -8,7 +8,7 @@
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~22 Min Reading / ~13 Min Coding</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Physically isolate Priority Lanes (P0 vs. P1 vs. P2):</strong> Never route 2FA login codes (<code class="inline-code">P0 &lt; 2s</code>), order receipts (<code class="inline-code">P1 &lt; 30s</code>), and 50M-user promo blasts (<code class="inline-code">P2 best-effort</code>) through the same Kafka topic or worker pool—one marketing campaign will cause head-of-line blocking that locks customers out of logging in!</li>
       <li><strong class="text-[var(--foreground)]">Deduplication &amp; Fatigue Capping protect brand trust:</strong> Retrying downstream providers guarantees at-least-once delivery—unless you guard every send with a composite <code class="inline-code">idempotency_key</code> in Valkey/DB, enforce sliding per-user fatigue caps (e.g., max 3 promo pushes/day), and defer non-urgent alerts across the recipient's local IANA quiet hours!</li>
