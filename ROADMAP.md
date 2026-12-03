@@ -14,7 +14,7 @@
 | **Part III** | Days 21–30 | Transactions, Consensus, Async Reliability & Stateful Design | **Live** (`10/10`) |
 | **Part IV** | Days 31–40 | Classic Internet-Scale Architectures & Trees/BST Mastery | **Live** (`10/10`) |
 | **Part V** | Days 41–50 | Modern AI/ML Infrastructure Architectures & Graph Mastery | **Live** (`10/10`) |
-| **Part VI** | Days 51–60 | Brownfield Code Reviews, Concurrency & Intervals/Heaps | Planned (`0/10`) |
+| **Part VI** | Days 51–60 | Brownfield Code Reviews, Concurrency & Intervals/Heaps | **In Progress** (`1/10`) |
 | **Part VII** | Days 61–70 | Production Debugging, API Craft & Dynamic Programming | Planned (`0/10`) |
 | **Part VIII** | Days 71–80 | Flattened Org Leadership, ROI, Talent Density & Staff Alignment | Planned (`0/10`) |
 | **Part IX** | Days 81–90 | Executive Stories, Hiring Loops, Negotiation & Full Mocks | Planned (`0/10`) |
@@ -98,7 +98,7 @@
 
 ## Part VI · Brownfield Coding, Deep Code Reviews, Concurrency & Heaps/Intervals (Days 51–60)
 
-- [ ] **Day 51:** Live Code Review Workshop #1 — Auditing a Distributed Cache & Session Invalidation PR (Stale Reads, Race Conditions & Memory Leaks) — *Coding: LC #56 Merge Intervals & LC #57 Insert Interval*
+- [x] **Day 51:** Live Code Review Workshop #1 — Auditing a Distributed Cache & Session Invalidation PR (Stale Reads, Race Conditions & Memory Leaks) — *Coding: LC #56 Merge Intervals & LC #57 Insert Interval*
 - [ ] **Day 52:** Live Code Review Workshop #2 — Auditing a Payment Webhook, Ledger & Outbox PR (Replay Attacks, Rounding, Non-Atomic Writes) — *Coding: LC #253 Meeting Rooms II & LC #435 Non-Overlapping Intervals*
 - [ ] **Day 53:** Live Code Review Workshop #3 — Auditing an Auth, OAuth/JWT & Multi-Tenant GraphQL/REST API PR (BOLA, Mass Assignment, SSRF) — *Coding: LC #215 Kth Largest Element in an Array*
 - [ ] **Day 54:** Concurrency Deep Dive #1 — Threads, Async Event Loops (Node/Python), Goroutines & Backpressure Worker Pools — *Coding: LC #621 Task Scheduler*

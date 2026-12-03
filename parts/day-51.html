@@ -1,0 +1,423 @@
+<article id="day-51" tabindex="-1" data-part="6" data-nav="Day 51 · PR Audit #1: Cache & Session Races" data-time="~60 min (80/20)" class="space-y-10">
+  <header class="space-y-3 measure">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 51 of 90 · Part VI: Brownfield Reviews, Concurrency &amp; Intervals/Heaps · ~48 min reading + ~12 min coding</p>
+    <h2 class="day-heading font-bold">Live Code Review Workshop #1: Auditing a Distributed Cache &amp; Session Invalidation PR (Stale Reads, Races &amp; Memory Leaks)</h2>
+    <p class="text-[var(--muted-foreground)]">
+      Master Google, Stripe, and Meta's high-signal Staff/EM Live PR Review round: dissecting a deceptively clean 45-line TypeScript caching PR hiding eight P0/P1 production disasters (cache-aside read/write interleaving, <code class="inline-code">KEYS *</code> Redis freezes, unbounded L1 Map leaks, stale session revocations, and cache stampedes) plus Interval Mastery (LC #56 &amp; LC #57).
+    </p>
+  </header>
+
+  <section class="nutshell-box measure space-y-2.5">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · 48 Min Reading / 12 Min Coding</p>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Never start a code review with formatting or naming nitpicks:</strong> In Google L6/L7 and EM PR-review loops, opening with variable renames while missing a P0 race condition or Redis O(N) freeze triggers an immediate down-level; sweep in strict severity order: <strong>Correctness/Races &rarr; Resource Leaks/Scale &rarr; Security/Privacy &rarr; Maintainability!</strong></li>
+      <li><strong class="text-[var(--foreground)]">Cache-Aside writes create silent permanent stale poisons:</strong> If Thread A misses cache, reads DB v1, pauses during GC, while Thread B writes DB v2 and deletes the cache key, Thread A wakes up and overwrites Valkey with stale v1! Fix with versioned Lua compare-and-set (<code class="inline-code">v_new &gt; v_cached</code>) or bounded TTL + DB-first invalidation!</li>
+      <li><strong class="text-[var(--foreground)]">Spot the 3 AM Redis &amp; Node.js killers on sight:</strong> <code class="inline-code">redis.keys("sess:*")</code> blocks single-threaded Redis for seconds at 10M keys (use versioned user-epoch keys or <code class="inline-code">SCAN</code>!); an uncapped in-process <code class="inline-code">new Map()</code> L1 cache leaks heap until pods OOMKill every 6 hours; uniform TTLs cause synchronized thundering-herd DB collapses!</li>
+      <li><strong class="text-[var(--foreground)]">Session invalidation is a security boundary, not a convenience cache:</strong> Caching a user's <code class="inline-code">role: "ADMIN"</code> for 1 hour without checking a monotonic <code class="inline-code">user_auth_epoch</code> lets a terminated employee keep executing privileged API mutations for 59 minutes!</li>
+      <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Intervals Mastery #1 — Sorting + Greedy Overlap Sweep (<em>Merge Intervals</em>, LC #56) and Single-Pass <code class="inline-code">O(n)</code> 3-Phase Insertion (<em>Insert Interval</em>, LC #57).</li>
+    </ul>
+  </section>
+
+  <!-- SECTION 1 -->
+  <section class="measure space-y-4 text-[var(--muted-foreground)]">
+    <h3 class="section-heading font-bold text-[var(--foreground)]">1. How Big Tech Grades Live Code Review Rounds (The 4-Pass Severity Funnel)</h3>
+    <p>
+      In 2026–2027, Google, Meta, Stripe, and Anthropic increasingly use <strong class="text-[var(--foreground)]">Live Pull Request Audits</strong> to evaluate Staff ICs (L6/L7) and Technical Engineering Managers (M1/M2)—especially because AI coding assistants now generate syntactically spotless, beautifully formatted pull requests that hide subtle concurrency, scaling, and security flaws! Interviewers hand you a 40–80 line PR and say: <em>"A mid-level engineer just opened this PR to fix dashboard latency. Review it as you would on your team."</em>
+    </p>
+    <p>
+      Always announce and execute a <strong class="text-[var(--foreground)]">4-Pass Severity Triage Funnel</strong> (Figure 51.1) while explicitly labeling every comment as <code class="inline-code">[P0 Blocker]</code>, <code class="inline-code">[P1 Must-Fix]</code>, or <code class="inline-code">[Nit / Non-Blocking]</code>—demonstrating both sharp production instincts and high-trust engineering culture:
+    </p>
+    <ul class="list-disc pl-5 space-y-1.5">
+      <li><strong class="text-[var(--foreground)]">Pass 1 — Correctness, Concurrency &amp; State Invariants (Minutes 0–10):</strong> Mentally execute <em>two concurrent requests interleaving at every <code class="inline-code">await</code></em>! Check read-modify-write races, stale cache overwrites, non-atomic multi-step writes, and missing failure rollbacks.</li>
+      <li><strong class="text-[var(--foreground)]">Pass 2 — Scale Physics, Resource Leaks &amp; 3 AM Blast Radius (Minutes 10–20):</strong> Multiply every data structure by 10,000,000 keys and 50,000 QPS! Hunt for unbounded in-memory <code class="inline-code">Map</code>/arrays, <code class="inline-code">O(N)</code> blocking commands (<code class="inline-code">KEYS *</code>, <code class="inline-code">SMEMBERS</code> on mega-sets), missing timeouts, unjittered cache stampedes, and N+1 queries.</li>
+      <li><strong class="text-[var(--foreground)]">Pass 3 — Security, Privacy &amp; Compliance Boundaries (Minutes 20–28):</strong> Check authentication/revocation freshness, tenant isolation in cache keys (can Org A collide with Org B?!), PII/token leakage into structured logs, and fail-open vs. fail-closed fallbacks.</li>
+      <li><strong class="text-[var(--foreground)]">Pass 4 — Observability, Testing &amp; Coaching Tone (Minutes 28–35):</strong> Propose the exact unit/race regression test needed, check metrics/tracing hooks, and frame feedback constructively (<em>"Let's protect Redis latency here by..."</em>—never dismissive or condescending!).</li>
+    </ul>
+  </section>
+
+  <!-- Figure 51.1: The 4-Pass Staff/EM Code Review Severity Funnel -->
+  <figure class="book-figure">
+    <svg viewBox="0 0 660 182" class="w-full h-auto" role="img" aria-labelledby="fig511-title fig511-desc">
+      <title id="fig511-title">Figure 51.1: The 4-Pass Staff &amp; EM Code Review Triage Funnel (Severity-First Inspection Order)</title>
+      <desc id="fig511-desc">Four prioritized review passes left-to-right: Pass 1 Correctness &amp; Races (interleave every await, check stale writes &amp; atomicity — P0), Pass 2 Scale &amp; Resource Leaks (unbounded Maps, O(N) Redis KEYS, stampedes — P0/P1), Pass 3 Security &amp; Privacy (revocation freshness, tenant key prefix, PII logs — P0), Pass 4 Tests, Observability &amp; Coaching Empathy (actionable fixes, never pedantic nitpicks first).</desc>
+
+      <rect x="10" y="18" width="148" height="146" rx="8" fill="color-mix(in srgb, var(--error) 10%, var(--card))" stroke="var(--error)" stroke-width="1.5" />
+      <text x="84" y="38" text-anchor="middle" fill="var(--error)" font-size="9.2" font-weight="700">PASS 1 · RACES (P0)</text>
+      <text x="84" y="58" text-anchor="middle" fill="var(--foreground)" font-size="8.1">Interleave 2 threads</text>
+      <text x="84" y="73" text-anchor="middle" fill="var(--foreground)" font-size="8.1">at EVERY <tspan font-family="monospace">await</tspan>!</text>
+      <text x="84" y="96" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">&bull; Stale cache poison</text>
+      <text x="84" y="111" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">&bull; Non-atomic read/set</text>
+      <text x="84" y="126" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">&bull; Partial crash states</text>
+      <text x="84" y="150" text-anchor="middle" fill="var(--error)" font-size="7.8" font-weight="700">Highest Signal First</text>
+
+      <rect x="174" y="18" width="148" height="146" rx="8" fill="color-mix(in srgb, var(--warning) 10%, var(--card))" stroke="var(--warning)" stroke-width="1.5" />
+      <text x="248" y="38" text-anchor="middle" fill="var(--warning)" font-size="9.2" font-weight="700">PASS 2 · SCALE (P0/P1)</text>
+      <text x="248" y="58" text-anchor="middle" fill="var(--foreground)" font-size="8.1">Test at 10M keys &amp;</text>
+      <text x="248" y="73" text-anchor="middle" fill="var(--foreground)" font-size="8.1">50K QPS peak burst!</text>
+      <text x="248" y="96" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">&bull; Unbounded Map OOM</text>
+      <text x="248" y="111" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">&bull; Redis <tspan font-family="monospace">KEYS *</tspan> stall</text>
+      <text x="248" y="126" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">&bull; Stampede / no jitter</text>
+      <text x="248" y="150" text-anchor="middle" fill="var(--warning)" font-size="7.8" font-weight="700">Prevents 3 AM Pages</text>
+
+      <rect x="338" y="18" width="148" height="146" rx="8" fill="color-mix(in srgb, var(--primary) 10%, var(--card))" stroke="var(--primary)" stroke-width="1.4" />
+      <text x="412" y="38" text-anchor="middle" fill="var(--primary)" font-size="9.2" font-weight="700">PASS 3 · SECURITY</text>
+      <text x="412" y="58" text-anchor="middle" fill="var(--foreground)" font-size="8.1">Assume hostile input</text>
+      <text x="412" y="73" text-anchor="middle" fill="var(--foreground)" font-size="8.1">&amp; stolen sessions!</text>
+      <text x="412" y="96" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">&bull; Tenant key collision</text>
+      <text x="412" y="111" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">&bull; Stale admin revoke</text>
+      <text x="412" y="126" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">&bull; PII / token in logs</text>
+      <text x="412" y="150" text-anchor="middle" fill="var(--primary)" font-size="7.8" font-weight="700">Zero Breach Leaks</text>
+
+      <rect x="502" y="18" width="148" height="146" rx="8" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+      <text x="576" y="38" text-anchor="middle" fill="var(--success)" font-size="9.2" font-weight="700">PASS 4 · CRAFT</text>
+      <text x="576" y="58" text-anchor="middle" fill="var(--foreground)" font-size="8.1">Coach the engineer,</text>
+      <text x="576" y="73" text-anchor="middle" fill="var(--foreground)" font-size="8.1">elevate team bar!</text>
+      <text x="576" y="96" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">&bull; Exact regression test</text>
+      <text x="576" y="111" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">&bull; Cache hit/miss OTel</text>
+      <text x="576" y="126" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">&bull; Label P0 vs [Nit]</text>
+      <text x="576" y="150" text-anchor="middle" fill="var(--success)" font-size="7.8" font-weight="700">High-Trust Culture</text>
+    </svg>
+    <figcaption><strong>Figure 51.1.</strong> Always tag severity explicitly in live PR reviews: separating P0 blockers from non-blocking nits proves you can move fast without compromising production safety.</figcaption>
+  </figure>
+
+  <!-- SECTION 2 -->
+  <section class="space-y-5">
+    <h3 class="section-heading font-bold">2. Workshop Exercise: Audit This Flawed 45-Line Distributed Cache &amp; Session PR</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Before reading Table 51.1 below, spend <strong>4 quiet minutes reading Listing 51.1 line-by-line</strong> and see how many of the <strong class="text-[var(--foreground)]">8 real production defects</strong> you can spot independently! Every single bug in this diff has caused an actual Sev-1 outage in a major SaaS or Big Tech production environment.
+      </p>
+    </div>
+
+    <!-- Listing 51.1: The Flawed PR -->
+    <div>
+      <p class="code-caption">Listing 51.1 · PR #4812 (FLAWED!) — src/auth/session-cache.ts — Spot All 8 Production Defects Before Reading the Audit Below!</p>
+<pre class="book-code"><code class="language-typescript">// PR #4812: "Add L1 + Redis session &amp; profile cache to cut Postgres load 80%"
+const localL1Cache = new Map&lt;string, { data: UserProfile; expiresAt: number }&gt;(); // BUG 1
+
+export async function getUserProfile(userId: string, db: Db, redis: Redis): Promise&lt;UserProfile&gt; {
+  const cacheKey = `profile:${userId}`;                                           // BUG 2 (multi-tenant?)
+  const l1 = localL1Cache.get(cacheKey);
+  if (l1 &amp;&amp; l1.expiresAt &gt; Date.now()) return l1.data;
+
+  const cached = await redis.get(cacheKey);                                       // BUG 3 (no timeout / fail-open?)
+  if (cached) {
+    const parsed = JSON.parse(cached);
+    localL1Cache.set(cacheKey, { data: parsed, expiresAt: Date.now() + 300_000 });// BUG 4 (stale L1 5m!)
+    return parsed;
+  }
+
+  // Cache miss -&gt; fetch DB (no singleflight stampede guard!)                     // BUG 5
+  const user = await db.queryOne("SELECT * FROM users WHERE id = $1", [userId]);  // BUG 6 (SELECT * leaks hash!)
+  console.log("Loaded user profile from DB:", JSON.stringify(user));              // BUG 7 (PII / secrets log!)
+
+  // Write to Redis with fixed 3600s TTL (no jitter, AND races concurrent updates!)
+  await redis.set(cacheKey, JSON.stringify(user), "EX", 3600);                    // BUG 8 (Cache-Aside race!)
+  localL1Cache.set(cacheKey, { data: user, expiresAt: Date.now() + 300_000 });
+  return user;
+}
+
+export async function revokeUserSessionsAndRole(userId: string, newRole: string, db: Db, redis: Redis) {
+  // Invalidates cache BEFORE committing DB update -&gt; window for immediate stale re-populate!
+  const keys = await redis.keys(`*:${userId}*`);                                  // BUG 9 (O(N) Redis freeze!)
+  if (keys.length) await redis.del(...keys);
+  localL1Cache.delete(`profile:${userId}`);                                       // BUG 10 (only deletes 1 pod!)
+
+  await db.execute("UPDATE users SET role = $1, version = version + 1 WHERE id = $2", [newRole, userId]);
+}</code></pre>
+    </div>
+
+    <!-- Figures 51.2, 51.3, 51.4 visualizing the top P0 defects -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 198" class="w-full h-auto" role="img" aria-labelledby="fig512-title fig512-desc">
+        <title id="fig512-title">Figure 51.2: Cache-Aside Stale-Write Race Condition &amp; Versioned Lua CAS Fix</title>
+        <desc id="fig512-desc">Interleaving timeline of two concurrent requests on user_42: T1 (Read Miss) reads DB version=1 (role=ADMIN) then pauses for 80ms GC. T2 (Revoke/Update) commits DB version=2 (role=VIEWER) and deletes Redis key. T1 resumes and writes stale version=1 (role=ADMIN) back into Redis for 3,600 seconds! Bottom box shows the fix: DB commit FIRST, then atomic Redis Lua compare-and-set accepting writes ONLY if incoming version &gt; cached version!</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">P0 RACE CONDITION · CACHE-ASIDE INTERLEAVING POISONS REDIS FOR 1 FULL HOUR!</text>
+
+        <!-- Timeline lanes -->
+        <text x="16" y="54" fill="var(--primary)" font-size="8.6" font-weight="700">Reader (T1):</text>
+        <rect x="108" y="38" width="118" height="24" rx="4" fill="var(--content)" stroke="var(--primary)" /><text x="167" y="54" text-anchor="middle" fill="var(--foreground)" font-size="7.8">1. Miss &rarr; DB v1</text>
+        <rect x="230" y="38" width="194" height="24" rx="4" fill="var(--content)" stroke="var(--border)" stroke-dasharray="3 2" /><text x="327" y="54" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">GC Pause / Slow Hop (80ms)...</text>
+        <rect x="428" y="38" width="218" height="24" rx="4" fill="color-mix(in srgb, var(--error) 22%, var(--card))" stroke="var(--error)" stroke-width="1.6" /><text x="537" y="54" text-anchor="middle" fill="var(--error)" font-size="8" font-weight="700">4. SET v1 (STALE ADMIN 3600s!)</text>
+
+        <text x="16" y="96" fill="var(--warning)" font-size="8.6" font-weight="700">Writer (T2):</text>
+        <rect x="234" y="80" width="96" height="24" rx="4" fill="color-mix(in srgb, var(--warning) 16%, var(--card))" stroke="var(--warning)" /><text x="282" y="96" text-anchor="middle" fill="var(--warning)" font-size="7.8" font-weight="700">2. DB v2 (USER)</text>
+        <rect x="334" y="80" width="88" height="24" rx="4" fill="color-mix(in srgb, var(--warning) 16%, var(--card))" stroke="var(--warning)" /><text x="378" y="96" text-anchor="middle" fill="var(--warning)" font-size="7.8" font-weight="700">3. DEL cache</text>
+
+        <!-- Fix Banner -->
+        <rect x="14" y="122" width="632" height="62" rx="7" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="330" y="142" text-anchor="middle" fill="var(--success)" font-size="9.2" font-weight="700">STAFF FIX · ALWAYS COMMIT DB FIRST + ATOMIC VERSION-GUARDED LUA CACHE WRITE</text>
+        <text x="330" y="160" text-anchor="middle" fill="var(--foreground)" font-size="8.2">1. Commit DB <tspan font-family="monospace">version = version + 1</tspan> FIRST &rarr; 2. Write <tspan font-family="monospace">version: 2</tspan> tombstone/epoch to Redis</text>
+        <text x="330" y="175" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">3. Reader T1 runs Lua CAS: <tspan fill="var(--success)" font-family="monospace">if incoming_ver &gt; cached_ver then SET</tspan> &rarr; stale v1 rejected atomically!</text>
+      </svg>
+      <figcaption><strong>Figure 51.2.</strong> Notice the PR made this bug <em>twice as likely</em> by deleting Redis BEFORE executing the SQL <code class="inline-code">UPDATE</code>—widening the race window from microseconds to the full DB commit duration!</figcaption>
+    </figure>
+
+    <!-- Figure 51.3: Unbounded L1 Map Memory Leak & Multi-Pod Stale Invalidation -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 182" class="w-full h-auto" role="img" aria-labelledby="fig513-title fig513-desc">
+        <title id="fig513-title">Figure 51.3: Unbounded L1 Map OOM Sawtooth &amp; Single-Pod Cache Invalidation Drift</title>
+        <desc id="fig513-desc">Left panel shows Node.js pod heap climbing linearly to 2 GB OOMKill every 6 hours because new Map() only checks expiresAt on read (never evicts cold expired keys!) -> Fix: bounded LRU cache (max: 10,000 items, ttl: 15s). Right panel shows 20 stateless API pods: deleting localL1Cache on Pod #1 leaves Pods #2..#20 serving the fired admin's cached role for 5 full minutes!</desc>
+
+        <!-- Left: Unbounded Map OOM Sawtooth -->
+        <rect x="10" y="14" width="312" height="154" rx="8" fill="color-mix(in srgb, var(--error) 8%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
+        <text x="166" y="34" text-anchor="middle" fill="var(--error)" font-size="9.2" font-weight="700">1. UNBOUNDED new Map() &rArr; OOM SAWTOOTH</text>
+        <line x1="34" y1="126" x2="298" y2="126" stroke="var(--border)" stroke-width="1.3" />
+        <line x1="34" y1="54" x2="298" y2="54" stroke="var(--error)" stroke-width="1.2" stroke-dasharray="4 3" />
+        <text x="272" y="50" fill="var(--error)" font-size="7.5" font-weight="700">2GB OOM</text>
+        <polyline points="36,120 112,56 116,120 198,56 202,120 284,56" fill="none" stroke="var(--error)" stroke-width="2" />
+        <text x="166" y="144" text-anchor="middle" fill="var(--foreground)" font-size="8">Expired entries NEVER deleted unless re-read!</text>
+        <text x="166" y="159" text-anchor="middle" fill="var(--success)" font-size="8" font-weight="700">Fix: Bounded LRUCache({ max: 10_000, ttl: 10s })</text>
+
+        <!-- Right: Multi-Pod L1 Split-Brain -->
+        <rect x="338" y="14" width="312" height="154" rx="8" fill="color-mix(in srgb, var(--warning) 8%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
+        <text x="494" y="34" text-anchor="middle" fill="var(--warning)" font-size="9.2" font-weight="700">2. SINGLE-POD L1 DELETE LEAVES 19 STALE!</text>
+
+        <rect x="354" y="52" width="84" height="54" rx="5" fill="color-mix(in srgb, var(--success) 14%, var(--card))" stroke="var(--success)" />
+        <text x="396" y="72" text-anchor="middle" fill="var(--success)" font-size="8.2" font-weight="700">Pod #1</text>
+        <text x="396" y="88" text-anchor="middle" fill="var(--foreground)" font-size="7.6">L1 deleted &#10003;</text>
+
+        <rect x="452" y="52" width="84" height="54" rx="5" fill="color-mix(in srgb, var(--error) 16%, var(--card))" stroke="var(--error)" />
+        <text x="494" y="72" text-anchor="middle" fill="var(--error)" font-size="8.2" font-weight="700">Pod #2</text>
+        <text x="494" y="88" text-anchor="middle" fill="var(--error)" font-size="7.6">STILL ADMIN!</text>
+
+        <rect x="550" y="52" width="84" height="54" rx="5" fill="color-mix(in srgb, var(--error) 16%, var(--card))" stroke="var(--error)" />
+        <text x="592" y="72" text-anchor="middle" fill="var(--error)" font-size="8.2" font-weight="700">Pod #3..20</text>
+        <text x="592" y="88" text-anchor="middle" fill="var(--error)" font-size="7.6">STILL ADMIN!</text>
+
+        <text x="494" y="134" text-anchor="middle" fill="var(--foreground)" font-size="8">NEVER cache authz/roles in L1 for 5 minutes!</text>
+        <text x="494" y="151" text-anchor="middle" fill="var(--primary)" font-size="8" font-weight="700">Fix: Redis Pub/Sub L1 bust OR drop L1 for authz!</text>
+      </svg>
+      <figcaption><strong>Figure 51.3.</strong> Local in-process L1 caches are brilliant for immutable objects (post JSON, product catalog) and dangerous for mutable security permissions unless backed by instant Pub/Sub invalidation or ultra-short 1–3s TTLs!</figcaption>
+    </figure>
+
+    <!-- Figure 51.4: O(N) Redis KEYS * Freeze vs O(1) Auth Epoch Keying -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 174" class="w-full h-auto" role="img" aria-labelledby="fig514-title fig514-desc">
+        <title id="fig514-title">Figure 51.4: Replacing O(N) Redis KEYS * Freeze With O(1) Monotonic User Auth-Epoch Invalidation</title>
+        <desc id="fig514-desc">Left shows KEYS *:u42* blocking single-threaded Redis for 4,000 ms across 10M keys, tripping health-check timeouts across every service in the cluster! Right shows O(1) Epoch Versioning: bump INCR epoch:u42 (0.1ms!) and include epoch in keys profile:u42:e7 -> instantly invalidates ALL cached sessions/profiles across all pods in O(1) while old e6 keys expire passively via TTL!</desc>
+
+        <rect x="10" y="14" width="302" height="146" rx="8" fill="color-mix(in srgb, var(--error) 9%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
+        <text x="161" y="34" text-anchor="middle" fill="var(--error)" font-size="9.2" font-weight="700">P0 OUTAGE: redis.keys("*:u42*")</text>
+        <text x="161" y="58" text-anchor="middle" fill="var(--foreground)" font-size="8.2">Scans ALL 10,000,000 keys linearly</text>
+        <text x="161" y="74" text-anchor="middle" fill="var(--foreground)" font-size="8.2">on Redis's single event thread!</text>
+        <rect x="28" y="88" width="266" height="28" rx="4" fill="color-mix(in srgb, var(--error) 20%, var(--card))" stroke="var(--error)" />
+        <text x="161" y="106" text-anchor="middle" fill="var(--error)" font-size="8.2" font-weight="700">Freezes ENTIRE cluster 2–5 seconds!</text>
+        <text x="161" y="140" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.9">Never allow KEYS * in production (disable via ACL!)</text>
+
+        <rect x="330" y="14" width="320" height="146" rx="8" fill="color-mix(in srgb, var(--success) 9%, var(--card))" stroke="var(--success)" stroke-width="1.6" />
+        <text x="490" y="34" text-anchor="middle" fill="var(--success)" font-size="9.2" font-weight="700">STAFF FIX: O(1) MONOTONIC AUTH EPOCH*</text>
+        <text x="490" y="58" text-anchor="middle" fill="var(--primary)" font-size="8.4" font-family="monospace" font-weight="700">On revoke: INCR auth_epoch:{tenant}:{uid}</text>
+        <text x="490" y="78" text-anchor="middle" fill="var(--foreground)" font-size="8.1">Key format: <tspan font-family="monospace">prof:{tenant}:{uid}:v{epoch}</tspan></text>
+        <rect x="348" y="92" width="284" height="28" rx="4" fill="color-mix(in srgb, var(--success) 16%, var(--card))" stroke="var(--success)" />
+        <text x="490" y="110" text-anchor="middle" fill="var(--success)" font-size="8.2" font-weight="700">O(1) 0.1 ms instant invalidation of ALL keys!</text>
+        <text x="490" y="140" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.9">Old v(epoch-1) keys silently expire via jittered TTL!</text>
+      </svg>
+      <figcaption><strong>Figure 51.4.</strong> Versioned epoch keys eliminate wildcard scanning completely AND automatically invalidate every derived cache (profile, permissions, active sessions) with one single atomic <code class="inline-code">INCR</code>!</figcaption>
+    </figure>
+
+    <!-- Table 51.1: Complete Defect Matrix -->
+    <div tabindex="0" role="region" aria-labelledby="t511-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t511-cap">Table 51.1. Complete Staff/EM Line-by-Line Audit of PR #4812 (All 10 Defects Ranked by Severity).</caption>
+        <thead>
+          <tr>
+            <th scope="col">Bug # &amp; Severity</th>
+            <th scope="col">Defect in Listing 51.1</th>
+            <th scope="col">Production Blast Radius</th>
+            <th scope="col">Surgical Production Fix</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">#9 · <strong class="text-[var(--error)]">P0 Blocker</strong></th>
+            <td data-label="Defect"><code class="inline-code">redis.keys("*:userId*")</code></td>
+            <td data-label="Blast Radius">Freezes single-threaded Redis 2–5s across entire company!</td>
+            <td data-label="Fix">Use O(1) monotonic <code class="inline-code">INCR auth_epoch:{uid}</code> (or per-user session SET)</td>
+          </tr>
+          <tr>
+            <th scope="row">#8 · <strong class="text-[var(--error)]">P0 Blocker</strong></th>
+            <td data-label="Defect">Invalidates Redis BEFORE DB <code class="inline-code">UPDATE</code> + unguarded <code class="inline-code">SET</code></td>
+            <td data-label="Blast Radius">Concurrent reader caches stale <code class="inline-code">ADMIN</code> role for 1 hour!</td>
+            <td data-label="Fix">Commit DB first + version-guarded Redis Lua CAS (<code class="inline-code">v_in &gt; v_cur</code>)</td>
+          </tr>
+          <tr>
+            <th scope="row">#6 &amp; #7 · <strong class="text-[var(--error)]">P0 Security</strong></th>
+            <td data-label="Defect"><code class="inline-code">SELECT *</code> + <code class="inline-code">console.log(JSON.stringify(user))</code></td>
+            <td data-label="Blast Radius">Caches &amp; dumps <code class="inline-code">password_hash</code>, MFA secrets, PII into Datadog!</td>
+            <td data-label="Fix">Explicit column projection DTO + remove raw entity logging!</td>
+          </tr>
+          <tr>
+            <th scope="row">#4 &amp; #10 · <strong class="text-[var(--error)]">P0 Security</strong></th>
+            <td data-label="Defect">5-min L1 pod cache deleted only on 1 pod</td>
+            <td data-label="Blast Radius">Revoked user retains admin rights on 19 sibling pods for 5 min!</td>
+            <td data-label="Fix">Never L1-cache mutable auth roles (or wire Redis Pub/Sub L1 bust)</td>
+          </tr>
+          <tr>
+            <th scope="row">#1 · <strong class="text-[var(--warning)]">P1 Stability</strong></th>
+            <td data-label="Defect">Unbounded <code class="inline-code">new Map()</code> never evicts expired keys</td>
+            <td data-label="Blast Radius">Linear heap leak OOMKills pods every 6 hours under steady traffic!</td>
+            <td data-label="Fix">Replace with bounded <code class="inline-code">LRUCache({ max: 10_000 })</code></td>
+          </tr>
+          <tr>
+            <th scope="row">#2, #3, #5 · <strong class="text-[var(--warning)]">P1 Scale</strong></th>
+            <td data-label="Defect">No tenant prefix, no Redis timeout/try-catch, no Singleflight, fixed 3600s TTL</td>
+            <td data-label="Blast Radius">Redis hiccup takes down all logins; hot-key miss stampedes Postgres!</td>
+            <td data-label="Fix">Add <code class="inline-code">tenantId</code> prefix, 50ms timeout + fail-open DB fallback, Singleflight, <code class="inline-code">3600 + rand(0..300)</code> jitter!</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- Table 51.2: Constructive Staff/EM PR Comment Calibration -->
+    <div tabindex="0" role="region" aria-labelledby="t512-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t512-cap">Table 51.2. Coaching Culture Calibration: Toxic vs. High-Trust Staff/EM PR Comments.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Anti-Pattern (Fails EM Culture Bar)</th>
+            <th scope="col">High-Trust Staff / EM Review Comment (Strong Hire!)</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td data-label="Anti-Pattern"><em>"Why on earth would you use <code class="inline-code">KEYS *</code>? Everyone knows that kills Redis. Fix this."</em></td>
+            <td data-label="High-Trust"><em>"<strong>[P0 Blocker]</strong> <code class="inline-code">redis.keys()</code> runs in O(N) on Redis's single thread—at our 10M-key prod volume this will pause the cluster for ~3s. Let's swap to an O(1) <code class="inline-code">INCR auth_epoch:{uid}</code> key suffix so revocation invalidates everything cleanly without scanning!"</em></td>
+          </tr>
+          <tr>
+            <td data-label="Anti-Pattern"><em>"Nit: rename <code class="inline-code">l1</code> to <code class="inline-code">localCacheEntry</code>. Also fix the race condition."</em></td>
+            <td data-label="High-Trust"><em>"Great initiative cutting Postgres read load! I flagged 3 P0 safety items (Redis <code class="inline-code">KEYS</code>, DB-before-cache order, and <code class="inline-code">SELECT *</code> PII projection) + 1 P1 bounded LRU fix. Happy to pair for 10 min on the Lua CAS helper if useful!"</em></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="measure space-y-4 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">2.1 The Hardened Production Design &amp; How to Prove the Race Is Dead in CI</h4>
+      <p>
+        In a live Staff/EM review, spotting defects earns a Solid Hire; <strong class="text-[var(--foreground)]">prescribing the smallest clean architectural fix AND the exact regression test that locks out regressions forever</strong> earns Strong Hire! To harden PR #4812 cleanly without rewriting the entire auth subsystem, apply four surgical changes: (1) drop the local L1 <code class="inline-code">Map</code> completely for mutable authorization profiles (Valkey sub-1 ms reads over VPC loopback are already fast enough for 50K QPS, avoiding cross-pod invalidation complexity altogether—or limit L1 strictly to immutable display avatars using a 10,000-entry bounded LRU!); (2) replace <code class="inline-code">SELECT *</code> with an explicit safe DTO projection (<code class="inline-code">id, tenant_id, email, role, version</code>) and strip raw entity logging; (3) swap <code class="inline-code">redis.keys()</code> for an atomic <code class="inline-code">INCR auth_epoch:{tenantId}:{userId}</code> key version executed <em>after</em> the Postgres <code class="inline-code">UPDATE ... RETURNING version</code> commits; and (4) wrap the cache miss loader inside an in-process Singleflight map + a 50 ms Valkey timeout that gracefully falls back to Postgres with circuit-breaker telemetry if Redis hiccups!
+      </p>
+      <p>
+        Finally, tell the PR author <em>exactly</em> how to test the cache-aside race deterministically in CI—never rely on flaky <code class="inline-code">setTimeout(50)</code> sleeps! Inject a manual synchronization barrier (a deferred Promise) inside the mocked DB query so Test Step 1 pauses Reader T1 right after it returns <code class="inline-code">version=1</code>, Test Step 2 runs <code class="inline-code">revokeUserSessionsAndRole()</code> committing <code class="inline-code">version=2</code> and bumping <code class="inline-code">auth_epoch</code>, and Test Step 3 releases Reader T1's barrier—asserting cleanly that Redis still serves <code class="inline-code">role="VIEWER", version=2</code>!
+      </p>
+    </div>
+  </section>
+
+  <!-- SECTION 3: 20% CODING BLOCK -->
+  <section class="space-y-5 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-2">
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~12 Minutes</p>
+      <h3 class="section-heading font-bold">3. Intervals Mastery #1: Greedy Sweep Merge (<code class="inline-code">Merge Intervals</code> LC #56 &amp; <code class="inline-code">Insert Interval</code> LC #57)</h3>
+      <p class="text-[var(--muted-foreground)]">
+        Welcome to our 10-day <strong class="text-[var(--foreground)]">Intervals &amp; Heaps</strong> coding sprint (Meta &amp; Google's #1 most-frequent practical array/scheduling pattern!). Every interval problem starts with one question: <em>"Is the input already sorted by start time?"</em>
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        On <strong class="text-[var(--foreground)]">LC #56 (Merge Intervals)</strong>, sort by <code class="inline-code">start</code> (<code class="inline-code">O(n log n)</code>) and sweep left-to-right: if <code class="inline-code">start &lt;= merged[-1][1]</code>, extend <code class="inline-code">merged[-1][1] = max(merged[-1][1], end)</code> (watch the nested interval trap: <code class="inline-code">[1, 10]</code> followed by <code class="inline-code">[2, 5]</code> MUST keep <code class="inline-code">10</code>, never blindly overwrite with <code class="inline-code">5</code>!). On <strong class="text-[var(--foreground)]">LC #57 (Insert Interval)</strong>, the input is <em>already sorted and non-overlapping</em>—so NEVER append and re-sort in <code class="inline-code">O(n log n)</code>! Run a crisp <strong class="text-[var(--foreground)]">single-pass <code class="inline-code">O(n)</code> 3-phase sweep</strong>: (1) copy all intervals ending strictly before <code class="inline-code">new_start</code>, (2) swallow all overlapping intervals updating <code class="inline-code">new_start = min(...)</code> and <code class="inline-code">new_end = max(...)</code>, and (3) append all remaining right-side intervals!
+      </p>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 51.2 · Python — LC #56 Merge Intervals (O(n log n)) &amp; LC #57 Insert Interval (True Single-Pass O(n))</p>
+<pre class="book-code"><code class="language-python">def merge_intervals(intervals: list[list[int]]) -&gt; list[list[int]]:
+    """
+    LC #56: Sort by start time, then greedily merge overlapping or touching endpoints.
+    Time: O(n log n) | Space: O(n) output
+    """
+    intervals.sort(key=lambda iv: iv[0])
+    merged: list[list[int]] = []
+    for start, end in intervals:
+        if not merged or start &gt; merged[-1][1]:
+            merged.append([start, end])
+        else:
+            merged[-1][1] = max(merged[-1][1], end)  # Guard nested intervals like [1,10] + [2,5]!
+    return merged
+
+
+def insert_interval(intervals: list[list[int]], new_iv: list[int]) -&gt; list[list[int]]:
+    """
+    LC #57: Input is ALREADY sorted &amp; non-overlapping -&gt; strict O(n) 3-phase sweep!
+    Phase 1: Strictly left (end &lt; new_start)
+    Phase 2: Overlapping (start &lt;= new_end) -&gt; absorb into [new_start, new_end]
+    Phase 3: Strictly right (remaining intervals)
+    Time: O(n) | Space: O(n)
+    """
+    res: list[list[int]] = []
+    i, n = 0, len(intervals)
+    ns, ne = new_iv
+
+    while i &lt; n and intervals[i][1] &lt; ns:
+        res.append(intervals[i])
+        i += 1
+
+    while i &lt; n and intervals[i][0] &lt;= ne:
+        ns = min(ns, intervals[i][0])
+        ne = max(ne, intervals[i][1])
+        i += 1
+    res.append([ns, ne])
+
+    res.extend(intervals[i:])
+    return res</code></pre>
+    </div>
+
+    <!-- Figure 51.5: LC #57 Three-Phase Linear Sweep Visual -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 184" class="w-full h-auto" role="img" aria-labelledby="fig515-title fig515-desc">
+        <title id="fig515-title">Figure 51.5: LC #57 Insert Interval — Exact 3-Phase Single-Pass O(n) Partitioning</title>
+        <desc id="fig515-desc">Number line showing sorted existing intervals [1,2], [3,5], [6,7], [8,10], [12,16] and incoming new_iv=[4,8]. Phase 1 copies strictly left [1,2] (2 &lt; 4). Phase 2 swallows overlapping [3,5], [6,7], [8,10] expanding [4,8] into [min(3,4), max(10,8)] = [3,10]. Phase 3 appends strictly right [12,16] untouched -> [[1,2], [3,10], [12,16]] in O(n)!</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">LC #57 · 3-PHASE LINEAR SWEEP (ZERO RE-SORTING · STRICT O(n))</text>
+
+        <!-- Phase 1 Bracket -->
+        <rect x="20" y="42" width="110" height="32" rx="5" fill="var(--content)" stroke="var(--primary)" />
+        <text x="75" y="62" text-anchor="middle" fill="var(--primary)" font-size="9.5" font-family="monospace" font-weight="700">[1, 2]</text>
+        <text x="75" y="92" text-anchor="middle" fill="var(--primary)" font-size="8" font-weight="700">Phase 1: end &lt; 4</text>
+
+        <!-- Phase 2 Overlapping Zone -->
+        <rect x="146" y="34" width="326" height="84" rx="7" fill="color-mix(in srgb, var(--warning) 10%, var(--card))" stroke="var(--warning)" stroke-dasharray="4 3" />
+        <rect x="160" y="44" width="88" height="26" rx="4" fill="var(--content)" stroke="var(--warning)" /><text x="204" y="61" text-anchor="middle" fill="var(--foreground)" font-size="9" font-family="monospace">[3, 5]</text>
+        <rect x="260" y="44" width="88" height="26" rx="4" fill="var(--content)" stroke="var(--warning)" /><text x="304" y="61" text-anchor="middle" fill="var(--foreground)" font-size="9" font-family="monospace">[6, 7]</text>
+        <rect x="360" y="44" width="96" height="26" rx="4" fill="var(--content)" stroke="var(--warning)" /><text x="408" y="61" text-anchor="middle" fill="var(--foreground)" font-size="9" font-family="monospace">[8, 10]</text>
+        <rect x="208" y="78" width="184" height="26" rx="4" fill="color-mix(in srgb, var(--error) 20%, var(--card))" stroke="var(--error)" stroke-width="1.6" />
+        <text x="300" y="95" text-anchor="middle" fill="var(--error)" font-size="9" font-family="monospace" font-weight="700">new = [4, 8] &rArr; [3, 10]*</text>
+
+        <!-- Phase 3 Right -->
+        <rect x="490" y="42" width="150" height="32" rx="5" fill="var(--content)" stroke="var(--chart-2)" />
+        <text x="565" y="62" text-anchor="middle" fill="var(--chart-2)" font-size="9.5" font-family="monospace" font-weight="700">[12, 16]</text>
+        <text x="565" y="92" text-anchor="middle" fill="var(--chart-2)" font-size="8" font-weight="700">Phase 3: start &gt; 8</text>
+
+        <!-- Final Output Bar -->
+        <rect x="20" y="132" width="620" height="36" rx="6" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+        <text x="330" y="155" text-anchor="middle" fill="var(--success)" font-size="9.5" font-family="monospace" font-weight="700">Output: [ [1, 2],  [3, 10],  [12, 16] ]  &bull;  Zero extra sort!</text>
+      </svg>
+      <figcaption><strong>Figure 51.5.</strong> Edge-case checklist for LC #57: test empty <code class="inline-code">intervals = []</code>, inserting completely before index 0, inserting completely after the last element, and touching endpoints like <code class="inline-code">[1, 4]</code> + <code class="inline-code">[4, 5]</code> (uses <code class="inline-code">&lt;=</code>!).</figcaption>
+    </figure>
+  </section>
+
+  <!-- SECTION 4: RAPID RETENTION CHECK -->
+  <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
+    <h3 class="section-heading font-bold">4. 3-Minute Rapid Retention Check</h3>
+    <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Why does invalidating Redis BEFORE committing the SQL <code class="inline-code">UPDATE</code> cause permanent stale cache poisoning?</strong> A concurrent reader hitting cache-miss during the DB update window reads the old pre-commit row and writes it right back into Redis for the full TTL; commit DB first and guard cache writes with a monotonic version Lua CAS!</li>
+      <li><strong class="text-[var(--foreground)]">Why is <code class="inline-code">redis.keys("*:userId*")</code> an instant P0 blocker in code review, and what replaces it?</strong> <code class="inline-code">KEYS *</code> blocks single-threaded Redis in <code class="inline-code">O(N)</code> for seconds at millions of keys; replace it with an <code class="inline-code">O(1)</code> monotonic <code class="inline-code">INCR auth_epoch:{tenant}:{uid}</code> key suffix so every cached artifact invalidates instantaneously!</li>
+      <li><strong class="text-[var(--foreground)]">Why does a plain JavaScript <code class="inline-code">new Map()</code> checking <code class="inline-code">expiresAt</code> only on <code class="inline-code">.get()</code> cause 6-hour pod OOMKills?</strong> Cold users who never make a second request leave expired entries in the Map forever; always use a size-bounded LRU cache (<code class="inline-code">max: 10_000</code>) and never cache mutable security roles in L1 without Pub/Sub invalidation!</li>
+      <li><strong class="text-[var(--foreground)]">In LC #57 (Insert Interval), why does the 3-phase sweep beat appending and calling LC #56?</strong> Exploiting the input's already-sorted non-overlapping invariant avoids an unnecessary <code class="inline-code">O(n log n)</code> sort, achieving optimal <code class="inline-code">O(n)</code> single-pass time!</li>
+    </ol>
+  </section>
+
+  <section class="refs-box measure space-y-2 text-sm text-[var(--muted-foreground)]">
+    <h3 class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">Optional Further Reading</h3>
+    <ul class="list-disc pl-5 space-y-1">
+      <li><a href="https://google.github.io/eng-practices/review/reviewer/" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Google Engineering Practices — How to Do a Code Review</a> — Gold-standard rubric for balancing P0 correctness rigor, severity labeling, and mentoring tone.</li>
+      <li><a href="https://www.usenix.org/conference/nsdi13/technical-sessions/presentation/nishtala" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Meta Engineering (USENIX NSDI) — Scaling Memcache at Facebook (Leases &amp; Stale Sets)</a> — How lease tokens eliminate cache-aside stale-write races and thundering herds at billions of QPS.</li>
+    </ul>
+  </section>
+
+  <label class="day-complete-box">
+    <input type="checkbox" class="day-done-check" data-day="51" />
+    <span class="day-done-body space-y-0.5">
+      <span class="day-done-title block font-semibold text-sm">Mark Day 51 Complete</span>
+      <span class="block text-xs text-[var(--muted-foreground)]">Completed Live PR Audit #1 (10 Cache/Session Races, O(N) Redis Freeze, L1 OOM Leaks, Constructive Coaching) &amp; LC #56/#57.</span>
+    </span>
+  </label>
+</article>
