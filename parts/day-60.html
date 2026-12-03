@@ -1,0 +1,514 @@
+<article id="day-60" tabindex="-1" data-part="6" data-nav="Day 60 · Part VI Synthesis & Skyline Problem" data-time="~60 min (80/20)" class="space-y-10">
+  <header class="space-y-3 measure">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 60 of 90 · Part VI Synthesis: Brownfield Reviews, Concurrency &amp; Intervals/Heaps · ~48 min reading + ~12 min coding</p>
+    <h2 class="day-heading font-bold">Part VI Synthesis: The Senior EM Code Review Calibration Rubric &amp; Complete Heap / Interval Decision Matrix</h2>
+    <p class="text-[var(--muted-foreground)]">
+      Consolidate everything from Days 51–59 into two interview-ready mental models: (1) the Google/Meta/Stripe Senior EM &amp; Staff Code Review Calibration Rubric separating L5 bug-hunting from L6/M1/M2 systemic risk triage, and (2) the unified Intervals, Sweep-Line &amp; Priority-Queue Decision Matrix crowned by the classic Hard sweep-line capstone (LC #218 The Skyline Problem).
+    </p>
+  </header>
+
+  <section class="nutshell-box measure space-y-2.5">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · Part VI Capstone (48 Min Reading / 12 Min Coding)</p>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">L5 reviewers fix syntax; L6/M1/M2 reviewers triage systemic blast radius:</strong> Always scan a PR in strict priority order: (1) AuthZ &amp; Security (BOLA/SSRF), (2) Data/Money Atomicity &amp; Races, (3) Operational Failure Modes (timeouts/retries/locks), (4) API &amp; Migration Reversibility, and (5) Testability—leaving formatting to automated linters!</li>
+      <li><strong class="text-[var(--foreground)]">Separate "Blocking" from "Nit" explicitly in every comment:</strong> High-trust Staff/EM reviewers state the concrete failure scenario, propose the minimal surgical fix, and explain the systemic preventive guardrail (CI lint rule, helper extraction, or contract test) so the whole org stops repeating the bug class!</li>
+      <li><strong class="text-[var(--foreground)]">Master the 5-Second Concurrency &amp; Brownfield Triage Reflex:</strong> Whether debugging a Go goroutine leak, a Node event-loop stall, a Stripe multi-file bug squash, or an AI coding agent diff, enforce bounded work, invariant characterization tests, and instant rollback seams!</li>
+      <li><strong class="text-[var(--foreground)]">Intervals &amp; Heaps collapse into 6 reusable templates:</strong> Sort-by-Start Merge, Sort-by-End Greedy, Fixed-K Selection Heap, Cooldown/Alternation Max-Heap, Two-Structure Unlock/Median Heap, and Sweep-Line Lazy-Deletion Heap!</li>
+      <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Part VI Capstone — Sweep-Line Critical Points + Lazy-Deletion Max-Heap (<em>The Skyline Problem</em>, LC #218) in <code class="inline-code">O(N log N)</code>!</li>
+    </ul>
+  </section>
+
+  <!-- SECTION 1 -->
+  <section class="space-y-6">
+    <div class="measure space-y-4">
+      <h3 class="section-heading font-bold">1. The Senior EM &amp; Staff Code Review Calibration Rubric</h3>
+      <p class="text-[var(--muted-foreground)]">
+        Across Days 51–59 you audited distributed cache races, payment webhook double-charges, OWASP BOLA/SSRF exploits, Python/Go/Node concurrency traps, Stripe-style multi-file bug squashes, AI pair-programming diffs, and Scientist dual-run migrations. Yet in a live 45-minute Big Tech code-review interview (or during a real Monday morning review queue), knowing those bug classes individually is only half the evaluation. Hiring committees explicitly grade <strong class="text-[var(--foreground)]">your prioritization order, your communication tone, and your organizational leverage</strong>.
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        Consider what distinguishes an L5 Senior SWE performance from an L6/M1/M2 Staff or Engineering Manager strong-hire signal on the exact same 180-line pull request:
+      </p>
+      <ul class="list-disc pl-5 space-y-2 text-[var(--muted-foreground)]">
+        <li><strong class="text-[var(--foreground)]">P0 First, Zero Bike-Shedding:</strong> An L5 candidate reads top-to-bottom from line 1 and burns 10 minutes commenting on variable naming, missing docstrings, or minor helper refactoring before ever reaching the missing tenant authorization check on line 142. An L6/M1/M2 candidate scans architecture and trust boundaries first, flags the P0 security/correctness/data-loss defects in the first 8 minutes, explicitly tags non-blocking style remarks as <code class="inline-code">nit:</code> (or skips them entirely), and verifies rollback safety!</li>
+        <li><strong class="text-[var(--foreground)]">Concrete Failure Trace Over Vague Discomfort:</strong> Saying <em>"This cache update feels a bit race-prone"</em> scores borderline. Saying <em>"Under concurrent requests A and B, A commits SQL at t=1, pauses on GC, B commits and sets Redis to v2 at t=2, then A overwrites Redis with stale v1 at t=3; wrap cache invalidation in a post-commit outbox or version-gated Lua CAS"</em> scores Strong Hire immediately!</li>
+        <li><strong class="text-[var(--foreground)]">Coaching Tone That Builds Trust, Not Fear:</strong> Engineering Managers are evaluated intensely on psychological safety. Never say <em>"Why did you write this?"</em> or <em>"This is completely wrong."</em> Always critique the code and failure scenario objectively (<em>"If this webhook delivers twice, this insert will double-credit the ledger—let's add a unique constraint on provider_event_id and wrap the credit inside the same transaction"</em>), acknowledge genuinely good parts of the PR (clean interfaces, helpful logging), and pair synchronously whenever a review exceeds two back-and-forth rounds!</li>
+        <li><strong class="text-[var(--foreground)]">Systemic Prevention Beyond One PR:</strong> The hallmark of L6+/M2 thinking is ending a live code review by asking: <em>"How do we make this entire bug class impossible to re-introduce next quarter?"</em> Examples: adding an ESLint/Semgrep rule forbidding unauthenticated raw queries, centralizing <code class="inline-code">MinorMoney</code> formatting in one shared package, codifying invariants in <code class="inline-code">AGENTS.md</code>, or introducing a negative cross-tenant integration test harness in CI.</li>
+      </ul>
+    </div>
+
+    <!-- Figure 60.1: The 5-Pass Priority Code Review Funnel -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 226" class="w-full h-auto" role="img" aria-labelledby="fig601-title fig601-desc">
+        <title id="fig601-title">Figure 60.1: The Staff/EM 5-Pass Code Review Priority Funnel</title>
+        <desc id="fig601-desc">5-tier horizontal priority funnel showing Pass 1 Security and AuthZ (P0), Pass 2 Data Integrity, Money and Idempotency (P0), Pass 3 Concurrency, Timeouts and Bounded Resources (P1), Pass 4 Rollout Safety, Flags and Backward Compatibility (P1), and Pass 5 Maintainability, Tests and Systemic Guardrails (P2/Nit).</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">STAFF / EM CODE REVIEW FUNNEL · SCAN BY BLAST RADIUS, NEVER LINE 1 TO N</text>
+
+        <!-- Tier 1 -->
+        <rect x="14" y="34" width="632" height="32" rx="6" fill="color-mix(in srgb, var(--error) 12%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
+        <text x="26" y="54" fill="var(--error)" font-size="8.6" font-weight="700">PASS 1 · P0 SECURITY</text>
+        <text x="180" y="54" fill="var(--foreground)" font-size="8.2">Tenant AuthZ (BOLA), mass-assignment allowlists, SSRF egress guards, zero secret/PII log leaks</text>
+
+        <!-- Tier 2 -->
+        <rect x="28" y="72" width="604" height="32" rx="6" fill="color-mix(in srgb, var(--warning) 12%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
+        <text x="40" y="92" fill="var(--warning)" font-size="8.6" font-weight="700">PASS 2 · P0 DATA / MONEY</text>
+        <text x="196" y="92" fill="var(--foreground)" font-size="8.2">Integer minor units, single-TX outbox/inbox, idempotency keys, no dual-write split-brain</text>
+
+        <!-- Tier 3 -->
+        <rect x="42" y="110" width="576" height="32" rx="6" fill="color-mix(in srgb, var(--primary) 11%, var(--card))" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="54" y="130" fill="var(--primary)" font-size="8.6" font-weight="700">PASS 3 · P1 CONCURRENCY</text>
+        <text x="210" y="130" fill="var(--foreground)" font-size="8.2">Bounded pools/queues, lock ordering, context timeouts, no event-loop/goroutine/pool leaks</text>
+
+        <!-- Tier 4 -->
+        <rect x="56" y="148" width="548" height="32" rx="6" fill="color-mix(in srgb, var(--chart-2) 11%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+        <text x="68" y="168" fill="var(--chart-2)" font-size="8.6" font-weight="700">PASS 4 · P1 ROLLOUT OPS</text>
+        <text x="220" y="168" fill="var(--foreground)" font-size="8.2">Backward-compatible contracts, safe kill-switch flags, structured logs/metrics, clean rollback</text>
+
+        <!-- Tier 5 -->
+        <rect x="70" y="186" width="520" height="30" rx="6" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+        <text x="82" y="205" fill="var(--success)" font-size="8.6" font-weight="700">PASS 5 · P2 LEVERAGE</text>
+        <text x="224" y="205" fill="var(--foreground)" font-size="8.2">Characterization/negative tests, shared helper reuse, systemic CI lint / AGENTS.md rule!</text>
+      </svg>
+      <figcaption class="figure-caption">Figure 60.1 — Scanning every pull request top-down through the 5-Pass Blast-Radius Funnel ensures critical security and financial integrity defects are caught in minutes rather than buried beneath style nits.</figcaption>
+    </figure>
+
+    <!-- Table 60.1: Level Calibration Rubric (L5 vs L6/M1 vs L7/M2) -->
+    <div tabindex="0" role="region" aria-labelledby="tbl601-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="tbl601-cap" class="text-left text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)] pb-2">Table 60.1 · Big Tech Code Review &amp; Brownfield Execution Calibration Matrix</caption>
+        <thead>
+          <tr>
+            <th scope="col">Dimension</th>
+            <th scope="col">L5 Senior SWE</th>
+            <th scope="col">L6 Staff / M1 EM (Target Floor)</th>
+            <th scope="col">L7 Principal / M2 Senior EM</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td data-label="Dimension"><strong>Defect Detection</strong></td>
+            <td data-label="L5 Senior SWE">Spots obvious null bugs, SQL typos, missing unit tests</td>
+            <td data-label="L6 Staff / M1 EM (Target Floor)">Traces multi-request races, BOLA bypasses, non-atomic outbox writes, pool leaks</td>
+            <td data-label="L7 Principal / M2 Senior EM">Identifies cross-service cascading failures, retry storms, silent schema drift, and blast radius</td>
+          </tr>
+          <tr>
+            <td data-label="Dimension"><strong>Feedback Framing</strong></td>
+            <td data-label="L5 Senior SWE">Mixes blocking bugs with formatting preferences</td>
+            <td data-label="L6 Staff / M1 EM (Target Floor)">Explicit <code class="inline-code">[blocking]</code> vs <code class="inline-code">[nit]</code> tags; empathetic, concrete failure scenario + patch</td>
+            <td data-label="L7 Principal / M2 Senior EM">Coaches author's mental model; escalates to 10-min sync when threads exceed 2 rounds</td>
+          </tr>
+          <tr>
+            <td data-label="Dimension"><strong>Brownfield &amp; AI Diffs</strong></td>
+            <td data-label="L5 Senior SWE">Edits code directly; accepts plausible AI completions</td>
+            <td data-label="L6 Staff / M1 EM (Target Floor)">Locks characterization tests first; enforces 2-strike AI reset and 6 LLM trap checks</td>
+            <td data-label="L7 Principal / M2 Senior EM">Codifies repo invariants in <code class="inline-code">AGENTS.md</code>, caps AI PR sizes, institutes Scientist dual-run seams</td>
+          </tr>
+          <tr>
+            <td data-label="Dimension"><strong>Systemic Follow-Up</strong></td>
+            <td data-label="L5 Senior SWE">Approves PR once local fix passes CI</td>
+            <td data-label="L6 Staff / M1 EM (Target Floor)">Requests regression test + shared utility reuse to close repeat failure mode</td>
+            <td data-label="L7 Principal / M2 Senior EM">Installs automated CI static rule, flag TTL enforcement, and blameless post-mortem template</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="measure space-y-4">
+      <h4 class="subsection-heading font-semibold">1.1 Conventional Comments &amp; Fast-Path Review SLAs for High-Velocity Teams</h4>
+      <p class="text-[var(--muted-foreground)]">
+        As an Engineering Manager leading 12–15 engineers, your review culture directly governs DORA lead time for changes. Slow, ambiguous reviews stall work-in-progress, inflate merge conflicts, and encourage engineers to bundle massive 1,000-line PRs to avoid waiting through three review cycles! Adopt <strong class="text-[var(--foreground)]">Conventional Comments</strong> team-wide (<code class="inline-code">issue (blocking):</code>, <code class="inline-code">suggestion (non-blocking):</code>, <code class="inline-code">question:</code>, <code class="inline-code">praise:</code>) combined with two hard team norms: (1) a <strong class="text-[var(--foreground)]">4-business-hour first-response review SLA</strong> for PRs under 300 lines, and (2) <strong class="text-[var(--foreground)]">"Approve with Nits"</strong>—if a PR has zero blocking issues, click Approve immediately so the author can address optional nits and merge without losing another half-day waiting for re-approval!
+      </p>
+    </div>
+
+    <!-- Listing 60.1: Reusable Staff/EM Review Comment Templates -->
+    <div>
+      <p class="code-caption">Listing 60.1 · playbook/review-comment-templates.md — High-Signal, High-Trust Conventional Review Patterns</p>
+<pre class="book-code"><code class="language-markdown">### 1. Blocking Security / Integrity Comment (Concrete Trace + Minimal Patch + Systemic Guardrail)
+**issue (blocking):** `GET /api/invoices/:id` looks up `Invoice.findById(req.params.id)` without scoping
+by `req.auth.tenantId`. Any authenticated user in Tenant B can enumerate Tenant A invoices (OWASP BOLA).
+**Fix:** Scope the query directly via `Invoice.findOne({ id, tenantId: req.auth.tenantId })` returning 404.
+**Test:** Please add a negative cross-tenant test asserting Tenant B receives 404 on Tenant A's invoice ID.
+
+### 2. Blocking Concurrency / Operational Comment
+**issue (blocking):** `Promise.all(items.map(fetchUpstream))` launches unbounded concurrent HTTP calls
+without a timeout. A 500-item batch will exhaust our connection pool and trigger upstream 429 storms.
+**Fix:** Route through our shared `mapWithConcurrency(items, 8, fn)` helper and pass `AbortSignal.timeout(3000)`.
+
+### 3. Non-Blocking Approve-With-Nits Comment (Zero Velocity Drag!)
+**praise:** Super clean Scientist seam extraction—zero mutation of the legacy pricing path!
+**nit (non-blocking):** Feel free to extract `normalizeQuote()` into `quoteDiff.ts` before merging, or in a
+follow-up; approving now so this isn't blocked on another round-trip.</code></pre>
+    </div>
+
+    <!-- Figure 60.2: Part VI Brownfield & Concurrency Diagnostic Map -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 206" class="w-full h-auto" role="img" aria-labelledby="fig602-title fig602-desc">
+        <title id="fig602-title">Figure 60.2: Part VI Unified Practical Coding &amp; Concurrency Triage Map</title>
+        <desc id="fig602-desc">Four-quadrant synthesis diagram summarizing Days 51-59: Top-Left Live PR Audits (Cache CAS, Webhook Outbox, OWASP BOLA/SSRF), Top-Right Concurrency (Event loop offload, Bounded pools, Lock ordering, Striped limiters), Bottom-Left Stripe Practical and Bug Squash (Deterministic parsers, Log-graph FX, Bisect and minimal regression fix), Bottom-Right AI &amp; Strangler Evolution (Invariant prompts, 2-strike reset, Scientist dual-run, TTL flag deletion).</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">PART VI MASTER MAP · FOUR PRACTICAL EXECUTION PLAYBOOKS (DAYS 51–59)</text>
+
+        <!-- Q1 -->
+        <rect x="12" y="34" width="310" height="76" rx="8" fill="color-mix(in srgb, var(--error) 8%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
+        <text x="24" y="52" fill="var(--error)" font-size="8.6" font-weight="700">1. LIVE PR AUDITS (DAYS 51–53)</text>
+        <text x="24" y="70" fill="var(--foreground)" font-size="7.8">&bull; Cache stampedes &amp; versioned CAS / singleflight</text>
+        <text x="24" y="84" fill="var(--foreground)" font-size="7.8">&bull; Payment webhooks: integer minor units + TX outbox</text>
+        <text x="24" y="98" fill="var(--foreground)" font-size="7.8">&bull; OWASP: tenant BOLA, SSRF DNS-pinning, GraphQL depth</text>
+
+        <!-- Q2 -->
+        <rect x="338" y="34" width="310" height="76" rx="8" fill="color-mix(in srgb, var(--primary) 8%, var(--card))" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="350" y="52" fill="var(--primary)" font-size="8.6" font-weight="700">2. CONCURRENCY HYGIENE (DAYS 54–55)</text>
+        <text x="350" y="70" fill="var(--foreground)" font-size="7.8">&bull; Node event loop, Python 3.14t, Go ctx goroutines</text>
+        <text x="350" y="84" fill="var(--foreground)" font-size="7.8">&bull; Bounded semaphores &amp; backpressure queues</text>
+        <text x="350" y="98" fill="var(--foreground)" font-size="7.8">&bull; Canonical lock order, fair RWLocks, striped limiters</text>
+
+        <!-- Q3 -->
+        <rect x="12" y="122" width="310" height="74" rx="8" fill="color-mix(in srgb, var(--warning) 8%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
+        <text x="24" y="140" fill="var(--warning)" font-size="8.6" font-weight="700">3. STRIPE PRACTICAL &amp; BUG SQUASH (DAYS 56–57)</text>
+        <text x="24" y="158" fill="var(--foreground)" font-size="7.8">&bull; Multi-stage HTTP header parser &amp; explicit FSMs</text>
+        <text x="24" y="172" fill="var(--foreground)" font-size="7.8">&bull; Multi-hop FX log-weight graph &amp; clean I/O separation</text>
+        <text x="24" y="186" fill="var(--foreground)" font-size="7.8">&bull; Reproduce &rarr; Bisect &rarr; Minimal Patch &rarr; Regression Test</text>
+
+        <!-- Q4 -->
+        <rect x="338" y="122" width="310" height="74" rx="8" fill="color-mix(in srgb, var(--success) 8%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+        <text x="350" y="140" fill="var(--success)" font-size="8.6" font-weight="700">4. AI PAIR &amp; STRANGLER MIGRATIONS (DAYS 58–59)</text>
+        <text x="350" y="158" fill="var(--foreground)" font-size="7.8">&bull; Characterization tests + 2-strike AI context reset</text>
+        <text x="350" y="172" fill="var(--foreground)" font-size="7.8">&bull; Scientist dual-run diffing + randomized safe arms</text>
+        <text x="350" y="186" fill="var(--foreground)" font-size="7.8">&bull; TTL-enforced flags + tombstone zero-hit deletion PRs</text>
+      </svg>
+      <figcaption class="figure-caption">Figure 60.2 — The four operational pillars mastered across Part VI cover every non-algorithmic coding round used by Meta, Google, Stripe, Anthropic, and Amazon in 2026–2027.</figcaption>
+    </figure>
+  </section>
+
+  <!-- SECTION 2 -->
+  <section class="space-y-6 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-4">
+      <h3 class="section-heading font-bold">2. The Complete Intervals, Heaps &amp; Sweep-Line Algorithmic Decision Matrix</h3>
+      <p class="text-[var(--muted-foreground)]">
+        Across Part VI's ten 20% coding blocks you solved twelve high-frequency interval, greedy, priority-queue, and sweep-line problems spanning Medium to signature Hard. In a timed interview, speed comes not from memorizing twelve separate scripts, but from recognizing <strong class="text-[var(--foreground)]">which structural cue maps to which of six canonical templates</strong> within 20 seconds of reading the prompt!
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        Pay special attention to the <strong class="text-[var(--foreground)]">Sorting Axis Rule</strong>—the single most common mistake candidates make on interval problems:
+      </p>
+      <ul class="list-disc pl-5 space-y-2 text-[var(--muted-foreground)]">
+        <li><strong class="text-[var(--foreground)]">Merging / Coverage / Active Overlap? Sort by START (<code class="inline-code">left</code>):</strong> Used in <em>Merge Intervals</em> (LC #56), <em>Meeting Rooms II</em> (LC #253), <em>Minimum Interval to Include Each Query</em> (LC #1851), and <em>The Skyline Problem</em> (LC #218).</li>
+        <li><strong class="text-[var(--foreground)]">Maximum Non-Overlapping Count / Minimum Removals? Sort by END (<code class="inline-code">right</code>):</strong> Used in <em>Non-Overlapping Intervals</em> (LC #435)! Picking the interval that finishes earliest maximizes remaining timeline capacity for subsequent intervals—sorting by start fails catastrophically on a long interval <code class="inline-code">[1, 100]</code>!</li>
+        <li><strong class="text-[var(--foreground)]">Static Top-K Extremes? Fixed-Size Opposite Heap (size K) or Quickselect:</strong> For <em>Kth Largest</em> (LC #215) or <em>K Closest Points</em> (LC #973), maintain a bounded heap of size <code class="inline-code">K</code> so pushing/popping costs <code class="inline-code">O(N log K)</code> instead of <code class="inline-code">O(N log N)</code>!</li>
+        <li><strong class="text-[var(--foreground)]">Dynamic Stream + Deletion / Expiration? Lazy-Deletion Heap:</strong> Python's <code class="inline-code">heapq</code> has no <code class="inline-code">O(log N)</code> arbitrary delete! Instead of scanning the heap in <code class="inline-code">O(N)</code>, either compare the root against a monotonic threshold (<code class="inline-code">right &lt; q</code> in LC #1851) or track pending deletions in a hash map (<code class="inline-code">delayed[val] += 1</code>) and discard dead entries only when they reach the root (<code class="inline-code">heap[0]</code> in LC #218)!</li>
+      </ul>
+    </div>
+
+    <!-- Figure 60.3: 20-Second Heap & Interval Pattern Recognition Decision Tree -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 226" class="w-full h-auto" role="img" aria-labelledby="fig603-title fig603-desc">
+        <title id="fig603-title">Figure 60.3: The 20-Second Interval &amp; Heap Pattern Decision Tree</title>
+        <desc id="fig603-desc">Decision flowchart starting at prompt recognition: asks whether input has intervals/events or dynamic priorities/top-K, branching into Sort-by-Start Merge (LC 56/57), Sort-by-End Greedy (LC 435), Sweep-Line + Heap (LC 253/1851/218), Bounded K-Heap (LC 215/973/23), Frequency/Cooldown Max-Heap (LC 621/767), and Threshold Unlock Two-Structure (LC 502).</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">20-SECOND ALGORITHM ROUTER · INTERVALS, SWEEP-LINES &amp; PRIORITY QUEUES</text>
+
+        <!-- Root -->
+        <rect x="215" y="32" width="230" height="32" rx="7" fill="color-mix(in srgb, var(--primary) 13%, var(--card))" stroke="var(--primary)" stroke-width="1.5" />
+        <text x="330" y="52" text-anchor="middle" fill="var(--primary)" font-size="8.6" font-weight="700">WHAT IS THE CORE CONSTRAINT?</text>
+
+        <!-- Branch lines -->
+        <line x1="270" y1="64" x2="115" y2="88" stroke="var(--primary)" stroke-width="1.4" />
+        <line x1="330" y1="64" x2="330" y2="88" stroke="var(--warning)" stroke-width="1.4" />
+        <line x1="390" y1="64" x2="545" y2="88" stroke="var(--success)" stroke-width="1.4" />
+
+        <!-- Left Branch: Pure Intervals -->
+        <rect x="14" y="88" width="202" height="126" rx="8" fill="var(--content)" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="115" y="106" text-anchor="middle" fill="var(--primary)" font-size="8.5" font-weight="700">INTERVAL OVERLAPS</text>
+        <text x="24" y="126" fill="var(--foreground)" font-size="7.7" font-weight="700">Merge / Insert:</text>
+        <text x="24" y="140" fill="var(--muted-foreground)" font-size="7.5">Sort START &rarr; LC #56, #57</text>
+        <text x="24" y="160" fill="var(--foreground)" font-size="7.7" font-weight="700">Max Non-Overlapping:</text>
+        <text x="24" y="174" fill="var(--muted-foreground)" font-size="7.5">Sort END &rarr; LC #435</text>
+        <text x="24" y="194" fill="var(--foreground)" font-size="7.7" font-weight="700">Peak Rooms Needed:</text>
+        <text x="24" y="206" fill="var(--muted-foreground)" font-size="7.5">Min-Heap ends &rarr; LC #253</text>
+
+        <!-- Middle Branch: Sweep-Line + Lazy Heap -->
+        <rect x="229" y="88" width="202" height="126" rx="8" fill="color-mix(in srgb, var(--warning) 9%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
+        <text x="330" y="106" text-anchor="middle" fill="var(--warning)" font-size="8.5" font-weight="700">SWEEP + LAZY / UNLOCK</text>
+        <text x="239" y="126" fill="var(--foreground)" font-size="7.7" font-weight="700">Offline Queries on Ranges:</text>
+        <text x="239" y="140" fill="var(--muted-foreground)" font-size="7.5">Sort Q + Min-Heap &rarr; LC #1851</text>
+        <text x="239" y="160" fill="var(--foreground)" font-size="7.7" font-weight="700">Active Contour / Max Height:</text>
+        <text x="239" y="174" fill="var(--muted-foreground)" font-size="7.5">Events + Lazy Max &rarr; LC #218</text>
+        <text x="239" y="194" fill="var(--foreground)" font-size="7.7" font-weight="700">Capital / Resource Unlock:</text>
+        <text x="239" y="206" fill="var(--muted-foreground)" font-size="7.5">Sorted Cap + Max &rarr; LC #502</text>
+
+        <!-- Right Branch: Pure Priority Queues -->
+        <rect x="444" y="88" width="202" height="126" rx="8" fill="color-mix(in srgb, var(--success) 9%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+        <text x="545" y="106" text-anchor="middle" fill="var(--success)" font-size="8.5" font-weight="700">TOP-K, MERGE &amp; GREEDY</text>
+        <text x="454" y="126" fill="var(--foreground)" font-size="7.7" font-weight="700">Top-K / K Closest:</text>
+        <text x="454" y="140" fill="var(--muted-foreground)" font-size="7.5">Bounded size-K &rarr; LC #215, #973</text>
+        <text x="454" y="160" fill="var(--foreground)" font-size="7.7" font-weight="700">Merge K Sorted Streams:</text>
+        <text x="454" y="174" fill="var(--muted-foreground)" font-size="7.5">K-way Min-Heap &rarr; LC #23</text>
+        <text x="454" y="194" fill="var(--foreground)" font-size="7.7" font-weight="700">Spacing / Cooldown:</text>
+        <text x="454" y="206" fill="var(--muted-foreground)" font-size="7.5">Max-Heap + Queue &rarr; LC #621, #767</text>
+      </svg>
+      <figcaption class="figure-caption">Figure 60.3 — Every Part VI coding problem resolves cleanly to one of these three structural branches; never waste time trying DP when monotonic sweep + heap achieves O(N log N)!</figcaption>
+    </figure>
+
+    <!-- Table 60.2: Complete Part VI Algorithmic Reference Table -->
+    <div tabindex="0" role="region" aria-labelledby="tbl602-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="tbl602-cap" class="text-left text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)] pb-2">Table 60.2 · Complete Part VI Coding Reference Matrix (Days 51–60)</caption>
+        <thead>
+          <tr>
+            <th scope="col">Day &amp; Problem</th>
+            <th scope="col">Core Pattern</th>
+            <th scope="col">Time / Space</th>
+            <th scope="col">Interview Gotcha to Remember</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td data-label="Day &amp; Problem"><strong>D51 · LC #56 / #57</strong></td>
+            <td data-label="Core Pattern">Sort-by-Start Merge / 3-Phase Insert</td>
+            <td data-label="Time / Space">O(N log N) / O(N)</td>
+            <td data-label="Interview Gotcha to Remember">Always update merged end with <code class="inline-code">max(prev_end, cur_end)</code> for contained intervals</td>
+          </tr>
+          <tr>
+            <td data-label="Day &amp; Problem"><strong>D52 · LC #253 / #435</strong></td>
+            <td data-label="Core Pattern">End-Time Min-Heap / Sort-by-End Greedy</td>
+            <td data-label="Time / Space">O(N log N) / O(N)</td>
+            <td data-label="Interview Gotcha to Remember">LC #435 MUST sort by end time; touching boundaries (<code class="inline-code">end == start</code>) do NOT overlap</td>
+          </tr>
+          <tr>
+            <td data-label="Day &amp; Problem"><strong>D53 / D56 · LC #215 / #973</strong></td>
+            <td data-label="Core Pattern">Fixed-Size K Heap / Quickselect</td>
+            <td data-label="Time / Space">O(N log K) / O(K)</td>
+            <td data-label="Interview Gotcha to Remember">Use squared distance <code class="inline-code">x*x + y*y</code> (no <code class="inline-code">sqrt</code>); Max-Heap of size K for K smallest</td>
+          </tr>
+          <tr>
+            <td data-label="Day &amp; Problem"><strong>D54 / D57 · LC #621 / #767</strong></td>
+            <td data-label="Core Pattern">Max-Freq Heap + Cooldown / Prev Hold</td>
+            <td data-label="Time / Space">O(N log A) / O(A)</td>
+            <td data-label="Interview Gotcha to Remember">Alphabet size <code class="inline-code">A &le; 26</code> is constant; LC #767 early fail if <code class="inline-code">max_f &gt; (n+1)//2</code></td>
+          </tr>
+          <tr>
+            <td data-label="Day &amp; Problem"><strong>D55 · LC #23</strong></td>
+            <td data-label="Core Pattern">K-Way Streaming Min-Heap</td>
+            <td data-label="Time / Space">O(N log K) / O(K)</td>
+            <td data-label="Interview Gotcha to Remember">Include tie-breaker index <code class="inline-code">(node.val, i, node)</code> so Python never compares <code class="inline-code">ListNode</code> objects!</td>
+          </tr>
+          <tr>
+            <td data-label="Day &amp; Problem"><strong>D58 · LC #502 IPO</strong></td>
+            <td data-label="Core Pattern">Sorted Threshold Unlock + Profit Max-Heap</td>
+            <td data-label="Time / Space">O((N+K) log N) / O(N)</td>
+            <td data-label="Interview Gotcha to Remember">Capital never decreases; stop early if Max-Heap empties before <code class="inline-code">k</code> picks</td>
+          </tr>
+          <tr>
+            <td data-label="Day &amp; Problem"><strong>D59 · LC #1851</strong></td>
+            <td data-label="Core Pattern">Offline Query Sort + Lazy Min-Heap</td>
+            <td data-label="Time / Space">O((N+Q) log N + Q log Q)</td>
+            <td data-label="Interview Gotcha to Remember">Deduplicate queries via <code class="inline-code">sorted(set(queries))</code> and lazily pop <code class="inline-code">heap[0][1] &lt; q</code></td>
+          </tr>
+          <tr>
+            <td data-label="Day &amp; Problem"><strong>D60 · LC #218 Skyline</strong></td>
+            <td data-label="Core Pattern">Sweep-Line Events + Lazy Max-Heap</td>
+            <td data-label="Time / Space">O(N log N) / O(N)</td>
+            <td data-label="Interview Gotcha to Remember">Signed-height event sort <code class="inline-code">(x, -h)</code> for enters and <code class="inline-code">(x, +h)</code> for exits resolves ALL ties!</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- Figure 60.4: Lazy Deletion Mechanics in Python heapq -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 176" class="w-full h-auto" role="img" aria-labelledby="fig604-title fig604-desc">
+        <title id="fig604-title">Figure 60.4: Lazy Deletion in Python heapq — O(log N) Amortized Arbitrary Removal</title>
+        <desc id="fig604-desc">Side-by-side diagram showing how a Counter hash map of pending removals works with Python heapq: Exit event increments delayed[h] in O(1); before reading the current max height, a while loop pops heap[0] whenever delayed[-heap[0]] is positive and decrements the counter, guaranteeing exact O(log N) amortized deletion without O(N) linear heap scans.</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">PYTHON HEAPQ SUPERPOWER · O(log N) LAZY DELETION VIA TOMBSTONE MAP</text>
+
+        <!-- Step 1 -->
+        <rect x="12" y="36" width="198" height="122" rx="8" fill="var(--content)" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="111" y="54" text-anchor="middle" fill="var(--primary)" font-size="8.4" font-weight="700">1. EXIT EVENT AT x</text>
+        <text x="111" y="76" text-anchor="middle" fill="var(--foreground)" font-size="8" font-family="monospace">delayed[height] += 1</text>
+        <text x="111" y="98" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.6">Do NOT scan heap in O(N)!</text>
+        <text x="111" y="114" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.6">Just record tombstone count</text>
+        <text x="111" y="142" text-anchor="middle" fill="var(--success)" font-size="7.6" font-weight="700">Cost: Strict O(1)</text>
+
+        <text x="220" y="100" text-anchor="middle" fill="var(--primary)" font-size="12" font-weight="700">&rarr;</text>
+
+        <!-- Step 2 -->
+        <rect x="230" y="36" width="212" height="122" rx="8" fill="color-mix(in srgb, var(--warning) 9%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
+        <text x="336" y="54" text-anchor="middle" fill="var(--warning)" font-size="8.4" font-weight="700">2. PRUNE ONLY THE ROOT</text>
+        <text x="336" y="76" text-anchor="middle" fill="var(--foreground)" font-size="7.9" font-family="monospace">while delayed[-heap[0]] &gt; 0:</text>
+        <text x="336" y="94" text-anchor="middle" fill="var(--foreground)" font-size="7.9" font-family="monospace">  h = -heappop(heap)</text>
+        <text x="336" y="112" text-anchor="middle" fill="var(--foreground)" font-size="7.9" font-family="monospace">  delayed[h] -= 1</text>
+        <text x="336" y="142" text-anchor="middle" fill="var(--warning)" font-size="7.6" font-weight="700">Every item popped &le; 1 time!</text>
+
+        <text x="452" y="100" text-anchor="middle" fill="var(--primary)" font-size="12" font-weight="700">&rarr;</text>
+
+        <!-- Step 3 -->
+        <rect x="462" y="36" width="186" height="122" rx="8" fill="color-mix(in srgb, var(--success) 9%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+        <text x="555" y="54" text-anchor="middle" fill="var(--success)" font-size="8.4" font-weight="700">3. READ TRUE MAX</text>
+        <text x="555" y="78" text-anchor="middle" fill="var(--foreground)" font-size="8" font-family="monospace">cur_max = -heap[0]</text>
+        <text x="555" y="100" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.6">Seed heap with sentinel [0]</text>
+        <text x="555" y="116" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.6">so empty skyline = ground 0!</text>
+        <text x="555" y="142" text-anchor="middle" fill="var(--success)" font-size="7.6" font-weight="700">Total Sweep: O(N log N)</text>
+      </svg>
+      <figcaption class="figure-caption">Figure 60.4 — Tombstone lazy deletion unlocks TreeMap/Multiset deletion speed inside standard Python heapq—an essential trick for LC #218 (Skyline) and LC #480 (Sliding Window Median).</figcaption>
+    </figure>
+  </section>
+
+  <!-- SECTION 3: 20% CODING BLOCK -->
+  <section class="space-y-5 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-2">
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · Part VI Capstone · ~12 Minutes</p>
+      <h3 class="section-heading font-bold">3. Sweep-Line Capstone: <code class="inline-code">The Skyline Problem</code> (LC #218)</h3>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">LC #218 (The Skyline Problem)</strong> is one of the most famous Hard sweep-line problems in Big Tech interviews. Given rectangular buildings <code class="inline-code">[left, right, height]</code>, return the list of critical <code class="inline-code">[x, y]</code> keypoints where the outer silhouette changes elevation (ending at ground height <code class="inline-code">0</code>).
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        Convert each building into two events: an <strong class="text-[var(--foreground)]">enter event <code class="inline-code">(left, -height)</code></strong> and an <strong class="text-[var(--foreground)]">exit event <code class="inline-code">(right, +height)</code></strong>! Why does this single signed-tuple encoding solve ALL three infamous edge-case tie-breakers automatically when sorted ascending?
+      </p>
+      <ol class="list-decimal pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+        <li><strong class="text-[var(--foreground)]">Two buildings START at the same <code class="inline-code">x</code>:</strong> Larger height has more negative <code class="inline-code">-h</code> (e.g., <code class="inline-code">-15 &lt; -10</code>), so the taller building enters FIRST—preventing a bogus intermediate step at height 10!</li>
+        <li><strong class="text-[var(--foreground)]">Two buildings END at the same <code class="inline-code">x</code>:</strong> Smaller positive <code class="inline-code">+h</code> exits FIRST (e.g., <code class="inline-code">+10 &lt; +15</code>), so the shorter building drops silently underneath the taller one—preventing a bogus drop before the taller exits!</li>
+        <li><strong class="text-[var(--foreground)]">One building ENDS and another STARTS at the same <code class="inline-code">x</code>:</strong> Negative enters (<code class="inline-code">-h</code>) ALWAYS sort before positive exits (<code class="inline-code">+h</code>), so the new building enters BEFORE the old exits—preventing a false dip down to ground height <code class="inline-code">0</code>!</li>
+      </ol>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 60.2 · Python — LC #218 The Skyline Problem (Signed Sweep-Line Events + Lazy-Deletion Max-Heap · O(N log N))</p>
+<pre class="book-code"><code class="language-python">import heapq
+from collections import Counter
+
+
+def get_skyline(buildings: list[list[int]]) -&gt; list[list[int]]:
+    """
+    LC #218: Sweep-Line Events + Lazy-Deletion Max-Heap.
+    Event encoding:
+      - Enter: (left, -height)  -&gt; taller starts first; starts precede exits at same x!
+      - Exit:  (right, +height) -&gt; shorter exits first!
+    Time: O(N log N) | Space: O(N)
+    """
+    events: list[tuple[int, int]] = []
+    for left, right, height in buildings:
+        events.append((left, -height))
+        events.append((right, height))
+    events.sort()
+
+    # Max-Heap storing negated heights, seeded with ground level 0
+    max_heap: list[int] = [0]
+    delayed: Counter[int] = Counter()
+    skyline: list[list[int]] = []
+    prev_max = 0
+
+    for x, h in events:
+        if h &lt; 0:
+            heapq.heappush(max_heap, h)        # Enter building (already negative!)
+        else:
+            delayed[h] += 1                    # Exit building -&gt; record O(1) tombstone
+
+        # Lazily prune dead heights sitting at the heap root
+        while delayed[-max_heap[0]] &gt; 0:
+            dead_h = -heapq.heappop(max_heap)
+            delayed[dead_h] -= 1
+
+        curr_max = -max_heap[0]
+        if curr_max != prev_max:               # Height contour changed -&gt; emit keypoint!
+            skyline.append([x, curr_max])
+            prev_max = curr_max
+
+    return skyline</code></pre>
+    </div>
+
+    <!-- Figure 60.5: LC #218 Skyline Sweep-Line Visualization -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 202" class="w-full h-auto" role="img" aria-labelledby="fig605-title fig605-desc">
+        <title id="fig605-title">Figure 60.5: LC #218 The Skyline Problem — Signed Sweep-Line Events &amp; Contour Keypoints</title>
+        <desc id="fig605-desc">Visual plot of three overlapping buildings [2,9,10], [3,7,15], [5,12,12] on an x-y coordinate grid with highlighted upper skyline contour keypoints at (2,10), (3,15), (7,12), and (12,0), alongside the sorted event trace showing why negative enters and positive exits handle all tie-breakers automatically.</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">LC #218 · SWEEP-LINE CONTOUR &amp; TIE-BREAKER PROOF</text>
+
+        <!-- Plot area -->
+        <rect x="14" y="34" width="330" height="154" rx="8" fill="var(--content)" stroke="var(--primary)" stroke-width="1.4" />
+
+        <!-- Baseline -->
+        <line x1="34" y1="162" x2="326" y2="162" stroke="var(--border)" stroke-width="1.5" />
+
+        <!-- Building 1: [2,9,10] -->
+        <rect x="64" y="102" width="154" height="60" fill="color-mix(in srgb, var(--primary) 16%, transparent)" stroke="var(--primary)" stroke-dasharray="3 2" />
+        <!-- Building 2: [3,7,15] -->
+        <rect x="86" y="72" width="88" height="90" fill="color-mix(in srgb, var(--chart-2) 18%, transparent)" stroke="var(--chart-2)" stroke-dasharray="3 2" />
+        <!-- Building 3: [5,12,12] -->
+        <rect x="130" y="90" width="154" height="72" fill="color-mix(in srgb, var(--warning) 18%, transparent)" stroke="var(--warning)" stroke-dasharray="3 2" />
+
+        <!-- Skyline bold silhouette -->
+        <polyline points="64,162 64,102 86,102 86,72 174,72 174,90 284,90 284,162" fill="none" stroke="var(--success)" stroke-width="2.6" />
+
+        <!-- Keypoint dots -->
+        <circle cx="64" cy="102" r="4" fill="var(--success)" />
+        <text x="48" y="96" fill="var(--success)" font-size="7.6" font-weight="700">(2,10)</text>
+
+        <circle cx="86" cy="72" r="4" fill="var(--success)" />
+        <text x="88" y="64" fill="var(--success)" font-size="7.6" font-weight="700">(3,15)</text>
+
+        <circle cx="174" cy="90" r="4" fill="var(--success)" />
+        <text x="178" y="83" fill="var(--success)" font-size="7.6" font-weight="700">(7,12)</text>
+
+        <circle cx="284" cy="162" r="4" fill="var(--success)" />
+        <text x="288" y="156" fill="var(--success)" font-size="7.6" font-weight="700">(12,0)</text>
+
+        <text x="179" y="179" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.5">Buildings: [2,9,10], [3,7,15], [5,12,12]</text>
+
+        <!-- Event Trace Right -->
+        <rect x="358" y="34" width="290" height="154" rx="8" fill="var(--card)" stroke="var(--chart-2)" stroke-width="1.4" />
+        <text x="503" y="52" text-anchor="middle" fill="var(--chart-2)" font-size="8.6" font-weight="700">SORTED EVENTS &rarr; ACTIVE MAX</text>
+
+        <text x="370" y="73" fill="var(--success)" font-size="7.9" font-family="monospace">(2,-10) push 10 &rarr; max=10 emit [2,10]</text>
+        <text x="370" y="90" fill="var(--success)" font-size="7.9" font-family="monospace">(3,-15) push 15 &rarr; max=15 emit [3,15]</text>
+        <text x="370" y="107" fill="var(--muted-foreground)" font-size="7.9" font-family="monospace">(5,-12) push 12 &rarr; max=15 (no change)</text>
+        <text x="370" y="124" fill="var(--success)" font-size="7.9" font-family="monospace">(7,+15) pop  15 &rarr; max=12 emit [7,12]</text>
+        <text x="370" y="141" fill="var(--muted-foreground)" font-size="7.9" font-family="monospace">(9,+10) lazy 10 &rarr; max=12 (buried!)</text>
+        <text x="370" y="158" fill="var(--success)" font-size="7.9" font-family="monospace">(12,+12) prune 12,10 &rarr; 0 emit [12,0]</text>
+        <text x="370" y="177" fill="var(--warning)" font-size="7.5" font-weight="700">Notice x=9: 10 stayed buried until x=12!</text>
+      </svg>
+      <figcaption class="figure-caption">Figure 60.5 — At x=9, building height 10 exits lazily in O(1) while height 12 remains the active roof; both dead heights 12 and 10 get pruned cleanly at x=12 revealing sentinel ground 0!</figcaption>
+    </figure>
+  </section>
+
+  <!-- RAPID RETENTION CHECK -->
+  <section class="space-y-4 pt-4 border-t border-[var(--border)] measure">
+    <h3 class="section-heading font-bold">4. 3-Minute Rapid Retention Check</h3>
+    <div class="space-y-3 text-sm text-[var(--muted-foreground)]">
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q1: What is the exact priority scan order a Staff/EM reviewer uses on a live 200-line pull request?</p>
+        <p>Pass 1: Security &amp; Tenant AuthZ (BOLA/SSRF); Pass 2: Data/Money Atomicity &amp; Idempotency; Pass 3: Concurrency, Bounded Resources &amp; Timeouts; Pass 4: Rollout Compatibility &amp; Observability; Pass 5: Tests, Reuse &amp; Systemic CI Prevention—never top-to-bottom starting with style nits!</p>
+      </div>
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q2: How do you maintain fast DORA PR lead times without lowering the engineering quality bar?</p>
+        <p>Enforce Conventional Comments separating <code class="inline-code">blocking</code> from <code class="inline-code">nit</code>, establish a 4-hour first-response SLA on small stacked PRs (&le;300 lines), practice "Approve with Nits" when zero blocking risks exist, and hop on a 10-minute sync call if any comment thread passes two back-and-forth rounds.</p>
+      </div>
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q3: When solving an interval problem, how do you immediately decide between sorting by START vs sorting by END?</p>
+        <p>Sort by START (<code class="inline-code">left</code>) whenever merging overlapping ranges, tracking active simultaneous intervals, or sweeping queries left-to-right (LC #56, #253, #1851, #218). Sort by END (<code class="inline-code">right</code>) whenever maximizing the count of non-overlapping intervals or minimizing removals (LC #435).</p>
+      </div>
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q4: In LC #218 (The Skyline Problem), why do we encode enter events as <code class="inline-code">(x, -h)</code> and exit events as <code class="inline-code">(x, +h)</code>?</p>
+        <p>Ascending tuple sort then processes (1) taller enters before shorter enters at the same <code class="inline-code">x</code>, (2) shorter exits before taller exits at the same <code class="inline-code">x</code>, and (3) all enters before any exits at touching boundaries—preventing every phantom step or false drop to zero automatically!</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- FURTHER READING -->
+  <section class="space-y-3 pt-4 border-t border-[var(--border)] measure">
+    <h3 class="section-heading font-bold">Optional Further Reading</h3>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><a href="https://google.github.io/eng-practices/review/reviewer/" target="_blank" rel="noopener noreferrer" class="underline text-[var(--primary)]">Google Engineering Practices · How to Do a Code Review</a> — Gold-standard guidelines on speed, continuous improvement over perfection, and respectful feedback framing.</li>
+      <li><a href="https://conventionalcomments.org/" target="_blank" rel="noopener noreferrer" class="underline text-[var(--primary)]">Conventional Comments Specification</a> — Lightweight comment prefixes (<code class="inline-code">issue</code>, <code class="inline-code">suggestion</code>, <code class="inline-code">nitpick</code>, <code class="inline-code">praise</code>) that eliminate review ambiguity across distributed teams.</li>
+      <li><a href="https://cp-algorithms.com/geometry/length-of-segments-union.html" target="_blank" rel="noopener noreferrer" class="underline text-[var(--primary)]">CP-Algorithms · Sweep-Line Event Geometry</a> — Concise mathematical foundation behind coordinate sweep algorithms and active-set invariants.</li>
+    </ul>
+  </section>
+
+  <footer class="pt-6 border-t border-[var(--border)] flex items-center justify-between">
+    <label class="completion-check">
+      <input type="checkbox" data-day="60" />
+      <span>Mark Day 60 Complete</span>
+    </label>
+    <span class="text-xs text-[var(--muted-foreground)]">Next: Part VII · Day 61 · Production Debugging #1 (CPU Spikes, Flamegraphs &amp; DP Intro)</span>
+  </footer>
+</article>
