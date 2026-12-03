@@ -1,0 +1,413 @@
+<article id="day-70" tabindex="-1" data-part="7" data-nav="Day 70 · Part VII Synthesis & Burst Balloons DP" data-time="~60 min (80/20)" class="space-y-10">
+  <header class="space-y-3 measure">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 70 of 90 · Part VII Synthesis: Production Debugging, Reliability &amp; Dynamic Programming · ~48 min reading + ~12 min coding</p>
+    <h2 class="day-heading font-bold">Part VII Synthesis: The 3 AM War-Room Triage Tree &amp; Complete 1D / 2D / Interval Dynamic Programming Cheat Sheet</h2>
+    <p class="text-[var(--muted-foreground)]">
+      Synthesize Days 61–69 into two career-defining reference playbooks: (1) the unified 3 AM Incident Commander Triage Tree &amp; Reliability Defense-in-Depth checklist spanning CPU, memory, pools, traces, APIs, testing, chaos, supply chain, and PWAs; and (2) the Complete Dynamic Programming Pattern Router crowned by the classic Hard Interval DP capstone (LC #312 Burst Balloons).
+    </p>
+  </header>
+
+  <section class="nutshell-box measure space-y-2.5">
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · Part VII Capstone (48 Min Reading / 12 Min Coding)</p>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><strong class="text-[var(--foreground)]">Mitigate customer pain FIRST; hunt the root cause SECOND:</strong> At 3 AM, rollback bad deploys, toggle kill-switch flags, shed load, or run Zonal Shift in the first 5 minutes—never let customers bleed for 45 minutes while engineers debate a heap dump!</li>
+      <li><strong class="text-[var(--foreground)]">Every Sev-1 alert maps cleanly to one of 5 telemetry branches:</strong> (1) Deploy/Flag Diff, (2) On-CPU / CFS Throttling, (3) Memory / Pool / Eviction Cascade, (4) Distributed Trace / Retry / 5s DNS Stall, or (5) Zonal / Third-Party Gray Failure!</li>
+      <li><strong class="text-[var(--foreground)]">Reliability is engineered BEFORE 3 AM via Defense-in-Depth:</strong> Testing Trophy + Pact contracts + Chaos Game Days + SLSA v1.2 zero-trust CI + Additive API versioning prevent 80% of incidents from ever reaching production!</li>
+      <li><strong class="text-[var(--foreground)]">Every Dynamic Programming interview question belongs to 1 of 7 archetypes:</strong> Linear Rolling, Unbounded/0-1 Knapsack, Prefix/LIS, 2D Grid, Two-Sequence Matrix, Finite State Machine, and Interval DP!</li>
+      <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Part VII Capstone — Reverse-Thinking Interval DP (<em>Burst Balloons</em>, LC #312) in <code class="inline-code">O(N^3)</code> time!</li>
+    </ul>
+  </section>
+
+  <!-- SECTION 1 -->
+  <section class="space-y-6">
+    <div class="measure space-y-4">
+      <h3 class="section-heading font-bold">1. The Unified 3 AM War-Room Triage Tree &amp; Incident Commander Cadence</h3>
+      <p class="text-[var(--muted-foreground)]">
+        Across Days 61–69 you mastered every operational layer of modern production systems: eBPF differential flamegraphs, Kubernetes CFS throttling, Node/JVM/Go memory leaks, PgBouncer transaction pool starvation, Redis eviction cascades, OpenTelemetry waterfall shapes, retry budgets, exact 5-second <code class="inline-code">ndots:5</code> DNS stalls, additive API evolution, Pact contracts, Chaos Game Days, SLSA v1.2 zero-trust pipelines, and local-first PWAs. In a real 3 AM Sev-1 war room (or an Amazon/Google/Meta Staff Operational Readiness interview), your job as Incident Commander is <strong class="text-[var(--foreground)]">ruthless prioritization under pressure</strong>.
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        Burn this <strong class="text-[var(--foreground)]">First-5-Minutes Commander Protocol</strong> into muscle memory:
+      </p>
+      <ol class="list-decimal pl-5 space-y-2 text-[var(--muted-foreground)]">
+        <li><strong class="text-[var(--foreground)]">Minute 0–1 (Stabilize Command &amp; Check Recent Changes):</strong> Declare one Incident Commander (IC), one Communications Lead (status page + exec updates every 15 minutes), and one Technical Lead. First question ALWAYS: <em>"What deployed, toggled a feature flag, or rotated a secret/cert in the last 60 minutes?"</em> Over 65% of Sev-1 incidents correlate directly with a recent change—roll back FIRST and inspect diffs afterward!</li>
+        <li><strong class="text-[var(--foreground)]">Minute 1–3 (Classify the Blast Signature via Golden Signals):</strong>
+          <br />&bull; <em>Single AZ elevated 5xx/latency?</em> Execute Zonal Shift immediately!
+          <br />&bull; <em>CPU &gt;80% OR <code class="inline-code">nr_throttled &gt; 5%</code>?</em> Pull eBPF diff flamegraph + check CFS limits!
+          <br />&bull; <em>CPU low, RAM rising, <code class="inline-code">cl_waiting &gt; 0</code>?</em> Check Redis <code class="inline-code">evicted_keys</code> + Postgres <code class="inline-code">idle in transaction</code>—DO NOT blindly scale app pods!
+          <br />&bull; <em>Multi-hop latency climbing or crisp 5.000s plateaus?</em> Open OTel slow trace waterfall for N+1 staircase, retry storm sawtooth, or K8s DNS <code class="inline-code">conntrack</code> drops!</li>
+        <li><strong class="text-[var(--foreground)]">Minute 3–5 (Stop the Bleeding):</strong> Shed non-critical load via operational kill-switches, enable rate limits/circuit breakers, or fail open/cached on Tier-2 dependencies to protect Tier-0 checkout/auth SLOs!</li>
+        <li><strong class="text-[var(--foreground)]">Post-Recovery (Blameless Post-Mortem With Structural Actions):</strong> Never write <em>"Engineer X will be more careful next time"</em> as a remediation item! Every Sev-1 action item must be structural and verifiable: a CI static/Pact/migration gate, a server-side timeout fuse, an automated continuous chaos probe, or a concrete alert/runbook fix with an owner and 2-week due date!</li>
+      </ol>
+    </div>
+
+    <!-- Figure 70.1: The Master 3 AM War-Room Triage Decision Tree -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 228" class="w-full h-auto" role="img" aria-labelledby="fig701-title fig701-desc">
+        <title id="fig701-title">Figure 70.1: Master 3 AM Sev-1 War-Room Triage Tree (First 5 Minutes)</title>
+        <desc id="fig701-desc">Decision tree starting from Sev-1 Alert -> Step 0 Check Recent Deploy/Flag (Rollback Immediately!) -> Four parallel diagnostic tracks: Track A Single-AZ Gray Failure (Zonal Shift), Track B On-CPU/CFS Throttling (Diff Flamegraph), Track C Memory/PgBouncer/Redis Cascade (Check cl_waiting &amp; idle-in-tx, shed load), Track D Multi-Hop Trace/DNS/Retry (OTel waterfall, Retry Budget, NodeLocal DNS).</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">3 AM WAR-ROOM TRIAGE TREE · MITIGATE IN 5 MINUTES, ROOT-CAUSE SAFELY AFTERWARD</text>
+
+        <!-- Step 0 Root -->
+        <rect x="130" y="32" width="400" height="34" rx="7" fill="color-mix(in srgb, var(--error) 12%, var(--card))" stroke="var(--error)" stroke-width="1.5" />
+        <text x="330" y="53" text-anchor="middle" fill="var(--error)" font-size="8.4" font-weight="700">GATE 0: DEPLOY / FLAG / CONFIG CHANGE IN LAST 60m? &rarr; ROLLBACK FIRST!</text>
+
+        <!-- Branches -->
+        <line x1="200" y1="66" x2="88" y2="94" stroke="var(--primary)" stroke-width="1.4" />
+        <line x1="290" y1="66" x2="250" y2="94" stroke="var(--warning)" stroke-width="1.4" />
+        <line x1="370" y1="66" x2="412" y2="94" stroke="var(--chart-2)" stroke-width="1.4" />
+        <line x1="460" y1="66" x2="574" y2="94" stroke="var(--success)" stroke-width="1.4" />
+
+        <!-- Track A -->
+        <rect x="12" y="94" width="152" height="122" rx="8" fill="var(--content)" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="88" y="112" text-anchor="middle" fill="var(--primary)" font-size="8.1" font-weight="700">A. CPU / p99 SPIKE</text>
+        <text x="22" y="131" fill="var(--foreground)" font-size="7.4">&bull; CPU &gt;80%: eBPF diff</text>
+        <text x="22" y="146" fill="var(--foreground)" font-size="7.4">&bull; CPU low: CFS throttled</text>
+        <text x="22" y="161" fill="var(--foreground)" font-size="7.4">&bull; Check GC / mutex wait</text>
+        <text x="22" y="182" fill="var(--muted-foreground)" font-size="7.2">Action: Kill-switch /</text>
+        <text x="22" y="195" fill="var(--primary)" font-size="7.2" font-weight="700">raise CFS limits (D61)</text>
+
+        <!-- Track B -->
+        <rect x="174" y="94" width="152" height="122" rx="8" fill="color-mix(in srgb, var(--warning) 8%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
+        <text x="250" y="112" text-anchor="middle" fill="var(--warning)" font-size="8.1" font-weight="700">B. RAM / POOL CASCADE</text>
+        <text x="184" y="131" fill="var(--foreground)" font-size="7.4">&bull; PgBouncer cl_waiting</text>
+        <text x="184" y="146" fill="var(--foreground)" font-size="7.4">&bull; PG idle in transaction</text>
+        <text x="184" y="161" fill="var(--foreground)" font-size="7.4">&bull; Redis evicted_keys</text>
+        <text x="184" y="182" fill="var(--error)" font-size="7.2" font-weight="700">DON'T scale app pods!</text>
+        <text x="184" y="195" fill="var(--warning)" font-size="7.2" font-weight="700">Shed load / kill tx (D62)</text>
+
+        <!-- Track C -->
+        <rect x="336" y="94" width="152" height="122" rx="8" fill="color-mix(in srgb, var(--chart-2) 8%, var(--card))" stroke="var(--chart-2)" stroke-width="1.4" />
+        <text x="412" y="112" text-anchor="middle" fill="var(--chart-2)" font-size="8.1" font-weight="700">C. TRACE / NET / DNS</text>
+        <text x="346" y="131" fill="var(--foreground)" font-size="7.4">&bull; Staircase = N+1 loop</text>
+        <text x="346" y="146" fill="var(--foreground)" font-size="7.4">&bull; Sawtooth = Retry storm</text>
+        <text x="346" y="161" fill="var(--foreground)" font-size="7.4">&bull; Exact 5.0s = K8s DNS</text>
+        <text x="346" y="182" fill="var(--muted-foreground)" font-size="7.2">Action: Cap retries,</text>
+        <text x="346" y="195" fill="var(--chart-2)" font-size="7.2" font-weight="700">check conntrack (D63)</text>
+
+        <!-- Track D -->
+        <rect x="498" y="94" width="150" height="122" rx="8" fill="color-mix(in srgb, var(--success) 8%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+        <text x="573" y="112" text-anchor="middle" fill="var(--success)" font-size="8.1" font-weight="700">D. ZONAL / 3P FAILURE</text>
+        <text x="508" y="131" fill="var(--foreground)" font-size="7.4">&bull; Errors isolated to 1 AZ</text>
+        <text x="508" y="146" fill="var(--foreground)" font-size="7.4">&bull; Tier-2 API brownout</text>
+        <text x="508" y="161" fill="var(--foreground)" font-size="7.4">&bull; Expired TLS / DNS</text>
+        <text x="508" y="182" fill="var(--muted-foreground)" font-size="7.2">Action: Zonal Shift &amp;</text>
+        <text x="508" y="195" fill="var(--success)" font-size="7.2" font-weight="700">degraded mode (D66)</text>
+      </svg>
+      <figcaption class="figure-caption">Figure 70.1 — Keep this single-page triage tree linked at the top of every on-call runbook so engineers classify any Sev-1 accurately before touching production knobs.</figcaption>
+    </figure>
+
+    <!-- Table 70.1: Part VII Reliability Defense-in-Depth Summary -->
+    <div tabindex="0" role="region" aria-labelledby="tbl701-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="tbl701-cap" class="text-left text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)] pb-2">Table 70.1 · Part VII Defense-in-Depth Engineering Reliability Checklist (Days 61–69)</caption>
+        <thead>
+          <tr>
+            <th scope="col">Pillar</th>
+            <th scope="col">Preventive Architecture Control</th>
+            <th scope="col">Target Production Signal / SLO</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td data-label="Pillar"><strong>Observability (D61–63)</strong></td>
+            <td data-label="Preventive Architecture Control">eBPF continuous profiling + OTel tail sampling + PgBouncer/Redis alerts</td>
+            <td data-label="Target Production Signal / SLO">100% error/p99 trace capture at &lt;1% profiling CPU overhead</td>
+          </tr>
+          <tr>
+            <td data-label="Pillar"><strong>API &amp; Contract Craft (D64–65)</strong></td>
+            <td data-label="Preventive Architecture Control">Keyset cursors, body-hashed idempotency, <code class="inline-code">oasdiff</code>/<code class="inline-code">buf</code>, Pact <code class="inline-code">can-i-deploy</code></td>
+            <td data-label="Target Production Signal / SLO">Zero unplanned breaking changes; sub-8 min hermetic CI</td>
+          </tr>
+          <tr>
+            <td data-label="Pillar"><strong>Chaos &amp; Security (D66–67)</strong></td>
+            <td data-label="Preventive Architecture Control">Quarterly brownout/AZ Game Days + SLSA v1.2 + Cosign + CycloneDX/VEX</td>
+            <td data-label="Target Production Signal / SLO">N-1 static AZ stability; zero static CI keys; &lt;24h P0 CVE patch</td>
+          </tr>
+          <tr>
+            <td data-label="Pillar"><strong>Frontend / PWA (D68)</strong></td>
+            <td data-label="Preventive Architecture Control">SQLite WASM + OPFS in Web Worker + FIFO Outbox + Conflict Drawer</td>
+            <td data-label="Target Production Signal / SLO">Field p75 LCP &le; 2.5 s, INP &le; 200 ms, CLS &le; 0.1, 0 silent data loss</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- SECTION 2 -->
+  <section class="space-y-6 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-4">
+      <h3 class="section-heading font-bold">2. The Complete Dynamic Programming Pattern Router (Days 61–70)</h3>
+      <p class="text-[var(--muted-foreground)]">
+        Over the past ten days you solved the entire core Big Tech Dynamic Programming syllabus—spanning 1D linear DP, circular reduction, unbounded and 0/1 knapsack, prefix-split reachability, Patience-Sorting LIS, 2D grids, two-sequence alignment, finite state machines, and today's Interval DP! In a real interview, recognize DP within 30 seconds by checking two properties: <strong class="text-[var(--foreground)]">Optimal Substructure</strong> (the optimal answer builds from optimal smaller subproblems) and <strong class="text-[var(--foreground)]">Overlapping Subproblems</strong> (naive recursion recomputes the exact same state exponentially).
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        Whenever you feel stuck translating a recursive thought into bottom-up loops during a timed round, remember the <strong class="text-[var(--foreground)]">Top-Down Memoization Escape Hatch</strong>: write the exact recursive function with Python's <code class="inline-code">@lru_cache(None)</code> FIRST so you have a 100% working, optimal-time solution on the board in 4 minutes! Only THEN convert it to bottom-up tabulation (and space-compress rows) if the interviewer asks to optimize constant factors or eliminate recursion stack depth!
+      </p>
+    </div>
+
+    <!-- Figure 70.2: The 7-Archetype DP Pattern Router -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 220" class="w-full h-auto" role="img" aria-labelledby="fig702-title fig702-desc">
+        <title id="fig702-title">Figure 70.2: The 20-Second Dynamic Programming Pattern Router (7 Core Archetypes)</title>
+        <desc id="fig702-desc">Visual decision grid mapping prompt clues directly to the 7 DP archetypes: Linear/Circular (LC 70/198/213), Knapsack Forward vs Reverse (LC 322 vs 416), Prefix/LIS (LC 139/300), 2D Grid (LC 62), Two-Sequence String Matrix (LC 1143/72), Finite State Machine (LC 309), and Interval Split-on-k DP (LC 312).</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">20-SECOND DP PATTERN ROUTER · MAP THE PROMPT CLUE TO THE EXACT RECURRENCE</text>
+
+        <!-- Row 1 (3 boxes) -->
+        <rect x="12" y="34" width="204" height="82" rx="8" fill="var(--content)" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="114" y="51" text-anchor="middle" fill="var(--primary)" font-size="8.2" font-weight="700">1. LINEAR / CIRCULAR (O(1) RAM)</text>
+        <text x="22" y="70" fill="var(--foreground)" font-size="7.5">Clue: adjacent constraint / steps</text>
+        <text x="22" y="86" fill="var(--muted-foreground)" font-size="7.4" font-family="monospace">max(prev1, prev2 + x)</text>
+        <text x="22" y="104" fill="var(--primary)" font-size="7.4" font-weight="700">LC #70, #198, #213 (2 slices)</text>
+
+        <rect x="228" y="34" width="204" height="82" rx="8" fill="var(--content)" stroke="var(--chart-2)" stroke-width="1.4" />
+        <text x="330" y="51" text-anchor="middle" fill="var(--chart-2)" font-size="8.2" font-weight="700">2. KNAPSACK (TARGET SUM)</text>
+        <text x="238" y="70" fill="var(--foreground)" font-size="7.5">Unbounded &rarr; FORWARD loop</text>
+        <text x="238" y="86" fill="var(--foreground)" font-size="7.5">0/1 Once  &rarr; BACKWARD loop</text>
+        <text x="238" y="104" fill="var(--chart-2)" font-size="7.4" font-weight="700">LC #322 Coin / #416 Partition</text>
+
+        <rect x="444" y="34" width="204" height="82" rx="8" fill="var(--content)" stroke="var(--warning)" stroke-width="1.4" />
+        <text x="546" y="51" text-anchor="middle" fill="var(--warning)" font-size="8.2" font-weight="700">3. PREFIX SPLIT / LIS</text>
+        <text x="454" y="70" fill="var(--foreground)" font-size="7.5">Clue: segment string / increasing</text>
+        <text x="454" y="86" fill="var(--muted-foreground)" font-size="7.4" font-family="monospace">dp[j] &amp;&amp; s[j:i] | bisect_left</text>
+        <text x="454" y="104" fill="var(--warning)" font-size="7.4" font-weight="700">LC #139 Word / #300 LIS</text>
+
+        <!-- Row 2 (3 boxes) -->
+        <rect x="12" y="128" width="204" height="80" rx="8" fill="var(--card)" stroke="var(--success)" stroke-width="1.4" />
+        <text x="114" y="145" text-anchor="middle" fill="var(--success)" font-size="8.2" font-weight="700">4. TWO-SEQUENCE / GRID 2D</text>
+        <text x="22" y="164" fill="var(--foreground)" font-size="7.5">Clue: 2 strings or M&times;N grid</text>
+        <text x="22" y="180" fill="var(--muted-foreground)" font-size="7.4" font-family="monospace">diag / up / left (2 rows!)</text>
+        <text x="22" y="198" fill="var(--success)" font-size="7.4" font-weight="700">LC #62, #1143 LCS, #72 Edit</text>
+
+        <rect x="228" y="128" width="204" height="80" rx="8" fill="var(--card)" stroke="var(--chart-3)" stroke-width="1.4" />
+        <text x="330" y="145" text-anchor="middle" fill="var(--chart-3)" font-size="8.2" font-weight="700">5. STATE-MACHINE DP</text>
+        <text x="238" y="164" fill="var(--foreground)" font-size="7.5">Clue: cooldown / hold / modes</text>
+        <text x="238" y="180" fill="var(--muted-foreground)" font-size="7.4" font-family="monospace">(held, sold, rest) graph</text>
+        <text x="238" y="198" fill="var(--chart-3)" font-size="7.4" font-weight="700">LC #309 Stock With Cooldown</text>
+
+        <rect x="444" y="128" width="204" height="80" rx="8" fill="color-mix(in srgb, var(--error) 8%, var(--card))" stroke="var(--error)" stroke-width="1.5" />
+        <text x="546" y="145" text-anchor="middle" fill="var(--error)" font-size="8.2" font-weight="700">6. INTERVAL DP (SPLIT ON k)</text>
+        <text x="454" y="164" fill="var(--foreground)" font-size="7.5">Clue: shrink/merge range [l..r]</text>
+        <text x="454" y="180" fill="var(--muted-foreground)" font-size="7.4" font-family="monospace">len=2..N, split k in (l,r)!</text>
+        <text x="454" y="198" fill="var(--error)" font-size="7.4" font-weight="700">LC #312 Burst Balloons (O(N^3))</text>
+      </svg>
+      <figcaption class="figure-caption">Figure 70.2 — Whenever a DP problem has N &le; 300–500 and involves removing, merging, or parenthesizing elements in a contiguous range, think Interval DP immediately!</figcaption>
+    </figure>
+
+    <!-- Table 70.2: Complete Part VII Algorithmic Reference Matrix -->
+    <div tabindex="0" role="region" aria-labelledby="tbl702-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="tbl702-cap" class="text-left text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)] pb-2">Table 70.2 · Complete Part VII Coding Reference Matrix (Days 61–70)</caption>
+        <thead>
+          <tr>
+            <th scope="col">Day &amp; Problem</th>
+            <th scope="col">Archetype</th>
+            <th scope="col">Optimal Complexity</th>
+            <th scope="col">Signature Insight</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td data-label="Day &amp; Problem"><strong>D61 · LC #70 / #198</strong></td>
+            <td data-label="Archetype">1D Linear Rolling</td>
+            <td data-label="Optimal Complexity">O(N) / O(1)</td>
+            <td data-label="Signature Insight">Compress <code class="inline-code">dp[i-2], dp[i-1]</code> into 2 rolling scalars</td>
+          </tr>
+          <tr>
+            <td data-label="Day &amp; Problem"><strong>D62 · LC #213 / #5</strong></td>
+            <td data-label="Archetype">Circular / Center Expand</td>
+            <td data-label="Optimal Complexity">O(N) &amp; O(N^2) / O(1)</td>
+            <td data-label="Signature Insight">Split circle into <code class="inline-code">[:-1]</code> vs <code class="inline-code">[1:]</code>; test odd+even centers</td>
+          </tr>
+          <tr>
+            <td data-label="Day &amp; Problem"><strong>D63 · LC #322 / #139</strong></td>
+            <td data-label="Archetype">Unbounded / Prefix Split</td>
+            <td data-label="Optimal Complexity">O(A*C) &amp; O(N*L^2)</td>
+            <td data-label="Signature Insight">Forward sweep for unlimited reuse; prune lookback by <code class="inline-code">max_len</code></td>
+          </tr>
+          <tr>
+            <td data-label="Day &amp; Problem"><strong>D64 · LC #300 LIS</strong></td>
+            <td data-label="Archetype">Patience Sort + BinSearch</td>
+            <td data-label="Optimal Complexity">O(N log N) / O(N)</td>
+            <td data-label="Signature Insight"><code class="inline-code">bisect_left</code> on sorted <code class="inline-code">tails</code> array (<code class="inline-code">bisect_right</code> for &le;)</td>
+          </tr>
+          <tr>
+            <td data-label="Day &amp; Problem"><strong>D65 · LC #416 Partition</strong></td>
+            <td data-label="Archetype">0/1 Knapsack / Bitset</td>
+            <td data-label="Optimal Complexity">O(N*T) / O(T)</td>
+            <td data-label="Signature Insight">Reverse sweep <code class="inline-code">range(T, num-1, -1)</code> or <code class="inline-code">bits |= bits &lt;&lt; num</code></td>
+          </tr>
+          <tr>
+            <td data-label="Day &amp; Problem"><strong>D66–67 · LC #62 / #1143 / #72</strong></td>
+            <td data-label="Archetype">2D Grid &amp; Two-String</td>
+            <td data-label="Optimal Complexity">O(M*N) / O(min(M,N))</td>
+            <td data-label="Signature Insight">Match = diagonal; Edit Distance borders init <code class="inline-code">0..M, 0..N</code></td>
+          </tr>
+          <tr>
+            <td data-label="Day &amp; Problem"><strong>D68 · LC #309 Stock</strong></td>
+            <td data-label="Archetype">Finite State Machine</td>
+            <td data-label="Optimal Complexity">O(N) / O(1)</td>
+            <td data-label="Signature Insight"><code class="inline-code">held = -inf</code> init; transitions read straight from 3-node graph</td>
+          </tr>
+          <tr>
+            <td data-label="Day &amp; Problem"><strong>D69 · LC #206/#141/#143/#138</strong></td>
+            <td data-label="Archetype">Linked List Hygiene</td>
+            <td data-label="Optimal Complexity">O(N) / O(1)</td>
+            <td data-label="Signature Insight">Dummy node, sever <code class="inline-code">slow.next=None</code>, 3-pass random interleave</td>
+          </tr>
+          <tr>
+            <td data-label="Day &amp; Problem"><strong>D70 · LC #312 Balloons</strong></td>
+            <td data-label="Archetype">Interval DP (Reverse)</td>
+            <td data-label="Optimal Complexity">O(N^3) / O(N^2)</td>
+            <td data-label="Signature Insight">Pad with <code class="inline-code">[1] + nums + [1]</code>; choose balloon <code class="inline-code">k</code> to burst LAST!</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- SECTION 3: 20% CODING BLOCK -->
+  <section class="space-y-5 pt-4 border-t border-[var(--border)]">
+    <div class="measure space-y-2">
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · Part VII Hard Capstone · ~12 Minutes</p>
+      <h3 class="section-heading font-bold">3. Interval DP Capstone: Reverse-Thinking <code class="inline-code">Burst Balloons</code> (LC #312)</h3>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">LC #312 (Burst Balloons)</strong> is the ultimate test of Interval DP elegance! Given balloons <code class="inline-code">nums</code>, bursting balloon <code class="inline-code">i</code> earns <code class="inline-code">nums[left] * nums[i] * nums[right]</code> coins (where out-of-bounds boundaries act as <code class="inline-code">1</code>) and removes balloon <code class="inline-code">i</code> so <code class="inline-code">left</code> and <code class="inline-code">right</code> become adjacent. Maximize total coins!
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        Why does choosing which balloon to burst <strong class="text-[var(--foreground)]">FIRST</strong> fail? Once you burst <code class="inline-code">k</code> first, the left subarray and right subarray suddenly touch each other—making the two halves interdependent! Now <strong class="text-[var(--foreground)]">reverse time</strong>: pad the array with boundary walls <code class="inline-code">a = [1] + nums + [1]</code> and define <code class="inline-code">dp[l][r]</code> = maximum coins from bursting ALL balloons strictly INSIDE the open interval <code class="inline-code">(l, r)</code> (leaving boundary walls <code class="inline-code">a[l]</code> and <code class="inline-code">a[r]</code> untouched!).
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        Now pick which balloon <code class="inline-code">k</code> (<code class="inline-code">l &lt; k &lt; r</code>) bursts <strong class="text-[var(--foreground)]">LAST</strong> inside <code class="inline-code">(l, r)</code>! Before <code class="inline-code">k</code> bursts, every balloon in <code class="inline-code">(l, k)</code> and every balloon in <code class="inline-code">(k, r)</code> has ALREADY been burst cleanly without ever crossing <code class="inline-code">k</code>! And when <code class="inline-code">k</code> finally bursts last, its ONLY remaining neighbors are guaranteed to be <code class="inline-code">a[l]</code> and <code class="inline-code">a[r]</code>! Thus:
+        <br /><code class="inline-code">dp[l][r] = max(dp[l][k] + dp[k][r] + a[l] * a[k] * a[r])</code> over all <code class="inline-code">l &lt; k &lt; r</code>!
+        <br />Compute intervals in strictly increasing length <code class="inline-code">length = 2 .. n - 1</code> so smaller sub-intervals <code class="inline-code">(l, k)</code> and <code class="inline-code">(k, r)</code> are already populated &rarr; <strong class="text-[var(--foreground)]"><code class="inline-code">O(N^3)</code> time and <code class="inline-code">O(N^2)</code> space</strong>!
+      </p>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 70.1 · Python — LC #312 Burst Balloons (Bottom-Up Interval DP · Choose LAST Balloon k · O(N^3))</p>
+<pre class="book-code"><code class="language-python">def max_coins(nums: list[int]) -&gt; int:
+    """
+    LC #312: Burst Balloons — Canonical Interval DP (Think in Reverse!).
+    Pad with boundary 1s: a = [1] + nums + [1].
+    State: dp[l][r] = max coins from bursting all balloons STRICTLY inside (l, r).
+    Choice: pick balloon `k` (l &lt; k &lt; r) to burst LAST -&gt; neighbors are a[l] and a[r]!
+    Iteration order: strictly increasing interval gap `length = r - l` from 2 to n-1.
+    Time: O(N^3) | Space: O(N^2)
+    """
+    a = [1] + [x for x in nums if x &gt; 0] + [1]   # Optional: 0-value balloons contribute 0!
+    n = len(a)
+    dp = [[0] * n for _ in range(n)]
+
+    for length in range(2, n):                   # Gap between l and r (needs &ge;1 balloon inside)
+        for l in range(0, n - length):
+            r = l + length
+            wall_prod = a[l] * a[r]
+            best = 0
+            for k in range(l + 1, r):            # Balloon k bursts LAST in open interval (l, r)!
+                coins = dp[l][k] + dp[k][r] + wall_prod * a[k]
+                if coins &gt; best:
+                    best = coins
+            dp[l][r] = best
+
+    return dp[0][n - 1]</code></pre>
+    </div>
+
+    <!-- Figure 70.3, 70.4 & 70.5: Interval Independence Proof + Iteration Order + Trace on [3, 1, 5, 8] -->
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 164" class="w-full h-auto" role="img" aria-labelledby="fig703-title fig703-desc">
+        <title id="fig703-title">Figure 70.3: Why Bursting FIRST Breaks Independence vs. Bursting LAST Isolates (l, k) &amp; (k, r)</title>
+        <desc id="fig703-desc">Side-by-side diagram contrasting bursting k FIRST (left and right subarrays collide and mutate each other's coin multipliers!) against bursting k LAST (k acts as a solid firewall keeping (l, k) and (k, r) 100% independent until k finally bursts against walls a[l] and a[r]).</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">THE INTERVAL DP BREAKTHROUGH · WHY CHOOSING THE "LAST" ELEMENT UNLOCKS INDEPENDENCE</text>
+
+        <rect x="12" y="34" width="308" height="116" rx="8" fill="color-mix(in srgb, var(--error) 8%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
+        <text x="166" y="53" text-anchor="middle" fill="var(--error)" font-size="8.4" font-weight="700">PICK k TO BURST FIRST (BROKEN!)</text>
+        <text x="166" y="77" text-anchor="middle" fill="var(--foreground)" font-size="8.2" font-family="monospace">[ ... a[k-1] &lt;-- X --&gt; a[k+1] ... ]</text>
+        <text x="166" y="99" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.6">Left &amp; right halves suddenly touch!</text>
+        <text x="166" y="116" text-anchor="middle" fill="var(--error)" font-size="7.6" font-weight="700">Subproblems are coupled &rarr; O(N!)</text>
+
+        <rect x="340" y="34" width="308" height="116" rx="8" fill="color-mix(in srgb, var(--success) 8%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
+        <text x="494" y="53" text-anchor="middle" fill="var(--success)" font-size="8.4" font-weight="700">PICK k TO BURST LAST (INDEPENDENT!)</text>
+        <text x="494" y="77" text-anchor="middle" fill="var(--foreground)" font-size="8.1" font-family="monospace">a[l] | dp(l,k) | <tspan fill="var(--success)" font-weight="700">a[k]</tspan> | dp(k,r) | a[r]</text>
+        <text x="494" y="99" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.6">a[k] shields left &amp; right until the end!</text>
+        <text x="494" y="116" text-anchor="middle" fill="var(--success)" font-size="7.6" font-weight="700">Final pop = a[l]*a[k]*a[r] &rarr; O(N^3)!</text>
+      </svg>
+      <figcaption class="figure-caption">Figure 70.3 — Remember this exact reverse-time trick for Matrix Chain Multiplication, Minimum Cost to Cut a Stick (LC #1547), and Strange Printer (LC #664)!</figcaption>
+    </figure>
+
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 156" class="w-full h-auto" role="img" aria-labelledby="fig704-title fig704-desc">
+        <title id="fig704-title">Figure 70.4: LC #312 Trace on nums = [3, 1, 5, 8] &rarr; Padded [1, 3, 1, 5, 8, 1] = 167 Coins</title>
+        <desc id="fig704-desc">Step-by-step optimal reverse burst decomposition on [3, 1, 5, 8]: burst 1 (+15) -> [3, 5, 8]; burst 5 (+120) -> [3, 8]; burst 3 (+24) -> [8]; burst 8 LAST against boundary walls 1 and 1 (+8) -> total 167 coins!</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">LC #312 TRACE · nums = [3, 1, 5, 8] &rarr; OPTIMAL TOTAL = 167 COINS</text>
+
+        <rect x="14" y="34" width="632" height="108" rx="8" fill="var(--content)" stroke="var(--primary)" stroke-width="1.4" />
+        <text x="28" y="56" fill="var(--foreground)" font-size="8.2" font-family="monospace">1. Burst 1 (neighbors 3, 5):  3 * 1 * 5 =  15  &rarr; remaining [3, 5, 8]</text>
+        <text x="28" y="76" fill="var(--foreground)" font-size="8.2" font-family="monospace">2. Burst 5 (neighbors 3, 8):  3 * 5 * 8 = 120  &rarr; remaining [3, 8]</text>
+        <text x="28" y="96" fill="var(--foreground)" font-size="8.2" font-family="monospace">3. Burst 3 (neighbors 1, 8):  1 * 3 * 8 =  24  &rarr; remaining [8]</text>
+        <text x="28" y="118" fill="var(--success)" font-size="8.3" font-family="monospace" font-weight="700">4. Burst 8 LAST (walls 1, 1): 1 * 8 * 1 =   8  &rarr; Total = 15 + 120 + 24 + 8 = 167!</text>
+      </svg>
+      <figcaption class="figure-caption">Figure 70.4 — Notice how keeping the largest anchor balloon (8) until the very end maximized the multiplier on every earlier pop—discovered automatically by trying each <code class="inline-code">k</code> as the last pop!</figcaption>
+    </figure>
+
+    <figure class="book-figure">
+      <svg viewBox="0 0 660 148" class="w-full h-auto" role="img" aria-labelledby="fig705-title fig705-desc">
+        <title id="fig705-title">Figure 70.5: Interval DP Diagonal Sweep Order — Why Outer Loop Must Iterate by Gap Length</title>
+        <desc id="fig705-desc">Upper-triangular matrix sketch showing diagonals filled outward from gap=2 toward gap=n-1 (top-right corner dp[0][n-1]), ensuring every shorter sub-interval dp[l][k] and dp[k][r] is already computed before computing dp[l][r].</desc>
+
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">INTERVAL DP TABLE ORDER · SWEEP DIAGONALS BY INCREASING GAP (length = 2 .. n-1)</text>
+
+        <rect x="14" y="34" width="632" height="100" rx="8" fill="var(--card)" stroke="var(--chart-2)" stroke-width="1.4" />
+        <text x="330" y="58" text-anchor="middle" fill="var(--chart-2)" font-size="8.5" font-weight="700">DIAGONAL DEPENDENCY LAW FOR ALL INTERVAL DP</text>
+        <text x="330" y="80" text-anchor="middle" fill="var(--foreground)" font-size="8.2" font-family="monospace">gap = 2 (1 inner elem) &rarr; gap = 3 &rarr; ... &rarr; gap = n - 1 (answer: dp[0][n-1])</text>
+        <text x="330" y="102" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">Row-major left-to-right FAILS because dp[k][r] lies BELOW row l! Always loop outer by `length` (or `l` descending)!</text>
+        <text x="330" y="121" text-anchor="middle" fill="var(--success)" font-size="7.7" font-weight="700">Part VII Complete: 70 / 90 Days Done — Entering Part VIII (Flattened Org Leadership &amp; ROI)!</text>
+      </svg>
+      <figcaption class="figure-caption">Figure 70.5 — Looping the outer variable by <code class="inline-code">length = r - l</code> is the safest, bug-proof iteration template for every Interval DP matrix problem.</figcaption>
+    </figure>
+  </section>
+
+  <!-- RAPID RETENTION CHECK -->
+  <section class="space-y-4 pt-4 border-t border-[var(--border)] measure">
+    <h3 class="section-heading font-bold">4. 3-Minute Rapid Retention Check</h3>
+    <div class="space-y-3 text-sm text-[var(--muted-foreground)]">
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q1: What is ALWAYS Gate 0 in the first 60 seconds of a 3 AM Sev-1 war room?</p>
+        <p>Check what deployed, toggled a feature flag, or rotated config/secrets in the last 60 minutes—and roll back FIRST to stop customer impact before spending 30 minutes deep-diving telemetry!</p>
+      </div>
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q2: What makes a blameless post-mortem action item genuinely high-leverage instead of cosmetic theater?</p>
+        <p>Replacing vague human promises ("be more careful") with structural, verifiable guardrails: a CI contract/migration check, a server-side timeout fuse, an automated continuous chaos probe, or an explicit alert/runbook upgrade with a named owner and 2-week SLA.</p>
+      </div>
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q3: When you recognize DP in a live interview but struggle with bottom-up loop indices, what is your fastest safe move?</p>
+        <p>Write the clean top-down recurrence with Python <code class="inline-code">@lru_cache(None)</code> FIRST to lock a 100% correct optimal-time solution on screen in minutes—then convert to bottom-up tabulation and space compression if asked!</p>
+      </div>
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q4: In LC #312 (Burst Balloons), why must we pick which balloon bursts LAST inside <code class="inline-code">(l, r)</code> and sweep outer by interval <code class="inline-code">length</code>?</p>
+        <p>Picking the LAST balloon <code class="inline-code">k</code> keeps <code class="inline-code">(l, k)</code> and <code class="inline-code">(k, r)</code> strictly independent until <code class="inline-code">k</code> bursts against fixed boundary walls <code class="inline-code">a[l]</code> and <code class="inline-code">a[r]</code>; sweeping outer by increasing <code class="inline-code">length = r - l</code> guarantees both shorter sub-intervals are computed before <code class="inline-code">dp[l][r]</code> reads them!</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- FURTHER READING -->
+  <section class="space-y-3 pt-4 border-t border-[var(--border)] measure">
+    <h3 class="section-heading font-bold">Optional Further Reading</h3>
+    <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
+      <li><a href="https://sre.google/sre-book/managing-incidents/" target="_blank" rel="noopener noreferrer" class="underline text-[var(--primary)]">Google SRE Book · Managing Incidents &amp; Blameless Postmortems</a> — Gold-standard Incident Command System (ICS) roles, communication cadence, and structural post-mortem culture.</li>
+      <li><a href="https://cp-algorithms.com/dynamic_programming/intro-to-dp.html" target="_blank" rel="noopener noreferrer" class="underline text-[var(--primary)]">CP-Algorithms · Dynamic Programming Foundations &amp; Interval DP</a> — Crisp formal breakdown of state definition, transition DAGs, and tabulation order.</li>
+      <li><a href="https://response.pagerduty.com/" target="_blank" rel="noopener noreferrer" class="underline text-[var(--primary)]">PagerDuty Incident Response Documentation</a> — Open-source real-world war-room protocols, severity levels, and handoff templates.</li>
+    </ul>
+  </section>
+
+  <label class="day-complete-box">
+    <input type="checkbox" class="day-done-check" data-day="70" />
+    <span class="day-done-body space-y-0.5">
+      <span class="day-done-title block font-semibold text-sm">Mark Day 70 Complete</span>
+      <span class="block text-xs text-[var(--muted-foreground)]">Completed Part VII Synthesis (3 AM War-Room Triage Tree, Defense-in-Depth &amp; Complete DP Router) + LC #312 — 70 of 90 Days Done!</span>
+    </span>
+  </label>
+</article>
