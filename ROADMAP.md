@@ -1,7 +1,7 @@
 # Playbook27 — Complete 90-Day Curriculum Map
 
 **Live eBook:** https://aharita.github.io/playbook27/  
-**Edition Status:** Complete `90/90` chapters (`~189,521` pure prose words · `5,919` code lines · `450` custom inline SVGs) · Synced `2026-12-05`  
+**Edition Status:** Complete `90/90` chapters (`~191,835` pure prose words · `5,920` code lines · `450` custom inline SVGs) · Synced `2026-12-05`  
 **Realistic Pacing:** Typical chapters take **`~25–40 min`** active study (careful reading + 5 diagrams + coding block); deep anchor days take **`~45–65 min`**; full calibration mocks (Days 87–89) take **`~30–45 min`** to study or **`3–4 hours`** if run live under onsite timers.  
 **Market Pulse & Weekly Refresh:** See [MARKET_PULSE.md](./MARKET_PULSE.md) and [WEEKLY_REFRESH.md](./WEEKLY_REFRESH.md).
 
@@ -34,7 +34,7 @@
 ## Part I · AI-Native Engineering, Big Tech Ops & Strategy Foundations (Days 1–10)
 
 - [x] **[Day 1](https://aharita.github.io/playbook27/day-01.html):** The 2027 Engineering Shift, Π-Shaped Positioning & Modern Interview Loops — *Coding: LC #1 Two Sum & LC #49 Group Anagrams* `(~60 min (48m read · 12m code))`
-- [x] **[Day 2](https://aharita.github.io/playbook27/day-02.html):** Spec-Driven Development (SDD), Agent Governance & Machine-Verifiable Invariants — *Coding: LC #347 Top K Frequent Elements* `(~35 min (21m read · 14m code))`
+- [x] **[Day 2](https://aharita.github.io/playbook27/day-02.html):** Spec-Driven Development (SDD), Agent Governance & Machine-Verifiable Invariants — *Coding: LC #347 Top K Frequent Elements* `(~55 min (39m read · 16m code))`
 - [x] **[Day 3](https://aharita.github.io/playbook27/day-03.html):** Context Engineering, KV-Cache Prefix Economics & Defeating "Context Rot" — *Coding: LC #238 Product of Array Except Self & LC #560 Subarray Sum Equals K* `(~45 min (21m read · 24m code))`
 - [x] **[Day 4](https://aharita.github.io/playbook27/day-04.html):** Model Context Protocol (MCP), Indirect Prompt Injection & Least-Privilege Tool Jails — *Coding: LC #128 Longest Consecutive Sequence* `(~30 min (16m read · 14m code))`
 - [x] **[Day 5](https://aharita.github.io/playbook27/day-05.html):** Production AI Evals: Error-Analysis-First, Binary Judges & CI Merge Gates — *Coding: LC #3 Longest Substring Without Repeating Characters* `(~40 min (22m read · 18m code))`
