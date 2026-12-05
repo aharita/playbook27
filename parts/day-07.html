@@ -1,6 +1,6 @@
-<article id="day-7" tabindex="-1" data-part="1" data-nav="Day 7 · Resilience &amp; 3 AM SRE" data-time="~40 min (19m read · 21m code)" class="space-y-10">
+<article id="day-7" tabindex="-1" data-part="1" data-nav="Day 7 · Resilience &amp; 3 AM SRE" data-time="~50 min (28m read · 22m code)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 7 of 90 · Part I: AI-Native &amp; Big Tech Ops · ~19 min reading + ~21 min coding (~40 min total)</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 7 of 90 · Part I: AI-Native &amp; Big Tech Ops · ~28 min reading + ~22 min coding (~50 min total)</p>
     <h2 class="day-heading font-bold">Resilient Distributed Clients, Structured Outputs &amp; 3 AM High-Scale SRE</h2>
     <p class="text-[var(--muted-foreground)]">
       Combine LLM reliability (constrained JSON decoding, domain grounding, full-jitter retries, circuit breakers) with Big Tech's core operational pillar ("what pages you at 3 AM?"): user-journey SLOs, multi-window burn-rate alerts, OpenTelemetry tracing, priority load shedding, and fixed sliding windows.
@@ -8,7 +8,7 @@
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~19 Min Reading / ~21 Min Coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~28 Min Reading / ~22 Min Coding</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Valid JSON &ne; truthful output:</strong> Pair Constrained Decoding (Layer A Zod/Pydantic) with deterministic grounding (Layer B diff/DB verification), bounded concurrency, full-jitter retries, and explicit <code class="inline-code">DEGRADED</code> states.</li>
       <li><strong class="text-[var(--foreground)]">Never retry without jitter or a circuit breaker:</strong> Synchronized exponential retries multiply outage traffic into a self-inflicted DDoS; circuit breakers fail fast and shed load before worker pools exhaust.</li>
@@ -166,7 +166,7 @@
     <h3 class="section-heading font-bold">2. Worked Production Code: Resilient Client with Jitter, Circuit Breaker &amp; Grounding</h3>
     <div>
       <p class="code-caption">Listing 7.1 · src/llm-client.ts — Circuit Breaker + Full-Jitter Retry + Diff Grounding (TypeScript)</p>
-<pre class="book-code"><code>import { z } from "zod";
+<pre class="book-code"><code class="language-typescript">import { z } from "zod";
 
 export const FindingSchema = z.object({
   file: z.string().min(1),
@@ -178,7 +178,9 @@ export const FindingSchema = z.object({
 }).strict();
 
 export const AuditResponseSchema = z.object({
+  status: z.enum(["OK", "DEGRADED"]),
   findings: z.array(FindingSchema).max(20),
+  skipped_files: z.array(z.string()),
 }).strict();
 
 export type AuditResponse = z.infer&lt;typeof AuditResponseSchema&gt;;
@@ -186,15 +188,35 @@ export type AuditResponse = z.infer&lt;typeof AuditResponseSchema&gt;;
 export class CircuitBreaker {
   private failures = 0;
   private openUntil = 0;
+  private probing = false;
   constructor(private readonly threshold = 5, private readonly cooldownMs = 30_000) {}
 
   canExecute(now = Date.now()): boolean {
-    return now &gt;= this.openUntil;
+    if (now &lt; this.openUntil) return false;
+    if (this.failures &gt;= this.threshold) {
+      if (this.probing) return false;
+      this.probing = true;
+    }
+    return true;
   }
-  recordSuccess() { this.failures = 0; this.openUntil = 0; }
+  recordSuccess() { this.failures = 0; this.openUntil = 0; this.probing = false; }
+  recordNeutral() { this.probing = false; }
   recordFailure(now = Date.now()) {
     this.failures += 1;
+    this.probing = false;
     if (this.failures &gt;= this.threshold) this.openUntil = now + this.cooldownMs;
+  }
+}
+
+export class RetryBudget {
+  private tokens: number;
+  constructor(private readonly ratio = 0.1, private readonly maxTokens = 10) { this.tokens = maxTokens; }
+
+  recordRequest() { this.tokens = Math.min(this.maxTokens, this.tokens + this.ratio); }
+  tryAcquire(): boolean {
+    if (this.tokens &lt; 1) return false;
+    this.tokens -= 1;
+    return true;
   }
 }
 
@@ -202,10 +224,12 @@ const sleep = (ms: number) =&gt; new Promise((r) =&gt; setTimeout(r, ms));
 
 export async function callWithJitteredRetry&lt;T&gt;(
   breaker: CircuitBreaker,
+  budget: RetryBudget,
   fn: (signal: AbortSignal) =&gt; Promise&lt;T&gt;,
-  { maxRetries = 2, baseDelayMs = 400, timeoutMs = 9000 } = {}
+  { maxRetries = 2, baseDelayMs = 400, timeoutMs = 9000, maxRetryAfterMs = 5000 } = {}
 ): Promise&lt;T&gt; {
   if (!breaker.canExecute()) throw new Error("Circuit OPEN: fast-failing upstream call.");
+  budget.recordRequest();
 
   let lastErr: unknown;
   for (let attempt = 0; attempt &lt;= maxRetries; attempt++) {
@@ -217,14 +241,17 @@ export async function callWithJitteredRetry&lt;T&gt;(
       lastErr = err;
       const status = err?.status ?? 0;
       const retryable = status === 429 || (status &gt;= 500 &amp;&amp; status &lt; 600) || err?.name === "TimeoutError";
-      if (!retryable || attempt === maxRetries) break;
+      if (!retryable) {
+        breaker.recordNeutral();
+        throw err;
+      }
 
       const retryAfterMs = Number(err?.retryAfterSec) * 1000;
+      const serverWaitMs = Number.isFinite(retryAfterMs) &amp;&amp; retryAfterMs &gt; 0 ? retryAfterMs : 0;
+      if (attempt === maxRetries || serverWaitMs &gt; maxRetryAfterMs || !budget.tryAcquire()) break;
+
       const expCap = baseDelayMs * Math.pow(2, attempt);
-      const delayMs = Number.isFinite(retryAfterMs) &amp;&amp; retryAfterMs &gt; 0
-        ? Math.min(retryAfterMs, 5000)
-        : Math.floor(Math.random() * expCap); // Full jitter in [0, expCap]
-      await sleep(delayMs);
+      await sleep(serverWaitMs + Math.floor(Math.random() * expCap));
     }
   }
   breaker.recordFailure();
@@ -250,9 +277,43 @@ export function verifyGroundedFindings(
     </div>
   </section>
 
+  <!-- SECTION: READING THE CLIENT, DEADLINES, LLM FAILURES -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">3. Four Decisions Inside the Client, and the Failures Only LLM Calls Have</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Listing 7.1 is short, and each branch in it settles a question that interviewers probe.
+      </p>
+      <ul class="list-disc pl-5 space-y-1.5">
+        <li><strong class="text-[var(--foreground)]">Which errors count against the breaker?</strong> Only signs that the dependency is unhealthy: <code class="inline-code">5xx</code>, <code class="inline-code">429</code> and timeouts. A <code class="inline-code">400</code> or <code class="inline-code">401</code> is the caller's mistake and says nothing about upstream health, so it is rethrown at once and not counted. If it were counted, one oversized request repeated five times would open the circuit for every other user.</li>
+        <li><strong class="text-[var(--foreground)]">What happens when the cooldown ends?</strong> Exactly one request is let through as a probe, which is the half-open state. If it succeeds the breaker closes. If it fails the cooldown starts again. Without the probe, every waiting caller is released at the same instant, each with its own retries, onto a dependency that may still be down.</li>
+        <li><strong class="text-[var(--foreground)]">How long do we wait after a 429?</strong> At least as long as the server asked for in <code class="inline-code">Retry-After</code>, plus jitter so that clients given the same value do not return together. If the server asks for longer than the caller can afford, the call gives up immediately and the file is reported as skipped. Retrying early is wasted work that also counts against the rate limit.</li>
+        <li><strong class="text-[var(--foreground)]">How many retries is the whole service allowed?</strong> Each request deposits a tenth of a token into a shared <code class="inline-code">RetryBudget</code>, and each retry spends one. In normal operation the bucket is full and retries are free. During a brownout it empties quickly, and retries are held to about 10% of traffic, so the worst-case load on the dependency is 1.1 times normal instead of three times.</li>
+      </ul>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Deadlines and Retry Amplification</h4>
+      <p>
+        A timeout answers "how long may this call take?". A <strong class="text-[var(--foreground)]">deadline</strong> answers "when does the user stop waiting?". In a chain of services, each hop should receive the remaining time, not a fresh timeout of its own. If the gateway allows 10 seconds and has spent 4, the next service gets 6 and passes on what it has left. A service that receives a request whose deadline has passed should drop it without doing the work, since nobody is waiting for the answer. gRPC carries deadlines natively; over HTTP, teams pass a header.
+      </p>
+      <p>
+        Retries multiply through the same chain. If three layers each make three attempts, one user request can become 3 × 3 × 3 = 27 calls to the deepest dependency, at the moment it is least able to take them. The rule is to <strong class="text-[var(--foreground)]">retry at one layer only</strong>, usually the one closest to the failure, and have the layers above fail fast. A retry is also only safe when the operation is <strong class="text-[var(--foreground)]">idempotent</strong>. A read is. A write needs an idempotency key (Day 26), or the retry may charge the customer twice.
+      </p>
+      <p>
+        One more tail-latency technique is worth naming. A <strong class="text-[var(--foreground)]">hedged request</strong> sends a second copy of a read to another replica if the first has not answered by about the 95th-percentile latency, and takes whichever returns first. It cuts the tail sharply for about 5% extra load, and it must be capped by the same retry budget.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Failure Modes That Only LLM Calls Have</h4>
+      <ul class="list-disc pl-5 space-y-1.5">
+        <li><strong class="text-[var(--foreground)]">Truncation that parses as success.</strong> A response that hits the output limit returns HTTP 200 with a stop reason that says the limit was reached. Check the stop reason on every call. With plain JSON output a truncated response fails to parse, but with streamed text it can look complete.</li>
+        <li><strong class="text-[var(--foreground)]">Slow is normal.</strong> Output is generated token by token, so a healthy call can take many seconds. Use two timeouts: a short one for <strong class="text-[var(--foreground)]">time to first token</strong>, which detects a stalled connection, and a longer one for the whole response.</li>
+        <li><strong class="text-[var(--foreground)]">Refusals and empty answers.</strong> A model may decline or return an empty findings list for a reason unrelated to the code. Treat a refusal as a distinct outcome and count it; do not record it as "no bugs found".</li>
+        <li><strong class="text-[var(--foreground)]">Capacity errors.</strong> Providers return <code class="inline-code">429</code> for your own rate limit and an overload status when they are short of capacity. The first is fixed by your own concurrency cap; the second by failing over.</li>
+        <li><strong class="text-[var(--foreground)]">Fallback changes behaviour.</strong> Failing over to a second model or provider keeps the service up, but the fallback has different strengths. Run your Day 5 golden set against the fallback as well, and record which model produced each result so that a quality drop can be traced.</li>
+      </ul>
+    </div>
+  </section>
+
   <!-- SECTION 3: 3 AM HIGH-SCALE SRE (SLOs, ERROR BUDGETS, BURN-RATE ALERTS) -->
   <section class="space-y-4">
-    <h3 class="section-heading font-bold">3. "What Pages You at 3 AM?": User-Journey SLOs, Error Budgets &amp; Burn-Rate Alerts</h3>
+    <h3 class="section-heading font-bold">4. "What Pages You at 3 AM?": User-Journey SLOs, Error Budgets &amp; Burn-Rate Alerts</h3>
     <div class="measure space-y-3 text-[var(--muted-foreground)]">
       <p>
         Amazon, Google, and Meta interviewers ask <em>"How do you know this system is healthy, and what wakes up your on-call engineer?"</em> on almost every Staff/EM loop. Traditional infrastructure alerts (<code class="inline-code">CPU &gt; 80%</code>, <code class="inline-code">Redis memory &gt; 75%</code>, <code class="inline-code">Sidekiq queue &gt; 500</code>) create massive alert fatigue—waking engineers at 3 AM when customers feel zero pain, while missing silent partial failures where CPU sits at 15% and 8% of checkouts return 500s!
@@ -267,9 +328,64 @@ export function verifyGroundedFindings(
       </ul>
     </div>
 
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Where 14.4 Comes From</h4>
+      <p>
+        <strong class="text-[var(--foreground)]">Burn rate</strong> is how fast you are spending the error budget compared with the rate that would use exactly all of it by the end of the window. A burn rate of 1 means the budget lasts precisely 30 days. To find the rate that consumes 2% of a 30-day budget in one hour, divide: 0.02 × 720 hours / 1 hour = 14.4. For a 99.9% SLO, whose budget is a 0.1% error rate, that is a sustained error rate of 1.44%.
+      </p>
+      <p>
+        Each alert uses two windows. The long window proves that the problem is significant, and the short window, one twelfth as long, proves that it is still happening. Without the short window, an alert keeps firing for an hour after the incident is over.
+      </p>
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="t7a-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t7a-cap">Table 7.1. Multi-window burn-rate alerts for a 30-day SLO, as recommended in the Google SRE Workbook.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Burn rate</th>
+            <th scope="col">Long window</th>
+            <th scope="col">Short window</th>
+            <th scope="col">Budget consumed</th>
+            <th scope="col">Action</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">14.4&times;</th>
+            <td data-label="Long window">1 hour</td>
+            <td data-label="Short window">5 minutes</td>
+            <td data-label="Budget consumed">2%</td>
+            <td data-label="Action">Page immediately</td>
+          </tr>
+          <tr>
+            <th scope="row">6&times;</th>
+            <td data-label="Long window">6 hours</td>
+            <td data-label="Short window">30 minutes</td>
+            <td data-label="Budget consumed">5%</td>
+            <td data-label="Action">Page</td>
+          </tr>
+          <tr>
+            <th scope="row">1&times;</th>
+            <td data-label="Long window">3 days</td>
+            <td data-label="Short window">6 hours</td>
+            <td data-label="Budget consumed">10%</td>
+            <td data-label="Action">Ticket for the next working day</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        The slow row matters as much as the fast one. A 1&times; burn never trips a page, yet it uses the whole budget by the end of the month. A ticket catches the quiet regression that no one would otherwise notice until the budget is gone.
+      </p>
+      <p>
+        Three choices decide whether an SLO is useful. <strong class="text-[var(--foreground)]">Measure where the user is</strong>: at the load balancer or the client, not inside the service, because a request that never arrived is invisible to the server's own metrics. <strong class="text-[var(--foreground)]">Use percentiles for latency</strong>: "99% of requests under 500 ms" is an SLO, while an average hides the slow tail that users feel. And <strong class="text-[var(--foreground)]">exclude what is not your failure</strong>: a <code class="inline-code">4xx</code> caused by a bad request is not a bad event, which is the reason the definition says "valid" events.
+      </p>
+    </div>
+
     <div tabindex="0" role="region" aria-labelledby="t71-cap" class="table-wrapper">
       <table class="book-table">
-        <caption id="t71-cap">Table 7.1. Availability Nines, 30-day Error Budgets, and Realistic Architectural Cost.</caption>
+        <caption id="t71-cap">Table 7.2. Availability Nines, 30-day Error Budgets, and Realistic Architectural Cost.</caption>
         <thead>
           <tr>
             <th scope="col">SLO Target</th>
@@ -347,18 +463,24 @@ export function verifyGroundedFindings(
 
   <!-- SECTION 4: LOAD SHEDDING & OPENTELEMETRY -->
   <section class="space-y-4">
-    <h3 class="section-heading font-bold">4. Priority Load Shedding &amp; OpenTelemetry Observability</h3>
+    <h3 class="section-heading font-bold">5. Priority Load Shedding &amp; OpenTelemetry Observability</h3>
     <div class="measure space-y-3 text-[var(--muted-foreground)]">
       <p>
         <strong class="text-[var(--foreground)]">Priority Load Shedding (Surviving a 10&times; Traffic Spike).</strong> When a flash sale, Monday-morning batch sync, or viral spike hits a backend at 10&times; provisioned capacity, a naive server queues every request until memory OOMs and <em>100% of users get 503s</em>. Resilient Big Tech gateways tag every incoming request with a <strong class="text-[var(--foreground)]">criticality tier</strong> and shed low-priority traffic fast (HTTP <code class="inline-code">503 + Retry-After</code> in &lt; 2ms) the moment queue depth or p95 latency crosses threshold—preserving 100% availability for critical revenue and sync paths!
       </p>
     </div>
 
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Load shedding is one of three related protections, and a design answer should distinguish them. <strong class="text-[var(--foreground)]">Backpressure</strong> tells the caller to slow down: a bounded queue that rejects when it is full, instead of an unbounded one that grows until the process runs out of memory. A queue should hold only what can be served before the caller's deadline; anything deeper is work that will be thrown away. <strong class="text-[var(--foreground)]">Bulkheads</strong> give each dependency or tenant its own pool of connections and workers, so that one slow dependency cannot occupy every thread and stall unrelated requests. <strong class="text-[var(--foreground)]">Adaptive concurrency limits</strong> replace a fixed cap with one that follows measured latency: raise the limit slowly while latency is flat and cut it sharply when latency rises, the same additive-increase, multiplicative-decrease rule that TCP uses for congestion control.
+      </p>
+    </div>
+
     <!-- Figure 7.4: Priority Load Shedding Funnel -->
     <figure class="book-figure">
       <svg viewBox="0 0 660 198" class="w-full h-auto" role="img" aria-labelledby="fig74-title fig74-desc">
-        <title id="fig74-title">Figure 7.4: Priority Load-Shedding Gateway Under 5x Overload</title>
-        <desc id="fig74-desc">Three traffic priority tiers entering an edge concurrency limiter during 5x traffic overload. Tier 0 Critical (Auth, Checkout, Offline Sync Commits) passes 100% to healthy workers. Tier 1 Important (Search, Dashboards) passes 50% with degraded cache-only fallback. Tier 2 Best-Effort (CSV exports, recommendations, debug telemetry) is shed 100% immediately with 503 Retry-After in 1ms so database pools never saturate.</desc>
+        <title id="fig74-title">Figure 7.4: Priority Load-Shedding Gateway Under 10x Overload</title>
+        <desc id="fig74-desc">Three traffic priority tiers entering an edge concurrency limiter during 10x traffic overload. Tier 0 Critical (Auth, Checkout, Offline Sync Commits) passes 100% to healthy workers. Tier 1 Important (Search, Dashboards) passes 50% with degraded cache-only fallback. Tier 2 Best-Effort (CSV exports, recommendations, debug telemetry) is shed 100% immediately with 503 Retry-After in 1ms so database pools never saturate.</desc>
 
         <text x="14" y="20" fill="var(--foreground)" font-size="11.5" font-weight="700">GRACEFUL DEGRADATION · SHED LOW-CRITICALITY TRAFFIC BEFORE THE DB MELTS</text>
 
@@ -399,7 +521,7 @@ export function verifyGroundedFindings(
 
     <div tabindex="0" role="region" aria-labelledby="t72-cap" class="table-wrapper">
       <table class="book-table">
-        <caption id="t72-cap">Table 7.2. OpenTelemetry (OTel) observability discipline—correlating Metrics, Traces, and Logs at 3 AM.</caption>
+        <caption id="t72-cap">Table 7.3. OpenTelemetry (OTel) observability discipline—correlating Metrics, Traces, and Logs at 3 AM.</caption>
         <thead>
           <tr>
             <th scope="col">Telemetry Pillar</th>
@@ -449,7 +571,7 @@ export function verifyGroundedFindings(
 
     <div tabindex="0" role="region" aria-labelledby="t73-cap" class="table-wrapper">
       <table class="book-table">
-        <caption id="t73-cap">Table 7.3. Big Tech Incident Severity Matrix (Sev-0 Through Sev-3) &amp; Response Protocol.</caption>
+        <caption id="t73-cap">Table 7.4. Big Tech Incident Severity Matrix (Sev-0 Through Sev-3) &amp; Response Protocol.</caption>
         <thead>
           <tr>
             <th scope="col">Severity</th>
@@ -491,8 +613,8 @@ export function verifyGroundedFindings(
   <!-- SECTION 5: 20% CODING BLOCK (~12 MIN) -->
   <section class="space-y-5 pt-4 border-t border-[var(--border)]">
     <div class="measure space-y-2">
-      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~21 Minutes</p>
-      <h3 class="section-heading font-bold">5. Pattern #7: Fixed Sliding Window with <code class="inline-code">matches</code> Counter (LC #567)</h3>
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~22 Minutes</p>
+      <h3 class="section-heading font-bold">6. Pattern #7: Fixed Sliding Window with <code class="inline-code">matches</code> Counter (LC #567)</h3>
       <p class="text-[var(--muted-foreground)]">
         Checking whether any substring of <code class="inline-code">s2</code> is a permutation of <code class="inline-code">s1</code> uses a <strong class="text-[var(--foreground)]">fixed-size window</strong> of length <code class="inline-code">len(s1)</code>. Instead of comparing two 26-letter arrays on every shift, maintain one integer <code class="inline-code">matches</code> tracking how many of the 26 alphabet slots currently match. Each slide touches only the entering right char and leaving left char in strict <code class="inline-code">O(1)</code> time!
       </p>
@@ -500,7 +622,7 @@ export function verifyGroundedFindings(
 
     <div>
       <p class="code-caption">Listing 7.2 · Python — O(1)-Per-Step Fixed Window (LC #567 Permutation in String)</p>
-<pre class="book-code"><code>def check_inclusion(s1: str, s2: str) -&gt; bool:
+<pre class="book-code"><code class="language-python">def check_inclusion(s1: str, s2: str) -&gt; bool:
     """
     Invariant: `matches` equals the number of slots c in [0..25] where
     need[c] == window[c]. When matches == 26, s2[left..right] is an exact
@@ -587,7 +709,7 @@ export function verifyGroundedFindings(
 
   <!-- SECTION 6: RAPID RETENTION CHECK -->
   <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
-    <h3 class="section-heading font-bold">6. 3-Minute Rapid Retention Check</h3>
+    <h3 class="section-heading font-bold">7. 3-Minute Rapid Retention Check</h3>
     <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Why does a 1-hour + 5-minute multi-window burn-rate alert beat both CPU alerts and 5-minute error-rate alerts?</strong> CPU ignores silent app errors, and a raw 5-minute error alert wakes people on self-healing blips; multi-window burn rate confirms sustained customer-impacting budget burn before paging.</li>
       <li><strong class="text-[var(--foreground)]">Why do you never put <code class="inline-code">user_id</code> or <code class="inline-code">request_id</code> in a Prometheus/Datadog metric label?</strong> Unbounded label cardinality explodes time-series storage and billing; put high-cardinality IDs in structured logs and distributed trace spans instead.</li>
