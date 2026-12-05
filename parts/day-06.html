@@ -1,6 +1,6 @@
-<article id="day-6" tabindex="-1" data-part="1" data-nav="Day 6 · Tokenomics &amp; Cloud FinOps" data-time="~35 min (21m read · 14m code)" class="space-y-10">
+<article id="day-6" tabindex="-1" data-part="1" data-nav="Day 6 · Tokenomics &amp; Cloud FinOps" data-time="~50 min (34m read · 16m code)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 6 of 90 · Part I: AI-Native &amp; Big Tech Ops · ~21 min reading + ~14 min coding (~35 min total)</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 6 of 90 · Part I: AI-Native &amp; Big Tech Ops · ~34 min reading + ~16 min coding (~50 min total)</p>
     <h2 class="day-heading font-bold">AI Unit Economics, Tiered Model Routing &amp; Enterprise Cloud FinOps Audits</h2>
     <p class="text-[var(--muted-foreground)]">
       Master both halves of 2027 technical economics: slashing LLM inference bills by ~75% with 3-tier cached routing, running Big Tech Cloud FinOps cost audits when AWS/Azure spend outpaces revenue, framing Build-vs-Buy TCO for executives, and the lazy-max sliding window.
@@ -8,10 +8,10 @@
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~21 Min Reading / ~14 Min Coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~34 Min Reading / ~16 Min Coding</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">AI Tokenomics Rule:</strong> Output tokens cost 3–8&times; input tokens and run sequentially. Filter deterministically first ($0), triage with fast models second, and escalate strictly high-blast-radius paths (~15%) to frontier reasoning.</li>
-      <li><strong class="text-[var(--foreground)]">Big Tech Cloud FinOps Bar:</strong> Amazon, Google, and Meta routinely grill Staff/EM candidates on <em>"infra cost grew 2&times; faster than revenue—cut 40% without breaking SLAs."</em> Attack the Big Five levers in order: Cost Attribution &rarr; Cross-AZ/Egress &rarr; Over-Provisioned Compute/DB &rarr; Storage/Log Tiering &rarr; Architecture Caching.</li>
+      <li><strong class="text-[var(--foreground)]">Big Tech Cloud FinOps Bar:</strong> Amazon, Google, and Meta routinely grill Staff/EM candidates on <em>"infra cost grew 2&times; faster than revenue—cut 40% without breaking SLAs."</em> Run the five-step audit in order: Cost Attribution &rarr; Network/Observability Leaks &rarr; Idle &amp; Legacy Estates &rarr; Right-Size/Tier/Cache &rarr; Commitments (last).</li>
       <li><strong class="text-[var(--foreground)]">Executive Framing:</strong> Never present cost savings as "we saved $21K on old servers" alone—anchor it to <strong>unit economics</strong> (cost per 1,000 requests, gross margin protected, and engineering hours freed from maintaining legacy estates).</li>
       <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Sliding window with lazy <code class="inline-code">max_freq</code> (<em>Longest Repeating Character Replacement</em>, LC #424) + visual window trace explaining why <code class="inline-code">max_freq</code> never needs to shrink.</li>
     </ul>
@@ -27,9 +27,9 @@
       Three economic laws govern every production AI workload:
     </p>
     <ol class="list-decimal pl-5 space-y-2">
-      <li><strong class="text-[var(--foreground)]">Output tokens dominate both spend and tail latency:</strong> Recall Day 3's hardware split: Prefill (input) runs in parallel, while Decode (output) streams model weights from HBM sequentially one token at a time. Providers price output tokens <strong class="text-[var(--foreground)]">3&times; to 8&times; higher than input tokens</strong>. Letting an agent emit verbose 1,200-token explanations when a 180-token strict JSON object suffices multiplies both your invoice and your p95 wait time.</li>
+      <li><strong class="text-[var(--foreground)]">Output tokens are the expensive ones and set tail latency:</strong> Recall Day 3's hardware split: Prefill (input) runs in parallel, while Decode (output) streams model weights from HBM sequentially one token at a time. Providers price output tokens <strong class="text-[var(--foreground)]">3&times; to 8&times; higher than input tokens</strong>. Letting an agent emit verbose 1,200-token explanations when a 180-token strict JSON object suffices multiplies both your invoice and your p95 wait time.</li>
       <li><strong class="text-[var(--foreground)]">85% of traffic does not deserve frontier reasoning:</strong> In real engineering repos, ~40% of changed files are lockfiles, docs, styles, or generated artifacts; another ~45% are straightforward UI/CRUD edits. Only ~15% touch authentication, tenant isolation, SQL transactions, payment ledgers, or concurrency locks.</li>
-      <li><strong class="text-[var(--foreground)]">Prompt caching + tiered routing compound multiplicatively:</strong> Byte-stable prefix caching cuts input cost 50–90%, while routing 85% of volume away from frontier models cuts total spend another 70%—shrinking monthly AI bills by nearly an order of magnitude.</li>
+      <li><strong class="text-[var(--foreground)]">Prompt caching + tiered routing compound multiplicatively:</strong> Byte-stable prefix caching cuts input cost 50–90%, while routing 85% of volume away from frontier models cuts total spend another 70%—shrinking the monthly AI bill by roughly 4&times; (~75%) in the worked example below.</li>
     </ol>
     <blockquote class="callout-rule text-[var(--foreground)] font-medium">
       Production Tokenomics Rule: Never pay frontier-reasoning prices just to discover a payload didn't need frontier reasoning. Filter with deterministic code first, triage cheaply second, and reserve frontier capacity for high-blast-radius paths.
@@ -40,7 +40,7 @@
   <figure class="book-figure">
     <svg viewBox="0 0 660 238" class="w-full h-auto" role="img" aria-labelledby="fig61-title fig61-desc">
       <title id="fig61-title">Figure 6.1: 3-Tier Cost and Latency Routing Funnel for PR-Guard</title>
-      <desc id="fig61-desc">Horizontal routing funnel starting with 1,000 PR files. Tier 0 Deterministic Code Filter eliminates 40% (lockfiles, docs, CSS) at $0 in under 2ms. Remaining 600 files enter Tier 1 Fast Triage Model (~$0.0008/file, ~0.6s) clearing 450 low-risk files. Only 150 high-risk files (15% touching auth, SQL, locks, billing) escalate to Tier 2 Frontier Reasoning (~$0.015/file, ~4.5s). Net savings: ~78% lower spend and 3x faster p95 latency at identical Sev-1 recall.</desc>
+      <desc id="fig61-desc">Horizontal routing funnel starting with 1,000 PR files. Tier 0 Deterministic Code Filter eliminates 40% (lockfiles, docs, CSS) at $0 in under 2ms. Remaining 600 files enter Tier 1 Fast Triage Model (~$0.0008/file, ~0.6s) clearing 450 low-risk files. Only 150 high-risk files (15% touching auth, SQL, locks, billing) escalate to Tier 2 Frontier Reasoning (~$0.015/file, ~4.5s). Net savings: ~75% lower spend and 3x faster p95 latency at identical Sev-1 recall.</desc>
 
       <rect x="10" y="72" width="110" height="86" rx="10" fill="var(--content)" stroke="var(--border)" stroke-width="1.5" />
       <text x="65" y="103" text-anchor="middle" fill="var(--foreground)" font-size="13" font-weight="700">1,000 Files</text>
@@ -83,7 +83,7 @@
       <text x="581" y="160" text-anchor="middle" fill="var(--primary)" font-size="11.5" font-weight="700">15% high-risk</text>
       <text x="581" y="175" text-anchor="middle" fill="var(--muted-foreground)" font-size="10.5">Auth, SQL, locks</text>
 
-      <text x="330" y="222" text-anchor="middle" fill="var(--foreground)" font-size="12" font-weight="600">Net Result: ~75–82% lower inference spend &amp; ~3&times; faster p95 latency at identical Sev-1 recall</text>
+      <text x="330" y="222" text-anchor="middle" fill="var(--foreground)" font-size="12" font-weight="600">Net Result: ~75% lower inference spend &amp; ~3&times; faster p95 latency at identical Sev-1 recall</text>
     </svg>
     <figcaption><strong>Figure 6.1.</strong> Pair zero-cost deterministic path/regex triggers with fast model triage so frontier capacity focuses exclusively on security, transaction, and concurrency surfaces.</figcaption>
   </figure>
@@ -93,7 +93,7 @@
     <h3 class="section-heading font-bold">2. Worked Unit-Economics Math &amp; Cost-Aware Router Implementation</h3>
     <div tabindex="0" role="region" aria-labelledby="t61-cap" class="table-wrapper">
       <table class="book-table">
-        <caption id="t61-cap">Table 6.1. Monthly cost &amp; latency math at 10,000 PRs/month (50,000 changed files; 2,500 input + 350 output tokens/file).</caption>
+        <caption id="t61-cap">Table 6.1. Monthly cost &amp; latency math at 10,000 PRs/month (50,000 changed files; 2,500 input + 350 output tokens/file, of which about 2,100 input tokens are a cacheable static prefix; frontier rates $3 input / $0.30 cached / $15 output per 1M tokens).</caption>
         <thead>
           <tr>
             <th scope="col">Architecture</th>
@@ -107,14 +107,14 @@
           <tr>
             <th scope="row">Naive Frontier-Only (Uncached)</th>
             <td data-label="Frontier Files">50,000 (100%)</td>
-            <td data-label="Monthly Cost">~$950 – $1,250</td>
+            <td data-label="Monthly Cost">~$600 – $700</td>
             <td data-label="p95 Latency">~18–26s</td>
             <td data-label="Sev-1 Recall">~88%</td>
           </tr>
           <tr>
             <th scope="row">Cached Frontier-Only</th>
             <td data-label="Frontier Files">50,000 (100%)</td>
-            <td data-label="Monthly Cost">~$480 – $650</td>
+            <td data-label="Monthly Cost">~$330 – $380</td>
             <td data-label="p95 Latency">~13–19s</td>
             <td data-label="Sev-1 Recall">~88%</td>
           </tr>
@@ -133,9 +133,9 @@
     <figure class="book-figure">
       <svg viewBox="0 0 660 202" class="w-full h-auto" role="img" aria-labelledby="fig62-title fig62-desc">
         <title id="fig62-title">Figure 6.2: Monthly AI Cost Breakdown Across Naive, Cached, and 3-Tier Routed Architectures</title>
-        <desc id="fig62-desc">Stacked horizontal bar chart comparing monthly inference costs at 50,000 files/month. Naive Frontier Uncached totals $1,100 ($375 input + $725 output). Cached Frontier drops input to $90 while output remains $725 ($815 total — showing why caching alone cannot fix verbose outputs). 3-Tier Cached Router drops total spend to $158 ($38 triage + $120 selective frontier).</desc>
+        <desc id="fig62-desc">Stacked horizontal bar chart comparing monthly inference costs at 50,000 files/month. Naive Frontier Uncached totals $638 ($375 input + $263 output). Cached Frontier drops input to $90 while output remains $263 ($353 total, 45% lower, showing that caching cannot touch output tokens). 3-Tier Cached Router drops total spend to $158 ($38 triage + $120 selective frontier), 75% below the naive bill.</desc>
 
-        <text x="14" y="20" fill="var(--foreground)" font-size="11.5" font-weight="700">MONTHLY SPEND ANATOMY (50,000 FILES) · WHY OUTPUT TOKENS DOMINATE</text>
+        <text x="14" y="20" fill="var(--foreground)" font-size="11.5" font-weight="700">MONTHLY SPEND ANATOMY (50,000 FILES) · CACHING CUTS INPUT ONLY, ROUTING CUTS BOTH</text>
 
         <!-- Legend -->
         <rect x="370" y="34" width="12" height="12" rx="2" fill="var(--chart-2)" />
@@ -145,37 +145,46 @@
         <rect x="572" y="34" width="12" height="12" rx="2" fill="var(--success)" />
         <text x="590" y="44" fill="var(--muted-foreground)" font-size="10.5">Triage</text>
 
-        <!-- Row 1: Naive $1,100 (scale: $1 = 0.34px -> 374px) -->
+        <!-- Row 1: Naive $638 (scale: $1 = 0.55px) -->
         <text x="14" y="80" fill="var(--foreground)" font-size="12" font-weight="600">Naive Frontier (Uncached)</text>
-        <rect x="200" y="64" width="128" height="22" rx="3" fill="var(--chart-2)" />
-        <rect x="330" y="64" width="246" height="22" rx="3" fill="var(--error)" opacity="0.82" />
-        <text x="586" y="80" fill="var(--error)" font-size="12" font-weight="700" font-family="monospace">$1,100</text>
+        <rect x="200" y="64" width="206" height="22" rx="3" fill="var(--chart-2)" />
+        <rect x="408" y="64" width="145" height="22" rx="3" fill="var(--error)" opacity="0.82" />
+        <text x="563" y="80" fill="var(--error)" font-size="12" font-weight="700" font-family="monospace">$638</text>
 
-        <!-- Row 2: Cached Frontier $815 (input $90=31px, output $725=246px -> notice output unchanged!) -->
+        <!-- Row 2: Cached Frontier $353 (input $90, output $263 unchanged) -->
         <text x="14" y="124" fill="var(--foreground)" font-size="12" font-weight="600">Cached Frontier Only</text>
-        <rect x="200" y="108" width="31" height="22" rx="3" fill="var(--chart-2)" />
-        <rect x="233" y="108" width="246" height="22" rx="3" fill="var(--error)" opacity="0.82" />
-        <text x="489" y="124" fill="var(--warning)" font-size="12" font-weight="700" font-family="monospace">$815 (-26%)</text>
+        <rect x="200" y="108" width="50" height="22" rx="3" fill="var(--chart-2)" />
+        <rect x="252" y="108" width="145" height="22" rx="3" fill="var(--error)" opacity="0.82" />
+        <text x="407" y="124" fill="var(--warning)" font-size="12" font-weight="700" font-family="monospace">$353 (-45%)</text>
 
-        <!-- Row 3: 3-Tier Router $158 (triage $38=13px, frontier $120=41px) -->
+        <!-- Row 3: 3-Tier Router $158 (triage $38, frontier $120) -->
         <text x="14" y="168" fill="var(--foreground)" font-size="12" font-weight="600">3-Tier Cached Router</text>
-        <rect x="200" y="152" width="13" height="22" rx="3" fill="var(--success)" />
-        <rect x="215" y="152" width="41" height="22" rx="3" fill="var(--primary)" />
-        <text x="266" y="168" fill="var(--success)" font-size="12" font-weight="700" font-family="monospace">$158 (-86% total)</text>
+        <rect x="200" y="152" width="21" height="22" rx="3" fill="var(--success)" />
+        <rect x="223" y="152" width="66" height="22" rx="3" fill="var(--primary)" />
+        <text x="299" y="168" fill="var(--success)" font-size="12" font-weight="700" font-family="monospace">$158 (-75% total)</text>
 
         <text x="330" y="196" text-anchor="middle" fill="var(--muted-foreground)" font-size="10.5">Caching shrinks input only; routing + concise JSON schemas are required to cut expensive output decode tokens.</text>
       </svg>
-      <figcaption><strong>Figure 6.2.</strong> Notice why prompt caching alone only cuts ~26% when output tokens are large: cutting <em>who</em> generates output tokens via routing delivers the real step-change.</figcaption>
+      <figcaption><strong>Figure 6.2.</strong> Prompt caching alone cuts about 45% here, because it cannot touch output tokens. Changing <em>which model</em> handles each file, and skipping files that need no model, delivers the rest.</figcaption>
     </figure>
+
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Read the router in Listing 6.1 with one question in mind: what happens to a file that the rules get wrong? A skipped file is never seen by any model, so the skip rule must be the narrowest of the three. It applies only to documentation and stylesheets, and only when neither the path nor the diff carries a risk marker. Configuration, CI and manifest files are deliberately not skipped, because a one-line change to a deployment file can expose a secret. The risk patterns use word boundaries, so that <code class="inline-code">lock</code> does not match <code class="inline-code">block</code> and <code class="inline-code">auth</code> does not match <code class="inline-code">authors</code>. Without that, ordinary code floods the frontier tier and the 15% assumption behind Table 6.1 fails. A file that matches nothing goes to fast triage, which can still escalate, so an imperfect pattern costs money but not recall.
+      </p>
+    </div>
 
     <div>
       <p class="code-caption">Listing 6.1 · src/router.ts — Deterministic Risk Escalation + Live Cost Ledger (TypeScript)</p>
-<pre class="book-code"><code>export type ModelTier = "skip" | "fast_triage" | "frontier_deep";
+<pre class="book-code"><code class="language-typescript">export type ModelTier = "skip" | "fast_triage" | "frontier_deep";
 
 // High-blast-radius paths or diff markers ALWAYS bypass triage straight to frontier
-const HIGH_RISK_PATH = /(auth|rbac|acl|billing|payment|ledger|migration|sql|crypto|session)/i;
-const HIGH_RISK_DIFF = /(SELECT\s+.*FROM|FOR\s+UPDATE|BEGIN|COMMIT|mutex|lock|Promise\.all|jwt|secret|password|eval\()/i;
-const DOC_OR_STYLE_ONLY = /\.(md|txt|css|scss|less|json|ya?ml)$/i;
+const HIGH_RISK_PATH = /(^|[\/_.-])(auth|authn|authz|rbac|acl|billing|payments?|ledger|migrations?|sql|crypto|sessions?)([\/_.-]|$)/i;
+const HIGH_RISK_SQL = /\bSELECT\b[^\n]*\bFROM\b|\bFOR\s+UPDATE\b|\bBEGIN\b|\bCOMMIT\b/;
+const HIGH_RISK_CODE = /\bmutex\b|\b(?:un)?lock\b|Promise\.all|jwt|secret|password|\beval\(/i;
+const DOC_OR_STYLE_ONLY = /\.(md|txt|css|scss|less)$/i;
+
+const hasHighRiskMarker = (patch: string) =&gt; HIGH_RISK_SQL.test(patch) || HIGH_RISK_CODE.test(patch);
 
 export interface RouteDecision {
   tier: ModelTier;
@@ -186,12 +195,12 @@ export interface RouteDecision {
 
 export function routeFileDiff(filePath: string, patch: string): RouteDecision {
   // Tier 0: Zero-cost deterministic bypass
-  if (DOC_OR_STYLE_ONLY.test(filePath) &amp;&amp; !HIGH_RISK_PATH.test(filePath)) {
+  if (DOC_OR_STYLE_ONLY.test(filePath) &amp;&amp; !HIGH_RISK_PATH.test(filePath) &amp;&amp; !hasHighRiskMarker(patch)) {
     return { tier: "skip", reason: "non_executable_asset", maxOutputTokens: 0, timeoutMs: 0 };
   }
 
   // Direct Tier 2 escalation for security/concurrency/money surfaces
-  if (HIGH_RISK_PATH.test(filePath) || HIGH_RISK_DIFF.test(patch)) {
+  if (HIGH_RISK_PATH.test(filePath) || hasHighRiskMarker(patch)) {
     return {
       tier: "frontier_deep",
       reason: "high_blast_radius_surface",
@@ -229,9 +238,90 @@ export function estimateCallCostUsd(
     </div>
   </section>
 
+  <!-- SECTION: PRICE SHEET AND UNIT ECONOMICS -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">3. Reading the Price Sheet: Seven Billing Lines, Unit Economics and the Self-Hosting Question</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        The router attacks one line of the invoice. A cost review covers all of them, and an interviewer will expect you to know how each is billed. The per-call formula that Listing 6.1 implements is <code class="inline-code">(uncached input × input rate) + (cached input × cached rate) + (output × output rate)</code>, and everything in Table 6.2 is a way of shrinking one of its terms.
+      </p>
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="t6a-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t6a-cap">Table 6.2. Seven lines on an LLM invoice and the lever that moves each one.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Line item</th>
+            <th scope="col">How it is billed</th>
+            <th scope="col">Lever</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Input tokens</th>
+            <td data-label="How it is billed">Per token sent, every call, including the whole conversation so far</td>
+            <td data-label="Lever">Smaller context, retrieval instead of whole files, compaction</td>
+          </tr>
+          <tr>
+            <th scope="row">Cached input</th>
+            <td data-label="How it is billed">A fraction of the input price (often about a tenth) for a matching prefix</td>
+            <td data-label="Lever">Byte-stable prefix, traffic inside the cache lifetime (Day 3)</td>
+          </tr>
+          <tr>
+            <th scope="row">Output tokens</th>
+            <td data-label="How it is billed">Several times the input price</td>
+            <td data-label="Lever">Strict schemas, a tight output limit, no restating of the input</td>
+          </tr>
+          <tr>
+            <th scope="row">Reasoning tokens</th>
+            <td data-label="How it is billed">Billed as output even though the user never sees them</td>
+            <td data-label="Lever">A reasoning budget per tier; none for triage</td>
+          </tr>
+          <tr>
+            <th scope="row">Batch processing</th>
+            <td data-label="How it is billed">Roughly half price for work that can wait up to a day</td>
+            <td data-label="Lever">Nightly backfills, evals and re-indexing go to the batch queue</td>
+          </tr>
+          <tr>
+            <th scope="row">Reserved capacity</th>
+            <td data-label="How it is billed">A fixed fee for guaranteed throughput</td>
+            <td data-label="Lever">Only for steady load; idle reserved capacity is pure waste</td>
+          </tr>
+          <tr>
+            <th scope="row">Retries and failures</th>
+            <td data-label="How it is billed">A timed-out or rejected response is still billed for what was generated</td>
+            <td data-label="Lever">Timeouts, validation before the call, capped retries (Day 7)</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Two of these surprise teams. <strong class="text-[var(--foreground)]">Reasoning tokens</strong> can be several times larger than the visible answer, so a model with extended reasoning switched on for a yes-or-no triage question can cost ten times what the output length suggests. And in a multi-turn agent, <strong class="text-[var(--foreground)]">input grows with every turn</strong>, because each call resends the history. A 30-turn session that adds 2,000 tokens per turn sends about 930,000 input tokens in total, not 60,000. That quadratic growth is why agent workloads are dominated by input cost and why caching matters more for agents than for single calls.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">From Token Prices to Gross Margin</h4>
+      <p>
+        Finance does not think in tokens. It thinks in <strong class="text-[var(--foreground)]">cost of goods sold (COGS)</strong>, the cost of serving one more customer, and in <strong class="text-[var(--foreground)]">gross margin</strong>, which is (revenue − COGS) / revenue. Software companies are valued on margins of 70–80%, and inference is a COGS line that scales with usage in a way that traditional hosting does not.
+      </p>
+      <p>
+        Take a coding assistant sold at $40 per seat per month. Suppose an active developer's sessions add up to 2 million input tokens and 60,000 output tokens per working day, or 42 million and 1.26 million over a 21-day month. At frontier rates with no caching, that is 42 × $3 + 1.26 × $15 = $145 per seat, more than three times the price. With 90% of input served from cache it is 4.2 × $3 + 37.8 × $0.30 + $18.90 = $43, which is still a negative margin. Reaching a healthy margin takes all the levers together: routing most turns to a cheaper tier, trimming context, and a usage cap on the plan. This arithmetic is the reason AI products have fair-use limits, and being able to do it on a whiteboard is what "accountable for unit economics" means in an EM interview.
+      </p>
+      <p>
+        The metric to bring to a review is therefore <strong class="text-[var(--foreground)]">cost per unit of value</strong>: dollars per reviewed pull request, per resolved ticket, per active seat. Track it weekly, alongside the share of spend by tier. A total bill that rises while cost per unit falls is healthy growth. A total that is flat while cost per unit rises means usage is dropping and something is wasting tokens.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Should We Host the Model Ourselves?</h4>
+      <p>
+        The question comes up in every cost review, and the answer is an arithmetic one. A rented GPU costs a fixed amount per hour whether or not it is serving requests, so the cost per token depends almost entirely on <strong class="text-[var(--foreground)]">utilization</strong>. As an illustration, take a GPU at $2.50 an hour that can generate 2,500 tokens a second across batched requests. Fully used, it produces 9 million tokens an hour at about $0.28 per million. At 20% utilization, which is typical for a product with daytime traffic and one region, the same hardware costs $1.39 per million, and that is before the salaries of the engineers who run it, the spare capacity kept for failover and the evaluation work needed every time you change the model.
+      </p>
+      <p>
+        Self-hosting therefore wins in three situations: steady, high-volume traffic that keeps the hardware busy; small or fine-tuned models where an API has no equivalent; and data-residency or compliance rules that forbid sending data out. For spiky traffic and frontier-quality needs, a per-token API is usually cheaper once people are counted. This is the same build-versus-buy reasoning as the TCO section later in this chapter, applied to inference.
+      </p>
+    </div>
+  </section>
+
   <!-- SECTION 3: BIG TECH CLOUD FINOPS COST AUDIT PLAYBOOK -->
   <section class="space-y-4">
-    <h3 class="section-heading font-bold">3. Big Tech Cloud FinOps: Auditing a Multi-Million-Dollar AWS / Azure Bill</h3>
+    <h3 class="section-heading font-bold">4. Big Tech Cloud FinOps: Auditing a Multi-Million-Dollar AWS / Azure Bill</h3>
     <div class="measure space-y-3 text-[var(--muted-foreground)]">
       <p>
         In Amazon SDM, Google L6/L7, and Meta Staff loops, one of the highest-frequency open-ended prompts is: <strong class="text-[var(--foreground)]"><em>"Over the last two quarters, our cloud bill grew 2.2&times; faster than active users and revenue—we don't know where the leak is. Walk me through how you audit and cut 35–40% without hurting reliability."</em></strong>
@@ -241,7 +331,7 @@ export function estimateCallCostUsd(
       </p>
       <ol class="list-decimal pl-5 space-y-2">
         <li><strong class="text-[var(--foreground)]">Step 1 — Attribution &amp; Unit Cost Baseline (Week 1):</strong> You cannot cut what nobody owns. Enforce mandatory resource tags (<code class="inline-code">team</code>, <code class="inline-code">service</code>, <code class="inline-code">env</code>, <code class="inline-code">tenant_tier</code>) and compute <strong class="text-[var(--foreground)]">Unit Cost</strong> (e.g., <em>dollars per 1M API requests</em> or <em>dollars per active customer/month</em>). Raw bill totals hide whether growth came from healthy customer expansion or runaway waste.</li>
-        <li><strong class="text-[var(--foreground)]">Step 2 — Hunt Silent Network &amp; Observability Leaks (Fastest 15–25% Win):</strong> On AWS and Azure, <strong class="text-[var(--foreground)]">Cross-AZ data transfer ($0.01–$0.02/GB each way)</strong>, NAT Gateway egress charges, and <strong class="text-[var(--foreground)]">high-cardinality debug logging / Datadog custom metrics</strong> routinely consume 20–35% of a mid-to-large infra bill! Enabling VPC Gateway Endpoints for S3/Blob, topology-aware Kubernetes routing, and dropping debug logs / sampling traces at 5% often slashes six figures in a single sprint with zero app rewrites.</li>
+        <li><strong class="text-[var(--foreground)]">Step 2 — Hunt Silent Network &amp; Observability Leaks (Fastest 15–25% Win):</strong> On AWS, <strong class="text-[var(--foreground)]">cross-AZ data transfer ($0.01/GB in each direction)</strong>, and on any cloud NAT Gateway processing and egress charges, and <strong class="text-[var(--foreground)]">high-cardinality debug logging / Datadog custom metrics</strong> routinely consume 20–35% of a mid-to-large infra bill! Enabling S3 gateway endpoints (on Azure, service or private endpoints for Blob), topology-aware Kubernetes routing, and dropping debug logs / sampling traces at 5% often slashes six figures in a single sprint with zero app rewrites.</li>
         <li><strong class="text-[var(--foreground)]">Step 3 — Idle Estates, Zombie Environments &amp; Legacy Retirements:</strong> Staging/QA clusters running 24/7 (168 hrs/wk instead of 50 hrs/wk), orphaned EBS/managed disks, unattached load balancers, and half-migrated legacy estates (old VMs, Service Bus/Cosmos/Synapse clusters kept "just in case") burn 15–20% of spend while simultaneously draining on-call and patching hours.</li>
         <li><strong class="text-[var(--foreground)]">Step 4 — Architectural Levers (Right-Sizing, Storage Tiering &amp; Query/Cache Fixes):</strong> Right-size over-provisioned Postgres/SQL Server instances using p95 CPU + IOPS telemetry, move cold audit/event logs older than 30 days from hot SSD/Cosmos/SQL into object storage (S3 Intelligent-Tiering / Azure Cool &amp; Archive — 80–95% cheaper), and fix top-5 expensive DB queries or add Redis/edge caching.</li>
         <li><strong class="text-[var(--foreground)]">Step 5 — Commitment Purchasing (LAST, Never First!):</strong> Only <em>after</em> removing waste and right-sizing, lock in 1-year Savings Plans / Reserved Instances for your steady baseline (~65% of compute) and Spot/Preemptible VMs for stateless batch/ETL/Sidekiq workers—never buy RIs for bloated legacy architecture you plan to retire!</li>
@@ -294,13 +384,87 @@ export function estimateCallCostUsd(
         <text x="596" y="193" text-anchor="middle" fill="var(--primary)" font-size="10.5" font-weight="700">New Run-Rate</text>
         <text x="596" y="207" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Same p99 SLA</text>
       </svg>
-      <figcaption><strong>Figure 6.3.</strong> Execute architectural waste removal (Steps 1–3) <em>before</em> buying Savings Plans or Reserved Instances so you never lock in 1-year commitments on oversized legacy resources.</figcaption>
+      <figcaption><strong>Figure 6.3.</strong> Execute waste removal and right-sizing (Steps 1–4) <em>before</em> buying Savings Plans or Reserved Instances so you never lock in 1-year commitments on oversized legacy resources.</figcaption>
     </figure>
+  </section>
+
+  <!-- SECTION: COMMITMENTS AND OPERATING MODEL -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">5. Commitments, Coverage and the FinOps Operating Model</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Step 5 of the audit is where the largest single discount sits, and where the most expensive mistakes are made. Table 6.3 lists the four ways to buy the same virtual machine.
+      </p>
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="t6b-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t6b-cap">Table 6.3. Compute purchasing options. Discounts are typical published ranges and vary by provider, term and instance family.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Option</th>
+            <th scope="col">Typical discount</th>
+            <th scope="col">What you give up</th>
+            <th scope="col">Use it for</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">On-demand</th>
+            <td data-label="Typical discount">0%</td>
+            <td data-label="What you give up">Nothing</td>
+            <td data-label="Use it for">Spiky or unknown load, and the headroom above your baseline</td>
+          </tr>
+          <tr>
+            <th scope="row">Savings Plan / committed use</th>
+            <td data-label="Typical discount">About 25–55%</td>
+            <td data-label="What you give up">A spend-per-hour commitment for 1 or 3 years</td>
+            <td data-label="Use it for">The steady baseline that survives right-sizing</td>
+          </tr>
+          <tr>
+            <th scope="row">Reserved Instance</th>
+            <td data-label="Typical discount">Up to about 70%</td>
+            <td data-label="What you give up">A commitment to a specific instance family and region</td>
+            <td data-label="Use it for">Databases and other long-lived, fixed-shape workloads</td>
+          </tr>
+          <tr>
+            <th scope="row">Spot / preemptible</th>
+            <td data-label="Typical discount">About 60–90%</td>
+            <td data-label="What you give up">The provider can reclaim the machine at short notice</td>
+            <td data-label="Use it for">Stateless workers, batch jobs and CI that checkpoint and retry</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Two numbers describe a commitment portfolio. <strong class="text-[var(--foreground)]">Coverage</strong> is the share of eligible usage that is bought at a discount. <strong class="text-[var(--foreground)]">Utilization</strong> is the share of what you committed to that you actually use. High coverage with low utilization means you bought too much and are paying for capacity that sits idle. The usual target is to cover 60–80% of the steady baseline, keep utilization above 95%, and buy in several smaller tranches spread through the year, so that some commitment expires each quarter and can be resized as the architecture changes.
+      </p>
+      <p>
+        The break-even test is simple. A one-year commitment at a 30% discount pays for itself if you would have used that capacity for more than 70% of the year. This is why commitments come last: after right-sizing, the baseline is smaller, and a commitment sized to the old baseline turns a saving into a loss.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">The Audit as a Worked Answer</h4>
+      <p>
+        Interviewers reward numbers, so rehearse the audit on a concrete bill. Assume $400,000 a month. Step 1 finds that 22% of spend is untagged, and tagging it reveals two forgotten data-pipeline environments. Step 2 removes debug logging in production and adds storage endpoints, which cuts $36,000 of log ingestion and NAT processing. Step 3 schedules non-production clusters to run 50 hours a week instead of 168 and deletes orphaned disks and the forgotten environments, for $44,000. Step 4 right-sizes the three largest databases from their p95 load and moves cold logs to archive storage, for $40,000. The bill is now $280,000, a 30% reduction with no commitment bought.
+      </p>
+      <p>
+        Only then does Step 5 apply. About $150,000 of the remaining bill is steady compute. Covering 70% of it, $105,000, with a one-year plan at a 30% discount saves a further $31,500, which brings the total to roughly $248,000, or 38% below the starting point. Had the commitment been bought first, it would have been sized against the original baseline, and a large part of it would have been paying for the machines that Steps 3 and 4 later removed. Finish the answer with the guardrails: the SLOs you watched during each step, and the tagging policy and anomaly alerts that stop the waste from returning.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Who Owns the Bill: Inform, Optimize, Operate</h4>
+      <p>
+        The FinOps Foundation describes cost management as three repeating phases, and the names are useful vocabulary for a leadership round. <strong class="text-[var(--foreground)]">Inform</strong> means making cost visible to the people who cause it: tagging, allocation and a dashboard per team. <strong class="text-[var(--foreground)]">Optimize</strong> is the work in Steps 2 to 5. <strong class="text-[var(--foreground)]">Operate</strong> means building cost into normal engineering practice, with budgets, alerts on anomalies and a cost line in design reviews.
+      </p>
+      <p>
+        The management decision inside Inform is <strong class="text-[var(--foreground)]">showback versus chargeback</strong>. With showback, each team sees its spend but the money stays in a central budget. With chargeback, the spend is deducted from the team's own budget. Showback is enough to change behaviour in most organizations, and it avoids arguments about how to split shared costs such as networking and observability. Chargeback is worth the accounting effort when teams have real control over their own architecture and budget.
+      </p>
+      <p>
+        A cost programme also needs a guardrail against saving money in ways that cost more elsewhere. Pair every cost target with the reliability and latency SLOs it must not breach, and report both together. The answer interviewers want to "cut 40% without breaking SLAs" names the SLO first and the saving second.
+      </p>
+    </div>
   </section>
 
   <!-- SECTION 4: BUILD VS BUY TCO & EXECUTIVE FRAMING -->
   <section class="space-y-4">
-    <h3 class="section-heading font-bold">4. Build vs. Buy TCO &amp; Framing Financial Impact Like an M2 / Director</h3>
+    <h3 class="section-heading font-bold">6. Build vs. Buy TCO &amp; Framing Financial Impact Like an M2 / Director</h3>
     <div class="measure space-y-3 text-[var(--muted-foreground)]">
       <p>
         Most engineers evaluate Build vs. Buy strictly by comparing the vendor's SaaS license against raw cloud server cost—forgetting that <strong class="text-[var(--foreground)]">1 fully loaded senior engineer in the US costs ~$220K–$350K/year</strong> (salary + equity + benefits + opportunity cost of features not shipped!). Whenever you defend a Build-vs-Buy call to a VP or Bar Raiser, calculate <strong class="text-[var(--foreground)]">3-Year Total Cost of Ownership (TCO)</strong> across four terms:
@@ -371,7 +535,7 @@ export function estimateCallCostUsd(
 
     <div tabindex="0" role="region" aria-labelledby="t62-cap" class="table-wrapper">
       <table class="book-table">
-        <caption id="t62-cap">Table 6.2. Executive Cloud &amp; AI FinOps Scorecard (KPIs Reviewed Monthly by Staff/EM &amp; Finance).</caption>
+        <caption id="t62-cap">Table 6.4. Executive Cloud &amp; AI FinOps Scorecard (KPIs Reviewed Monthly by Staff/EM &amp; Finance).</caption>
         <thead>
           <tr>
             <th scope="col">FinOps Metric</th>
@@ -409,7 +573,7 @@ export function estimateCallCostUsd(
             <th scope="row">Non-Prod Off-Hours Spend</th>
             <td data-label="Target">&lt; 35% of 24/7 rate</td>
             <td data-label="Signal">QA/staging clusters and GPU sandboxes burning idle overnight and weekends</td>
-            <td data-label="Guardrail">Automated scale-to-zero scheduler (7 PM–7 AM + weekends) with Slack override</td>
+            <td data-label="Guardrail">Automated scale-to-zero scheduler (6 PM–8 AM + weekends, about 50 running hours a week) with Slack override</td>
           </tr>
         </tbody>
       </table>
@@ -419,8 +583,8 @@ export function estimateCallCostUsd(
   <!-- SECTION 5: 20% CODING BLOCK (~12 MIN) -->
   <section class="space-y-5 pt-4 border-t border-[var(--border)]">
     <div class="measure space-y-2">
-      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~14 Minutes</p>
-      <h3 class="section-heading font-bold">5. Pattern #6: Sliding Window with Lazy <code class="inline-code">max_freq</code> (LC #424)</h3>
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~16 Minutes</p>
+      <h3 class="section-heading font-bold">7. Pattern #6: Sliding Window with Lazy <code class="inline-code">max_freq</code> (LC #424)</h3>
       <p class="text-[var(--muted-foreground)]">
         In <strong>Longest Repeating Character Replacement</strong>, a window <code class="inline-code">[left .. right]</code> can become uniform with at most <em>k</em> edits iff <strong class="text-[var(--foreground)]"><code class="inline-code">(window_len - max_freq) &le; k</code></strong>. Why don't we need to scan all 26 buckets to lower <code class="inline-code">max_freq</code> when incrementing <code class="inline-code">left</code>? Because we only care about finding a window <em>strictly longer</em> than the best seen so far—which mathematically requires a strictly higher <code class="inline-code">max_freq</code>! Keeping <code class="inline-code">max_freq</code> monotonically non-decreasing yields strict <code class="inline-code">O(n)</code> time and <code class="inline-code">O(1)</code> space.
       </p>
@@ -428,7 +592,7 @@ export function estimateCallCostUsd(
 
     <div>
       <p class="code-caption">Listing 6.2 · Python — Lazy Max-Frequency Window (LC #424 Longest Repeating Character Replacement)</p>
-<pre class="book-code"><code>from collections import defaultdict
+<pre class="book-code"><code class="language-python">from collections import defaultdict
 
 def character_replacement(s: str, k: int) -&gt; int:
     """
@@ -507,7 +671,7 @@ def character_replacement(s: str, k: int) -&gt; int:
 
   <!-- SECTION 6: RAPID RETENTION CHECK -->
   <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
-    <h3 class="section-heading font-bold">6. 3-Minute Rapid Retention Check</h3>
+    <h3 class="section-heading font-bold">8. 3-Minute Rapid Retention Check</h3>
     <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Why does prompt caching alone fail to cut an LLM bill by 80% when responses are long?</strong> Caching discounts input prefill only; output decode tokens cost 3–8&times; more—so tiered routing + concise schemas are needed to shrink output volume.</li>
       <li><strong class="text-[var(--foreground)]">In a Cloud FinOps audit, why do Savings Plans / Reserved Instances come LAST?</strong> Buying 1-year commitments before fixing cross-AZ egress, retiring zombie/legacy estates, and right-sizing DBs locks you into paying for waste.</li>
