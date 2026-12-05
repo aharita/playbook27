@@ -1,6 +1,6 @@
-<article id="day-8" tabindex="-1" data-part="1" data-nav="Day 8 · EM Reviews &amp; Meta AI Loop" data-time="~45 min (24m read · 21m code)" class="space-y-10">
+<article id="day-8" tabindex="-1" data-part="1" data-nav="Day 8 · EM Reviews &amp; Meta AI Loop" data-time="~60 min (39m read · 21m code)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 8 of 90 · Part I: AI-Native &amp; Big Tech Ops · ~24 min reading + ~21 min coding (~45 min total)</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 8 of 90 · Part I: AI-Native &amp; Big Tech Ops · ~39 min reading + ~21 min coding (~60 min total)</p>
     <h2 class="day-heading font-bold">Google-Style EM Code Review, Meta 3-Panel AI Coding &amp; Org Review SLAs</h2>
     <p class="text-[var(--muted-foreground)]">
       Master the two live-code formats Big Tech uses to evaluate Senior Engineers and EMs in 2026–2027—Meta's 3-panel CoderPad AI brownfield round and Google/Anthropic's live PR audit—then scale code review across 12–15+ engineers when AI doubles PR volume, and finish with the <code class="inline-code">need/have</code> hard sliding window.
@@ -8,7 +8,7 @@
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~24 Min Reading / ~21 Min Coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~39 Min Reading / ~21 Min Coding</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Win Meta's 3-panel AI round by orienting first:</strong> Spend minutes 0–8 reading the repo and running existing tests <em>without</em> touching AI chat; use AI surgically for helpers and test cases, and own every pasted line.</li>
       <li><strong class="text-[var(--foreground)]">AI PRs look clean while hiding Sev-1 bugs:</strong> Hunt TOCTOU races, missing tenant IDs (IDOR), unbounded <code class="inline-code">Promise.all</code> fan-out, swallowed errors, missing idempotency keys, and PII log leaks.</li>
@@ -22,7 +22,7 @@
   <section class="measure space-y-4 text-[var(--muted-foreground)]">
     <h3 class="section-heading font-bold text-[var(--foreground)]">1. Meta's 3-Panel CoderPad AI-Enabled Brownfield Round</h3>
     <p>
-      For over a decade, technical interviews tested greenfield whiteboard puzzles in a blank editor. Starting in late 2025 and expanding across Meta, Shopify, and modern scale-up loops in 2026–2027, a second live format became standard alongside classic algorithms: the <strong class="text-[var(--foreground)]">AI-enabled brownfield coding round</strong> (while peers like <strong>Google, Anthropic, and Toast</strong> explicitly prohibit real-time AI during live interviews—always confirm your target company's rule upfront!).
+      For over a decade, technical interviews tested greenfield whiteboard puzzles in a blank editor. Starting in late 2025 and expanding across Meta, Shopify, and modern scale-up loops in 2026–2027, a second live format became standard alongside classic algorithms: the <strong class="text-[var(--foreground)]">AI-enabled brownfield coding round</strong> (while <strong>Anthropic and Toast</strong> explicitly prohibit real-time AI during live interviews, and Google publishes no allowance, so assume none there. Always confirm your target company's rule with the recruiter.).
     </p>
     <p>
       At Meta specifically, official hiring-process guidance confirms that candidates receive a CoderPad environment with a built-in AI assistant (offering Claude, ChatGPT, Gemini, and Meta models—with zero external AI tools allowed) used across <strong class="text-[var(--foreground)]">both AI-native coding and Mermaid Markdown design interviews</strong>. In the ~60-minute brownfield coding round, you work across three panels—(1) a multi-file repository tree and code editor, (2) a live terminal with an existing unit/integration test suite, and (3) the built-in AI chat sidebar—while you stay 100% responsible for deciding what context to supply, applying edits cleanly, and verifying every change against real tests. (At <strong>Shopify</strong>, the equivalent round runs directly inside your own IDE with your preferred AI coding assistant.)
@@ -263,7 +263,7 @@
     <figure class="book-figure">
       <svg viewBox="0 0 660 248" class="w-full h-auto" role="img" aria-labelledby="fig83-title fig83-desc">
         <title id="fig83-title">Figure 8.3: TOCTOU Double-Refund Race vs. Atomic State Claim with Idempotency</title>
-        <desc id="fig83-desc">Left panel shows the broken TOCTOU race: Request A and Request B arrive 4ms apart for Order #42. Both execute SELECT and read status=PAID. Both call stripe.refunds.create without an idempotency key, causing a $200 double refund. Right panel shows the atomic fix: Request A executes UPDATE orders SET status='REFUND_PENDING' WHERE id=42 AND org_id=7 AND status='PAID' RETURNING *, claiming 1 row and calling Stripe with idempotencyKey refund:42. Request B's simultaneous UPDATE matches 0 rows and exits safely.</desc>
+        <desc id="fig83-desc">Left panel shows the broken TOCTOU race: Request A and Request B arrive 4ms apart for Order #42. Both execute SELECT and read status=PAID. Both call stripe.refunds.create without an idempotency key. For a full refund Stripe rejects the second call, the handler swallows that error and still answers 200 OK; with partial refunds, or a provider without that guard, both calls succeed and the customer is paid twice. Right panel shows the atomic fix: Request A executes UPDATE orders SET status='REFUND_PENDING' WHERE id=42 AND org_id=7 AND status='PAID' RETURNING *, claiming 1 row and calling Stripe with idempotencyKey refund:42. Request B's simultaneous UPDATE matches 0 rows and exits safely.</desc>
 
         <!-- Divider -->
         <line x1="330" y1="12" x2="330" y2="236" stroke="var(--border)" stroke-width="1.2" stroke-dasharray="4 4" />
@@ -304,7 +304,7 @@
         <text x="195" y="159" text-anchor="middle" fill="var(--error)" font-size="9.5" font-weight="700">B: refund($100) [no key]</text>
 
         <rect x="28" y="186" width="274" height="36" rx="6" fill="color-mix(in srgb, var(--error) 14%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
-        <text x="165" y="208" text-anchor="middle" fill="var(--error)" font-size="11" font-weight="700">SEV-1: $200 Refunded on $100 Order</text>
+        <text x="165" y="208" text-anchor="middle" fill="var(--error)" font-size="11" font-weight="700">SEV-1: 2 Provider Calls, Error Swallowed</text>
 
         <!-- RIGHT: FIXED ATOMIC CLAIM -->
         <text x="495" y="22" text-anchor="middle" fill="var(--success)" font-size="11" font-weight="700">FIXED: ATOMIC CLAIM + IDEMPOTENCY</text>
@@ -354,7 +354,7 @@
           <strong class="text-[var(--foreground)]">[BLOCKER · AUTHZ_BYPASS · Line 9]:</strong> <code class="inline-code">WHERE id = $1</code> has no tenant/owner predicate (<code class="inline-code">AND org_id = $2</code>) and no permission check. Any authenticated customer can submit another tenant's <code class="inline-code">orderId</code> and trigger unauthorized refunds. <em>Fix:</em> Require RBAC capability <code class="inline-code">billing:refund</code> and scope every SQL statement by <code class="inline-code">req.user.orgId</code>.
         </li>
         <li>
-          <strong class="text-[var(--foreground)]">[BLOCKER · CONCURRENCY_RACE &amp; Double Refund · Lines 9–13]:</strong> Classic TOCTOU race paired with a non-idempotent external write. Two rapid clicks both read <code class="inline-code">status = 'PAID'</code> and both call <code class="inline-code">stripe.refunds.create</code>, issuing two refunds on one charge. Worse, if the app crashes between lines 12 and 13, Postgres still reads <code class="inline-code">PAID</code> forever. <em>Fix:</em> Atomically transition <code class="inline-code">PAID &rarr; REFUND_PENDING</code> in Postgres first, pass <code class="inline-code">idempotencyKey: `refund:${order.id}`</code> to Stripe, then finalize to <code class="inline-code">REFUNDED</code> (with a background sweeper reconciling stale <code class="inline-code">REFUND_PENDING</code> rows safely via the exact same idempotency key).
+          <strong class="text-[var(--foreground)]">[BLOCKER · CONCURRENCY_RACE &amp; Double Refund · Lines 9–13]:</strong> Classic TOCTOU race paired with a non-idempotent external write. Two rapid clicks both read <code class="inline-code">status = 'PAID'</code> and both call <code class="inline-code">stripe.refunds.create</code>. Be precise about the damage, because interviewers check: Stripe will not refund more than the charge, so for this full refund the second call fails with <code class="inline-code">charge_already_refunded</code>, the catch block swallows it, and that caller receives <code class="inline-code">200</code> with an empty list. Change the code to partial refunds, or swap in a provider with no such guard (payouts, store credit, emails, shipments), and both calls succeed. Worse, if the app crashes between lines 12 and 13, Postgres still reads <code class="inline-code">PAID</code> forever. <em>Fix:</em> Atomically transition <code class="inline-code">PAID &rarr; REFUND_PENDING</code> in Postgres first, pass <code class="inline-code">idempotencyKey: `refund:${order.id}`</code> to Stripe, then finalize to <code class="inline-code">REFUNDED</code> (with a background sweeper reconciling stale <code class="inline-code">REFUND_PENDING</code> rows safely via the exact same idempotency key).
         </li>
         <li>
           <strong class="text-[var(--foreground)]">[BLOCKER · N_PLUS_ONE_QUERY &amp; Pool Exhaustion · Lines 2 &amp; 6–9]:</strong> Unvalidated <code class="inline-code">orderIds</code> fans out unbounded parallel DB queries and Stripe RPCs via <code class="inline-code">Promise.all</code>—a 500-order payload saturates the Postgres pool and triggers Stripe <code class="inline-code">429</code> throttling. <em>Fix:</em> Validate schema and cap batch size (e.g., max 50, deduplicated), claim all eligible rows in a single batched <code class="inline-code">WHERE id = ANY($1)</code> statement, and process Stripe calls through a bounded concurrency semaphore (e.g., 5 in-flight)—or enqueue durable background jobs and return <code class="inline-code">202 Accepted</code>.
@@ -424,15 +424,120 @@ export async function issueBatchRefunds(req: AuthRequest, res: Response) {
     }
   });
 
-  const httpStatus = failed.length === 0 ? 200 : refunded.length &gt; 0 ? 207 : 502;
+  const providerFailed = failed.some((f) =&gt; f.code === "PROVIDER_ERROR");
+  const httpStatus = failed.length === 0 ? 200 : refunded.length &gt; 0 ? 207 : providerFailed ? 502 : 409;
   return res.status(httpStatus).json({ refunded, failed });
 }</code></pre>
     </div>
   </section>
 
+  <!-- SECTION: WHY THE ATOMIC CLAIM WORKS -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">5. Why the Atomic Claim Works, and How to Prove the Race in a Test</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Naming the fix is half the answer. A strong candidate can also explain why one SQL statement is safe where two are not, and how to demonstrate the bug before fixing it.
+      </p>
+      <p>
+        Postgres runs at the <strong class="text-[var(--foreground)]">READ COMMITTED</strong> isolation level by default. Each statement sees the data committed at the moment that statement starts. In Listing 8.1, requests A and B each run a <code class="inline-code">SELECT</code>, both see <code class="inline-code">PAID</code>, and nothing connects that read to the later write. The check and the action are separate statements, so any number of requests can pass the check before the first one acts.
+      </p>
+      <p>
+        The conditional <code class="inline-code">UPDATE ... WHERE status = 'PAID' RETURNING *</code> closes the gap because an update takes a <strong class="text-[var(--foreground)]">row lock</strong>. Request A locks the row and changes it. Request B's update reaches the same row and waits. When A commits, Postgres does not let B continue with its stale view: it <strong class="text-[var(--foreground)]">re-evaluates the WHERE clause against the new row version</strong>. The status is now <code class="inline-code">REFUND_PENDING</code>, the predicate is false, and B updates zero rows. The database has turned "check, then act" into one step, and the number of rows returned tells each request whether it won.
+      </p>
+      <p>
+        Three details complete the design:
+      </p>
+      <ul class="list-disc pl-5 space-y-1.5">
+        <li><strong class="text-[var(--foreground)]">Claim first, call the provider second, finalize third.</strong> The external call sits outside the database transaction, so no connection or row lock is held while waiting on the network.</li>
+        <li><strong class="text-[var(--foreground)]">A crash leaves a visible state.</strong> A row stuck in <code class="inline-code">REFUND_PENDING</code> is evidence that a refund may or may not have happened. A reconciliation job retries it with the same idempotency key, which is safe only while the provider still remembers that key. Stripe keeps keys for about 24 hours, so the job must run well inside that window, and older rows are resolved by asking the provider for the refund's status.</li>
+        <li><strong class="text-[var(--foreground)]">The loser gets an honest status.</strong> The second click did not hit a broken gateway; it lost a race. Listing 8.2 answers <code class="inline-code">409 Conflict</code> when nothing was refunded and no provider call failed, and keeps <code class="inline-code">502</code> for real provider errors. A <code class="inline-code">502</code> would be retried by clients and counted against the availability SLO from Day 7.</li>
+      </ul>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Proving It Before You Fix It</h4>
+      <p>
+        A sequential unit test cannot fail on this bug, which is why the generated code arrived with green tests. Write the test that can: start two refund requests for the same order with <code class="inline-code">Promise.all</code>, against a real Postgres instance, with a provider stub that counts its calls and waits a few milliseconds before answering. Assert that the stub was called exactly once and that exactly one request reports the order as refunded. Against Listing 8.1 the stub is called twice. Against Listing 8.2 the assertion holds on every run.
+      </p>
+      <p>
+        In a live review, saying "I would add a two-request concurrency test, and here is what it asserts" is stronger evidence than spotting the race by eye, because it shows how you would stop the same class of bug from returning.
+      </p>
+    </div>
+  </section>
+
+  <!-- SECTION: COMMENTS AND AI-AUTHORED PRS -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">6. Writing Review Comments That Land &amp; Holding AI-Authored PRs to Account</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Finding the defect is the technical half of a review. The other half is whether the author fixes it, learns from it and still wants to send you the next change. Interviewers for management roles listen for this as closely as for the bug list.
+      </p>
+      <p>
+        Start by labelling each comment with what it asks of the author. An unlabelled list of fifteen remarks forces the author to guess which three matter.
+      </p>
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="t8a-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t8a-cap">Table 8.2. Comment labels that tell the author what is required.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Label</th>
+            <th scope="col">Meaning</th>
+            <th scope="col">Blocks merge?</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">blocker</th>
+            <td data-label="Meaning">A correctness, security or data-loss problem. State the failing scenario.</td>
+            <td data-label="Blocks merge?">Yes</td>
+          </tr>
+          <tr>
+            <th scope="row">question</th>
+            <td data-label="Meaning">You do not understand a choice. The answer may reveal a problem or a missing comment in the PR description.</td>
+            <td data-label="Blocks merge?">Until answered</td>
+          </tr>
+          <tr>
+            <th scope="row">suggestion</th>
+            <td data-label="Meaning">A better approach exists. Give the reason and, if short, the code.</td>
+            <td data-label="Blocks merge?">No</td>
+          </tr>
+          <tr>
+            <th scope="row">nit</th>
+            <td data-label="Meaning">Style or naming preference that tooling did not catch.</td>
+            <td data-label="Blocks merge?">No</td>
+          </tr>
+          <tr>
+            <th scope="row">praise</th>
+            <td data-label="Meaning">Something done well that you want repeated.</td>
+            <td data-label="Blocks merge?">No</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Three habits make the labels work. <strong class="text-[var(--foreground)]">Describe the failure, not the author</strong>: "two concurrent requests both pass this check" gives the author something to verify, while "this is wrong" does not. <strong class="text-[var(--foreground)]">Order by severity</strong>, with blockers first and nits grouped at the end or left to the linter. And <strong class="text-[var(--foreground)]">change the channel after two rounds</strong>: if a thread has gone back and forth twice, a ten-minute call settles it faster, and one of you writes the conclusion back into the pull request for the record.
+      </p>
+      <p>
+        If the design itself is wrong, say so before reviewing any lines. Forty line-level comments on an approach that needs replacing waste both people's time. The better fix is upstream: a short design note or a draft pull request for anything that touches a high-risk path, reviewed before the code is written.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Accountability for AI-Authored Changes</h4>
+      <p>
+        A team policy for AI-written code fits in four rules, and each answers a question an interviewer is likely to ask.
+      </p>
+      <ul class="list-disc pl-5 space-y-1.5">
+        <li><strong class="text-[var(--foreground)]">The author owns the change.</strong> Whoever opens the pull request is accountable for every line, however it was produced. "The model wrote it" is not an answer to a review question.</li>
+        <li><strong class="text-[var(--foreground)]">The description states what was verified.</strong> Which tests were run, what was checked by hand, and what was not checked. A reviewer can then spend attention on the gaps.</li>
+        <li><strong class="text-[var(--foreground)]">Tests are reviewed as carefully as code.</strong> When the same agent writes the code and its tests, the tests tend to confirm what the code does instead of what it should do. Ask for the test that fails without the change, and for at least one test of the failure path.</li>
+        <li><strong class="text-[var(--foreground)]">Size limits apply regardless of how fast the code was written.</strong> Generating 1,500 lines takes a minute. Reviewing them does not, and the defect-detection curve in this chapter applies to the reader, not the writer.</li>
+      </ul>
+      <p>
+        These rules keep review capacity as the constraint the team plans around. That is the point to make when asked how AI tools change your process: generation became cheap, verification did not, so the process has to protect the verifier's attention.
+      </p>
+    </div>
+  </section>
+
   <!-- SECTION 5 -->
   <section class="measure space-y-4 text-[var(--muted-foreground)]">
-    <h3 class="section-heading font-bold text-[var(--foreground)]">5. Scaling Code Review Across 12–15+ Engineers Without Becoming the Bottleneck</h3>
+    <h3 class="section-heading font-bold text-[var(--foreground)]">7. Scaling Code Review Across 12–15+ Engineers Without Becoming the Bottleneck</h3>
     <p>
       As an Engineering Manager leading a single 5-person squad, you can personally read nearly every pull request and catch architectural drift by sheer proximity. That habit breaks violently when your scope expands to 12–15+ engineers (or two squads managed through Tech Leads), and AI coding tools double weekly PR volume.
     </p>
@@ -454,7 +559,7 @@ export async function issueBatchRefunds(req: AuthRequest, res: Response) {
   <figure class="book-figure">
     <svg viewBox="0 0 660 228" class="w-full h-auto" role="img" aria-labelledby="fig84-title fig84-desc">
       <title id="fig84-title">Figure 8.4: PR Diff Size vs. Defect Detection Rate and Review Wait Time</title>
-      <desc id="fig84-desc">Dual-curve chart across PR sizes (100, 300, 600, 1000, 1500 changed lines). The green curve (Defect Detection %) stays high at 84% for 100 lines and 76% at 300 lines, then drops sharply to 45% at 600 lines and 22% at 1500 lines (LGTM rubber-stamp zone). The red dashed curve (p90 Wait Time) stays under 4 hours up to 300 lines, then shoots up exponentially to 18h at 600 lines and 52h at 1500 lines. A shaded green sweet-spot band marks 50-300 lines.</desc>
+      <desc id="fig84-desc">Dual-curve chart across PR sizes (100, 300, 600, 1000, 1500 changed lines). The green curve (Defect Detection %) stays high at 84% for 100 lines and 76% at 300 lines, then drops sharply to 45% at 600 lines and 20% at 1500 lines (LGTM rubber-stamp zone). The red dashed curve (p90 Wait Time) stays under 4 hours up to 300 lines, then shoots up exponentially to 18h at 600 lines and 52h at 1500 lines. A shaded green sweet-spot band marks 50-300 lines.</desc>
 
       <text x="14" y="18" fill="var(--foreground)" font-size="11.5" font-weight="700">WHY AI MEGA-PRS DESTROY BOTH QUALITY AND VELOCITY</text>
 
@@ -526,7 +631,7 @@ export async function issueBatchRefunds(req: AuthRequest, res: Response) {
   <section class="space-y-4">
     <div tabindex="0" role="region" aria-labelledby="t82-cap" class="table-wrapper">
       <table class="book-table">
-        <caption id="t82-cap">Table 8.2. Adapting Your Code Review Operating Model From 5 Engineers to 15+ Engineers (Managing Through Leads).</caption>
+        <caption id="t82-cap">Table 8.3. Adapting Your Code Review Operating Model From 5 Engineers to 15+ Engineers (Managing Through Leads).</caption>
         <thead>
           <tr>
             <th scope="col">Operating Dimension</th>
@@ -562,7 +667,7 @@ export async function issueBatchRefunds(req: AuthRequest, res: Response) {
 
   <!-- SECTION 6: 20% CODING BLOCK -->
   <section class="space-y-4">
-    <h3 class="section-heading font-bold">6. Today's 20% Coding Block (~21 Min): Hard Sliding Window (<code class="inline-code">need / have</code> Contract)</h3>
+    <h3 class="section-heading font-bold">8. Today's 20% Coding Block (~21 Min): Hard Sliding Window (<code class="inline-code">need / have</code> Contract)</h3>
     <div class="measure space-y-3 text-[var(--muted-foreground)]">
       <p>
         Yesterday you implemented a <em>fixed-width</em> sliding window (LC #567). Today's crown-jewel interview problem—<strong class="text-[var(--foreground)]">Minimum Window Substring (LC #76)</strong>—completes the sliding-window trilogy with a <em>variable-width minimization</em> window. Expand <code class="inline-code">right</code> until the window satisfies every required character frequency in <code class="inline-code">t</code>, then greedily shrink <code class="inline-code">left</code> <strong class="text-[var(--foreground)]">while</strong> the window remains valid, recording the shortest valid span at every shrink step.
@@ -683,7 +788,7 @@ def min_window(s: str, t: str) -&gt; str:
 
   <!-- SECTION 7: RAPID RETENTION CHECK -->
   <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
-    <h3 class="section-heading font-bold">7. 3-Minute Rapid Retention Check</h3>
+    <h3 class="section-heading font-bold">9. 3-Minute Rapid Retention Check</h3>
     <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Why should you avoid opening the AI chat during the first 5–8 minutes of Meta's 3-panel CoderPad round?</strong> Without reading the repo layout and establishing a green test baseline first, you feed vague context to chat, get code that clashes with existing abstractions, and waste 20 minutes debugging phantom mismatches.</li>
       <li><strong class="text-[var(--foreground)]">Why isn't adding a Stripe idempotency key alone enough to fix the refund handler in Listing 8.1?</strong> Without the atomic Postgres <code class="inline-code">UPDATE ... WHERE org_id = $2 AND status = 'PAID'</code> claim, you still suffer an IDOR security breach, redundant concurrent Stripe traffic, and a race if two requests compute different keys or fail mid-update.</li>
