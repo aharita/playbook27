@@ -1,7 +1,7 @@
 # Playbook27 — Complete 90-Day Curriculum Map
 
 **Live eBook:** https://aharita.github.io/playbook27/  
-**Edition Status:** Complete `90/90` chapters (`~200,341` pure prose words · `5,966` code lines · `450` custom inline SVGs) · Synced `2026-12-05`  
+**Edition Status:** Complete `90/90` chapters (`~202,345` pure prose words · `5,965` code lines · `450` custom inline SVGs) · Synced `2026-12-05`  
 **Realistic Pacing:** Typical chapters take **`~25–40 min`** active study (careful reading + 5 diagrams + coding block); deep anchor days take **`~45–65 min`**; full calibration mocks (Days 87–89) take **`~30–45 min`** to study or **`3–4 hours`** if run live under onsite timers.  
 **Market Pulse & Weekly Refresh:** See [MARKET_PULSE.md](./MARKET_PULSE.md) and [WEEKLY_REFRESH.md](./WEEKLY_REFRESH.md).
 
@@ -41,7 +41,7 @@
 - [x] **[Day 6](https://aharita.github.io/playbook27/day-06.html):** AI Unit Economics, Tiered Model Routing & Enterprise Cloud FinOps Audits — *Coding: LC #424 Longest Repeating Character Replacement* `(~50 min (34m read · 16m code))`
 - [x] **[Day 7](https://aharita.github.io/playbook27/day-07.html):** Resilient Distributed Clients, Structured Outputs & 3 AM High-Scale SRE — *Coding: LC #567 Permutation in String* `(~50 min (28m read · 22m code))`
 - [x] **[Day 8](https://aharita.github.io/playbook27/day-08.html):** Google-Style EM Code Review, Meta 3-Panel AI Coding & Org Review SLAs — *Coding: LC #76 Minimum Window Substring* `(~60 min (39m read · 21m code))`
-- [x] **[Day 9](https://aharita.github.io/playbook27/day-09.html):** Red-Teaming AI Systems, Safe Rollout Ladders, PRRs & Blameless Postmortems — *Coding: LC #15 3Sum* `(~35 min (22m read · 13m code))`
+- [x] **[Day 9](https://aharita.github.io/playbook27/day-09.html):** Red-Teaming AI Systems, Safe Rollout Ladders, PRRs & Blameless Postmortems — *Coding: LC #15 3Sum* `(~50 min (37m read · 14m code))`
 - [x] **[Day 10](https://aharita.github.io/playbook27/day-10.html):** Part I Synthesis: Executive RFCs, Amazon 6-Pagers, Legacy Sunsetting & EM Transferability — *Coding: LC #11 Container With Most Water* `(~30 min (22m read · 8m code))`
 
 ---
