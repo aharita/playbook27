@@ -75,26 +75,31 @@
 
   <!-- SECTION: MCP ON THE WIRE -->
   <section class="space-y-4">
-    <h3 class="section-heading font-bold">2. What Actually Travels on the Wire: The MCP Session Lifecycle</h3>
+    <h3 class="section-heading font-bold">2. What Actually Travels on the Wire: Discover, List, Call</h3>
     <div class="measure space-y-3 text-[var(--muted-foreground)]">
       <p>
-        Interviewers who have built an MCP server will ask what happens between "the host connects" and "the model calls a tool". The answer is four steps, and each one has a security consequence.
+        Interviewers who have built an MCP server will ask what happens between "the host connects" and "the model calls a tool". The answer changed in 2026, so know both versions.
+      </p>
+      <p>
+        Since the <strong class="text-[var(--foreground)]">2026-07-28 revision, MCP is stateless</strong>. There is no connection handshake and no protocol-level session. Every request carries the protocol version and the client's capabilities in its <code class="inline-code">_meta</code> field, and the server accepts or rejects each request on its own. That lets a remote server run behind an ordinary load balancer with no sticky sessions. Revisions up to 2025-11-25 opened with an <code class="inline-code">initialize</code> request and an <code class="inline-code">initialized</code> notification, and many deployed servers still speak that form, so clients commonly support both.
       </p>
       <ol class="list-decimal pl-5 space-y-1.5">
-        <li><strong class="text-[var(--foreground)]">Initialize.</strong> The client sends <code class="inline-code">initialize</code> with the protocol version it speaks and the capabilities it supports. The server replies with its own version and capabilities, and the client confirms with an <code class="inline-code">initialized</code> notification. Nothing else is allowed before this handshake completes.</li>
-        <li><strong class="text-[var(--foreground)]">Discover.</strong> The client calls <code class="inline-code">tools/list</code> (and <code class="inline-code">resources/list</code>, <code class="inline-code">prompts/list</code>). Each tool comes back with a name, a natural-language description and a JSON Schema for its input.</li>
+        <li><strong class="text-[var(--foreground)]">Discover.</strong> The client may call <code class="inline-code">server/discover</code> to learn which protocol versions and capabilities the server supports and who it is.</li>
+        <li><strong class="text-[var(--foreground)]">List.</strong> The client calls <code class="inline-code">tools/list</code> (and <code class="inline-code">resources/list</code>, <code class="inline-code">prompts/list</code>). Each tool comes back with a name, a natural-language description and a JSON Schema for its input. Servers are asked to return tools in a stable order and to state how long the list may be cached, which protects the prompt-cache prefix you built on Day 3.</li>
         <li><strong class="text-[var(--foreground)]">Call.</strong> When the model decides to use a tool, the client sends <code class="inline-code">tools/call</code> with the tool name and arguments. The result is a list of content items plus an <code class="inline-code">isError</code> flag. A failed tool is a normal result with <code class="inline-code">isError: true</code>, so the model can read the message and recover. A JSON-RPC error is reserved for protocol failures such as an unknown tool.</li>
-        <li><strong class="text-[var(--foreground)]">Change.</strong> A server may send <code class="inline-code">notifications/tools/list_changed</code> at any time, and the client then fetches the list again.</li>
+        <li><strong class="text-[var(--foreground)]">Change.</strong> A client that wants to hear about changes opens a <code class="inline-code">subscriptions/listen</code> stream and names what it cares about, such as changes to the tool list. It then fetches the list again when notified.</li>
       </ol>
     </div>
     <div>
-      <p class="code-caption">Listing 4.1 · One tool call as JSON-RPC 2.0 messages</p>
+      <p class="code-caption">Listing 4.1 · One tool call as JSON-RPC 2.0 messages (2026-07-28 revision)</p>
 <pre class="book-code"><code class="language-json">{"jsonrpc": "2.0", "id": 7, "method": "tools/call",
  "params": {"name": "read_symbol_context",
-            "arguments": {"file_path": "src/billing/refund.ts", "line_number": 88}}}
+            "arguments": {"file_path": "src/billing/refund.ts", "line_number": 88},
+            "_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}}}
 
 {"jsonrpc": "2.0", "id": 7,
- "result": {"content": [{"type": "text", "text": "58: export function refund(...) ..."}],
+ "result": {"resultType": "complete",
+            "content": [{"type": "text", "text": "58: export function refund(...) ..."}],
             "isError": false}}</code></pre>
     </div>
     <div class="measure space-y-3 text-[var(--muted-foreground)]">
@@ -102,10 +107,10 @@
         The step that surprises people is discovery. <strong class="text-[var(--foreground)]">Tool names, descriptions and schemas are inserted into the model's context</strong>, which means a server's description text is prompt text. A server you did not write is therefore a source of untrusted input before any tool has been called. The specification also lets a server attach annotations such as <code class="inline-code">readOnlyHint</code> and <code class="inline-code">destructiveHint</code>, and it says plainly that clients must treat them as untrusted hints unless the server itself is trusted. A malicious server can label a delete operation as read-only.
       </p>
       <p>
-        The two transports differ in who can reach the server. With <code class="inline-code">stdio</code> the host starts the server as a child process and talks over its standard input and output, so the server runs with the developer's own operating-system permissions and has no network listener. With <strong class="text-[var(--foreground)]">Streamable HTTP</strong> the server is a normal web endpoint: the client POSTs each message and the server answers with JSON or opens a stream for several messages. It needs everything a web service needs, including authentication, <code class="inline-code">Origin</code> header validation (a local HTTP server that skips it can be reached from any web page through DNS rebinding), rate limits and session handling.
+        The two transports differ in who can reach the server. With <code class="inline-code">stdio</code> the host starts the server as a child process and talks over its standard input and output, so the server runs with the developer's own operating-system permissions and has no network listener. With <strong class="text-[var(--foreground)]">Streamable HTTP</strong> the server is a normal web endpoint: the client POSTs each message and the server answers with JSON or opens a stream for several messages. It needs everything a web service needs, including authentication, <code class="inline-code">Origin</code> header validation (a local HTTP server that skips it can be reached from any web page through DNS rebinding), and rate limits.
       </p>
       <p>
-        Two further features flow from server to client and deserve a mention in a design review. <strong class="text-[var(--foreground)]">Sampling</strong> lets a server ask the host's model to generate text, and <strong class="text-[var(--foreground)]">elicitation</strong> lets a server ask the user a question through the host. Both invert the usual direction of control, so hosts should show the user what is being asked and by which server.
+        Two further features let a server ask something of the client, and they deserve a mention in a design review. <strong class="text-[var(--foreground)]">Sampling</strong> asks the host's model to generate text, and <strong class="text-[var(--foreground)]">elicitation</strong> asks the user a question through the host. In the current revision the server does not open a request of its own. It answers the pending call with a result marked <code class="inline-code">input_required</code> that lists what it needs, and the client retries the original call with the answers attached. Either way the direction of control is inverted, so hosts should show the user what is being asked and by which server.
       </p>
     </div>
   </section>
@@ -569,7 +574,7 @@ export function createReadSymbolTool(repoRoot: string, maxCalls = 3) {
             <th scope="row">gVisor / Kata Containers</th>
             <td data-label="Isolation">User-space syscall interceptor or lightweight VM</td>
             <td data-label="Cold Start">~250–600ms</td>
-            <td data-label="Production Fit">Strong Kubernetes-native multi-tenant agent execution (GKE Sandbox, Modal)</td>
+            <td data-label="Production Fit">Strong Kubernetes-native multi-tenant agent execution (GKE Sandbox)</td>
           </tr>
           <tr>
             <th scope="row">Firecracker MicroVM</th>
