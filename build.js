@@ -20,7 +20,7 @@ function decodeHtmlEntities(str) {
 }
 
 function escapeAttr(str) {
-  return String(str)
+  return decodeHtmlEntities(String(str))
     .replace(/&/g, "&amp;")
     .replace(/"/g, "&quot;")
     .replace(/</g, "&lt;")

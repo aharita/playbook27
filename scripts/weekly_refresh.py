@@ -273,12 +273,13 @@ def sync_roadmap() -> None:
                 coding_notes[int(m.group(1))] = m.group(3).strip()
 
     today = dt.date.today().isoformat()
+    mins = [int(m.group(1)) for m in (re.search(r"~(\d+) min", s.get("time", "")) for s in by_day.values()) if m]
     lines = [
         "# Playbook27 — Complete 90-Day Curriculum Map",
         "",
         f"**Live eBook:** {LIVE_BASE}/  ",
         f"**Edition Status:** Complete `90/90` chapters (`~{tot_w:,}` pure prose words · `{tot_c:,}` code lines · `{tot_s}` custom inline SVGs) · Synced `{today}`  ",
-        "**Realistic Pacing:** Typical chapters take **`~25–40 min`** active study (careful reading + 5 diagrams + coding block); deep anchor days take **`~45–65 min`**; full calibration mocks (Days 87–89) take **`~30–45 min`** to study or **`3–4 hours`** if run live under onsite timers.  ",
+        f"**Realistic Pacing:** The target is **`~50–70 min`** of active study a day (reading + 5 diagrams + coding block). Chapters currently run **`{min(mins)}–{max(mins)} min`** (median `{sorted(mins)[len(mins) // 2]} min`), and **`{sum(1 for m in mins if m >= 50)}/90`** are at the target; the rest are being deepened part by part. Full calibration mocks (Days 87–89) take **`3–4 hours`** if run live under onsite timers.  ",
         "**Market Pulse & Weekly Refresh:** See [MARKET_PULSE.md](./MARKET_PULSE.md) and [WEEKLY_REFRESH.md](./WEEKLY_REFRESH.md).",
         "",
         "---",

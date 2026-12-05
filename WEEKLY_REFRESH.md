@@ -34,6 +34,9 @@ This document replaces the legacy `PROJECT_CONTEXT_AND_PROMPT.md` as the single 
 7. **Chapters quote market numbers rounded.** Write "about 85%" or "roughly $250k–$325k", never a decimal, so a weekly move of a point or two needs no chapter edit.
 8. **A policy claim needs an official page.** Amazon and Google publish no AI-in-interview rule, so the guide says "assume no AI, confirm with the recruiter", not "strict no-AI policy". Round names and loop lengths that only appear in candidate reports are labelled as such.
 
+9. **Protocol, pricing and tool-version facts go stale too.** The `2026-12-05` Part I review wrote Day 4's MCP lifecycle from memory and described the `initialize` handshake, which the `2026-07-28` specification had removed. Anything a vendor can change (a protocol revision, a price multiplier, a default lifetime, an action or runtime version) is checked against its primary source before it goes into a chapter. Section 2, Step 2b lists the ones the guide depends on.
+10. **Study time is a target, not a guess.** Each day aims at about an hour (50–70 minutes) counting reading, diagrams and the coding block. Reading minutes come from prose words at about 110 a minute, and `ROADMAP.md` reports how many chapters are at the target. Close a gap with deeper explanation and missing topics, not extra drills.
+
 ---
 
 ## 2. 15-Minute Weekly Refresh Protocol
@@ -54,6 +57,14 @@ Verify whether any major employer changed its official AI-in-interview, RTO, or 
 - **Amazon:** `https://atoz.amazon/en-us/jobs/hiring-process/interview-prep/software-development-manager`
 - **Google / Stripe / Toast:** Check 1–2 live US EM postings for in-person/remote and real-time AI statements.
 
+### Step 2b — Spot-Check Fast-Moving Technical Facts (monthly is enough)
+- **MCP specification:** `https://modelcontextprotocol.io/specification/versioning` and the latest changelog (Day 4; last checked against `2026-07-28`).
+- **Prompt-caching prices and lifetimes:** `https://platform.claude.com/docs/en/build-with-claude/prompt-caching` (Days 3, 6).
+- **Stripe idempotency-key retention:** `https://docs.stripe.com/api/idempotent_requests` (Days 8, 26).
+- **GitHub Actions majors:** the latest releases of `actions/checkout` and `actions/setup-node` (Day 9's listing and this repo's `.github/workflows/deploy.yml`).
+- **Node.js LTS line:** `https://nodejs.org/en/about/previous-releases` (the deploy workflow's `node-version`).
+- **Toolchain:** `npm outdated` and `npm audit` should both come back clean.
+
 ### Step 3 — Apply Surgical Updates Only Where Reality Changed (~5 min)
 1. Update `MARKET_PULSE.md` with the new `Last Refreshed` date, updated numbers, and a one-row entry in **Section 3 (Weekly Refresh Changelog)**.
 2. Only touch Playbook27 chapter files when an interview format, AI policy, framework/protocol version, or salary band meaningfully shifted (most commonly **Days 1, 8, 84, 86, 87, 88, 89**).
@@ -67,4 +78,4 @@ python3 scripts/weekly_refresh.py --audit
 git status
 git add -A && git commit -m "Weekly refresh (YYYY-MM-DD): update market pulse & loop policies" && git push origin main
 ```
-GitHub Actions (`.github/workflows/deploy.yml`) builds and publishes `dist/` to `https://aharita.github.io/playbook27/` within ~30 seconds.
+GitHub Actions (`.github/workflows/deploy.yml`) builds, runs the same audit, and publishes `dist/` to `https://aharita.github.io/playbook27/` within ~30 seconds.

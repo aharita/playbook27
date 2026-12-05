@@ -1,6 +1,6 @@
 # Playbook27 — The 2027 Technical Generalist (90-Day Study eBook)
 
-A complete, self-contained **90-day multi-page study eBook** for Engineering Managers who remain strong Software Engineers (keeping both **M1/M2 Technical EM** and **L6/L7 Staff IC** doors open). Every daily chapter includes deep first-principles explanations, **5 custom inline SVG visuals** (450 total), responsive trade-off tables, build-time syntax-highlighted code, an inline coding block, a rapid retention check, and local progress persistence — with **zero external CDNs**.
+A complete, self-contained **90-day multi-page study eBook** for Engineering Managers who remain strong Software Engineers (keeping both **M1/M2 Technical EM** and **L6/L7 Staff IC** doors open). Each day targets about an hour of study (roughly 50–70 minutes; [ROADMAP.md](./ROADMAP.md) lists the current time per chapter). Every daily chapter includes deep first-principles explanations, **5 custom inline SVG visuals** (450 total), responsive trade-off tables, build-time syntax-highlighted code, an inline coding block, a rapid retention check, and local progress persistence — with **zero external CDNs**.
 
 - **Live eBook:** https://aharita.github.io/playbook27/
 - **90-Day Curriculum & Fast-Track Map:** [ROADMAP.md](./ROADMAP.md)
@@ -15,7 +15,7 @@ A complete, self-contained **90-day multi-page study eBook** for Engineering Man
 ## Local Development & Weekly Maintenance
 
 ```bash
-npm install
+npm install                            # Node 22 or newer (CI builds on Node 24)
 npm run build                          # Compiles dist/ + validates all 90 chapters
 npm run dev                            # Serves http://127.0.0.1:8765/ with hot reload
 
@@ -25,8 +25,8 @@ python3 scripts/weekly_refresh.py --scrape-market  # Pull fresh US EM/Staff ATS 
 ```
 
 ## Repository Structure
-- `parts/day-01.html` … `parts/day-90.html` — 90 self-contained daily chapters (~185k prose words, 450 SVGs, 91 AST-verified Python blocks)
+- `parts/day-01.html` … `parts/day-90.html` — 90 self-contained daily chapters (about 200k prose words, 450 SVGs, every Python block syntax-checked by the audit)
 - `shell.html` & `src/styles.css` — Responsive reader shell, 6 themes, collapsible navigation, and `Aa` typography/layout controls
 - `build.js` — Static multi-page builder with build-time `highlight.js`, Tailwind v4 minification, and automated quality gates
 - `scripts/weekly_refresh.py` — Repeatable audit, `ROADMAP.md` synchronizer, and public ATS market-pulse scraper
-- `.github/workflows/deploy.yml` — Automatically builds and publishes `dist/` to GitHub Pages on every push to `main`
+- `.github/workflows/deploy.yml` — Builds, runs the 90-chapter audit, and publishes `dist/` to GitHub Pages on every push to `main` (a failed audit blocks the deploy)
