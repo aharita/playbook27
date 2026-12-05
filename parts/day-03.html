@@ -1,6 +1,6 @@
-<article id="day-3" tabindex="-1" data-part="1" data-nav="Day 3 · Context Engineering" data-time="~45 min (21m read · 24m code)" class="space-y-10">
+<article id="day-3" tabindex="-1" data-part="1" data-nav="Day 3 · Context Engineering" data-time="~55 min (31m read · 24m code)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 3 of 90 · Part I: AI-Native Engineering · ~21 min reading + ~24 min coding (~45 min total)</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 3 of 90 · Part I: AI-Native Engineering · ~31 min reading + ~24 min coding (~55 min total)</p>
     <h2 class="day-heading font-bold">Context Engineering, KV-Cache Prefix Economics &amp; Defeating "Context Rot"</h2>
     <p class="text-[var(--muted-foreground)]">
       Why stuffing giant 1M-token windows silently ruins accuracy and blows up latency, how byte-stable prompt prefixes slash inference bills by 50–90%, how to build a token-budgeted context assembler and turn compactor, and prefix/suffix linear-time array patterns.
@@ -8,10 +8,11 @@
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~21 Min Reading / ~24 Min Coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~31 Min Reading / ~24 Min Coding</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Context is finite attention RAM, not a dump truck:</strong> Even on 1M-token models, irrelevant files and old tool logs trigger <em>context rot</em>—degrading recall, dropping mid-prompt rules, and inflating Time-to-First-Token (TTFT).</li>
       <li><strong class="text-[var(--foreground)]">Protect the KV-Cache Prefix Boundary:</strong> Keep static instructions, schemas, and scoped tool definitions byte-identical at the top (zero timestamps, zero random UUIDs, deterministic key order) to unlock 50–90% cached input discounts.</li>
+      <li><strong class="text-[var(--foreground)]">Attention is zero-sum and caches have rules:</strong> Softmax weights sum to one, so every extra token dilutes the rest and the middle of a long prompt is read least. A cache write costs about 1.25&times; and a read about 0.1&times;, so caching pays from the second request inside the lifetime.</li>
       <li><strong class="text-[var(--foreground)]">Four anti-rot levers:</strong> Stable prefix caching, just-in-time progressive disclosure, pruning raw tool outputs after 2 turns, and isolating noisy searches inside subagents.</li>
       <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Two-pass prefix/suffix accumulation (<em>Product of Array Except Self</em>) plus the companion prefix-sum hash-map invariant (<em>Subarray Sum Equals K</em>).</li>
     </ul>
@@ -84,9 +85,29 @@
     <figcaption><strong>Figure 3.1.</strong> More context is not free—and past ~32K noisy tokens, accuracy drops even while uncached latency and token spend climb steeply. High-signal curation wins on every axis.</figcaption>
   </figure>
 
+  <!-- SECTION: HOW ATTENTION SPENDS ITS BUDGET -->
+  <section class="measure space-y-3 text-[var(--muted-foreground)]">
+    <h3 class="section-heading font-bold text-[var(--foreground)]">2. Why Position Matters: How Attention Spends Its Budget</h3>
+    <p>
+      The four failure modes become predictable once you know one fact about the mechanism. In every attention layer, each token distributes a fixed budget of attention across all the tokens before it, and the weights are produced by a softmax, so they <strong class="text-[var(--foreground)]">always sum to one</strong>. Attention is therefore a zero-sum resource. Every irrelevant token you add takes a little weight away from the relevant ones. With 2,000 tokens in context, a critical instruction competes with 1,999 others. With 200,000, it competes with a hundred times as many, and nothing in the model raises its priority unless the text itself does.
+    </p>
+    <p>
+      Two biases shape how that budget is spent. Models attend most reliably to the <strong class="text-[var(--foreground)]">beginning</strong> of the context, where the system prompt sits and where training data usually puts instructions, and to the <strong class="text-[var(--foreground)]">end</strong>, which is closest to the token being generated. Material in the middle gets the least. This is the "lost in the middle" effect measured in retrieval benchmarks, and it produces a U-shaped accuracy curve over position. The second bias is similarity: a model is drawn to text that resembles the current question, so three half-relevant files that share vocabulary with the query can outweigh the one file that holds the answer.
+    </p>
+    <p>
+      Four placement rules follow directly:
+    </p>
+    <ul class="list-disc pl-5 space-y-1.5">
+      <li><strong class="text-[var(--foreground)]">Put standing rules first and the task last.</strong> With long documents, place the documents above the question, so the question sits at the end where attention is strongest.</li>
+      <li><strong class="text-[var(--foreground)]">Repeat the one rule that must not be dropped.</strong> A single-line reminder next to the task ("return JSON only; cite only lines present in the diff") costs a dozen tokens and survives a long middle.</li>
+      <li><strong class="text-[var(--foreground)]">Remove distractors instead of adding emphasis.</strong> Capital letters do not create attention. Deleting the near-duplicate file does.</li>
+      <li><strong class="text-[var(--foreground)]">Label what you include.</strong> Wrapping each file or tool result in a named tag with its path lets the model address it and lets you ask for citations, which makes missed context visible in the output.</li>
+    </ul>
+  </section>
+
   <!-- SECTION 2 -->
   <section class="space-y-4">
-    <h3 class="section-heading font-bold">2. The 4-Layer Prompt-Cached Context Architecture</h3>
+    <h3 class="section-heading font-bold">3. The 4-Layer Prompt-Cached Context Architecture</h3>
     <div class="measure space-y-3 text-[var(--muted-foreground)]">
       <p>
         Every major frontier model API (Anthropic, Gemini, OpenAI) now implements <strong class="text-[var(--foreground)]">Prefix KV-Caching</strong>. When two requests begin with the exact same byte-for-byte prefix of tokens, the inference cluster reuses the precomputed Key-Value attention tensors from GPU HBM instead of recomputing them—giving you <strong class="text-[var(--foreground)]">50–90% discounts on cached input tokens</strong> and drastically faster Time-to-First-Token.
@@ -191,7 +212,7 @@
             <th scope="row">Tool-Output Pruning</th>
             <td data-label="How It Works">Replace raw 120-line tool payloads older than 2 turns with a 1-line summary pointer.</td>
             <td data-label="Primary Win">Prevents multi-turn context snowballing</td>
-            <td data-label="Subtle Trap">Editing earlier turns invalidates the KV cache of those turns; prune in clean batch boundaries.</td>
+            <td data-label="Subtle Trap">Editing an earlier turn invalidates the cache from that point to the end of the prompt, so compact rarely and in batches, not on every turn.</td>
           </tr>
           <tr>
             <th scope="row">Subagent Isolation</th>
@@ -204,15 +225,81 @@
     </div>
   </section>
 
+  <!-- SECTION: CACHE MECHANICS -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">4. Cache Mechanics You Will Be Asked About: Writes, Lifetimes and Break-Even</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        "Keep the prefix stable" is the rule. A senior answer also knows the mechanics behind the discount, because they decide whether caching helps a given workload at all.
+      </p>
+      <ul class="list-disc pl-5 space-y-1.5">
+        <li><strong class="text-[var(--foreground)]">A cache entry is written before it is read.</strong> The first request with a new prefix pays to store it. On Anthropic's API a cache write costs about 1.25 times the normal input price and a cache read about 0.1 times. OpenAI caches automatically and bills cached input tokens at a discount with no write premium.</li>
+        <li><strong class="text-[var(--foreground)]">Entries expire.</strong> The default lifetime is short, about five minutes on Anthropic's API, and it is refreshed each time the entry is read. A longer lifetime can be bought at a higher write price. A prefix used once an hour is therefore never a cache hit.</li>
+        <li><strong class="text-[var(--foreground)]">There is a minimum size.</strong> Prefixes below roughly a thousand tokens are not cached, so tiny prompts gain nothing.</li>
+        <li><strong class="text-[var(--foreground)]">Breakpoints are explicit or automatic.</strong> Some APIs ask you to mark where the cacheable prefix ends and allow a few such markers; others find the longest matching prefix themselves. Either way the match is exact and runs from the first token.</li>
+      </ul>
+      <p>
+        From the two multipliers you can work out the break-even in your head. Caching costs 25% extra on the first request and saves 90% on every later one, so it pays for itself on the <strong class="text-[var(--foreground)]">second request inside the lifetime</strong>.
+      </p>
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="t3a-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t3a-cap">Table 3.2. What it costs to cache a 6,000-token prefix, relative to sending it uncached. Multipliers are the typical published ones; confirm current pricing before quoting them.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Requests inside the cache lifetime</th>
+            <th scope="col">Uncached cost</th>
+            <th scope="col">Cached cost</th>
+            <th scope="col">Saving</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">1 (never reused)</th>
+            <td data-label="Uncached cost">1.00</td>
+            <td data-label="Cached cost">1.25 (one write)</td>
+            <td data-label="Saving">25% more expensive</td>
+          </tr>
+          <tr>
+            <th scope="row">2</th>
+            <td data-label="Uncached cost">2.00</td>
+            <td data-label="Cached cost">1.35 (write + 1 read)</td>
+            <td data-label="Saving">33%</td>
+          </tr>
+          <tr>
+            <th scope="row">10</th>
+            <td data-label="Uncached cost">10.00</td>
+            <td data-label="Cached cost">2.15 (write + 9 reads)</td>
+            <td data-label="Saving">79%</td>
+          </tr>
+          <tr>
+            <th scope="row">100</th>
+            <td data-label="Uncached cost">100.00</td>
+            <td data-label="Cached cost">11.15 (write + 99 reads)</td>
+            <td data-label="Saving">89%</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        The table also tells you where caching does not help: low-traffic endpoints whose requests arrive further apart than the lifetime, prompts whose first lines differ per user, and batch jobs that shuffle their inputs. For those, the fix is architectural. Move the per-user part below the breakpoint, group a batch so that requests sharing a prefix run together, or send a cheap keep-alive request when traffic is thin and the prefix is large.
+      </p>
+      <p>
+        Track one number in production: the <strong class="text-[var(--foreground)]">cache hit rate</strong>, cached input tokens divided by total input tokens, per endpoint. It is reported in every API response's usage block. A healthy agent loop sits above 80%. A sudden drop almost always means that something dynamic moved above the breakpoint, which is the first interview probe later in this chapter.
+      </p>
+    </div>
+  </section>
+
   <!-- SECTION 3 -->
   <section class="space-y-4">
-    <h3 class="section-heading font-bold">3. Worked Production Code: <code class="inline-code">PR-Guard</code> Context Assembler &amp; Turn Compactor</h3>
+    <h3 class="section-heading font-bold">5. Worked Production Code: <code class="inline-code">PR-Guard</code> Context Assembler &amp; Turn Compactor</h3>
     <p class="measure text-[var(--muted-foreground)]">
       Real pull requests routinely bundle <code class="inline-code">package-lock.json</code>, generated OpenAPI clients, or 5,000-line fixture dumps alongside 40 lines of critical billing logic. Listing 3.1 implements both deterministic diff budgeting (never silently dropping oversized files!) and old-tool-output compaction so multi-step sessions stay fast and accurate.
     </p>
     <div>
       <p class="code-caption">Listing 3.1 · src/context-builder.ts — Cache-Friendly Context Assembler &amp; Tool Compactor</p>
-<pre class="book-code"><code>// LAYER 1: Byte-identical static prefix — ZERO dates, ZERO request IDs, ZERO dynamic counts.
+<pre class="book-code"><code class="language-typescript">// LAYER 1: Byte-identical static prefix — ZERO dates, ZERO request IDs, ZERO dynamic counts.
 export const STATIC_SYSTEM_PREFIX = `You are PR-Guard, a strict Sev-1 code auditor.
 Flag ONLY: CONCURRENCY_RACE, N_PLUS_ONE_QUERY, AUTHZ_BYPASS, SILENT_FAILURE_PII.
 Ignore style, naming, formatting, and lint issues.
@@ -237,9 +324,9 @@ export interface ContextPacket {
   estimatedTokens: number;
 }
 
-// Fast conservative heuristic (~3.5 chars/token for source code; avoids tokenizer lag on hot paths)
+// Conservative heuristic: dense JSON, hex and minified text run near 2 chars/token, so divide by 2.5 to over-count
 function estimateCodeTokens(text: string): number {
-  return Math.ceil(text.length / 3.5);
+  return Math.ceil(text.length / 2.5);
 }
 
 export function buildReviewContext(
@@ -251,8 +338,8 @@ export function buildReviewContext(
   const skippedFiles: Array&lt;{ path: string; reason: string }&gt; = [];
   let usedTokens = 0;
 
-  // Deterministic alphabetical sorting preserves prefix reproducibility across retries
-  const sorted = [...diffs].sort((a, b) =&gt; a.path.localeCompare(b.path));
+  // Ordinal comparison gives the same order on every machine; localeCompare depends on the host locale
+  const sorted = [...diffs].sort((a, b) =&gt; (a.path &lt; b.path ? -1 : a.path &gt; b.path ? 1 : 0));
 
   for (const file of sorted) {
     if (IGNORED_PATTERNS.some((re) =&gt; re.test(file.path))) {
@@ -289,17 +376,18 @@ export interface TurnMessage {
 }
 
 /**
- * LAYER 4 Compaction: Keep the most recent `keepRecentTurns` raw tool outputs intact,
+ * LAYER 4 Compaction: Keep the most recent `keepRecentToolOutputs` raw tool outputs intact,
  * and replace older bulky tool outputs with compact 1-line audit stubs.
  */
 export function compactStaleToolOutputs(
   history: TurnMessage[],
-  keepRecentTurns = 2,
+  keepRecentToolOutputs = 2,
   maxStubChars = 160
 ): TurnMessage[] {
-  const cutoff = Math.max(0, history.length - keepRecentTurns * 2);
+  const toolIndexes = history.flatMap((msg, idx) =&gt; (msg.role === "tool" ? [idx] : []));
+  const stale = new Set(toolIndexes.slice(0, Math.max(0, toolIndexes.length - keepRecentToolOutputs)));
   return history.map((msg, idx) =&gt; {
-    if (idx &lt; cutoff &amp;&amp; msg.role === "tool" &amp;&amp; msg.content.length &gt; maxStubChars) {
+    if (stale.has(idx) &amp;&amp; msg.content.length &gt; maxStubChars) {
       return {
         ...msg,
         content: `[Pruned earlier ${msg.toolName ?? "tool"} output (${msg.content.length} chars) to prevent context rot]`,
@@ -313,13 +401,79 @@ export function compactStaleToolOutputs(
     <div class="callout-rule measure space-y-1.5 text-sm text-[var(--muted-foreground)]">
       <p><strong class="text-[var(--foreground)]">Two Subtle Engineering Wins in Listing 3.1:</strong></p>
       <p><strong>1. Explicit <code class="inline-code">skippedFiles</code> audit trail:</strong> Never silently drop a 6,000-token migration file. Recording <code class="inline-code">reason: "exceeds_4000_token_cap"</code> lets the UI warn the human reviewer: <em>"1 large file skipped—audit manually."</em></p>
-      <p><strong>2. Deterministic path sorting:</strong> Git diffs can reorder files across rebases or retries; sorting paths alphabetically guarantees deterministic cache prefixes and reproducible eval runs.</p>
+      <p><strong>2. Deterministic path sorting:</strong> Git diffs can reorder files across rebases or retries; sorting paths by plain code-unit order (not locale collation, which varies by machine) guarantees deterministic cache prefixes and reproducible eval runs.</p>
+    </div>
+  </section>
+
+  <!-- SECTION: BUDGETING CONTEXT -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">6. Budgeting Context Like Memory: A Worked Allocation</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Engineers who would never ship a service without a memory limit routinely ship agents without a context limit. Treat the window as you treat RAM: decide the total first, give every layer a quota, and define what happens when a layer overflows. The total should come from your latency and accuracy targets, not from the model's advertised maximum. For PR-Guard, a 32,000-token ceiling keeps prefill fast and stays on the flat part of the accuracy curve in the first figure of this chapter.
+      </p>
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="t3b-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t3b-cap">Table 3.3. A worked 32,000-token budget for one PR-Guard request.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Layer</th>
+            <th scope="col">Contents</th>
+            <th scope="col">Budget</th>
+            <th scope="col">Cached</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">1. System rules</th>
+            <td data-label="Contents">Role, four bug classes, non-goals, output schema</td>
+            <td data-label="Budget">1,500</td>
+            <td data-label="Cached">Yes</td>
+          </tr>
+          <tr>
+            <th scope="row">2. Tool definitions</th>
+            <td data-label="Contents">Three read-only tools with examples</td>
+            <td data-label="Budget">1,500</td>
+            <td data-label="Cached">Yes</td>
+          </tr>
+          <tr>
+            <th scope="row">3. Task context</th>
+            <td data-label="Contents">PR metadata, diff hunks sorted by path, skipped-file list</td>
+            <td data-label="Budget">16,000</td>
+            <td data-label="Cached">No</td>
+          </tr>
+          <tr>
+            <th scope="row">4. Working memory</th>
+            <td data-label="Contents">Recent tool outputs and one-line stubs of older ones</td>
+            <td data-label="Budget">9,000</td>
+            <td data-label="Cached">Partly</td>
+          </tr>
+          <tr>
+            <th scope="row">Reserve</th>
+            <td data-label="Contents">Model output (findings JSON) and safety margin</td>
+            <td data-label="Budget">4,000</td>
+            <td data-label="Cached">n/a</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Each quota needs an <strong class="text-[var(--foreground)]">overflow policy</strong>, and the policy differs by layer. Layers 1 and 2 never overflow at runtime, because they are fixed at build time and checked by a test. Layer 3 overflows by skipping whole files and recording them, never by truncating a file in the middle, since half a function is worse than none. Layer 4 overflows by compaction: older tool outputs become stubs, and if that is not enough the agent writes a short summary of what it has established and continues from the summary.
+      </p>
+      <p>
+        The reserve matters more than it looks. Output tokens come out of the same window, so a request that fills the window with input leaves the model no room to answer, and the response is cut off in the middle of a JSON object. Reserving output space explicitly, and setting the output limit to match, turns that failure into a skipped file you can see.
+      </p>
+      <p>
+        Finally, measure the budget in production. Three numbers tell you whether context is healthy: <strong class="text-[var(--foreground)]">input tokens per request</strong> at the median and the 95th percentile, the <strong class="text-[var(--foreground)]">cache hit rate</strong>, and the <strong class="text-[var(--foreground)]">share of requests that skipped or compacted something</strong>. A rising 95th percentile with a flat median means a few pathological inputs are slipping past the cap, which is the pattern to catch before it becomes the cost incident described on Day 6.
+      </p>
     </div>
   </section>
 
   <!-- SECTION 4: INTERVIEW PROBES -->
   <section class="measure space-y-3 text-[var(--muted-foreground)]">
-    <h3 class="section-heading font-bold text-[var(--foreground)]">4. How Context Engineering Shows Up in Senior &amp; EM Interviews</h3>
+    <h3 class="section-heading font-bold text-[var(--foreground)]">7. How Context Engineering Shows Up in Senior &amp; EM Interviews</h3>
     <ul class="list-disc pl-5 space-y-2 text-sm">
       <li><strong class="text-[var(--foreground)]">Probe: "Our prompt cache hit rate dropped from 86% to 11% overnight—where do you look first?"</strong> Check for a dynamic variable accidentally introduced into the system prompt (timestamp, user name, feature-flag map serialized in non-deterministic key order, or an A/B-toggled tool list before the cache breakpoint).</li>
       <li><strong class="text-[var(--foreground)]">Probe: "When should an agent compact its own conversation vs. spawn a subagent?"</strong> Compact linearly when the agent needs continuity on one thread whose older raw tool outputs are dead weight; spawn an isolated subagent when an exploratory branch (searching 15 files or parsing stack traces) would dump 30,000 noisy tokens into the main reasoning context.</li>
@@ -328,7 +482,7 @@ export function compactStaleToolOutputs(
 
   <!-- NEW SECTIONS 5-7: GPU PREFILL/DECODE & KV-CACHE MATH, AST CHUNKING, LONG-HORIZON MEMORY -->
   <section class="space-y-4">
-    <h3 class="section-heading font-bold">5. Under the Hood of GPU Inference: Prefill vs. Decode &amp; KV-Cache VRAM Math</h3>
+    <h3 class="section-heading font-bold">8. Under the Hood of GPU Inference: Prefill vs. Decode &amp; KV-Cache VRAM Math</h3>
     <div class="measure space-y-3 text-[var(--muted-foreground)]">
       <p>
         Understanding <em>why</em> context length hurts latency and why prompt caching works gives you an instant edge in Staff/EM system design interviews (especially at OpenAI, Anthropic, Google, and AI-native Series B–D companies). Every LLM inference request executes in two physically distinct GPU phases:
@@ -349,10 +503,10 @@ export function compactStaleToolOutputs(
       </p>
     </div>
 
-    <!-- Figure 3.5: Prefill vs Decode & PagedAttention KV-Cache -->
+    <!-- Figure 3.4: Prefill vs Decode & PagedAttention KV-Cache -->
     <figure class="book-figure">
       <svg viewBox="0 0 660 220" class="w-full h-auto" role="img" aria-labelledby="fig35-title fig35-desc">
-        <title id="fig35-title">Figure 3.5: GPU Inference Phases (Prefill vs. Decode) and Shared Prefix KV-Cache Pages</title>
+        <title id="fig35-title">Figure 3.4: GPU Inference Phases (Prefill vs. Decode) and Shared Prefix KV-Cache Pages</title>
         <desc id="fig35-desc">Left panel compares Prefill (parallel matrix multiply, compute-bound, sets TTFT, populates KV cache) vs Decode (sequential 1 token per step, HBM memory-bandwidth-bound, sets TPOT, boosted by continuous batching). Right panel shows PagedAttention GPU HBM with shared green prefix pages reused across Request A and Request B, plus separate blue/amber tail pages for each request's unique diff.</desc>
 
         <!-- Left: Prefill vs Decode -->
@@ -397,12 +551,12 @@ export function compactStaleToolOutputs(
         <text x="572" y="168" text-anchor="middle" fill="var(--foreground)" font-size="11" font-family="monospace">[Page 24: sql.ts]</text>
         <text x="572" y="188" text-anchor="middle" fill="var(--muted-foreground)" font-size="10">Private KV block</text>
       </svg>
-      <figcaption><strong>Figure 3.5.</strong> Byte-stable prefixes enable Radix/PagedAttention engines to store Layers 1–2 once in GPU HBM and share those physical pages across every concurrent request.</figcaption>
+      <figcaption><strong>Figure 3.4.</strong> Byte-stable prefixes enable Radix/PagedAttention engines to store Layers 1–2 once in GPU HBM and share those physical pages across every concurrent request.</figcaption>
     </figure>
   </section>
 
   <section class="space-y-4">
-    <h3 class="section-heading font-bold">6. Tokenization Traps, AST Code Chunking &amp; Long-Horizon Agent Memory</h3>
+    <h3 class="section-heading font-bold">9. Tokenization Traps, AST Code Chunking &amp; Long-Horizon Agent Memory</h3>
     <div class="measure space-y-3 text-[var(--muted-foreground)]">
       <p>
         Two subtle retrieval mistakes silently cripple code-aware AI systems even when their context budgets look healthy on paper:
@@ -422,7 +576,7 @@ export function compactStaleToolOutputs(
 
     <div tabindex="0" role="region" aria-labelledby="t32-cap" class="table-wrapper">
       <table class="book-table">
-        <caption id="t32-cap">Table 3.2. Code chunking strategies compared for AI code review and enterprise RAG.</caption>
+        <caption id="t32-cap">Table 3.4. Code chunking strategies compared for AI code review and enterprise RAG.</caption>
         <thead>
           <tr>
             <th scope="col">Chunking Strategy</th>
@@ -459,7 +613,7 @@ export function compactStaleToolOutputs(
   <section class="space-y-5 pt-4 border-t border-[var(--border)]">
     <div class="measure space-y-2">
       <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~24 Minutes</p>
-      <h3 class="section-heading font-bold">7. Pattern #3: Prefix &amp; Suffix Accumulation (Zero-Division &amp; Subarray Sums)</h3>
+      <h3 class="section-heading font-bold">10. Pattern #3: Prefix &amp; Suffix Accumulation (Zero-Division &amp; Subarray Sums)</h3>
       <p class="text-[var(--muted-foreground)]">
         Precomputing running prefixes is one of the highest-leverage tricks in array algorithms. Look at two closely related problems powered by the exact same mental model:
       </p>
@@ -471,7 +625,7 @@ export function compactStaleToolOutputs(
 
     <div>
       <p class="code-caption">Listing 3.2 · Python — Two-Pass Prefix/Suffix Product (LC #238) &amp; Prefix-Sum Map (LC #560)</p>
-<pre class="book-code"><code>from collections import defaultdict
+<pre class="book-code"><code class="language-python">from collections import defaultdict
 
 def product_except_self(nums: list[int]) -&gt; list[int]:
     """
@@ -515,10 +669,10 @@ def subarray_sum_equals_k(nums: list[int], k: int) -&gt; int:
     return total</code></pre>
     </div>
 
-    <!-- Figure 3.4: Two-Pass Prefix x Suffix Visual -->
+    <!-- Figure 3.5: Two-Pass Prefix x Suffix Visual -->
     <figure class="book-figure">
       <svg viewBox="0 0 660 206" class="w-full h-auto" role="img" aria-labelledby="fig34-title fig34-desc">
-        <title id="fig34-title">Figure 3.4: Two-Pass Prefix and Suffix Accumulation Without Division</title>
+        <title id="fig34-title">Figure 3.5: Two-Pass Prefix and Suffix Accumulation Without Division</title>
         <desc id="fig34-desc">Three aligned rows of 5 array cells for nums = [-1, 1, 0, -3, 3]. Row 1 shows input nums. Row 2 shows Pass 1 left-to-right prefix products written directly into out: [1, -1, -1, 0, 0]. Row 3 shows Pass 2 right-to-left suffix sweep multiplying each cell by running suffixes [0, 0, -9, 3, 1] to yield final answer [0, 0, 9, 0, 0] with zero division.</desc>
 
         <g font-family="monospace" text-anchor="middle">
@@ -573,7 +727,7 @@ def subarray_sum_equals_k(nums: list[int], k: int) -&gt; int:
 
         <text x="398" y="198" text-anchor="middle" fill="var(--muted-foreground)" font-size="10.5">Index 2 (where nums[2] == 0) naturally receives (-1) &times; (-9) = 9 without dividing by zero.</text>
       </svg>
-      <figcaption><strong>Figure 3.4.</strong> Folding the running <code class="inline-code">suffix</code> scalar directly into <code class="inline-code">out[]</code> on Pass 2 achieves <code class="inline-code">O(1)</code> auxiliary space while handling zeros effortlessly.</figcaption>
+      <figcaption><strong>Figure 3.5.</strong> Folding the running <code class="inline-code">suffix</code> scalar directly into <code class="inline-code">out[]</code> on Pass 2 achieves <code class="inline-code">O(1)</code> auxiliary space while handling zeros effortlessly.</figcaption>
     </figure>
 
     <div class="measure space-y-2 text-sm text-[var(--muted-foreground)]">
@@ -588,7 +742,7 @@ def subarray_sum_equals_k(nums: list[int], k: int) -&gt; int:
 
   <!-- SECTION 8: RAPID RETENTION CHECK -->
   <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
-    <h3 class="section-heading font-bold">8. 3-Minute Rapid Retention Check</h3>
+    <h3 class="section-heading font-bold">11. 3-Minute Rapid Retention Check</h3>
     <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Why does adding <code class="inline-code">Date.now()</code> to line 1 of a system prompt cost thousands of dollars at scale?</strong> KV-caching matches strictly from token 0; mutating line 1 forces a full cache miss and prefill recompute on the entire prompt and tool schemas on every call.</li>
       <li><strong class="text-[var(--foreground)]">Why is Prefill compute-bound while Decode is memory-bandwidth-bound?</strong> Prefill processes all prompt tokens in one parallel matrix multiply, whereas Decode emits one token at a time while streaming the entire model weights + KV cache out of HBM on every single step.</li>
