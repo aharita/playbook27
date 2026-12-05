@@ -1,6 +1,6 @@
-<article id="day-18" tabindex="-1" data-part="2" data-nav="Day 18 · Multi-Region &amp; Cell Architecture" data-time="~25 min (16m read · 9m code)" class="space-y-10">
+<article id="day-18" tabindex="-1" data-part="2" data-nav="Day 18 · Multi-Region &amp; Cell Architecture" data-time="~30 min (20m read · 9m code)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 18 of 90 · Part II: Storage, Replication, Sharding &amp; Systems · ~16 min reading + ~9 min coding (~25 min total)</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 18 of 90 · Part II: Storage, Replication, Sharding &amp; Systems · ~20 min reading + ~9 min coding (~30 min total)</p>
     <h2 class="day-heading font-bold">Multi-Region Active-Active Failover, AWS Cell-Based Architecture &amp; Blast-Radius Isolation</h2>
     <p class="text-[var(--muted-foreground)]">
       Design global Tier-0 platforms that survive an entire AWS/GCP region outage without risking 100% global collateral damage: master RTO/RPO economics, AWS Cell-Based Architecture, Shuffle Sharding, static-stability failover (Route 53 ARC), and monotonic decreasing deques.
@@ -8,12 +8,13 @@
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~16 Min Reading / ~9 Min Coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~20 Min Reading / ~9 Min Coding</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">RTO and RPO dictate your architecture—and your cloud bill:</strong> Backup/Restore costs 1.05&times; (hours RTO); Active-Active multi-region delivers &lt; 60s RTO at 2–2.5&times; infra cost plus distributed-state complexity.</li>
       <li><strong class="text-[var(--foreground)]">Cells cap blast radius mathematically:</strong> Splitting a monolithic global fleet into 20 independent self-contained cells ensures a bad config, poison-pill request, or DB meltdown hits at most 5% of customers—never 100%.</li>
       <li><strong class="text-[var(--foreground)]">Practice Static Stability during failover:</strong> Never depend on a cloud Control Plane API inside a failing region to spin up replacement servers; pre-provision capacity and steer traffic via Data-Plane routing controls (Route 53 ARC).</li>
       <li><strong class="text-[var(--foreground)]">Shuffle Sharding isolates noisy neighbors cheaply:</strong> Assigning each tenant a unique random subset of 2 out of 8 workers creates <code class="inline-code">C(8,2) = 28</code> virtual isolation silos without paying for 28 dedicated clusters.</li>
+      <li><strong class="text-[var(--foreground)]">Know the request path layer by layer:</strong> DNS failover is bounded by TTL and client caching, Anycast shifts traffic in seconds, L4 balances connections while L7 balances requests, and HTTP/2 over an L4 balancer silently pins load to one backend.</li>
       <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Monotonic decreasing deque (<em>Sliding Window Maximum</em>, LC #239) in strict <code class="inline-code">O(n)</code> time.</li>
     </ul>
   </section>
@@ -137,7 +138,7 @@
         <li><strong class="text-[var(--foreground)]">Maximum Blast Radius = <code class="inline-code">1 / N</code>:</strong> Because cells share <em>zero</em> mutable state and never call across cell boundaries, a catastrophic bug or poison pill inside Cell 4 cannot touch the other 95% of customers!</li>
         <li><strong class="text-[var(--foreground)]">Ultra-Thin Stateless Cell Router:</strong> The single shared layer sitting in front of cells must be brutally simple, rock-solid, and rarely changed—merely hashing <code class="inline-code">org_id</code> (or reading a lightweight replicated routing table) to forward traffic to the customer's assigned cell. Never put complex business logic inside the router!</li>
         <li><strong class="text-[var(--foreground)]">Wave Deployments Across Cells:</strong> Never deploy a new release to all 20 cells at once! Deploy to Cell 0 (Internal Canary) &rarr; Cell 1 (1% pilot) &rarr; Wave 2 (20%) &rarr; Wave 3 (Remaining cells) with automated SLO burn gates (Day 7) halting rollout immediately if Cell 1 degrades.</li>
-        <li><strong class="text-[var(--foreground)]">Static Stability &amp; Data-Plane Failover (AWS Route 53 ARC):</strong> During a major regional outage, <strong class="text-[var(--foreground)]">assume the cloud Control Plane (EC2 AutoScaling, IAM edits, Terraform, Route 53 API updates) is broken or heavily throttled!</strong> Design for <em>Static Stability</em>: each active region runs with enough pre-provisioned headroom (~60% normal peak utilization) to absorb its paired region's traffic without launching a single new VM, and failover uses ultra-reliable Data-Plane health checks / <strong>Route 53 Application Recovery Controller (ARC)</strong> routing switches across 5 redundant clusters instead of waiting on DNS TTL caches or manual control-plane mutations.</li>
+        <li><strong class="text-[var(--foreground)]">Static Stability &amp; Data-Plane Failover (AWS Route 53 ARC):</strong> During a major regional outage, <strong class="text-[var(--foreground)]">assume the cloud Control Plane (EC2 AutoScaling, IAM edits, Terraform, Route 53 API updates) is broken or heavily throttled!</strong> Design for <em>Static Stability</em>: each active region runs with enough pre-provisioned headroom (at most ~45% utilization at normal peak) to absorb its paired region's traffic without launching a single new VM, and failover uses ultra-reliable Data-Plane health checks / <strong>Route 53 Application Recovery Controller (ARC)</strong> routing switches across 5 redundant clusters instead of waiting on DNS TTL caches or manual control-plane mutations.</li>
       </ol>
     </div>
 
@@ -243,6 +244,53 @@
       </svg>
       <figcaption><strong>Figure 18.3.</strong> Static Stability means Region B survives Region A's death using <em>already-running</em> capacity—because the exact moment a major cloud region fails, thousands of companies simultaneously race to launch EC2/GCE VMs in the surviving region.</figcaption>
     </figure>
+
+    <div class="measure space-y-3 text-[var(--muted-foreground)] pt-2">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">The Request Path Into a Cell: DNS, Anycast, L4/L7 Load Balancing &amp; TLS</h4>
+      <p>
+        Failover designs usually break in the traffic path, not the database. When an interviewer asks <em>"How does a user's request actually reach the healthy region?"</em>, walk the path one layer at a time:
+      </p>
+      <ol class="list-decimal pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]">DNS steering is bounded by TTL and by clients that ignore it:</strong> Health-checked authoritative DNS returns the healthy region, but failover takes the record TTL (commonly 30–60 s) plus every resolver, runtime, and connection pool that caches longer. Long-lived connections never re-resolve at all, so plan for a tail of minutes, not seconds.</li>
+        <li><strong class="text-[var(--foreground)]">Anycast moves traffic without waiting for DNS:</strong> The same IP is announced over BGP from many edge locations (Cloudflare, AWS Global Accelerator, Google Cloud's global load balancer), so withdrawing a route shifts users in seconds. The cost is that a route change can reset in-flight TCP connections.</li>
+        <li><strong class="text-[var(--foreground)]">L4 balances connections; L7 balances requests:</strong> An L4 balancer (AWS NLB, Google Maglev) forwards TCP/UDP by connection tuple at very high throughput with no knowledge of HTTP. An L7 proxy (AWS ALB, Envoy, NGINX) terminates TLS, routes by host, path, or header, and can retry. The thin cell router that reads <code class="inline-code">org_id</code> is an L7 function; the usual stack is Anycast/L4 in front of an L7 fleet in front of the cells.</li>
+        <li><strong class="text-[var(--foreground)]">The HTTP/2 and gRPC trap:</strong> HTTP/2 multiplexes many requests over one long-lived connection, so an L4 balancer pins all of a client's traffic to one backend and newly added pods receive nothing. Fix it with request-level L7 balancing, client-side load balancing, or a maximum connection age that forces periodic reconnects.</li>
+        <li><strong class="text-[var(--foreground)]">HTTP/3 (QUIC) helps mobile users most:</strong> It runs over UDP, so one lost packet stalls only its own stream instead of the whole connection, and connection IDs let a session survive a switch from Wi-Fi to cellular. It needs UDP 443 open end to end and falls back to HTTP/2 when blocked.</li>
+        <li><strong class="text-[var(--foreground)]">TLS termination is a failure domain too:</strong> TLS 1.3 completes its handshake in one round trip. Terminate at the edge for latency and re-encrypt with mTLS toward the cell. Allow 0-RTT resumption only for idempotent requests because early data can be replayed (Day 26). One certificate shared by every cell is a global single point of failure when it expires, so automate rotation and stagger it by cell.</li>
+        <li><strong class="text-[var(--foreground)]">Drain connections before you evacuate:</strong> Stop accepting new connections, let in-flight requests finish, send HTTP/2 <code class="inline-code">GOAWAY</code>, and make WebSocket clients reconnect with jitter so a drained cell does not stampede its neighbor (Day 36).</li>
+      </ol>
+    </div>
+
+    <!-- Table 18.3: Traffic Steering Mechanisms -->
+    <div tabindex="0" role="region" aria-labelledby="t183-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t183-cap">Table 18.3. Traffic Steering Mechanisms: Failover Speed and the Trap Each One Hides.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Mechanism</th>
+            <th scope="col">Typical Failover Time</th>
+            <th scope="col">Hidden Trap</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td data-label="Mechanism"><strong>Health-checked DNS</strong></td>
+            <td data-label="Typical Failover Time">TTL plus client caching: about 1–5 minutes in the tail</td>
+            <td data-label="Hidden Trap">Runtimes and connection pools that cache past the TTL; pinned long-lived connections</td>
+          </tr>
+          <tr>
+            <td data-label="Mechanism"><strong>Anycast / BGP withdrawal</strong></td>
+            <td data-label="Typical Failover Time">Seconds</td>
+            <td data-label="Hidden Trap">Resets in-flight TCP connections; coarse control over which location receives traffic</td>
+          </tr>
+          <tr>
+            <td data-label="Mechanism"><strong>L7 cell router re-route</strong></td>
+            <td data-label="Typical Failover Time">Per request, sub-second</td>
+            <td data-label="Hidden Trap">The router is shared by every cell, so any logic added to it widens the blast radius</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
 
     <!-- SECTION 3: SHUFFLE SHARDING -->
     <div class="measure space-y-3 text-[var(--muted-foreground)] pt-2">
@@ -362,7 +410,7 @@ export class StatelessCellRouter {
   <!-- SECTION 4: 20% CODING BLOCK -->
   <section class="space-y-5 pt-4 border-t border-[var(--border)]">
     <div class="measure space-y-2">
-      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~12 Minutes</p>
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~9 Minutes</p>
       <h3 class="section-heading font-bold">4. Monotonic Queue Mastery #1: Decreasing Deque (<code class="inline-code">Sliding Window Maximum</code>, LC #239)</h3>
       <p class="text-[var(--muted-foreground)]">
         Having completed our 6-day Binary Search arc, we enter our final Part II algorithmic superpower: <strong class="text-[var(--foreground)]">Monotonic Deques &amp; Monotonic Stacks</strong>—used internally by real-time metrics engines (rolling p99/max latency windows!) and tested heavily at Meta, Google, and ByteDance.
@@ -451,6 +499,7 @@ def max_sliding_window(nums: list[int], k: int) -&gt; list[int]:
       <li><strong class="text-[var(--foreground)]">Why does Static Stability forbid relying on EC2 AutoScaling to handle a full AWS region failover?</strong> During a regional outage, cloud control planes are often degraded and neighboring regions face instant capacity exhaustion; pre-scaling each active region at &le; 45% baseline absorbs failover immediately without creating a single VM.</li>
       <li><strong class="text-[var(--foreground)]">What happens if you put complex customer-auth database queries inside a Cell-Based Architecture's top-level Cell Router?</strong> You re-introduce a single global failure domain—if that shared DB slows down, all 20 cells go dark together; keep the Cell Router stateless and ultra-thin.</li>
       <li><strong class="text-[var(--foreground)]">How does Shuffle Sharding cut noisy-neighbor blast radius across 8 workers without buying 28 servers?</strong> Assigning each tenant a unique random pair of 2 workers creates <code class="inline-code">C(8,2) = 28</code> virtual silos; tenants sharing only 1 worker fail over cleanly to their healthy second worker.</li>
+      <li><strong class="text-[var(--foreground)]">Why can gRPC traffic stay unbalanced behind an L4 load balancer, and how do you fix it?</strong> HTTP/2 multiplexes every request over one long-lived connection and L4 balances connections, not requests, so each client sticks to one backend. Use request-level L7 balancing, client-side load balancing, or a maximum connection age.</li>
       <li><strong class="text-[var(--foreground)]">In LC #239, why is the inner <code class="inline-code">while</code> loop still <code class="inline-code">O(n)</code> overall instead of <code class="inline-code">O(n &times; k)</code>?</strong> Every array index is appended to the deque once and popped at most once across the entire run, bounding total loop iterations strictly to <code class="inline-code">&le; 2n</code>.</li>
     </ol>
   </section>

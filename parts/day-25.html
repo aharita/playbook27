@@ -30,7 +30,7 @@
         <li><strong class="text-[var(--foreground)]">Failure Mode B — Broker Publish First, DB Commit Second (Phantom Side Effect):</strong> Reversing the order makes things worse. Kafka durably appends <code class="inline-code">OrderCreated</code> and the payment service charges the customer's card 15ms later; meanwhile Postgres rolls back on a <code class="inline-code">UNIQUE</code> race, deferred foreign key, or <code class="inline-code">SERIALIZABLE</code> conflict (<code class="inline-code">40001</code>, Day 21). Committed Kafka events cannot be retracted once consumed—leaving a real charge for an order that does not exist in the source database.</li>
       </ul>
       <p>
-        Two instincts routinely fail in design reviews. First, compensating <code class="inline-code">try/catch</code> blocks ("if Kafka fails, delete the DB row; if DB fails, publish <code class="inline-code">OrderCancelled</code>") merely push the dual-write crash window one hop deeper because the compensation call itself can crash mid-flight. Second, classical XA Two-Phase Commit (Day 22) blocks indefinitely on coordinator failure, multiplies round-trip lock duration, and is unsupported by Kafka, Redis, OpenSearch, and SaaS APIs.
+        Two instincts routinely fail in design reviews. First, compensating <code class="inline-code">try/catch</code> blocks ("if Kafka fails, delete the DB row; if DB fails, publish <code class="inline-code">OrderCancelled</code>") merely push the dual-write crash window one hop deeper because the compensation call itself can crash mid-flight. Second, classical XA Two-Phase Commit (Day 24) blocks indefinitely on coordinator failure, multiplies round-trip lock duration, and is unsupported by Kafka, Redis, OpenSearch, and SaaS APIs.
       </p>
       <div class="callout-warn text-sm">
         <p><strong class="text-[var(--foreground)]">Principal Engineer Rule:</strong> Never dismiss a "2-millisecond crash window." At 5,000 writes/sec across rolling Kubernetes deployments, a 2ms race triggers silent cross-service drift every week—turning roadmap sprints into manual SQL reconciliation drills.</p>
@@ -531,7 +531,7 @@ export async function handleOrderCreatedIdempotent(
   <!-- SECTION 4: 20% CODING BLOCK -->
   <section class="space-y-5 pt-4 border-t border-[var(--border)]">
     <div class="measure space-y-2.5">
-      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~12 Minutes</p>
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~27 Minutes</p>
       <h3 class="section-heading font-bold">4. Stateful Design #5: Wildcard Trie DFS (<code class="inline-code">Design Add and Search Words Data Structure</code>, LC #211)</h3>
       <p class="text-[var(--muted-foreground)]">
         Yesterday you built a classic Trie (<code class="inline-code">Implement Trie</code>, LC #208) for <code class="inline-code">O(L)</code> prefix routing. Today's follow-up (<strong class="text-[var(--foreground)]">LC #211, <code class="inline-code">WordDictionary</code></strong>) mirrors wildcard topic matchers and glob ACL routers: <code class="inline-code">search(word)</code> allows <code class="inline-code">.</code> wildcards matching any single lowercase letter.

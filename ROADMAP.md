@@ -1,7 +1,7 @@
 # Playbook27 — Complete 90-Day Curriculum Map
 
 **Live eBook:** https://aharita.github.io/playbook27/  
-**Edition Status:** Complete `90/90` chapters (`~185,209` pure prose words · `5,919` code lines · `450` custom inline SVGs) · Synced `2026-12-02`  
+**Edition Status:** Complete `90/90` chapters (`~186,965` pure prose words · `5,919` code lines · `450` custom inline SVGs) · Synced `2026-12-05`  
 **Realistic Pacing:** Typical chapters take **`~25–40 min`** active study (careful reading + 5 diagrams + coding block); deep anchor days take **`~45–65 min`**; full calibration mocks (Days 87–89) take **`~30–45 min`** to study or **`3–4 hours`** if run live under onsite timers.  
 **Market Pulse & Weekly Refresh:** See [MARKET_PULSE.md](./MARKET_PULSE.md) and [WEEKLY_REFRESH.md](./WEEKLY_REFRESH.md).
 
@@ -9,7 +9,7 @@
 
 ## Fast-Track Study Overlays (Don't Wait Until Day 71 If Interviewing Soon)
 
-- **Active EM Track (Offer-Deciders First):** Start with **Days 1, 2, 8, 51, 55, 71–78, 81–89** (people/leadership, live PR review, AI-enabled rounds, S-C-A-R-R stories, comp negotiation, and mocks), then cover core architecture (**Days 7, 11–16, 21–28, 31–38, 41–47**).
+- **Active EM Track (Offer-Deciders First):** Start with **Days 1, 2, 8, 51, 58, 71–78, 81–89** (people/leadership, live PR review, AI-enabled rounds, S-C-A-R-R stories, comp negotiation, and mocks), then cover core architecture (**Days 7, 11–16, 21–28, 31–38, 41–47**).
 - **Staff / Principal IC Track:** Start with **Days 1–9, 11–30, 31–50, 51–68, 81–89** (storage, consensus, internet/AI-scale blueprints, concurrency, production debugging, and negotiation).
 - **Linear 90-Day Mastery Track:** Follow Day 1 → Day 90 sequentially and finish with Day 90's Readiness Audit, 7-Day Cognitive Taper, and First-90-Day Launch Plan.
 
@@ -55,7 +55,7 @@
 - [x] **[Day 15](https://aharita.github.io/playbook27/day-15.html):** Elastic Sharding, Consistent Hashing With Bounded Loads, Resharding & Secondary Indexes — *Coding: LC #74 Search a 2D Matrix* `(~35 min (21m read · 14m code))`
 - [x] **[Day 16](https://aharita.github.io/playbook27/day-16.html):** Defeating Hot Keys & Cache Stampedes: Write Salting, Singleflight, XFetch & Valkey/Vitess Patterns — *Coding: LC #981 Time Based Key-Value Store* `(~35 min (20m read · 15m code))`
 - [x] **[Day 17](https://aharita.github.io/playbook27/day-17.html):** Hybrid Search at Scale: BM25 + Dense Vectors, Reciprocal Rank Fusion (RRF) & Permissioned ACLs — *Coding: LC #4 Median of Two Sorted Arrays* `(~30 min (17m read · 13m code))`
-- [x] **[Day 18](https://aharita.github.io/playbook27/day-18.html):** Multi-Region Active-Active Failover, AWS Cell-Based Architecture & Blast-Radius Isolation — *Coding: LC #239 Sliding Window Maximum* `(~25 min (16m read · 9m code))`
+- [x] **[Day 18](https://aharita.github.io/playbook27/day-18.html):** Multi-Region Active-Active Failover, AWS Cell-Based Architecture & Blast-Radius Isolation — *Coding: LC #239 Sliding Window Maximum* `(~30 min (20m read · 9m code))`
 - [x] **[Day 19](https://aharita.github.io/playbook27/day-19.html):** Privacy by Design (Apple/EU Bar): GDPR Data Residency, Envelope Encryption & Crypto-Shredding — *Coding: LC #739 Daily Temperatures* `(~30 min (19m read · 11m code))`
 - [x] **[Day 20](https://aharita.github.io/playbook27/day-20.html):** Part II Synthesis: Scaling From Single-DB Monolith to a 100K+ QPS Global Data Platform — *Coding: LC #84 Largest Rectangle in Histogram* `(~25 min (17m read · 8m code))`
 
@@ -142,10 +142,10 @@
 - [x] **[Day 72](https://aharita.github.io/playbook27/day-72.html):** Measuring Engineering Performance Without "Tokenmaxxing": DX Core 4 × DORA 5 Dashboards & Executive QBRs — *Coding: LC #39 Combination Sum* `(~25 min (17m read · 8m code))`
 - [x] **[Day 73](https://aharita.github.io/playbook27/day-73.html):** Business P&L, Headcount ROI & Annual Planning: 60 / 20 / 20 Capacity Allocation, Focus Factors & Securing Engineering Headcount — *Coding: LC #79 Word Search* `(~25 min (17m read · 8m code))`
 - [x] **[Day 74](https://aharita.github.io/playbook27/day-74.html):** Eliminating Hero-Engineer Silos & Bus-Factor=1 Risk: Succession Pairing, On-Call Rotation Equity & Architectural Ownership Maps — *Coding: LC #131 Palindrome Partitioning* `(~25 min (17m read · 8m code))`
-- [x] **[Day 75](https://aharita.github.io/playbook27/day-75.html):** Skill vs. Will Underperformance, Coaching Turnarounds & The Fair, Evidence-Based 30-Day PIP / Exit Playbook — *Coding: LC #51 N-Queens* `(~25 min (17m read · 8m code))`
+- [x] **[Day 75](https://aharita.github.io/playbook27/day-75.html):** Skill vs. Will Underperformance, Coaching Turnarounds & The Fair, Evidence-Based 30-Day PIP / Exit Playbook — *Coding: LC #51 N-Queens* `(~30 min (21m read · 8m code))`
 - [x] **[Day 76](https://aharita.github.io/playbook27/day-76.html):** Partnering With & Unblocking Staff / Principal Engineers: Breaking Architectural Deadlocks, Escalation Hygiene & Shared Credit — *Coding: LC #53 Maximum Subarray & LC #55 Jump Game* `(~25 min (17m read · 8m code))`
 - [x] **[Day 77](https://aharita.github.io/playbook27/day-77.html):** Stakeholder Management & Pushing Back on Executive Scope Creep: Data-Backed Trade-Off Menus Instead of Saying "No" — *Coding: LC #45 Jump Game II & LC #134 Gas Station* `(~25 min (17m read · 8m code))`
-- [x] **[Day 78](https://aharita.github.io/playbook27/day-78.html):** Cross-Org Influence Without Authority, Post-Acquisition Integrations & Navigating Reorgs With Psychological Safety — *Coding: LC #846 Hand of Straights* `(~25 min (17m read · 8m code))`
+- [x] **[Day 78](https://aharita.github.io/playbook27/day-78.html):** Cross-Org Influence Without Authority, Post-Acquisition Integrations & Navigating Reorgs With Psychological Safety — *Coding: LC #846 Hand of Straights* `(~30 min (21m read · 8m code))`
 - [x] **[Day 79](https://aharita.github.io/playbook27/day-79.html):** The First 100 Days Playbook: Listening Tour, Quick Operational Win, Strategy Co-Creation & Trust Building — *Coding: LC #136, #191, #338 Bit Manipulation Essentials* `(~25 min (17m read · 8m code))`
 - [x] **[Day 80](https://aharita.github.io/playbook27/day-80.html):** Part VIII Synthesis: Executive Leadership Decision Matrices, Task-Relevant Maturity & Avoiding Micromanagement vs. Abdication — *Coding: LC #48 Rotate Image & LC #54 Spiral Matrix* `(~25 min (17m read · 8m code))`
 

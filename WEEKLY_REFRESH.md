@@ -13,9 +13,26 @@ This document replaces the legacy `PROJECT_CONTEXT_AND_PROMPT.md` as the single 
   2. Zero raw LaTeX / escaped-dollar leaks (`\$`, `$O(`, `\times`, `\ll`, `\cdot`) in `.html` files — always write plain `$` in HTML.
   3. Zero unescaped `<` inside `<pre><code>` blocks (must use `&lt;`), and **100% valid Python AST** on all Python coding blocks.
   4. Zero HTML `<code>` tags inside SVG `<text>` elements (use `<tspan font-family="ui-monospace, monospace">`).
-  5. Zero leaked raw Markdown backticks (`` `foo` ``) in HTML prose (use `<code class="inline-code">`).
+  5. Zero leaked raw Markdown backticks (`` `foo` ``) anywhere in a chapter: prose uses `<code class="inline-code">`, SVG `<text>` uses `<tspan font-family="ui-monospace, monospace">`, SVG `<desc>` / `<title>` use plain text.
   6. Exactly **5 custom inline SVGs** with `<figcaption>`, `>= 2` responsive tables, `.nutshell-box`, retention Q&As, further-reading links, and standard `.day-complete-box` (`data-day="N"`) per chapter.
   7. **Strict Zero PII & Zero External CDNs:** Never commit personal names, contact details, past employer names, or private career notes to this public repository.
+  8. Every "Coding Block · ~N Minutes" label matches the `Nm code` value in that chapter's `data-time`. `data-time` is the single source for study time; never hand-type a different number in a heading.
+
+### Where Content Lives (Guides vs. Material)
+
+- **The chapter HTMLs are the only home of study material.** They are what gets built, cached, and read. Facts, numbers, diagrams, and cross-references are written and corrected there.
+- **The Markdown files are guides, not copies.** `WEEKLY_REFRESH.md` holds the rules and lessons below, `MARKET_PULSE.md` holds the refreshed market data and its chapter map, and `ROADMAP.md` is generated from the HTMLs by `--sync-roadmap`. Never edit `ROADMAP.md` by hand; change the chapter or the generator in `scripts/weekly_refresh.py`.
+
+### Lessons From Past Audits (Manual Checks the Gates Cannot Automate)
+
+1. **Cross-references drift.** A "(Day N)" pointer must name the chapter that actually teaches the topic. The `2026-12-05` review found 10 wrong pointers (for example 2PC cited as Day 22 instead of Day 24, Skill vs. Will cited as Day 78 instead of Day 75, AI guardrails cited as Part IV instead of Part V). When adding or moving a pointer, confirm the target against the chapter's `data-nav`.
+2. **Chapter maps in `MARKET_PULSE.md` drift the same way.** After any chapter is renumbered or retitled, re-check Section 1's "Playbook27 Chapters" column and the fast-track day lists.
+3. **A fix applied to one label must be applied to every copy of it.** The honest study times were corrected in `data-time`, the header, and the nutshell, but the per-section coding label kept the old boilerplate `~12 Minutes` in 53 chapters. Gate 8 now enforces this.
+4. **A gate that skips a region hides mistakes in it.** The backtick gate excluded SVGs, so 37 leaks survived in 22 chapters' diagrams. Gate 5 now covers SVGs.
+5. **Interview-policy and pay facts repeat across chapters.** When one changes, search every chapter for it (Days 1, 8, 58, 84, 86–90 carry most of them), not only the days listed in the changelog.
+6. **The published market table must be reproducible by the committed script.** The `2026-12-02` table could not be: dead boards failed silently, Greenhouse HTML was double-escaped so most pay ranges were missed, any "remote" counted as US, and "Go" matched the verb. The patterns now live in `MARKET_SIGNALS`. If you change one, say so in the changelog, because shares before and after are not comparable.
+7. **Chapters quote market numbers rounded.** Write "about 85%" or "roughly $250k–$325k", never a decimal, so a weekly move of a point or two needs no chapter edit.
+8. **A policy claim needs an official page.** Amazon and Google publish no AI-in-interview rule, so the guide says "assume no AI, confirm with the recruiter", not "strict no-AI policy". Round names and loop lengths that only appear in candidate reports are labelled as such.
 
 ---
 
@@ -27,7 +44,7 @@ Run this routine once a week (e.g., Sunday evening or Monday morning — works g
 ```bash
 python3 scripts/weekly_refresh.py --scrape-market
 ```
-This queries public Greenhouse, Ashby, and Lever job boards across 50+ US tech/AI/scale-up employers, computes fresh US EM/Staff skill frequencies, remote share, and disclosed base salary ranges, and saves a timestamped snapshot in `/tmp/playbook27_market_snapshot.json` while printing the delta vs. `MARKET_PULSE.md`.
+This queries about 50 public Greenhouse, Ashby, and Lever job boards, keeps US software engineering-management postings, and prints a paste-ready Section 1 table (signal shares, modal tenure, median disclosed base pay). It warns about any board that failed, and saves the raw postings as `playbook27_market_snapshot.json` in your temp folder. Paste the numbers into `MARKET_PULSE.md` Section 1 and keep the chapter column.
 
 ### Step 2 — Spot-Check Fast-Moving Official Interview Policies (~5 min)
 Verify whether any major employer changed its official AI-in-interview, RTO, or loop-format rules:

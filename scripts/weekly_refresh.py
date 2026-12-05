@@ -18,6 +18,7 @@ import os
 import re
 import statistics
 import sys
+import tempfile
 import urllib.request
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -38,26 +39,101 @@ PART_META = [
     (9, "IX", 81, 90, "Executive Stories, Hiring Loops, Negotiation & Full Mocks"),
 ]
 
-# Public ATS boards for repeatable weekly US EM/Staff market benchmarking (100% generic/public)
 GH_BOARDS = [
     "stripe", "gitlab", "samsara", "flexport", "instacart", "doordashusa",
-    "airbnb", "anthropic", "datadog", "cloudflare", "toast", "procore",
-    "figma", "notion", "coinbase", "discord", "reddit", "pinterest",
-    "okta", "affirm", "plaid", "gusto", "faire", "fivetran", "vercel",
+    "airbnb", "anthropic", "datadog", "cloudflare", "toast",
+    "figma", "coinbase", "discord", "reddit", "pinterest",
+    "okta", "affirm", "gusto", "faire", "fivetran", "vercel",
     "mongodb", "duolingo", "grafanalabs", "launchdarkly", "lattice",
     "justworks", "mercury", "seatgeek", "afresh",
 ]
 ASHBY_BOARDS = [
     "openai", "ramp", "linear", "vanta", "replit", "perplexity", "harvey",
     "decagon", "sierra", "supabase", "modal", "baseten", "runway",
-    "airbyte", "plaid", "gusto", "lattice", "mercury", "rillet",
+    "airbyte", "plaid", "notion", "rillet",
 ]
-LEVER_BOARDS = ["spotify", "palantir", "atlassian", "netflix"]
+LEVER_BOARDS = ["spotify", "palantir"]
 
 ROLE_RE = re.compile(
     r"(engineering manager|manager,\s*(software\s*)?engineering|software development manager|manager of engineering|head of engineering|director.{0,20}engineering)",
     re.I,
 )
+NON_SOFTWARE_ROLE_RE = re.compile(
+    r"\b(legal|sales|solutions?|customer|field|support|hardware|mechanical|electrical|manufacturing)\s+(sales\s+)?engineering\b"
+    r"|\b(sourcing|assistant|program management|project management)\b",
+    re.I,
+)
+
+SEGMENT_SPLIT_RE = re.compile(r"[;|•]|\s+or\s+")
+NON_US_PLACE_RE = re.compile(
+    r"\b(canada|ontario|british columbia|quebec|alberta|toronto|vancouver|montreal|waterloo|india|bengaluru|bangalore|gurugram|hyderabad|pune"
+    r"|ireland|dublin|cork|united kingdom|uk|england|london|germany|berlin|munich|france|paris|spain|madrid|barcelona|poland|warsaw"
+    r"|netherlands|amsterdam|sweden|stockholm|portugal|lisbon|singapore|mexico|israel|tel aviv|japan|tokyo|australia|sydney|brazil"
+    r"|emea|apac|latam)\b|,\s*(ON|BC|QC|AB)\b",
+    re.I,
+)
+US_PLACE_RE = re.compile(
+    r"\b(united states|usa|san francisco|new york|nyc|seattle|austin|boston|chicago|denver|los angeles|palo alto|sunnyvale"
+    r"|mountain view|bellevue|redmond|menlo park|oakland|portland|pittsburgh|atlanta|dallas|foster city|san jose|washington"
+    r"|california|texas|colorado|massachusetts|illinois|oregon|pennsylvania|west coast|east coast|north america|americas"
+    r"|global|worldwide|anywhere)\b",
+    re.I,
+)
+US_TOKEN_RE = re.compile(
+    r"\bUS\b|\bU\.S\.|,\s*(AL|AK|AZ|AR|CA|CO|CT|DC|DE|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY)\b"
+)
+
+BOILERPLATE_RE = re.compile(
+    r"equal (employment )?opportunity|accommodation|fair chance|e-verify|background check|privacy (notice|policy)|applicable law"
+    r"|protected (veteran|class|characteristic)|pay transparency|salary range|base (pay|salary)|compensation range|benefits"
+    r"|criminal histor|arrest|conviction|visa sponsor",
+    re.I,
+)
+
+CODE_LANGUAGES = r"(?:Python|Java|Kotlin|Rust|TypeScript|JavaScript|Ruby|Scala|C\+\+|C#|Node(?:\.js)?|Elixir|Swift|PHP)"
+GO_RE = (
+    r"\bGolang\b"
+    r"|(?:[,/(]\s*|\b(?:and|or|in|with|using|like)\s+)Go(?=\s*(?:[,/).;:]|$)|\s+(?:and|or|services?|microservices|backend|code|programming)\b)"
+    rf"|\bGo(?=\s*[/,]\s*{CODE_LANGUAGES})"
+)
+MARKET_SIGNALS = [
+    ("AI / LLM fluency or delivery", [r"(?i)\b(ai|llms?|genai|generative ai|machine learning|agentic|ai agents?)\b"]),
+    ("Hiring & talent calibration", [r"(?i)\b(hir(e|ing)|recruit(ing|ment)?)\b"]),
+    ("Performance mgmt & coaching", [r"(?i)\b(coach(ing)?|mentor(ing|ship)?|performance (management|reviews?)|career (growth|development))\b"]),
+    ("System design & architecture", [r"(?i)\b(system design|architectur(e|al)|distributed systems?)\b"]),
+    ("Hands-on / coding credibility", [r"(?i)\b(hands[- ]on|code reviews?|coding|writ(e|ing) code)\b"]),
+    ("Cross-functional alignment", [r"(?i)\bcross[- ]functional"]),
+    ("Compliance / SOC 2", [r"(?i)\b(soc ?2|compliance|gdpr|hipaa|pci|fedramp|iso ?27001|regulat(ory|ed|ors?))\b"]),
+    ("On-call / incident command", [r"(?i)\b(on[- ]call|incidents?|post-?mortems?|slos?|slas?)\b"]),
+    ("Go", [GO_RE]),
+    ("AI tools in engineering workflow", [
+        r"(?i)\b(copilot|cursor|claude code|codex|windsurf|coding agents?|ai[- ]native"
+        r"|ai[- ](assisted|augmented|powered|enabled|first|driven) (development|engineering|coding|software|sdlc|workflows?|tooling|tools)"
+        r"|ai (coding )?(tools?|tooling|assistants?)|agentic (coding|development|engineering|workflows?))\b"
+    ]),
+    ("Engineering metrics / DORA", [
+        r"(?i)\b(dora|(engineering|delivery|team|productivity|operational) metrics|cycle time|lead time|deployment frequency|change failure rate|mttr|time to restore)\b"
+    ]),
+    ("Python", [r"(?i)\bpython\b"]),
+    ("Payments / FinTech", [
+        r"(?i)\b(payments?|fintech|financial (services|infrastructure|institutions?|technology)|ledgers?|banking|money movement|lending|card (issuing|networks?|processing))\b"
+    ]),
+    ("TypeScript / React", [r"(?i)\btypescript\b", r"\bReact\b"]),
+    ("Manages other managers", [
+        r"(?i)\b(manag(e|es|ing) (other |a team of |multiple |both )?(engineering |senior )?managers|managers? of managers"
+        r"|lead(s|ing)? (other |a team of |multiple )?(engineering )?managers|through (other |their )?managers)\b"
+    ]),
+]
+REMOTE_SIGNAL = "Remote-eligible"
+TENURE_RE = re.compile(
+    r"(\d{1,2})\s*\+?\s*(?:-\s*\d{1,2}\s*\+?\s*)?(?:or more\s+)?years?['’]?\s+(?:of\s+)?[a-z,/&\- ]{0,40}?"
+    r"(?:people[- ]manag\w+|manag(?:ing|ement|er)\b|leading (?:engineering|software|technical|teams|a team)|leadership experience|people leadership)",
+    re.I,
+)
+SALARY_RE = re.compile(
+    r"\$\s?(\d{2,3},\d{3}|\d{2,3}(?:\.\d+)?\s?[kK])(?:\.\d{2})?\s*(?:USD)?\s*(?:-|–|—|to)\s*\$?\s?(\d{2,3},\d{3}|\d{2,3}(?:\.\d+)?\s?[kK])"
+)
+MARKET_PULSE_PATH = os.path.join(REPO, "MARKET_PULSE.md")
 LATEX_RE = re.compile(r"\\\$|\$O\(|\\times|\\ll|\\cdot")
 CDN_TERMS = ("gstatic.com", "tailwindcss.min.js", "cdn.jsdelivr.net", "unpkg.com")
 
@@ -133,6 +209,14 @@ def parse_chapter_stats(path: str) -> dict:
     prose_plain = re.sub(r"<pre\b[\s\S]*?</pre>|<code\b[\s\S]*?</code>|<svg\b[\s\S]*?</svg>", " ", raw)
     if re.search(r"`[^`\n]{1,70}`", prose_plain):
         issues.append("raw markdown backticks in prose")
+    if any(re.search(r"`[^`\n]{1,70}`", m_svg.group(0)) for m_svg in re.finditer(r"<svg\b[\s\S]*?</svg>", raw)):
+        issues.append("raw markdown backticks inside SVG (use <tspan> in <text>, plain text in <desc>)")
+
+    code_min_m = re.search(r'data-time="[^"]*?(\d+)m code', raw)
+    if code_min_m:
+        stale_labels = [m_lbl.group(1) for m_lbl in re.finditer(r"Coding Block[^<]{0,14}~(\d+)[ -]Min", raw) if m_lbl.group(1) != code_min_m.group(1)]
+        if stale_labels:
+            issues.append(f"coding-block label ~{stale_labels[0]} min disagrees with data-time ({code_min_m.group(1)}m code)")
 
     dist_path = os.path.join(DIST_DIR, f"day-{day_num:02d}.html")
     if os.path.exists(dist_path) and pres:
@@ -184,7 +268,7 @@ def sync_roadmap() -> None:
     coding_notes = {}
     if os.path.exists(ROADMAP_PATH):
         for line in open(ROADMAP_PATH, encoding="utf-8"):
-            m = re.search(r"\*\*Day (\d+)(?:\]\([^)]+\))?:?\*\*\s*(.+?)\s*(?:—\s*\*Coding:\s*([^*]+)\*)", line)
+            m = re.search(r"\*\*\[?Day (\d+)(?:\]\([^)]+\))?:?\*\*\s*(.+?)\s*(?:—\s*\*Coding:\s*([^*]+)\*)", line)
             if m:
                 coding_notes[int(m.group(1))] = m.group(3).strip()
 
@@ -201,7 +285,7 @@ def sync_roadmap() -> None:
         "",
         "## Fast-Track Study Overlays (Don't Wait Until Day 71 If Interviewing Soon)",
         "",
-        "- **Active EM Track (Offer-Deciders First):** Start with **Days 1, 2, 8, 51, 55, 71–78, 81–89** (people/leadership, live PR review, AI-enabled rounds, S-C-A-R-R stories, comp negotiation, and mocks), then cover core architecture (**Days 7, 11–16, 21–28, 31–38, 41–47**).",
+        "- **Active EM Track (Offer-Deciders First):** Start with **Days 1, 2, 8, 51, 58, 71–78, 81–89** (people/leadership, live PR review, AI-enabled rounds, S-C-A-R-R stories, comp negotiation, and mocks), then cover core architecture (**Days 7, 11–16, 21–28, 31–38, 41–47**).",
         "- **Staff / Principal IC Track:** Start with **Days 1–9, 11–30, 31–50, 51–68, 81–89** (storage, consensus, internet/AI-scale blueprints, concurrency, production debugging, and negotiation).",
         "- **Linear 90-Day Mastery Track:** Follow Day 1 → Day 90 sequentially and finish with Day 90's Readiness Audit, 7-Day Cognitive Taper, and First-90-Day Launch Plan.",
         "",
@@ -234,122 +318,184 @@ def sync_roadmap() -> None:
 
 
 def fetch_json(url: str):
-    try:
-        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            return json.load(resp)
-    except Exception:
+    for attempt in range(2):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=25) as resp:
+                return json.load(resp)
+        except Exception:
+            if attempt:
+                raise
+
+
+def plain_text(raw: str) -> str:
+    text = raw or ""
+    for _ in range(2):
+        text = htmllib.unescape(text)
+    text = re.sub(r"(?i)<\s*(br|/p|/li|/div|/h[1-6]|/tr|/ul|/ol)\s*/?>", "\n", text)
+    text = re.sub(r"<[^>]+>", " ", text).replace("\xa0", " ")
+    lines = (re.sub(r"[ \t]+", " ", line).strip() for line in text.split("\n"))
+    return "\n".join(line for line in lines if line)
+
+
+def role_text(text: str) -> str:
+    sentences = re.split(r"\n|(?<=[.!?])\s+", text)
+    return "\n".join(sentence for sentence in sentences if not BOILERPLATE_RE.search(sentence))
+
+
+def us_and_remote(place_names, remote_flag):
+    segments = [seg.strip() for name in place_names for seg in SEGMENT_SPLIT_RE.split(name or "") if seg.strip()]
+    candidates = [seg for seg in segments if not NON_US_PLACE_RE.search(seg)]
+    is_us = any(US_PLACE_RE.search(seg) or US_TOKEN_RE.search(seg) for seg in candidates)
+    is_remote = is_us and (remote_flag or any(re.search(r"remote", seg, re.I) for seg in candidates))
+    return is_us, is_remote
+
+
+def money(token: str) -> float:
+    token = token.replace(",", "").strip()
+    return float(token[:-1]) * 1000 if token[-1] in "kK" else float(token)
+
+
+def base_salary_range(structured_ranges, text):
+    text_ranges = [(money(m.group(1)), money(m.group(2))) for m in SALARY_RE.finditer(text)]
+    for low, high in list(structured_ranges) + text_ranges:
+        if low and high and 120_000 <= low <= high <= 950_000:
+            return int(low), int(high)
+    return None
+
+
+def tenure_bucket(text: str):
+    match = TENURE_RE.search(text)
+    if not match:
         return None
+    years = int(match.group(1))
+    if years <= 1:
+        return "1 year"
+    if years <= 3:
+        return "2–3 years"
+    if years <= 5:
+        return "4–5 years"
+    return "6+ years"
+
+
+def pull_greenhouse(slug):
+    data = fetch_json(f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs?content=true&pay_transparency=true")
+    out = []
+    for j in data.get("jobs", []):
+        offices = j.get("offices") or []
+        out.append({
+            "co": slug, "src": "greenhouse", "title": j.get("title", ""), "url": j.get("absolute_url", ""),
+            "places": [(j.get("location") or {}).get("name", "")] + [o.get("name") for o in offices] + [o.get("location") for o in offices],
+            "remote_flag": False,
+            "pay_ranges": [
+                (r.get("min_cents", 0) / 100, r.get("max_cents", 0) / 100)
+                for r in (j.get("pay_input_ranges") or []) if r.get("currency_type") == "USD"
+            ],
+            "text": plain_text(j.get("content")),
+        })
+    return out
+
+
+def pull_ashby(slug):
+    data = fetch_json(f"https://api.ashbyhq.com/posting-api/job-board/{slug}?includeCompensation=true")
+    out = []
+    for j in data.get("jobs", []):
+        comp = j.get("compensation") or {}
+        country = ((j.get("address") or {}).get("postalAddress") or {}).get("addressCountry")
+        out.append({
+            "co": slug, "src": "ashby", "title": j.get("title", ""), "url": j.get("jobUrl", ""),
+            "places": [j.get("location"), country] + [loc.get("location") for loc in (j.get("secondaryLocations") or [])],
+            "remote_flag": j.get("workplaceType") == "Remote",
+            "pay_ranges": [
+                (c.get("minValue"), c.get("maxValue")) for c in (comp.get("summaryComponents") or [])
+                if c.get("compensationType") == "Salary" and c.get("currencyCode") == "USD"
+            ],
+            "text": plain_text((comp.get("compensationTierSummary") or "") + "\n" + (j.get("descriptionPlain") or "")),
+        })
+    return out
+
+
+def pull_lever(slug):
+    data = fetch_json(f"https://api.lever.co/v0/postings/{slug}?mode=json")
+    out = []
+    for j in data:
+        cats = j.get("categories") or {}
+        salary = j.get("salaryRange") or {}
+        lists = "\n".join(f"{item.get('text', '')}\n{item.get('content', '')}" for item in (j.get("lists") or []))
+        out.append({
+            "co": slug, "src": "lever", "title": j.get("text", ""), "url": j.get("hostedUrl", ""),
+            "places": (cats.get("allLocations") or [cats.get("location")]) + (["United States"] if j.get("country") == "US" else []),
+            "remote_flag": j.get("workplaceType") == "remote",
+            "pay_ranges": [(salary.get("min"), salary.get("max"))] if salary.get("currency") == "USD" else [],
+            "text": plain_text("\n".join([j.get("descriptionPlain") or "", lists, j.get("additionalPlain") or "", j.get("salaryDescriptionPlain") or ""])),
+        })
+    return out
+
+
+def us_engineering_management_postings():
+    pulls = [(pull_greenhouse, s) for s in GH_BOARDS] + [(pull_ashby, s) for s in ASHBY_BOARDS] + [(pull_lever, s) for s in LEVER_BOARDS]
+    postings, failed_boards = {}, []
+    with cf.ThreadPoolExecutor(12) as pool:
+        futures = {pool.submit(pull, slug): slug for pull, slug in pulls}
+        for future in cf.as_completed(futures):
+            try:
+                board_jobs = future.result()
+            except Exception as exc:
+                failed_boards.append(f"{futures[future]} ({exc})")
+                continue
+            for job in board_jobs:
+                if not ROLE_RE.search(job["title"]) or NON_SOFTWARE_ROLE_RE.search(job["title"]):
+                    continue
+                is_us, is_remote = us_and_remote(job["places"], job["remote_flag"])
+                if not is_us:
+                    continue
+                key = (job["co"], job["title"].strip().lower(), hash(job["text"]))
+                if key in postings:
+                    postings[key]["remote"] = postings[key]["remote"] or is_remote
+                    continue
+                job["remote"] = is_remote
+                job["signal_text"] = role_text(job["text"])
+                postings[key] = job
+    return list(postings.values()), failed_boards
 
 
 def scrape_market() -> None:
-    def pull_gh(slug):
-        data = fetch_json(f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs?content=true")
-        if not data:
-            return []
-        out = []
-        for j in data.get("jobs", []):
-            title = j.get("title", "")
-            if ROLE_RE.search(title):
-                out.append({
-                    "co": slug, "src": "greenhouse", "title": title,
-                    "loc": (j.get("location") or {}).get("name", ""),
-                    "url": j.get("absolute_url", ""),
-                    "text": re.sub(r"<[^>]+>", " ", htmllib.unescape(j.get("content") or "")),
-                })
-        return out
-
-    def pull_ashby(slug):
-        data = fetch_json(f"https://api.ashbyhq.com/posting-api/job-board/{slug}?includeCompensation=true")
-        if not data:
-            return []
-        out = []
-        for j in data.get("jobs", []):
-            title = j.get("title", "")
-            if ROLE_RE.search(title):
-                comp = (j.get("compensation") or {}).get("compensationTierSummary") or ""
-                loc = (j.get("location") or "") + (" | remote" if j.get("isRemote") else "")
-                out.append({
-                    "co": slug, "src": "ashby", "title": title, "loc": loc,
-                    "url": j.get("jobUrl", ""),
-                    "text": comp + " " + (j.get("descriptionPlain") or ""),
-                })
-        return out
-
-    def pull_lever(slug):
-        data = fetch_json(f"https://api.lever.co/v0/postings/{slug}?mode=json")
-        if not isinstance(data, list):
-            return []
-        out = []
-        for j in data:
-            title = j.get("text", "")
-            if ROLE_RE.search(title):
-                cats = j.get("categories") or {}
-                loc = f"{cats.get('location', '')} | {j.get('workplaceType', '')}"
-                out.append({
-                    "co": slug, "src": "lever", "title": title, "loc": loc,
-                    "url": j.get("hostedUrl", ""),
-                    "text": (j.get("descriptionPlain") or "") + " " + (j.get("additionalPlain") or ""),
-                })
-        return out
-
-    all_jobs = []
-    with cf.ThreadPoolExecutor(16) as ex:
-        futs = (
-            [ex.submit(pull_gh, s) for s in GH_BOARDS]
-            + [ex.submit(pull_ashby, s) for s in ASHBY_BOARDS]
-            + [ex.submit(pull_lever, s) for s in LEVER_BOARDS]
-        )
-        for fut in cf.as_completed(futs):
-            all_jobs.extend(fut.result())
-
-    # Deduplicate by URL and filter rough US/Americas/Remote postings
-    seen, us_jobs = set(), []
-    us_re = re.compile(r"\b(us|usa|united states|remote|americas|california|new york|seattle|san francisco|austin|boston|chicago|denver|redmond|menlo park)\b", re.I)
-    for j in all_jobs:
-        if j["url"] in seen:
-            continue
-        seen.add(j["url"])
-        if us_re.search(j["loc"] or ""):
-            us_jobs.append(j)
-
-    signals = {
-        "AI / LLM": r"\b(ai|llm|genai|machine learning|agentic|agents)\b",
-        "Hiring": r"\b(hir(e|ing)|recruit(ing|ment))\b",
-        "Coaching / Perf": r"\b(coach(ing)?|mentor|performance management)\b",
-        "System Design / Arch": r"\b(system design|architecture|distributed systems)\b",
-        "Hands-On / Coding": r"\b(hands[- ]on|code review|coding|write code)\b",
-        "SOC 2 / Compliance": r"\b(soc ?2|compliance|security|gdpr|hipaa|pci)\b",
-        "On-Call / Incidents": r"\b(on[- ]call|incident|slo|sla|reliability)\b",
-        "Remote-Eligible": r"\bremote\b",
-        "Managing Managers": r"manag(e|ing) (other )?(engineering )?managers",
-    }
-
+    us_jobs, failed_boards = us_engineering_management_postings()
     n = len(us_jobs)
     companies = len({j["co"] for j in us_jobs})
-    print(f"Live US/Remote EM Snapshot ({dt.date.today().isoformat()}): {n} postings across {companies} companies")
-    if n:
-        for label, pat in signals.items():
-            cnt = sum(1 for j in us_jobs if re.search(pat, (j["loc"] + " " + j["text"]), re.I))
-            print(f"  {label:<22} {cnt:4d}  ({100.0 * cnt / n:5.1f}%)")
+    today = dt.date.today().isoformat()
+    for board in sorted(failed_boards):
+        print(f"WARNING: board skipped, sample is smaller than usual: {board}")
+    if not n:
+        print("No postings found; check network access before trusting any comparison.")
+        return
 
-        lows, highs = [], []
-        sal_re = re.compile(r"\$([1-9]\d{2}),(\d{3})\s*(?:-|–|—|to)\s*\$([1-9]\d{2}),(\d{3})")
-        for j in us_jobs:
-            m = sal_re.search(j["text"])
-            if m:
-                lo = int(m.group(1) + m.group(2))
-                hi = int(m.group(3) + m.group(4))
-                if 120_000 <= lo <= hi <= 950_000:
-                    lows.append(lo)
-                    highs.append(hi)
-        if lows:
-            print(f"  Disclosed Base Bands (n={len(lows)}): median ${int(statistics.median(lows)):,} – ${int(statistics.median(highs)):,}")
+    rows = [(label, [sum(1 for j in us_jobs if re.search(p, j["signal_text"])) for p in patterns]) for label, patterns in MARKET_SIGNALS]
+    rows.append((REMOTE_SIGNAL, [sum(1 for j in us_jobs if j["remote"])]))
+    rows.sort(key=lambda row: -row[1][0])
 
-    out_path = "/tmp/playbook27_market_snapshot.json"
+    print(f"## 1. Empirical Skill Demand (`n = {n}` Live US Engineering-Management Postings Across {companies} Companies, `{today}`)\n")
+    print("| Requirement / Signal | Postings | Share |")
+    print("|---|---:|---:|")
+    for label, counts in rows:
+        count_cell = " / ".join(str(c) for c in counts)
+        share_cell = " / ".join(f"{100.0 * c / n:.1f}%" for c in counts)
+        print(f"| **{label}** | {count_cell} | **{share_cell}** |")
+
+    buckets = [b for b in (tenure_bucket(j["signal_text"]) for j in us_jobs) if b]
+    if buckets:
+        modal = max(set(buckets), key=buckets.count)
+        print(f"\n- **Modal People-Management Tenure:** `{modal}` (`{buckets.count(modal)} / {len(buckets)}` postings specifying tenure).")
+    ranges = [r for r in (base_salary_range(j["pay_ranges"], j["text"]) for j in us_jobs) if r]
+    if ranges:
+        low = int(statistics.median(r[0] for r in ranges))
+        high = int(statistics.median(r[1] for r in ranges))
+        print(f"- **Disclosed US Base Salary Median (`n = {len(ranges)}` postings, base pay only before bonus & equity):** **`${low:,}` (low) – `${high:,}` (high)**.")
+
+    out_path = os.path.join(tempfile.gettempdir(), "playbook27_market_snapshot.json")
     with open(out_path, "w", encoding="utf-8") as fh:
-        json.dump({"date": dt.date.today().isoformat(), "count": n, "companies": companies, "jobs": us_jobs}, fh, indent=2)
-    print(f"Saved raw snapshot to {out_path}")
+        json.dump({"date": today, "count": n, "companies": companies, "failed_boards": failed_boards, "jobs": us_jobs}, fh, indent=2)
+    print(f"\nSaved raw snapshot to {out_path}")
 
 
 def main() -> int:

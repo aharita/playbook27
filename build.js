@@ -128,6 +128,21 @@ for (const file of partFiles) {
   if (/`[^`\n]{1,70}`/.test(proseNoPreCodeSvg)) {
     errors.push(`${file}: Raw Markdown backticks leaked into HTML prose (use <code class="inline-code">).`);
   }
+  for (const m of html.matchAll(/<svg\b[\s\S]*?<\/svg>/gi)) {
+    if (/`[^`\n]{1,70}`/.test(m[0])) {
+      errors.push(`${file}: Raw Markdown backticks leaked into an SVG (use <tspan> in <text>, plain text in <desc>).`);
+      break;
+    }
+  }
+  const codeMinutes = html.match(/data-time="[^"]*?(\d+)m code/);
+  if (codeMinutes) {
+    for (const m of html.matchAll(/Coding Block[^<]{0,14}~(\d+)[ -]Min/g)) {
+      if (m[1] !== codeMinutes[1]) {
+        errors.push(`${file}: Coding-block label ~${m[1]} min disagrees with data-time (${codeMinutes[1]}m code).`);
+        break;
+      }
+    }
+  }
 
   const dayRegex = /<article\b([^>]*)>([\s\S]*?)<\/article>/g;
   let match;
