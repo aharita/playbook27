@@ -1,7 +1,7 @@
 # Playbook27 — Complete 90-Day Curriculum Map
 
 **Live eBook:** https://aharita.github.io/playbook27/  
-**Edition Status:** Complete `90/90` chapters (`~195,061` pure prose words · `5,935` code lines · `450` custom inline SVGs) · Synced `2026-12-05`  
+**Edition Status:** Complete `90/90` chapters (`~196,309` pure prose words · `5,939` code lines · `450` custom inline SVGs) · Synced `2026-12-05`  
 **Realistic Pacing:** Typical chapters take **`~25–40 min`** active study (careful reading + 5 diagrams + coding block); deep anchor days take **`~45–65 min`**; full calibration mocks (Days 87–89) take **`~30–45 min`** to study or **`3–4 hours`** if run live under onsite timers.  
 **Market Pulse & Weekly Refresh:** See [MARKET_PULSE.md](./MARKET_PULSE.md) and [WEEKLY_REFRESH.md](./WEEKLY_REFRESH.md).
 
@@ -37,7 +37,7 @@
 - [x] **[Day 2](https://aharita.github.io/playbook27/day-02.html):** Spec-Driven Development (SDD), Agent Governance & Machine-Verifiable Invariants — *Coding: LC #347 Top K Frequent Elements* `(~55 min (39m read · 16m code))`
 - [x] **[Day 3](https://aharita.github.io/playbook27/day-03.html):** Context Engineering, KV-Cache Prefix Economics & Defeating "Context Rot" — *Coding: LC #238 Product of Array Except Self & LC #560 Subarray Sum Equals K* `(~55 min (31m read · 24m code))`
 - [x] **[Day 4](https://aharita.github.io/playbook27/day-04.html):** Model Context Protocol (MCP), Indirect Prompt Injection & Least-Privilege Tool Jails — *Coding: LC #128 Longest Consecutive Sequence* `(~50 min (35m read · 15m code))`
-- [x] **[Day 5](https://aharita.github.io/playbook27/day-05.html):** Production AI Evals: Error-Analysis-First, Binary Judges & CI Merge Gates — *Coding: LC #3 Longest Substring Without Repeating Characters* `(~40 min (22m read · 18m code))`
+- [x] **[Day 5](https://aharita.github.io/playbook27/day-05.html):** Production AI Evals: Error-Analysis-First, Binary Judges & CI Merge Gates — *Coding: LC #3 Longest Substring Without Repeating Characters* `(~50 min (32m read · 18m code))`
 - [x] **[Day 6](https://aharita.github.io/playbook27/day-06.html):** AI Unit Economics, Tiered Model Routing & Enterprise Cloud FinOps Audits — *Coding: LC #424 Longest Repeating Character Replacement* `(~35 min (21m read · 14m code))`
 - [x] **[Day 7](https://aharita.github.io/playbook27/day-07.html):** Resilient Distributed Clients, Structured Outputs & 3 AM High-Scale SRE — *Coding: LC #567 Permutation in String* `(~40 min (19m read · 21m code))`
 - [x] **[Day 8](https://aharita.github.io/playbook27/day-08.html):** Google-Style EM Code Review, Meta 3-Panel AI Coding & Org Review SLAs — *Coding: LC #76 Minimum Window Substring* `(~45 min (24m read · 21m code))`

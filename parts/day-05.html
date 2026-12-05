@@ -1,6 +1,6 @@
-<article id="day-5" tabindex="-1" data-part="1" data-nav="Day 5 · Production AI Evals" data-time="~40 min (22m read · 18m code)" class="space-y-10">
+<article id="day-5" tabindex="-1" data-part="1" data-nav="Day 5 · Production AI Evals" data-time="~50 min (32m read · 18m code)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 5 of 90 · Part I: AI-Native Engineering · ~22 min reading + ~18 min coding (~40 min total)</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 5 of 90 · Part I: AI-Native Engineering · ~32 min reading + ~18 min coding (~50 min total)</p>
     <h2 class="day-heading font-bold">Production AI Evals: Error-Analysis-First, Binary Judges &amp; CI Merge Gates</h2>
     <p class="text-[var(--muted-foreground)]">
       Why generic 1–5 "helpfulness" dashboards fail in production, how open and axial error analysis exposes real failure modes, how to calibrate binary LLM-as-a-Judge evaluators with TPR/TNR math, and the variable sliding-window invariant.
@@ -8,7 +8,7 @@
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~22 Min Reading / ~18 Min Coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~32 Min Reading / ~18 Min Coding</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Read your traces before buying tools:</strong> Collect 25–50 real cases, open-code every failure by hand, and cluster into 4–6 concrete binary defect categories sorted by frequency.</li>
       <li><strong class="text-[var(--foreground)]">Push checks down the 3-Tier Pyramid:</strong> Tier 1 deterministic code checks ($0, ms) &rarr; Tier 2 golden Recall &amp; FPR metrics &rarr; Tier 3 binary <code class="inline-code">PASS / FAIL</code> LLM judges.</li>
@@ -45,7 +45,7 @@
   <figure class="book-figure">
     <svg viewBox="0 0 660 248" class="w-full h-auto" role="img" aria-labelledby="fig51-title fig51-desc">
       <title id="fig51-title">Figure 5.1: 3-Tier AI Evaluation Pyramid and Trace-Driven Error-Analysis Flywheel</title>
-      <desc id="fig51-desc">Left side displays a 3-tier evaluation pyramid: wide base Tier 1 Deterministic Code Assertions (free, milliseconds, every commit), middle Tier 2 Golden Precision and Recall Gate (Recall &gt;= 85%, FPR &lt;= 15%), and small top Tier 3 Calibrated Binary LLM-as-a-Judge. Right side displays the 4-step Error-Analysis Flywheel: capture 25-50 traces, open code every bad trace, axial code binary failure counts, patch SPEC or context and re-run CI gate.</desc>
+      <desc id="fig51-desc">Left side displays a 3-tier evaluation pyramid: wide base Tier 1 Deterministic Code Assertions (free, milliseconds, every commit), middle Tier 2 Golden Recall and FPR Gate (Recall &gt;= 85%, FPR &lt;= 15%), and small top Tier 3 Calibrated Binary LLM-as-a-Judge. Right side displays the 4-step Error-Analysis Flywheel: capture 25-50 traces, open code every bad trace, axial code binary failure counts, patch SPEC or context and re-run CI gate.</desc>
 
       <text x="172" y="22" text-anchor="middle" fill="var(--foreground)" font-size="12.5" font-weight="700">3-TIER CI EVAL PYRAMID</text>
 
@@ -250,15 +250,85 @@
     </div>
   </section>
 
+  <!-- SECTION: METRICS AND GOLDEN SET -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">3. Choosing the Metric: Recall, False-Positive Rate and the Base-Rate Trap</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Every evaluation of a detector reduces to four counts. A <strong class="text-[var(--foreground)]">true positive</strong> is a real bug that was flagged, a <strong class="text-[var(--foreground)]">false negative</strong> is a real bug that was missed, a <strong class="text-[var(--foreground)]">false positive</strong> is a clean change that was flagged, and a <strong class="text-[var(--foreground)]">true negative</strong> is a clean change left alone. Three ratios are built from them, and each answers a different person's question.
+      </p>
+      <ul class="list-disc pl-5 space-y-1.5">
+        <li><strong class="text-[var(--foreground)]">Recall</strong> = TP / (TP + FN). Of the real bugs, what share did we catch? This is the security lead's question.</li>
+        <li><strong class="text-[var(--foreground)]">False-positive rate</strong> = FP / (FP + TN). Of the clean changes, what share did we wrongly flag? This is measured on clean cases only, so it does not move when the mix of buggy and clean changes moves.</li>
+        <li><strong class="text-[var(--foreground)]">Precision</strong> = TP / (TP + FP). Of the alerts a developer sees, what share are real? This is the developer's question, and it is the one that decides whether the tool is kept.</li>
+      </ul>
+      <p>
+        The trap is that precision depends on how common bugs are, and in production they are rare. Table 5.2 holds recall fixed and varies only the false-positive rate.
+      </p>
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="t5a-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t5a-cap">Table 5.2. The same reviewer (85% recall) on 1,000 pull requests of which 100 contain a real bug. Precision is driven by the false-positive rate on the 900 clean ones.</caption>
+        <thead>
+          <tr>
+            <th scope="col">False-positive rate on clean PRs</th>
+            <th scope="col">True alerts</th>
+            <th scope="col">False alerts</th>
+            <th scope="col">Precision</th>
+            <th scope="col">What developers experience</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">15%</th>
+            <td data-label="True alerts">85</td>
+            <td data-label="False alerts">135</td>
+            <td data-label="Precision">39%</td>
+            <td data-label="What developers experience">Six alerts in ten are wrong; the bot gets muted</td>
+          </tr>
+          <tr>
+            <th scope="row">5%</th>
+            <td data-label="True alerts">85</td>
+            <td data-label="False alerts">45</td>
+            <td data-label="Precision">65%</td>
+            <td data-label="What developers experience">Mostly right; alerts get read</td>
+          </tr>
+          <tr>
+            <th scope="row">2%</th>
+            <td data-label="True alerts">85</td>
+            <td data-label="False alerts">18</td>
+            <td data-label="Precision">83%</td>
+            <td data-label="What developers experience">Trusted; a dismissal is worth investigating</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        A 15% false-positive rate sounds acceptable and produces a tool that is wrong most of the time it speaks. This is the <strong class="text-[var(--foreground)]">base-rate effect</strong>, the same arithmetic that makes screening tests for rare diseases produce mostly false alarms. It has two consequences for how you build the gate. First, gate on recall and false-positive rate, as Listing 5.1 does, because both are stable properties of the system, and report the precision you expect at the production base rate next to them. Second, a golden set that is half buggy cases will show a flattering precision that production will not reproduce, so state the mix whenever you quote the number.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Building a Golden Set You Can Trust</h4>
+      <p>
+        The gate is only as good as the cases behind it. Four practices separate a useful golden set from a pile of examples.
+      </p>
+      <ul class="list-disc pl-5 space-y-1.5">
+        <li><strong class="text-[var(--foreground)]">Draw cases from real failures first.</strong> Incidents, reverted pull requests and dismissed alerts are worth more than invented examples, because they carry the distribution you actually face. Keep a deliberate share of clean cases, at least a third, or you cannot measure false positives at all.</li>
+        <li><strong class="text-[var(--foreground)]">Stratify.</strong> Tag each case by language, bug class and difficulty, and report results per tag. An average of 88% can hide 60% on the one bug class that causes outages.</li>
+        <li><strong class="text-[var(--foreground)]">Write the labelling rule down and test it.</strong> Have two engineers label the same 50 cases independently and measure agreement. Raw agreement is misleading when most cases pass, so use <strong class="text-[var(--foreground)]">Cohen's kappa</strong>, which subtracts the agreement expected by chance: (observed − chance) / (1 − chance). Below about 0.6, the rubric is ambiguous and no judge, human or model, can be calibrated against it. Fix the rubric before you tune a prompt.</li>
+        <li><strong class="text-[var(--foreground)]">Keep a held-out split and version the file.</strong> If you tune prompts against every case, the score stops predicting production. Reserve a portion that is only run before a release, never paste golden cases into prompts as few-shot examples, and record the golden-set version with every reported score so that numbers from different versions are not compared.</li>
+      </ul>
+    </div>
+  </section>
+
   <!-- SECTION 3 -->
   <section class="space-y-4">
-    <h3 class="section-heading font-bold">3. Worked Production Code: <code class="inline-code">PR-Guard</code> CI Eval Gate &amp; Judge Calibrator</h3>
+    <h3 class="section-heading font-bold">4. Worked Production Code: <code class="inline-code">PR-Guard</code> CI Eval Gate &amp; Judge Calibrator</h3>
     <p class="measure text-[var(--muted-foreground)]">
-      Listing 5.1 is a zero-dependency Python harness combining Tier 1 grounding invariants, Tier 2 Precision/Recall/FPR merge gating, and a <code class="inline-code">calibrate_judge()</code> helper so your team never ships an unvalidated LLM judge.
+      Listing 5.1 is a zero-dependency Python harness combining Tier 1 grounding invariants, Tier 2 Recall/FPR merge gating, and a <code class="inline-code">calibrate_judge()</code> helper so your team never ships an unvalidated LLM judge.
     </p>
     <div>
       <p class="code-caption">Listing 5.1 · evals/run_eval.py — Deterministic + Golden CI Gate &amp; Judge TPR/TNR Calibrator</p>
-<pre class="book-code"><code>import json
+<pre class="book-code"><code class="language-python">import json
 import sys
 from pathlib import Path
 
@@ -277,6 +347,9 @@ def check_tier1(output: dict, valid_diff_lines: dict[str, set[int]]) -&gt; list[
         return ["Missing or non-list 'findings' key"]
 
     for i, f in enumerate(findings):
+        if not isinstance(f, dict):
+            errors.append(f"finding[{i}]: not an object")
+            continue
         file_path, line, cat = f.get("file"), f.get("line"), f.get("category")
         if cat not in ALLOWED_CATEGORIES:
             errors.append(f"finding[{i}]: invalid category {cat!r}")
@@ -304,7 +377,7 @@ def calibrate_judge(pairs: list[tuple[bool, bool]]) -&gt; dict[str, float | bool
 
 def evaluate_run(golden_path: Path, predictions_path: Path) -&gt; int:
     golden = [json.loads(line) for line in golden_path.read_text().splitlines() if line.strip()]
-    preds = {p["case_id"]: p["output"] for p in map(json.loads, predictions_path.read_text().splitlines()) if p}
+    preds = {p["case_id"]: p["output"] for p in (json.loads(line) for line in predictions_path.read_text().splitlines() if line.strip())}
 
     tier1_failures = 0
     tp = fn = fp = tn = 0
@@ -319,7 +392,8 @@ def evaluate_run(golden_path: Path, predictions_path: Path) -&gt; int:
             tier1_failures += 1
             print(f"[TIER-1 FAIL] {cid}: {t1_errs}")
 
-        predicted_cats = {f.get("category") for f in out.get("findings", [])}
+        found = out.get("findings") if isinstance(out, dict) else None
+        predicted_cats = {f.get("category") for f in (found if isinstance(found, list) else []) if isinstance(f, dict)}
         expected_cat = case.get("expected_category")  # None for clean PRs
 
         if expected_cat is not None:
@@ -356,10 +430,10 @@ if __name__ == "__main__":
 
   <!-- NEW SECTIONS 4-6: ONLINE PRODUCTION DRIFT, STATISTICAL RIGOR (PASS@K VS PASS^K), SYNTHETIC DATA -->
   <section class="space-y-4">
-    <h3 class="section-heading font-bold">4. Online Production Monitoring, Canary Shadowing &amp; Silent Drift Detection</h3>
+    <h3 class="section-heading font-bold">5. Online Production Monitoring, Canary Shadowing &amp; Silent Drift Detection</h3>
     <div class="measure space-y-3 text-[var(--muted-foreground)]">
       <p>
-        Offline CI evals catch regressions <em>before</em> you ship—but they cannot detect what happens three weeks later when your codebase adds a new framework, an LLM vendor silently updates a pinned model alias, or user query patterns drift. Production AI systems pair offline CI gates with <strong class="text-[var(--foreground)]">asynchronous online observability</strong> (Figure 5.5):
+        Offline CI evals catch regressions <em>before</em> you ship—but they cannot detect what happens three weeks later when your codebase adds a new framework, an LLM vendor silently updates a pinned model alias, or user query patterns drift. Production AI systems pair offline CI gates with <strong class="text-[var(--foreground)]">asynchronous online observability</strong> (Figure 5.4):
       </p>
       <ul class="list-disc pl-5 space-y-2">
         <li><strong class="text-[var(--foreground)]">Sampled Async Grading (2–5% of live traffic):</strong> Copy a stratified sample of live production traces onto a background worker queue and score them asynchronously with your Tier 1 checks + calibrated Tier 3 binary judge—zero impact on live user latency.</li>
@@ -368,10 +442,10 @@ if __name__ == "__main__":
       </ul>
     </div>
 
-    <!-- Figure 5.5: Offline CI + Online Production Observability Loop -->
+    <!-- Figure 5.4: Offline CI + Online Production Observability Loop -->
     <figure class="book-figure">
       <svg viewBox="0 0 660 220" class="w-full h-auto" role="img" aria-labelledby="fig55-title fig55-desc">
-        <title id="fig55-title">Figure 5.5: Closed-Loop Offline CI Evals and Online Production Drift Monitoring</title>
+        <title id="fig55-title">Figure 5.4: Closed-Loop Offline CI Evals and Online Production Drift Monitoring</title>
         <desc id="fig55-desc">Closed-loop architecture showing Offline CI Gate on the left (golden.jsonl -&gt; Tier 1/2/3 checks -&gt; Deploy) feeding Live Production Traffic in the center (100% users plus 5% async shadow/eval sampling). On the right, Online Drift Monitors track Implicit User Signals (dismissal rate, edit distance, retries) and Async Binary Judge Scores. Any alert or dismissed trace feeds back along the bottom arrow into golden.jsonl as a permanent new regression test.</desc>
 
         <!-- Left: Offline CI -->
@@ -410,21 +484,42 @@ if __name__ == "__main__":
         <rect x="196" y="175" width="268" height="26" rx="13" fill="var(--card)" stroke="var(--success)" stroke-width="1.4" />
         <text x="330" y="192" text-anchor="middle" fill="var(--success)" font-size="11" font-weight="700">Prod misses &amp; false alarms &rarr; golden.jsonl</text>
       </svg>
-      <figcaption><strong>Figure 5.5.</strong> An eval suite is a living feedback system: every production miss or dismissed alert compounds into a permanent offline regression test.</figcaption>
+      <figcaption><strong>Figure 5.4.</strong> An eval suite is a living feedback system: every production miss or dismissed alert compounds into a permanent offline regression test.</figcaption>
     </figure>
   </section>
 
+  <!-- SECTION: EVALUATING AGENTS -->
   <section class="space-y-4">
-    <h3 class="section-heading font-bold">5. Statistical Rigor: Sample Sizes, <code class="inline-code">pass@k</code> vs. <code class="inline-code">pass^k</code> &amp; Synthetic Data</h3>
+    <h3 class="section-heading font-bold">6. Evaluating Agents: Outcomes, Trajectories and Cost</h3>
     <div class="measure space-y-3 text-[var(--muted-foreground)]">
       <p>
-        <strong class="text-[var(--foreground)]">1. Stop Celebrating +4% Gains on 15 Test Cases.</strong> Because LLM generation is stochastic, small eval sets carry huge statistical noise. Table 5.2 shows the approximate 95% confidence margin of error around an 85% pass rate: on <em>N = 15</em> cases, a "jump" from 80% to 87% is statistically indistinguishable from coin-flip luck! To detect a real 5% improvement reliably, expand your golden suite toward <strong class="text-[var(--foreground)]">100+ diverse cases</strong> (or run 3–5 repeated trials per case at non-zero temperature and average).
+        Everything so far grades a single output. An agent takes many steps, calls tools and changes state, and three more questions apply.
+      </p>
+      <ul class="list-disc pl-5 space-y-1.5">
+        <li><strong class="text-[var(--foreground)]">Did it reach the right end state?</strong> Grade the outcome in the environment, not the transcript: the tests pass, the database row has the expected value, the refund exists once. An agent that says "done" has not been evaluated. Outcome grading also allows more than one valid path, which matters because good agents often find a route you did not anticipate.</li>
+        <li><strong class="text-[var(--foreground)]">Did it get there acceptably?</strong> Trajectory checks are deterministic assertions over the tool-call log: it never called a write tool before reading, it stayed within the call budget, it did not touch a denied path, it asked for approval before the Tier 3 action. Use these for safety rules and budgets, and avoid asserting an exact sequence of steps, which makes the suite fail whenever the agent improves.</li>
+        <li><strong class="text-[var(--foreground)]">What did it cost?</strong> Record tokens, tool calls, wall-clock time and dollars per task next to the pass rate. A prompt change that lifts success by one point and doubles cost is a regression for most products, and you only see it if cost is a column in the eval report.</li>
+      </ul>
+      <p>
+        Agent evaluations need a clean, reproducible environment for every trial: a fresh container or database snapshot, pinned tool versions and recorded responses from external services. Without that, a failure may come from state left behind by the previous run, and the pass rate measures your test infrastructure instead of the agent. Because agent runs vary, each task is run several times and reported as a rate, which is where the <code class="inline-code">pass^k</code> arithmetic of the next section becomes the number that matters.
+      </p>
+      <p>
+        When an interviewer asks how you would evaluate an agent, a complete answer therefore has four parts: outcome checks in a reset environment, trajectory assertions for safety and budget, cost and latency per task, and repeated trials reported with their consistency.
+      </p>
+    </div>
+  </section>
+
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">7. Statistical Rigor: Sample Sizes, <code class="inline-code">pass@k</code> vs. <code class="inline-code">pass^k</code> &amp; Synthetic Data</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        <strong class="text-[var(--foreground)]">1. Stop Celebrating +4% Gains on 15 Test Cases.</strong> Because LLM generation is stochastic, small eval sets carry huge statistical noise. Table 5.3 shows the approximate 95% confidence margin of error around an 85% pass rate: on <em>N = 15</em> cases, a "jump" from 80% to 87% is statistically indistinguishable from coin-flip luck! To detect a real 5-point improvement you need <strong class="text-[var(--foreground)]">several hundred cases</strong> (about 300 just to reach ±4% on one run), or you run both versions on the same cases and use a paired test, explained below, which needs far fewer. Repeating each case 3–5 times at non-zero temperature averages out generation noise, but it does not replace having enough different cases.
       </p>
     </div>
 
     <div tabindex="0" role="region" aria-labelledby="t51b-cap" class="table-wrapper">
       <table class="book-table">
-        <caption id="t51b-cap">Table 5.2. 95% confidence margin of error around an 85% pass rate by eval dataset size.</caption>
+        <caption id="t51b-cap">Table 5.3. 95% confidence margin of error around an 85% pass rate by eval dataset size.</caption>
         <thead>
           <tr>
             <th scope="col">Golden Cases (N)</th>
@@ -463,6 +558,19 @@ if __name__ == "__main__":
     </div>
 
     <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Where the Margins Come From, and the Paired Shortcut</h4>
+      <p>
+        The numbers in Table 5.3 come from one formula. A pass rate measured on <code class="inline-code">N</code> cases has a standard error of <code class="inline-code">sqrt(p × (1 − p) / N)</code>, and the 95% margin is about 1.96 times that. At <code class="inline-code">p = 0.85</code> and <code class="inline-code">N = 100</code> the standard error is 3.6 points, so the margin is ±7. Because <code class="inline-code">N</code> sits under a square root, halving the margin costs four times the cases.
+      </p>
+      <p>
+        Comparing two versions is harder than measuring one. If version A and version B are scored on different samples, the uncertainty of the difference is about 1.4 times the uncertainty of each, which is ±9.9 points at <code class="inline-code">N = 100</code>. Detecting a move from 85% to 90% with 80% power then needs roughly 700 cases per version.
+      </p>
+      <p>
+        The practical way out is to run both versions on the <strong class="text-[var(--foreground)]">same cases</strong> and look only at the cases where they disagree. Suppose that on 300 cases version B fixes 24 that A failed and breaks 8 that A passed. The other 268 cases carry no information about which version is better. Under the hypothesis that the two are equal, each of the 32 disagreements is a coin flip, and 24 heads out of 32 has a probability below 1%. This is <strong class="text-[var(--foreground)]">McNemar's test</strong>. It reaches a confident answer on a few hundred cases because it removes the case-to-case variation that an unpaired comparison has to average away. It also gives you the list of 8 regressions to read, which is usually more useful than the headline number.
+      </p>
+    </div>
+
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
       <p>
         <strong class="text-[var(--foreground)]">2. <code class="inline-code">pass@k</code> vs. <code class="inline-code">pass^k</code> (Consistency vs. Best-Case Luck).</strong> Research benchmarks love reporting <strong class="text-[var(--foreground)]"><code class="inline-code">pass@k</code></strong> (the probability an agent gets at least 1 correct answer out of <em>k</em> tries). Enterprise production engineering cares far more about <strong class="text-[var(--foreground)]"><code class="inline-code">pass^k</code></strong> (the probability the agent succeeds on <em>all k consecutive independent runs</em> = <code class="inline-code">p<sup>k</sup></code>):
       </p>
@@ -484,7 +592,7 @@ if __name__ == "__main__":
   <section class="space-y-5 pt-4 border-t border-[var(--border)]">
     <div class="measure space-y-2">
       <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~18 Minutes</p>
-      <h3 class="section-heading font-bold">6. Pattern #5: Variable-Size Sliding Window &amp; The Stale-Index Trap</h3>
+      <h3 class="section-heading font-bold">8. Pattern #5: Variable-Size Sliding Window &amp; The Stale-Index Trap</h3>
       <p class="text-[var(--muted-foreground)]">
         Sliding-window algorithms maintain a contiguous slice <code class="inline-code">s[left .. right]</code> obeying a strict invariant (here: <em>zero duplicate characters inside the window</em>). Expand <code class="inline-code">right</code> one index per iteration; when <code class="inline-code">ch = s[right]</code> collides with a prior index inside the active window, jump <code class="inline-code">left</code> directly to <code class="inline-code">last_seen[ch] + 1</code> in <code class="inline-code">O(1)</code> instead of shrinking step-by-step.
       </p>
@@ -492,7 +600,7 @@ if __name__ == "__main__":
 
     <div>
       <p class="code-caption">Listing 5.2 · Python — Variable Sliding Window (LC #3 Longest Substring Without Repeating Characters)</p>
-<pre class="book-code"><code>def length_of_longest_substring(s: str) -&gt; int:
+<pre class="book-code"><code class="language-python">def length_of_longest_substring(s: str) -&gt; int:
     """
     Invariant: s[left .. right] contains strictly unique characters at the end
     of every loop iteration. `last_seen[ch]` records the latest index of `ch`.
@@ -512,10 +620,10 @@ if __name__ == "__main__":
     return best</code></pre>
     </div>
 
-    <!-- Figure 5.4: Sliding Window "abba" Pointer Timeline -->
+    <!-- Figure 5.5: Sliding Window "abba" Pointer Timeline -->
     <figure class="book-figure">
       <svg viewBox="0 0 660 198" class="w-full h-auto" role="img" aria-labelledby="fig54-title fig54-desc">
-        <title id="fig54-title">Figure 5.4: Variable Sliding Window Trace on "abba" Showing the Stale-Index Guard</title>
+        <title id="fig54-title">Figure 5.5: Variable Sliding Window Trace on "abba" Showing the Stale-Index Guard</title>
         <desc id="fig54-desc">Four-step visual trace on string a-b-b-a. Step 1 window [0..0] 'a', Step 2 window [0..1] 'ab' (best=2), Step 3 right hits second 'b' so left jumps to 2 giving window [2..2] 'b', Step 4 right hits second 'a' whose last_seen index 0 is strictly less than left=2 so the stale index is ignored and window stays [2..3] 'ba' (best=2).</desc>
 
         <text x="14" y="20" fill="var(--foreground)" font-size="11.5" font-weight="700">SLIDING WINDOW POINTER TRACE · s = "a b b a" (WHY left = max(left, prev+1) MATTERS)</text>
@@ -570,12 +678,12 @@ if __name__ == "__main__":
           <text x="382" y="171" text-anchor="start" fill="var(--success)" font-size="11" font-weight="700">prev 'a'=0 &lt; L=2 (stale!) &rarr; L stays 2</text>
         </g>
       </svg>
-      <figcaption><strong>Figure 5.4.</strong> Visually catching why <code class="inline-code">last_seen['a'] = 0</code> sits outside the active window <code class="inline-code">[2..3]</code> makes the monotonicity guard unforgettable under interview pressure.</figcaption>
+      <figcaption><strong>Figure 5.5.</strong> Visually catching why <code class="inline-code">last_seen['a'] = 0</code> sits outside the active window <code class="inline-code">[2..3]</code> makes the monotonicity guard unforgettable under interview pressure.</figcaption>
     </figure>
 
     <div tabindex="0" role="region" aria-labelledby="t52-cap" class="table-wrapper">
       <table class="book-table">
-        <caption id="t52-cap">Table 5.3. Inline Dry-Run Trace on <code class="inline-code">s = "abba"</code> — showing exactly why <code class="inline-code">last_seen[ch] &gt;= left</code> is mandatory.</caption>
+        <caption id="t52-cap">Table 5.4. Inline Dry-Run Trace on <code class="inline-code">s = "abba"</code> — showing exactly why <code class="inline-code">last_seen[ch] &gt;= left</code> is mandatory.</caption>
         <thead>
           <tr>
             <th scope="col">Step</th>
@@ -624,7 +732,7 @@ if __name__ == "__main__":
 
   <!-- SECTION 7: RAPID RETENTION CHECK -->
   <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
-    <h3 class="section-heading font-bold">7. 3-Minute Rapid Retention Check</h3>
+    <h3 class="section-heading font-bold">9. 3-Minute Rapid Retention Check</h3>
     <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Why is measuring only overall accuracy on a binary LLM judge dangerous?</strong> On skewed data (e.g., 92% passing traces), a broken judge that blindly outputs <code class="inline-code">PASS</code> scores 92% accuracy while missing 100% of real failures (TNR = 0%). Always validate <em>both</em> TPR and TNR (&ge; 90%).</li>
       <li><strong class="text-[var(--foreground)]">Explain the difference between <code class="inline-code">pass@5</code> and <code class="inline-code">pass^5</code> for an 80%-reliable agent.</strong> <code class="inline-code">pass@5</code> (at least 1 success in 5 tries) is 99.97% (flattering demo metric); <code class="inline-code">pass^5</code> (5 consecutive reliable successes) is <code class="inline-code">0.8<sup>5</sup> = 32.8%</code>—exposing why per-step determinism matters in production.</li>
@@ -636,7 +744,7 @@ if __name__ == "__main__":
   <section class="refs-box measure space-y-2 text-sm text-[var(--muted-foreground)]">
     <h3 class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">Optional Further Reading</h3>
     <ul class="list-disc pl-5 space-y-1">
-      <li><a href="https://hamel.dev/blog/posts/evals/" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Hamel Husain — Your AI Product Needs Evals</a> — Canonical field guide on open/axial error analysis and calibrated binary judges.</li>
+      <li><a href="https://hamel.dev/blog/posts/evals/" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Hamel Husain — Your AI Product Needs Evals</a> — The three levels of evals (unit tests, human and model review, A/B tests) and why error analysis comes first.</li>
       <li><a href="https://www.oreilly.com/library/view/ai-engineering/9781098166298/" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Chip Huyen — AI Engineering (O'Reilly, 2025)</a> — Deep treatment of evaluation pipelines, judge biases, and production monitoring.</li>
     </ul>
   </section>
