@@ -1,6 +1,6 @@
-<article id="day-48" tabindex="-1" data-part="5" data-nav="Day 48 · AI #8: Realtime Voice/Video AI (WebRTC)" data-time="~35 min (20m read · 15m code)" class="space-y-10">
+<article id="day-48" tabindex="-1" data-part="5" data-nav="Day 48 · AI #8: Realtime Voice/Video AI (WebRTC)" data-time="~50 min (35m read · 16m code)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 48 of 90 · Part V: AI/ML Infrastructure &amp; Graphs · ~20 min reading + ~15 min coding (~35 min total)</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 48 of 90 · Part V: AI/ML Infrastructure &amp; Graphs · ~35 min reading + ~16 min coding (~50 min total)</p>
     <h2 class="day-heading font-bold">AI Blueprint #8: Multimodal Voice &amp; Video Real-Time AI Streaming (WebRTC, VAD Turn-Taking, Speculative Tool Calls &amp; Sub-500ms E2E)</h2>
     <p class="text-[var(--muted-foreground)]">
       Master OpenAI Realtime, Google Gemini Live, and LiveKit's signature 2026–2027 architecture round: engineering sub-500ms human-cadence voice loops over UDP WebRTC instead of TCP WebSockets, Cascaded Streaming vs. Native Speech-to-Speech trade-offs, semantic turn detection, instant barge-in cancellation, and Minimum Spanning Trees (LC #1584).
@@ -8,7 +8,7 @@
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~20 Min Reading / ~15 Min Coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~35 Min Reading / ~16 Min Coding</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Never stream real-time voice over TCP WebSockets on mobile networks:</strong> One dropped cellular packet triggers TCP Head-of-Line (HoL) retransmission stalls freezing audio for 300–1,000 ms; terminate clients at global edge <strong class="text-[var(--foreground)]">WebRTC UDP SFUs (LiveKit / Daily)</strong> using 20 ms Opus frames + client-side Acoustic Echo Cancellation (AEC)!</li>
       <li><strong class="text-[var(--foreground)]">Sub-500 ms E2E latency requires aggressive stage pipelining:</strong> A naive wait-for-full-reply cascade burns 2,500+ ms; overlap streaming STT partials &rarr; fast semantic End-of-Turn (EOT) detector &rarr; sentence-streamed LLM tokens &rarr; chunked TTS first-audio-frame (~480 ms total!), OR adopt a <strong class="text-[var(--foreground)]">Native Speech-to-Speech</strong> model (~280–350 ms) when emotional prosody beats strict deterministic tool/audit control!</li>
@@ -28,11 +28,11 @@
       <li><strong class="text-[var(--foreground)]">Scale &amp; Media Bandwidth Math:</strong> <strong>100,000 concurrently active voice/video AI sessions</strong> globally. Audio encoded in <strong>Opus 24 kHz mono</strong> uses just <strong>~32 Kbps (~4 KB/sec)</strong> packed into <strong>50 packets/sec (20 ms frames)</strong> &rarr; 100K streams = <strong>3.2 Gbps audio ingress</strong> (~5M tiny UDP packets/sec!). For live camera/screen-share vision, NEVER stream 30 FPS raw 1080p video into a Vision-Language Model (VLM)—sample strictly <strong>1–2 JPEG/WebP keyframes per second</strong> (adaptive motion-triggered up to 4 FPS only when screen content actually changes!), slashing vision token bills by <strong>15–30&times;</strong> while maintaining crisp visual context!</li>
       <li><strong class="text-[var(--foreground)]">Why WebRTC UDP Beats WebSockets TCP at the Edge:</strong> On 4G/5G or crowded Wi-Fi with 2% packet loss, a single lost TCP segment blocks the kernel from delivering the next 15 audio frames until retransmission completes—creating robotic 600 ms stutters and cascading playback buffer bloat! <strong class="text-[var(--foreground)]">WebRTC over UDP (SRTP + Opus Forward Error Correction)</strong> simply conceals a missing 20 ms frame cleanly and keeps real-time audio flowing with sub-40 ms network jitter! Deploy stateless Media SFU Edge PoPs in 15+ regions so clients hop onto your private cloud backbone within &lt; 25 ms, carrying audio over stable fiber to regional GPU clusters!</li>
       <li><strong class="text-[var(--foreground)]">The 500 ms Latency Budget (Every Millisecond Counts!):</strong>
-        Client mic + Opus frame + Edge WebRTC hop: <strong>45 ms</strong> &rarr;
+        Client mic + Opus frame + Edge WebRTC hop: <strong>35 ms</strong> &rarr;
         Streaming STT finalization + Semantic EOT: <strong>120 ms</strong> &rarr;
         LLM TTFT (cached prefix + fast Flash/Haiku/Mini or Tensor-Parallel FP8): <strong>180 ms</strong> &rarr;
         First speakable clause buffered (5–8 words) + Streaming TTS Time-to-First-Audio-Byte: <strong>115 ms</strong> &rarr;
-        WebRTC return hop + jitter buffer: <strong>40 ms</strong> &rarr; <strong>Total End-to-End = 500 ms!</strong>
+        WebRTC return hop + jitter buffer: <strong>30 ms</strong> &rarr; <strong>Total End-to-End = 480 ms</strong>, 20 ms inside the 500 ms ceiling!
       </li>
     </ul>
   </section>
@@ -118,7 +118,7 @@
         If a naive developer chains REST APIs sequentially—wait for user to finish (400 ms) &rarr; upload WAV to Whisper (500 ms) &rarr; wait for entire LLM paragraph (1,200 ms) &rarr; synthesize full MP3 in TTS (600 ms)—the user endures <strong>2.7 seconds of dead silence</strong> after every sentence!
       </p>
       <p>
-        Achieve natural ~480 ms turn-around inside a <strong class="text-[var(--foreground)]">Cascaded Streaming Pipeline</strong> by overlapping every single stage continuously (Figure 48.2): stream raw 20 ms audio frames live into a streaming ASR model (Deepgram Nova / Speechmatics / Whisper-Streaming) so the transcript is 95% complete the <em>moment</em> the user stops talking (~100 ms finalization!). Immediately stream LLM tokens into a <strong class="text-[var(--foreground)]">Clause/Punctuation Splitter</strong>—the very instant the first short speakable clause finishes (e.g., <em>"Sure thing—"</em> at ~180 ms TTFT + 40 ms), flush it over an already-warm persistent WebSocket to a streaming neural TTS engine (Cartesia / ElevenLabs Flash) emitting First-Audio-Byte in ~75 ms! While the user's ears hear Clause #1, the LLM and TTS are already streaming Clauses #2 and #3 behind it!
+        Achieve natural ~480 ms turn-around inside a <strong class="text-[var(--foreground)]">Cascaded Streaming Pipeline</strong> by overlapping every single stage continuously (Figure 48.2): stream raw 20 ms audio frames live into a streaming ASR model (Deepgram Nova / Speechmatics / Whisper-Streaming) so the transcript is 95% complete the <em>moment</em> the user stops talking (~100 ms finalization!). Immediately stream LLM tokens into a <strong class="text-[var(--foreground)]">Clause/Punctuation Splitter</strong>—the very instant the first short speakable clause finishes (e.g., <em>"Sure, let me check that for you."</em>, complete about 40 ms after the 180 ms TTFT), flush it over an already-warm persistent WebSocket to a streaming neural TTS engine (Cartesia / ElevenLabs Flash) emitting First-Audio-Byte in ~75 ms! While the user's ears hear Clause #1, the LLM and TTS are already streaming Clauses #2 and #3 behind it!
       </p>
       <p>
         When should you pick <strong class="text-[var(--foreground)]">Native Multimodal Speech-to-Speech (S2S)</strong> (Gemini Live / OpenAI Realtime) instead of Cascaded? Native S2S skips intermediate text transcription completely—cutting latency down to <strong>~280–350 ms</strong> AND hearing laughter, sarcasm, sighs, and background urgency directly from audio tokens! However, regulated enterprises (banking, healthcare) still frequently choose Cascaded when they need deterministic VPC PII redaction (Day 47), strict word-for-word legal disclaimers, custom brand voice cloning, or cheaper swap-in LLMs!
@@ -209,7 +209,7 @@
         Two UX engineering details separate uncanny-valley voice bots from genuinely magical conversational systems (Figures 48.3 &amp; 48.4):
       </p>
       <ul class="list-disc pl-5 space-y-2">
-        <li><strong class="text-[var(--foreground)]">Acoustic VAD + Semantic End-of-Turn (EOT) + Instant Barge-In (Figure 48.3):</strong> A fixed 600 ms silence timer is always wrong—too slow after a crisp <em>"Yes!"</em> and too fast when a caller pauses mid-thought (<em>"My account number is four nine two..."</em>). Run a lightweight 15 ms <strong class="text-[var(--foreground)]">Semantic Turn-End Classifier</strong> (fine-tuned tiny transformer on streaming transcript + pitch drop) that predicts <code class="inline-code">P(user_finished)</code>: fire after just 200 ms of silence on complete thoughts (<em>"What's my balance?"</em>), and dynamically stretch patience to 1,200 ms when the last word ends in a dangling conjunction (<em>"because..."</em>)! Meanwhile, the instant Acoustic VAD detects sustained user speech (&gt; 150 ms) while the bot is talking (after client AEC strips out the bot's own speaker echo!), execute a <strong class="text-[var(--foreground)]">Hard Barge-In Reset</strong>: abort the LLM stream, cancel the TTS WebSocket, send a <code class="inline-code">FLUSH_AUDIO</code> control packet to clear the WebRTC playback buffer within <strong>&lt; 80 ms</strong>, AND truncate the bot's conversation history strictly to the <em>exact word the user actually heard</em> (not the unsaid remaining paragraph!) so LLM context stays truthful!</li>
+        <li><strong class="text-[var(--foreground)]">Acoustic VAD + Semantic End-of-Turn (EOT) + Instant Barge-In (Figure 48.3):</strong> A fixed 600 ms silence timer is always wrong—too slow after a crisp <em>"Yes!"</em> and too fast when a caller pauses mid-thought (<em>"My account number is four nine two..."</em>). Run a lightweight 15 ms <strong class="text-[var(--foreground)]">Semantic Turn-End Classifier</strong> (fine-tuned tiny transformer on streaming transcript + pitch drop) that predicts <code class="inline-code">P(user_finished)</code>: fire after just ~100 ms of silence on complete thoughts (<em>"What's my balance?"</em>), and dynamically stretch patience to 1,200 ms when the last word ends in a dangling conjunction (<em>"because..."</em>)! Meanwhile, the instant Acoustic VAD detects sustained user speech (&gt; 150 ms) while the bot is talking (after client AEC strips out the bot's own speaker echo!), execute a <strong class="text-[var(--foreground)]">Hard Barge-In Reset</strong>: abort the LLM stream, cancel the TTS WebSocket, send a <code class="inline-code">FLUSH_AUDIO</code> control packet to clear the WebRTC playback buffer within <strong>&lt; 80 ms</strong>, AND truncate the bot's conversation history strictly to the <em>exact word the user actually heard</em> (not the unsaid remaining paragraph!) so LLM context stays truthful!</li>
         <li><strong class="text-[var(--foreground)]">Tool-Call Latency Masking (Figure 48.4):</strong> What if the user asks <em>"Where is my package?"</em> and your legacy ERP shipping API takes 1,600 ms? Never leave 1.6 seconds of eerie silence! Either (1) instruct the model to emit a short pre-tool acknowledgment spoken via TTS immediately (<em>"Sure, pulling up your latest shipment now..."</em>) while the async tool RPC runs in parallel behind the audio playback, OR (2) for high-confidence read-only queries, trigger <strong class="text-[var(--foreground)]">Speculative Pre-Fetch</strong> on stable partial STT transcripts 300 ms before the user finishes speaking—caching the API result in RAM so the LLM reads it in 1 ms!</li>
       </ul>
     </div>
@@ -218,7 +218,7 @@
     <figure class="book-figure">
       <svg viewBox="0 0 660 184" class="w-full h-auto" role="img" aria-labelledby="fig483-title fig483-desc">
         <title id="fig483-title">Figure 48.3: Semantic Turn-Taking &amp; Sub-80ms Barge-In Interruption State Machine</title>
-        <desc id="fig483-desc">Four-state voice conversation FSM: LISTENING (Silero VAD + streaming STT) -&gt; Semantic EOT Classifier checks P(done): if dangling phrase ("and um...") stretch timer to 1200ms; if complete thought trigger THINKING/STREAMING in 200ms -&gt; SPEAKING (WebRTC audio out). If user interrupts during SPEAKING: BARGE-IN fires in under 80ms, aborting LLM+TTS, clearing playback buffer, and truncating assistant transcript strictly to last spoken timestamp before returning to LISTENING.</desc>
+        <desc id="fig483-desc">Four-state voice conversation FSM: LISTENING (Silero VAD + streaming STT) -&gt; Semantic EOT Classifier checks P(done): if dangling phrase ("and um...") stretch timer to 1200ms; if complete thought trigger THINKING/STREAMING in about 100ms -&gt; SPEAKING (WebRTC audio out). If user interrupts during SPEAKING: BARGE-IN fires in under 80ms, aborting LLM+TTS, clearing playback buffer, and truncating assistant transcript strictly to last spoken timestamp before returning to LISTENING.</desc>
 
         <rect x="10" y="34" width="136" height="106" rx="7" fill="color-mix(in srgb, var(--primary) 10%, var(--card))" stroke="var(--primary)" stroke-width="1.5" />
         <text x="78" y="55" text-anchor="middle" fill="var(--primary)" font-size="9.2" font-weight="700">1. LISTENING</text>
@@ -228,7 +228,7 @@
 
         <rect x="174" y="34" width="146" height="106" rx="7" fill="color-mix(in srgb, var(--warning) 10%, var(--card))" stroke="var(--warning)" stroke-width="1.5" />
         <text x="247" y="55" text-anchor="middle" fill="var(--warning)" font-size="9.2" font-weight="700">2. SEMANTIC EOT</text>
-        <text x="247" y="74" text-anchor="middle" fill="var(--success)" font-size="8" font-weight="700">Complete? &rarr; 200ms</text>
+        <text x="247" y="74" text-anchor="middle" fill="var(--success)" font-size="8" font-weight="700">Complete? &rarr; 100ms</text>
         <text x="247" y="90" text-anchor="middle" fill="var(--warning)" font-size="8">"Um, wait..." &rarr; 1.2s</text>
         <text x="247" y="114" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.7">Zero mid-sentence chops</text>
 
@@ -317,9 +317,12 @@
     <!-- Listing 48.1 -->
     <div>
       <p class="code-caption">Listing 48.1 · src/voice/turn-controller.ts — Real-Time Clause-Pipelined Voice Controller With Sub-80ms Barge-In Cancellation (TypeScript)</p>
-<pre class="book-code"><code class="language-typescript">export class VoiceTurnController {
-  private activeTurnAbort: AbortController | null = null;
-  private spokenChars = 0;
+<pre class="book-code"><code class="language-typescript">type SpokenClause = { text: string; startMs: number; durationMs: number; done: boolean };
+type ActiveTurn = { abort: AbortController; clauses: SpokenClause[]; queuedMs: number };
+const FRAME_MS = 20;
+
+export class VoiceTurnController {
+  private activeTurn: ActiveTurn | null = null;
 
   constructor(
     private readonly llm: StreamingLlm,
@@ -328,53 +331,182 @@
   ) {}
 
   /** Fires immediately when AEC-filtered VAD detects sustained user speech (&gt;150ms). */
-  onUserBargeIn() {
-    if (!this.activeTurnAbort) return;
-    this.activeTurnAbort.abort();        // Cancel in-flight LLM + TTS streams immediately
-    this.activeTurnAbort = null;
-    this.webrtcOut.flushPlaybackQueue(); // Clears client/SFU audio buffer within &lt;80ms!
-    // Truncate assistant turn in memory strictly to `this.spokenChars` heard by user!
+  onUserBargeIn(): string | null {
+    const turn = this.activeTurn;
+    if (!turn) return null;
+    this.activeTurn = null;
+    turn.abort.abort();        // Cancel in-flight LLM + TTS streams immediately
+    const playedMs = this.webrtcOut.flushPlaybackQueue(); // Clears client/SFU audio buffer within &lt;80ms!
+    return textHeardBy(turn.clauses, playedMs);
   }
 
   async onTurnFinalized(transcript: string, history: ChatMessage[]) {
     this.onUserBargeIn();                // Guarantee single active generation turn
-    const ctrl = new AbortController();
-    this.activeTurnAbort = ctrl;
-    this.spokenChars = 0;
+    const turn: ActiveTurn = { abort: new AbortController(), clauses: [], queuedMs: 0 };
+    this.activeTurn = turn;
+    const signal = turn.abort.signal;
 
     let clauseBuf = "";
-    const tokenStream = this.llm.stream(history, transcript, { signal: ctrl.signal });
-
-    for await (const delta of tokenStream) {
-      if (ctrl.signal.aborted) break;
-      clauseBuf += delta;
-      // Flush as soon as first natural clause boundary completes (~5-12 words)!
-      if (/[.!?;:\n]\s*$/.test(clauseBuf) &amp;&amp; clauseBuf.length &gt;= 24) {
-        await this.speakClause(clauseBuf, ctrl.signal);
-        clauseBuf = "";
+    try {
+      for await (const delta of this.llm.stream(history, transcript, { signal })) {
+        if (signal.aborted) break;
+        clauseBuf += delta;
+        // Flush as soon as first natural clause boundary completes (~5-12 words)!
+        if (/[.!?;:\n]\s*$/.test(clauseBuf) &amp;&amp; clauseBuf.length &gt;= 24) {
+          await this.speakClause(turn, clauseBuf);
+          clauseBuf = "";
+        }
       }
-    }
-    if (!ctrl.signal.aborted &amp;&amp; clauseBuf.trim()) {
-      await this.speakClause(clauseBuf, ctrl.signal);
+      if (!signal.aborted &amp;&amp; clauseBuf.trim()) {
+        await this.speakClause(turn, clauseBuf);
+      }
+    } catch (err) {
+      if (!signal.aborted) throw err;
     }
   }
 
-  private async speakClause(text: string, signal: AbortSignal) {
-    for await (const opusFrame of this.tts.synthesizeStream(text, { signal })) {
-      if (signal.aborted) return;
+  private async speakClause(turn: ActiveTurn, text: string) {
+    const clause: SpokenClause = { text, startMs: turn.queuedMs, durationMs: 0, done: false };
+    turn.clauses.push(clause);
+    for await (const opusFrame of this.tts.synthesizeStream(text, { signal: turn.abort.signal })) {
+      if (turn.abort.signal.aborted) return;
       this.webrtcOut.pushOpusFrame(opusFrame);
+      clause.durationMs += FRAME_MS;
+      turn.queuedMs += FRAME_MS;
     }
-    this.spokenChars += text.length;
+    clause.done = true;
   }
+}
+
+export function textHeardBy(clauses: SpokenClause[], playedMs: number): string {
+  let heard = "";
+  for (const clause of clauses) {
+    if (clause.done &amp;&amp; playedMs &gt;= clause.startMs + clause.durationMs) {
+      heard += clause.text;
+      continue;
+    }
+    if (clause.done &amp;&amp; playedMs &gt; clause.startMs) {
+      const cut = Math.floor((clause.text.length * (playedMs - clause.startMs)) / clause.durationMs);
+      heard += clause.text.slice(0, clause.text.lastIndexOf(" ", cut) + 1);
+    }
+    break;
+  }
+  return heard.trim();
 }</code></pre>
+      <p class="text-[var(--muted-foreground)]">
+        The listing separates what was synthesised from what was heard. A streaming TTS engine produces audio several times faster than real time, so three seconds of speech can be queued within a few hundred milliseconds, long before the user hears the end of it. Each clause therefore records where its audio starts on the turn's timeline and how long it lasts, and <code class="inline-code">flushPlaybackQueue</code> returns how many milliseconds of this turn were actually played. <code class="inline-code">textHeardBy</code> keeps whole clauses that finished playing and cuts the clause in progress at a word boundary in proportion to elapsed audio; a clause still being synthesised is dropped. The caller stores that text as the assistant's turn. Production systems replace the proportional cut with the word timestamps their TTS engine returns. OpenAI's Realtime API documents the same problem and offers a truncate event carrying the played position in milliseconds. The loop also catches the rejection an aborted stream throws, so a barge-in does not surface as an error.
+      </p>
+    </div>
+  </section>
+
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">3. Loss, Echo, Endpointing and Capacity: The Details Behind the Budget</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">What One Lost Packet Costs on Each Transport</h4>
+        <p>
+          At 50 packets a second and 2% loss, a stream loses about one 20 ms frame every second. What happens next is the whole difference between the transports. Over UDP the receiver does not wait. If the next packet carries Opus forward error correction, the lost frame is rebuilt at reduced quality; if not, the decoder conceals it by extending the previous sound. Either way playback continues and the damage is 20 ms of slightly worse audio. Over TCP the kernel will not deliver later bytes until the missing segment arrives, so every frame behind it waits for the retransmission. When the loss is detected by timeout, the wait is at least the retransmission timer, commonly 200 ms or more, and the audio that piled up then arrives in a burst that the player must either skip or play late.
+        </p>
+
+        <p>
+          This is also why the jitter buffer exists and why it is in the budget. Packets do not arrive evenly spaced, so the receiver holds a few frames before playing, enough to cover the usual variation in arrival time. A buffer of 20 to 60 ms is typical, and an adaptive one grows when the network gets worse, which is a direct addition to voice-to-voice latency. On a poor connection the 30 ms downlink figure can double, and nothing in the AI pipeline can win that time back.
+        </p>
+
+        <p>
+          WebRTC is not always UDP. Some corporate networks block it, and the session then falls back to a relay over TCP or TLS. Those users get the head-of-line behaviour described above even though the product uses WebRTC. Track the share of sessions on a relayed TCP path as its own metric, because their latency complaints have a cause the model team cannot fix.
+        </p>
+
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="t48a-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t48a-cap">Table 48.3. Where the 480 ms Goes, and What Inflates Each Stage.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Stage</th>
+            <th scope="col">Budget</th>
+            <th scope="col">What Inflates It</th>
+            <th scope="col">Main Lever</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Capture and uplink</th>
+            <td data-label="Budget">35 ms</td>
+            <td data-label="What Inflates It">Cellular jitter; a relay over TCP on restrictive networks</td>
+            <td data-label="Main Lever">Terminate media at an edge close to the user</td>
+          </tr>
+          <tr>
+            <th scope="row">Endpointing and final transcript</th>
+            <td data-label="Budget">120 ms</td>
+            <td data-label="What Inflates It">A long trailing-silence threshold</td>
+            <td data-label="Main Lever">Semantic end-of-turn, and starting the model before the decision is certain</td>
+          </tr>
+          <tr>
+            <th scope="row">Model first token</th>
+            <td data-label="Budget">180 ms</td>
+            <td data-label="What Inflates It">A cold prefix cache, a long history, queueing</td>
+            <td data-label="Main Lever">Cached prefix, a small fast model, summarised history</td>
+          </tr>
+          <tr>
+            <th scope="row">First clause and first audio</th>
+            <td data-label="Budget">115 ms</td>
+            <td data-label="What Inflates It">A long opening sentence; a cold TTS connection</td>
+            <td data-label="Main Lever">A short opener and a connection kept warm</td>
+          </tr>
+          <tr>
+            <th scope="row">Downlink and jitter buffer</th>
+            <td data-label="Budget">30 ms</td>
+            <td data-label="What Inflates It">Jitter, which makes the buffer grow</td>
+            <td data-label="Main Lever">Adaptive buffer and forward error correction</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">A Budget Is a Median</h4>
+        <p>
+          The 480 ms in Table 48.3 is what a typical turn achieves. The stages vary, and the model's first token varies most. If its 95th percentile is twice the median, 360 ms instead of 180, that turn takes 660 ms with every other stage on budget, and one turn in twenty feels slow. Three things reduce the tail. Keep the system prompt and tool definitions in the provider's prefix cache so the first token does not wait on a long prefill. Bound the history by summarising older turns. And decide in advance what the user hears when the model is late: after about 300 ms without a first token, play a short acknowledgment so the silence is filled. Report voice-to-voice latency at the 50th, 95th and 99th percentiles per region.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Endpointing Is a Trade Between Two Errors</h4>
+        <p>
+          An end-of-turn detector can be wrong in two ways. It can fire early and cut the user off, or it can wait too long and add dead air. A plain silence threshold fixes that trade for every utterance: OpenAI's Realtime API exposes it directly as a silence duration in milliseconds for its server-side voice activity detection, noting that shorter values detect turns more quickly. Its alternative mode decides from the words whether the user has finished. LiveKit's turn detector goes a step further in its inputs: it reads the agent's last message and listens to how the reply is spoken, using intonation, pitch and rhythm.
+        </p>
+
+        <p>
+          The practical design uses both signals and hedges. When the detector is fairly sure the user has finished, start the model immediately, before the silence threshold has fully elapsed. If the user starts speaking again within a few hundred milliseconds, cancel the request and keep listening; nothing was played, so nothing needs correcting. The cost is wasted model calls: if 15% of early starts are cancelled, the model tier does 15% more prefill work, a fair price for removing 100 to 200 ms from every other turn. Tune the threshold per context. After the assistant asks for an account number, expect pauses and wait longer; after a yes-or-no question, respond fast.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Echo Is Why Barge-In Is Hard</h4>
+        <p>
+          The assistant's own voice comes out of the user's speaker and back into the microphone. Without echo cancellation, the voice activity detector hears speech while the assistant is talking and concludes the user is interrupting, so the assistant cuts itself off, over and over. Acoustic echo cancellation subtracts the known output signal from the microphone input, and it works best on the device, where the delay between speaker and microphone is known. It works well with headphones and worst on a loud speakerphone in an echoing room.
+        </p>
+
+        <p>
+          The remaining defence is the minimum speech duration: require about 150 ms of sustained speech before treating it as an interruption. That number is part of the barge-in latency. The user starts talking, 150 ms pass before the system is sure, and up to 80 ms more before queued audio stops: about 230 ms during which both are speaking. Shortening the filter makes the assistant jumpy; lengthening it makes it talk over people. Some products also classify the interruption. A short acknowledgment such as a murmur of agreement should not stop the assistant, and a real objection should.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Capacity: What 100,000 Sessions Ask of Each Tier</h4>
+        <p>
+          A voice session is mostly idle from each tier's point of view. Suppose that at any moment the user is speaking 40% of the time, the assistant 30%, and the rest is silence. With silence gated at the edge, the speech-to-text tier carries about 40,000 active streams, not 100,000. The model tier is driven by turns: if each session completes a turn every 10 seconds, that is 10,000 model requests a second, each short. At 150 output tokens a turn it is 1.5 million tokens a second. At Day 44's figure of about 2,200 tokens a second per GPU for a 70B model, that would be about 680 GPUs, which is one reason voice products use smaller and faster models. The speech synthesis tier serves about 30,000 concurrent utterances, each generated faster than it is played.
+        </p>
+
+        <p>
+          The media tier is limited by state and packets, not bandwidth. 3.2 Gbps is modest; 5 million packets a second and 100,000 encrypted sessions with their own connection state are the work. Sessions are sticky to a media server, so a deploy cannot simply restart it. Stop admitting new sessions, wait for the existing ones to end or move them with a renegotiation, then restart. A session that reconnects mid-conversation must find its history, so conversation state lives outside the media server.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Choosing Cascaded or Speech-to-Speech, Stated as Requirements</h4>
+        <p>
+          The choice in Table 48.1 follows from three questions. Must every word be checked before it is spoken? A cascade has a text stage where Day 47's guardrails and redaction apply; a speech-to-speech model emits audio directly, and checks run on a transcript produced alongside or after it. Must the record be exact? A cascade's text is what was synthesised; a transcript of generated audio is a second model's reading of it. Does tone carry meaning in the product? A cascade discards how the user sounded at the transcription step. A regulated support line usually answers yes, yes, no, and a language tutor the reverse.
+        </p>
+
     </div>
   </section>
 
   <!-- SECTION 3: 20% CODING BLOCK -->
   <section class="space-y-5 pt-4 border-t border-[var(--border)]">
     <div class="measure space-y-2">
-      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~15 Minutes</p>
-      <h3 class="section-heading font-bold">3. Graph Mastery #8: Minimum Spanning Tree (<code class="inline-code">Min Cost to Connect All Points</code> LC #1584 — Prim vs. Kruskal)</h3>
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~16 Minutes</p>
+      <h3 class="section-heading font-bold">4. Graph Mastery #8: Minimum Spanning Tree (<code class="inline-code">Min Cost to Connect All Points</code> LC #1584 — Prim vs. Kruskal)</h3>
       <p class="text-[var(--muted-foreground)]">
         <strong class="text-[var(--foreground)]">LC #1584 (Min Cost to Connect All Points)</strong> asks for the minimum Manhattan-distance cable network linking all <code class="inline-code">N</code> 2D points into one connected graph—a textbook <strong class="text-[var(--foreground)]">Minimum Spanning Tree (MST)</strong>! Here is the exact algorithmic trade-off that earns Staff credit immediately:
       </p>
@@ -382,6 +514,9 @@
         <li><strong class="text-[var(--foreground)]">Why Kruskal's Is Suboptimal on Complete Graphs:</strong> Kruskal's (sort all edges + Day 45's <code class="inline-code">UnionFind</code>) shines on <em>sparse</em> graphs (<code class="inline-code">O(E log E)</code>). On a complete graph of <code class="inline-code">N = 1,000</code> points, there are <code class="inline-code">E = N(N-1)/2 &asymp; 500,000</code> edges—materializing and sorting half a million tuples burns <code class="inline-code">O(N<sup>2</sup> log N)</code> time and <code class="inline-code">O(N<sup>2</sup>)</code> RAM!</li>
         <li><strong class="text-[var(--foreground)]">Optimal Dense Prim's (<code class="inline-code">O(N<sup>2</sup>)</code> Time, <code class="inline-code">O(N)</code> Space!):</strong> Maintain a single 1D array <code class="inline-code">min_dist[i]</code> storing the shortest edge connecting unvisited point <code class="inline-code">i</code> to the growing MST! Repeat <code class="inline-code">N</code> times: pick the unvisited node <code class="inline-code">u</code> with smallest <code class="inline-code">min_dist[u]</code>, add it to the MST, and relax <code class="inline-code">min_dist[v] = min(min_dist[v], manhattan(u, v))</code> for all remaining unvisited points! Zero edge list, zero heap overhead, blazing <code class="inline-code">O(N<sup>2</sup>)</code> time and <code class="inline-code">O(N)</code> RAM!</li>
       </ul>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">Why greedy is correct.</strong> Split the points into those already in the tree and the rest. The cheapest edge crossing that split belongs to some minimum spanning tree: if a tree did not use it, adding it would close a cycle that crosses the split a second time, and removing that other crossing edge, which costs at least as much, gives a tree that is no worse. Prim applies this once per point. A heap-based Prim costs O(E log V), which is O(N² log N) on a complete graph, so the plain array scan is the better choice here; on a sparse graph the heap version or Kruskal wins.
+      </p>
     </div>
 
     <div>
@@ -462,12 +597,14 @@
 
   <!-- SECTION 4: RAPID RETENTION CHECK -->
   <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
-    <h3 class="section-heading font-bold">4. 3-Minute Rapid Retention Check</h3>
+    <h3 class="section-heading font-bold">5. 3-Minute Rapid Retention Check</h3>
     <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Why does WebRTC over UDP outperform WebSockets over TCP for real-time voice AI on mobile networks?</strong> TCP enforces strict in-order delivery so one dropped cellular packet triggers 300–1,000 ms Head-of-Line retransmission freezes, whereas WebRTC UDP uses Opus Forward Error Correction to maintain smooth sub-50 ms voice cadence!</li>
       <li><strong class="text-[var(--foreground)]">How does a Cascaded Voice Pipeline cut latency from ~2,700 ms down to ~480 ms?</strong> By overlapping live streaming STT, a fast semantic End-of-Turn detector, and flushing the very first completed 6-word LLM clause directly into a warm streaming TTS socket so the user hears Clause #1 while Clauses #2–N still generate!</li>
       <li><strong class="text-[var(--foreground)]">What three actions must happen within &lt; 80 ms during a user Barge-In interruption?</strong> Abort in-flight LLM &amp; TTS streams, flush the WebRTC audio playback queue, and truncate the bot's conversation memory strictly to the last word the user actually heard!</li>
       <li><strong class="text-[var(--foreground)]">Why does array-based Prim's (<code class="inline-code">O(N<sup>2</sup>)</code> time, <code class="inline-code">O(N)</code> space) beat Kruskal's on LC #1584?</strong> Because all <code class="inline-code">N</code> 2D points form a complete graph of <code class="inline-code">N(N-1)/2</code> edges—Prim's scans a 1D <code class="inline-code">min_dist</code> array without ever allocating or sorting <code class="inline-code">O(N<sup>2</sup>)</code> edges!</li>
+      <li><strong class="text-[var(--foreground)]">On barge-in, why is truncating history to the text that was synthesised wrong?</strong> A streaming TTS engine generates audio faster than real time, so seconds of speech can be queued that the user never hears. History must be cut at the playback position reported by the audio sink, mapped back to text, or the model will believe it said things the user did not hear.</li>
+      <li><strong class="text-[var(--foreground)]">The model tier is started before the end-of-turn decision is certain. What does that cost, and what does it buy?</strong> If 15% of early starts are cancelled because the user kept talking, the model does 15% more prefill work and nothing wrong is played. In return, the other turns skip most of the trailing-silence wait, 100 to 200 ms each.</li>
     </ol>
   </section>
 
