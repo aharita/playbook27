@@ -1,6 +1,6 @@
-<article id="day-17" tabindex="-1" data-part="2" data-nav="Day 17 · Hybrid Search, BM25, RRF &amp; ACLs" data-time="~30 min (17m read · 13m code)" class="space-y-10">
+<article id="day-17" tabindex="-1" data-part="2" data-nav="Day 17 · Hybrid Search, BM25, RRF &amp; ACLs" data-time="~50 min (36m read · 14m code)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 17 of 90 · Part II: Storage, Replication, Sharding &amp; Systems · ~17 min reading + ~13 min coding (~30 min total)</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 17 of 90 · Part II: Storage, Replication, Sharding &amp; Systems · ~36 min reading + ~14 min coding (~50 min total)</p>
     <h2 class="day-heading font-bold">Hybrid Search at Scale: BM25 + Dense Vectors, Reciprocal Rank Fusion (RRF) &amp; Permissioned ACLs</h2>
     <p class="text-[var(--muted-foreground)]">
       Build production enterprise search and RAG retrieval that never embarrasses you on exact SKUs or leaks cross-tenant documents: pair BM25 lexical matching with dense embeddings via Reciprocal Rank Fusion (RRF), add cross-encoder reranking, enforce pre-filtered tenant ACLs in Postgres, and conquer the hardest Binary Search problem (LC #4).
@@ -8,7 +8,7 @@
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~17 Min Reading / ~13 Min Coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~36 Min Reading / ~14 Min Coding</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Pure vector search fails catastrophically on exact enterprise identifiers:</strong> Embeddings blur SKU numbers, error codes (<code class="inline-code">ERR_4092</code>), lot IDs, and acronyms; production search ALWAYS runs <strong>Hybrid Retrieval (BM25 + Dense Vector)</strong>.</li>
       <li><strong class="text-[var(--foreground)]">Reciprocal Rank Fusion (RRF, <code class="inline-code">k = 60</code>) merges rankings without brittle normalization:</strong> Because BM25 scores (<code class="inline-code">0..45</code>) and cosine similarities (<code class="inline-code">-1..1</code>) live on incomparable scales, fusing by ordinal rank (<code class="inline-code">1 / (60 + rank)</code>) is fast, parameter-free, and rock-solid.</li>
@@ -28,7 +28,7 @@
       Why does that happen? <strong class="text-[var(--foreground)]">Dense bi-encoder embeddings</strong> compress entire paragraphs into a single fixed-length vector representing <em>broad semantic intent</em>. They excel at synonym and conceptual queries (matching <em>"how to prevent double billing on retries"</em> to a doc titled <em>"Stripe Idempotency Keys"</em> even with zero overlapping words), but they smear out rare proper nouns, serial numbers, legal clause numbers, and internal jargon that barely appeared during pretraining.
     </p>
     <p>
-      Conversely, classic <strong class="text-[var(--foreground)]">BM25 lexical search</strong> (inverted index scoring Term Frequency with saturation + Inverse Document Frequency + document length normalization, built into Elasticsearch, OpenSearch, and PostgreSQL extensions like ParadeDB <code class="inline-code">pg_search</code> / native <code class="inline-code">tsvector</code>) nails exact token matches with razor precision, yet misses semantic paraphrases completely. Running <strong class="text-[var(--foreground)]">both retrievers in parallel</strong> and fusing their top candidates beats either method alone on virtually every enterprise benchmark (often lifting Top-5 Recall from ~68% to &gt; 88%).
+      Conversely, classic <strong class="text-[var(--foreground)]">BM25 lexical search</strong> (inverted index scoring Term Frequency with saturation + Inverse Document Frequency + document length normalization, built into Elasticsearch, OpenSearch, and PostgreSQL extensions like ParadeDB <code class="inline-code">pg_search</code>; Postgres's native <code class="inline-code">tsvector</code> ranking is a simpler scorer that is not BM25) nails exact token matches with razor precision, yet misses semantic paraphrases completely. Running <strong class="text-[var(--foreground)]">both retrievers in parallel</strong> and fusing their top candidates beats either method alone on virtually every enterprise benchmark (often lifting Top-5 Recall from ~68% to &gt; 88%).
     </p>
   </section>
 
@@ -36,7 +36,7 @@
   <figure class="book-figure">
     <svg viewBox="0 0 660 202" class="w-full h-auto" role="img" aria-labelledby="fig171-title fig171-desc">
       <title id="fig171-title">Figure 17.1: Complementary Failure Modes of Pure Lexical BM25 vs. Pure Dense Vector Search</title>
-      <desc id="fig171-desc">Two side-by-side query cards. Left card (Exact Code Query 'LOT-2026-B9 temperature alert'): BM25 ranks exact record #1 (green), whereas Pure Dense Vector returns generic cold-chain SOPs (red miss!). Right card (Conceptual Query 'stop retrying failed charges twice'): Pure BM25 misses because the word 'idempotency' isn't in query (red miss!), whereas Dense Vector finds the exact Idempotency Guide at #1 (green). Bottom banner shows Hybrid BM25 + Vector wins BOTH.</desc>
+      <desc id="fig171-desc">Two side-by-side query cards. Left card (Exact Code Query 'LOT-2026-B9 rejection'): BM25 ranks exact record #1 (green), whereas Pure Dense Vector returns generic cold-chain SOPs (red miss!). Right card (Conceptual Query 'avoid double charge on timeout'): Pure BM25 misses because the word 'idempotency' isn't in query (red miss!), whereas Dense Vector finds the exact Idempotency Guide at #1 (green). Bottom banner shows Hybrid BM25 + Vector wins BOTH.</desc>
 
       <!-- Left Query Card -->
       <rect x="14" y="16" width="308" height="132" rx="8" fill="var(--content)" stroke="var(--border)" stroke-width="1.3" />
@@ -67,9 +67,43 @@
     <figcaption><strong>Figure 17.1.</strong> Never deploy dense-only search on technical documentation, B2B catalogs, compliance records, or support tickets—lexical exact-match precision is non-negotiable.</figcaption>
   </figure>
 
+  <!-- SECTION: HOW BM25 SCORES -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">2. How BM25 Scores a Document, and Why Tokenization Decides Whether It Works</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        "BM25 handles exact matches" is a slogan. Three ideas sit underneath it, and each one explains a behaviour you will be asked about.
+      </p>
+      <ul class="list-disc pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]">Rare terms count for more (inverse document frequency).</strong> A term that appears in 3 documents out of 10 million says a great deal about which document you want. A term that appears in half of them says almost nothing. BM25 weights each query term by how rare it is across the corpus. This is the whole reason a lot number wins: it is the rarest token in the query.</li>
+        <li><strong class="text-[var(--foreground)]">Repetition has diminishing returns (term-frequency saturation).</strong> A document that mentions "refund" five times is more relevant than one that mentions it once, but not five times more. The score rises quickly for the first few occurrences and then flattens. The parameter <code class="inline-code">k1</code>, usually 1.2, sets how quickly. This is also what makes BM25 resistant to keyword stuffing.</li>
+        <li><strong class="text-[var(--foreground)]">Long documents are discounted (length normalization).</strong> A 50-page manual contains almost every word somewhere. BM25 compares each document's length with the average and reduces the score of long ones. The parameter <code class="inline-code">b</code>, usually 0.75, sets how strongly, from 0 for no adjustment to 1 for full adjustment.</li>
+      </ul>
+      <p>
+        The second and third ideas matter for retrieval-augmented generation in a specific way: <strong class="text-[var(--foreground)]">chunks are short and similar in length</strong>, so length normalization does little, and the rarity weighting does most of the work. That is one reason BM25 performs well over chunked corpora with its default parameters.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Why Postgres's Built-In Ranking Is Not BM25</h4>
+      <p>
+        Postgres full-text search matches documents with <code class="inline-code">tsvector</code> and <code class="inline-code">tsquery</code> and ranks them with <code class="inline-code">ts_rank</code> or <code class="inline-code">ts_rank_cd</code>. Those functions look only at the matching document: how often the terms occur and, for the cover-density variant, how close together they are. They use <strong class="text-[var(--foreground)]">no statistics about the rest of the corpus</strong>, so a rare identifier and a common word carry the same weight. Listing 17.1 still works as a hybrid query, because rank fusion consumes positions and not scores. For large or noisy corpora, a BM25 index from an extension such as <code class="inline-code">pg_search</code>, or a dedicated search engine, gives a better lexical ranking to fuse.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Tokenization: Where Exact Match Is Won or Lost</h4>
+      <p>
+        An inverted index matches <strong class="text-[var(--foreground)]">tokens</strong>, not strings. Before indexing, an analyzer splits text into tokens and normalizes them, and the query goes through the same steps. Whether <code class="inline-code">LOT-2026-B9</code> can be found depends entirely on what the analyzer did with it.
+      </p>
+      <ul class="list-disc pl-5 space-y-2">
+        <li>A typical analyzer splits on punctuation and lowercases, producing <code class="inline-code">lot</code>, <code class="inline-code">2026</code> and <code class="inline-code">b9</code>. A search for the full code still matches, since all three tokens are present, and so do thousands of other lots from 2026. Ranking then depends on the rare <code class="inline-code">b9</code> token alone.</li>
+        <li><strong class="text-[var(--foreground)]">Stemming</strong> reduces "charging", "charged" and "charges" to one root. It helps prose and harms codes and names.</li>
+        <li>A user who types only <code class="inline-code">2026-B</code> gets nothing from a token index, because <code class="inline-code">b</code> is not a token. Partial matching on identifiers needs a different structure: n-grams, which in Postgres is a trigram index from <code class="inline-code">pg_trgm</code>.</li>
+      </ul>
+      <p>
+        The practical design indexes identifier fields <strong class="text-[var(--foreground)]">separately from prose</strong>: a keyword field holding the whole code as one token for exact lookup, a trigram index if users type fragments, and the analyzed text field for everything else. When someone reports that search cannot find an order number, the cause is almost always here and almost never in the embedding model.
+      </p>
+    </div>
+  </section>
+
   <!-- SECTION 2 -->
   <section class="space-y-4">
-    <h3 class="section-heading font-bold">2. Reciprocal Rank Fusion (RRF) &amp; Two-Stage Cross-Encoder Reranking</h3>
+    <h3 class="section-heading font-bold">3. Reciprocal Rank Fusion (RRF) &amp; Cross-Encoder Reranking</h3>
     <div class="measure space-y-3 text-[var(--muted-foreground)]">
       <p>
         Once your lexical engine returns Top-50 candidates and your vector index returns Top-50 candidates, how do you combine them into one unified ranked list? A naive weighted average (<code class="inline-code">0.5 * bm25_score + 0.5 * cosine_sim</code>) fails badly because <strong class="text-[var(--foreground)]">BM25 scores are unbounded</strong> (ranging from <code class="inline-code">0.2</code> to <code class="inline-code">48.0</code> depending on query length) while cosine similarity sits tightly compressed between <code class="inline-code">0.72</code> and <code class="inline-code">0.91</code>!
@@ -84,7 +118,7 @@
         Why is <code class="inline-code">k = 60</code> so effective? First, it prevents a single #1 outlier from dominating a document ranked #2 in <em>both</em> lists (<code class="inline-code">1/61 = 0.0164</code> vs. <code class="inline-code">1/62 + 1/62 = 0.0323</code> — consensus wins cleanly!). Second, it requires zero per-dataset score calibration.
       </p>
       <p>
-        <strong class="text-[var(--foreground)]">Stage 2 — Cross-Encoder Reranking (Precision Boost):</strong> After RRF collapses millions of chunks down to the Top-30 or Top-50 candidates in ~15–25ms, pass strictly those 30–50 text pairs <code class="inline-code">(query, chunk_text)</code> into a lightweight <strong class="text-[var(--foreground)]">Cross-Encoder Reranker</strong> (e.g., Cohere Rerank, BGE-Reranker-v2, or a dedicated small GPU service). Unlike bi-encoders, a cross-encoder runs full self-attention across <em>every query token and document token simultaneously</em>—catching subtle negations ("NOT covered under Tier 1") and boosting final Top-5 NDCG by 10–20% for ~40–60ms latency!
+        <strong class="text-[var(--foreground)]">Stage 3 — Cross-Encoder Reranking (Precision Boost):</strong> After RRF collapses millions of chunks down to the Top-30 or Top-50 candidates in ~15–25ms, pass strictly those 30–50 text pairs <code class="inline-code">(query, chunk_text)</code> into a lightweight <strong class="text-[var(--foreground)]">Cross-Encoder Reranker</strong> (e.g., Cohere Rerank, BGE-Reranker-v2, or a dedicated small GPU service). Unlike bi-encoders, a cross-encoder runs full self-attention across <em>every query token and document token simultaneously</em>—catching subtle negations ("NOT covered under Tier 1") and boosting final Top-5 NDCG by 10–20% for ~40–60ms latency!
       </p>
     </div>
 
@@ -135,7 +169,7 @@
     <figure class="book-figure">
       <svg viewBox="0 0 660 154" class="w-full h-auto" role="img" aria-labelledby="fig173-title fig173-desc">
         <title id="fig173-title">Figure 17.3: Production 3-Stage Hybrid Search &amp; Reranking Latency Budget</title>
-        <desc id="fig173-desc">Four stages left-to-right narrowing 10M docs to 5 LLM context chunks in ~105ms total p95. Stage 1 (10M -&gt; 100): Parallel ACL-filtered BM25 (50) + Vector HNSW/DiskANN (50) in ~18ms. Stage 2 (100 -&gt; 30): RRF Rank Fusion in 1ms. Stage 3 (30 -&gt; 5): Cross-Encoder Reranker on GPU in ~55ms. Stage 4: Context Grounding &amp; Citation Generation.</desc>
+        <desc id="fig173-desc">Three retrieval stages left-to-right, then the hand-off to the LLM, narrowing 10M docs to 5 context chunks in roughly 75–105ms total p95. Stage 1 (10M -&gt; 100): Parallel ACL-filtered BM25 (50) + Vector HNSW/DiskANN (50) in ~18ms. Stage 2 (100 -&gt; 30): RRF Rank Fusion in 1ms. Stage 3 (30 -&gt; 5): Cross-Encoder Reranker on GPU in ~55ms. Then: Context Grounding &amp; Citation Generation.</desc>
 
         <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">ENTERPRISE RETRIEVAL FUNNEL · 10M DOCS &rarr; 5 GROUNDED CITATIONS IN ~75–105ms p95</text>
 
@@ -210,9 +244,91 @@
     </div>
   </section>
 
+  <!-- SECTION: TUNING FUSION -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">4. Tuning the Pipeline: Fusion Weights, Candidate Depth and Failure Behaviour</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">What k Does, in Numbers</h4>
+      <p>
+        The contribution of a result at rank r is <code class="inline-code">1 / (k + r)</code>. With <code class="inline-code">k = 60</code>, rank 1 is worth 0.0164 and rank 10 is worth 0.0143, only 13% less. With <code class="inline-code">k = 1</code>, rank 1 is worth 0.5 and rank 10 is worth 0.091, more than five times less. A large k therefore flattens each list, so that <strong class="text-[var(--foreground)]">appearing in both lists</strong> matters more than being first in one. A small k lets a single retriever's top result dominate. Elasticsearch exposes the same number as <code class="inline-code">rank_constant</code>, with a default of 60, and gives every retriever equal weight in the formula.
+      </p>
+      <p>
+        Equal weight is a starting point. When evaluation shows one retriever is more trustworthy for your queries, multiply its term by a weight. A support-ticket corpus full of error codes may favour the lexical side, and a corpus of conversational notes the vector side. Some teams choose weights per query: a query that looks like an identifier, by a simple pattern check, leans lexical. The fusion step is also not limited to two lists. A third retriever, such as a title-only index or a recency-ordered list, joins the sum the same way.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Candidate Depth Is the Recall Ceiling</h4>
+      <p>
+        A reranker can only reorder what it is given. If the right chunk is at position 80 in both retrievers and each returns its top 50, no later stage can recover it. Depth is cheap in the retrieval stage and expensive in the rerank stage, so the usual shape is wide retrieval (50 to 200 per retriever), fusion down to the reranker's budget (30 to 100), and a short final list for the model. Measure recall at each stage's cutoff, as described in the next section, and widen the stage where recall drops.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Decide What Happens When a Stage Fails</h4>
+      <p>
+        The reranker is usually a separate model service, with its own latency tail and its own outages. Give it a strict timeout, and when it expires <strong class="text-[var(--foreground)]">return the fused order unchanged</strong>. A slightly worse ranking delivered on time beats an error page. The same thinking applies to the embedding call for the query: if it fails, lexical results alone are a reasonable answer for most queries. Log every degraded response, so that a quiet drop in quality shows up on a dashboard instead of in a complaint.
+      </p>
+      <p>
+        Two caches reduce both latency and cost. Query embeddings can be cached by normalized query text, since popular queries repeat. Reranker scores can be cached by the pair of query and chunk version, which helps most when the same documents keep surfacing. Neither cache may ignore permissions: key any cached result list by tenant and by the user's access groups, or cache only the stages that run before the access filter.
+      </p>
+    </div>
+  </section>
+
+  <!-- SECTION: MEASURING QUALITY -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">5. Measuring Search Quality: Recall@k, MRR, nDCG and the Golden Set</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Every tuning choice above needs a number to judge it. "It looks better" does not survive a design review, and search is an area where a change that helps one kind of query often hurts another.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">The Golden Set</h4>
+      <p>
+        Collect real queries, a few hundred to begin with, and record for each which documents are correct answers. Take the queries from production logs so that they reflect how users write, and make sure every kind is represented: identifiers, short keyword queries, full questions, misspellings, and queries that have <strong class="text-[var(--foreground)]">no good answer</strong>. Refresh the set as the corpus changes. This is the retrieval counterpart of the evaluation sets from Day 5, and it has the same weakness: a set written by engineers contains the queries engineers imagine.
+      </p>
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="tbl-17-metrics" class="table-wrapper">
+      <table class="book-table">
+        <caption id="tbl-17-metrics">Table 17.2. Three retrieval metrics and what each one is for.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Metric</th>
+            <th scope="col">What It Measures</th>
+            <th scope="col">Use It To</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Recall@k</th>
+            <td data-label="What It Measures">The share of correct documents that appear in the top k</td>
+            <td data-label="Use It To">Judge the retrieval and fusion stages. If the answer is not in the top 50, nothing later can fix it</td>
+          </tr>
+          <tr>
+            <th scope="row">MRR (mean reciprocal rank)</th>
+            <td data-label="What It Measures">The average of 1 / (rank of the first correct result)</td>
+            <td data-label="Use It To">Judge experiences where the user wants one right answer, such as lookup and navigation</td>
+          </tr>
+          <tr>
+            <th scope="row">nDCG@k</th>
+            <td data-label="What It Measures">Graded relevance with a discount for lower positions, scaled so that the ideal order scores 1</td>
+            <td data-label="Use It To">Judge the final ranking when several results matter and some are better than others</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+
+      <p>
+        A worked example makes the difference visible. Three queries have their first correct result at ranks 1, 3 and 10. MRR is (1 + 1/3 + 1/10) / 3 = 0.48. Recall@5 for the same three, with one correct document each, is 2 out of 3, or 0.67. Now a change moves the third query's answer from rank 10 to rank 6. MRR rises to 0.5 and Recall@5 does not move. If the product shows five results, that change did nothing for users, and only one of the two metrics says so. Choose the cutoff k to match what the consumer of the results will read: 5 or so for a language model's context, 10 for a results page.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Measure Each Stage, Then the Whole</h4>
+      <p>
+        Record Recall@50 for each retriever alone, Recall@30 after fusion, and nDCG@5 after reranking. The three numbers locate a problem immediately. Low retriever recall points to tokenization, chunking or the embedding model. A drop at fusion points to weights or depth. Good recall with poor final ranking points to the reranker. Without the per-stage numbers, teams commonly spend weeks replacing the reranker when the document was never retrieved.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Offline Numbers Are a Gate, Online Behaviour Is the Verdict</h4>
+      <p>
+        The golden set tells you a change is safe to try. It cannot tell you users are better served, because it only contains queries you thought to include. In production, watch the share of searches with <strong class="text-[var(--foreground)]">no click</strong>, the share where the user <strong class="text-[var(--foreground)]">rephrases</strong> within a few seconds, and the position of the result they open. For a RAG system, add the share of answers that cite a retrieved chunk. Feed the failures back into the golden set, which is how it stays representative.
+      </p>
+    </div>
+  </section>
+
   <!-- SECTION 3 -->
   <section class="space-y-4">
-    <h3 class="section-heading font-bold">3. Enterprise Permissioned Search: Pre-Filtering ACLs &amp; Single-Query Postgres SQL</h3>
+    <h3 class="section-heading font-bold">6. Enterprise Permissioned Search: Pre-Filtering ACLs &amp; Single-Query Postgres SQL</h3>
     <div class="measure space-y-3 text-[var(--muted-foreground)]">
       <p>
         In multi-tenant B2B platforms (or internal enterprise search across HR, legal, and customer records), <strong class="text-[var(--foreground)]">one single ACL leakage bug is a company-ending Sev-0 security breach</strong>. Yet naive RAG pipelines routinely get permission filtering catastrophically wrong in one of two ways:
@@ -222,7 +338,7 @@
         <li><strong class="text-[var(--foreground)]">Trap 2 — Stale External Vector-DB ACLs:</strong> If you mirror Postgres documents into an external vector database and an employee loses access to a confidential folder at 2:00 PM, an async CDC delay lets them query that secret document via RAG at 2:04 PM!</li>
       </ul>
       <p>
-        Running hybrid search directly inside PostgreSQL (Listing 17.1)—using disaggregated compute like Neon or Aurora to scale search spikes independently—solves <em>both</em> traps simultaneously: permissions live in the exact same ACID transaction as the documents, and enabling <code class="inline-code">SET LOCAL hnsw.iterative_scan = relaxed_order</code> tells <code class="inline-code">pgvector</code> to automatically keep traversing the HNSW graph until 50 <em>authorized</em> rows matching <code class="inline-code">org_id</code> and <code class="inline-code">acl_groups</code> are found!
+        Running hybrid search directly inside PostgreSQL (Listing 17.1)—using disaggregated compute like Neon or Aurora to scale search spikes independently—solves <em>both</em> traps simultaneously: permissions live in the exact same ACID transaction as the documents, and enabling <code class="inline-code">SET LOCAL hnsw.iterative_scan = relaxed_order</code> tells <code class="inline-code">pgvector</code> to keep resuming the HNSW scan when the <code class="inline-code">org_id</code> and <code class="inline-code">acl_groups</code> filter discards candidates, until 50 <em>authorized</em> rows are found or the scan reaches <code class="inline-code">hnsw.max_scan_tuples</code> (20,000 by default). pgvector applies the filter after the index scan, so for a very selective filter raise that limit, or give the tenant its own partition or partial index.
       </p>
     </div>
 
@@ -263,7 +379,7 @@
 
     <div tabindex="0" role="region" aria-labelledby="t172-cap" class="table-wrapper">
       <table class="book-table">
-        <caption id="t172-cap">Table 17.2. Choosing the Right Enterprise Search ACL Enforcement Architecture.</caption>
+        <caption id="t172-cap">Table 17.3. Choosing the Right Enterprise Search ACL Enforcement Architecture.</caption>
         <thead>
           <tr>
             <th scope="col">ACL Strategy</th>
@@ -276,7 +392,7 @@
           <tr>
             <th scope="row">Postgres Iterative Scan + GIN ACL Array</th>
             <td data-label="Freshness">Immediate (ACID single DB)</td>
-            <td data-label="Recall">High (auto-expands graph until K authorized hits found)</td>
+            <td data-label="Recall">High (resumes the scan until K authorized hits or <code class="inline-code">hnsw.max_scan_tuples</code>)</td>
             <td data-label="Fit">Up to ~20M chunks with dynamic fine-grained RBAC</td>
           </tr>
           <tr>
@@ -296,7 +412,7 @@
     </div>
 
     <div>
-      <p class="code-caption">Listing 17.1 · sql/hybrid_search_rrf.sql — Tenant-Safe Postgres Hybrid BM25 + Vector RRF (Single ACID Query)</p>
+      <p class="code-caption">Listing 17.1 · sql/hybrid_search_rrf.sql — Tenant-Safe Postgres Hybrid Full-Text (<code class="inline-code">ts_rank_cd</code>) + Vector RRF in One Query (swap in <code class="inline-code">pg_search</code> for true BM25)</p>
 <pre class="book-code"><code class="language-sql">-- Parameters: $1 = query_embedding::halfvec(1536), $2 = query_text,
 --             $3 = org_id::uuid, $4 = user_acl_groups::text[]
 SET LOCAL hnsw.iterative_scan = relaxed_order;
@@ -306,7 +422,7 @@ WITH vector_hits AS (
          ROW_NUMBER() OVER (ORDER BY embedding &lt;=&gt; $1 ASC) AS v_rank
   FROM document_chunks
   WHERE org_id = $3
-    AND acl_groups &amp;&amp; $4                           -- Mandatory pre-filter ACL check!
+    AND acl_groups &amp;&amp; $4                           -- ACL filter applied in-database before LIMIT
   ORDER BY embedding &lt;=&gt; $1 ASC
   LIMIT 50
 ),
@@ -319,6 +435,7 @@ lexical_hits AS (
   WHERE org_id = $3
     AND acl_groups &amp;&amp; $4
     AND search_tsv @@ websearch_to_tsquery('english', $2)
+  ORDER BY l_rank
   LIMIT 50
 ),
 rrf_fused AS (
@@ -337,16 +454,48 @@ LIMIT 30;                                          -- Pass Top-30 to Cross-Encod
     </div>
   </section>
 
+  <!-- SECTION: ACL MODELS -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">7. Modelling Permissions for Search: Where Group Membership Gets Resolved</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Listing 17.1 filters with <code class="inline-code">acl_groups && $4</code>: each chunk carries the groups allowed to read it, and the query carries the groups the user belongs to. That one line hides a design decision with real consequences, namely <strong class="text-[var(--foreground)]">when membership is expanded</strong>.
+      </p>
+      <ul class="list-disc pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]">Expand at query time.</strong> Store on each chunk only the groups named directly on the document or its folder. At query time, resolve the user to all of their groups, including nested ones, and pass that list. Removing a user from a group takes effect on their next query, because nothing in the index refers to users. The cost is a membership lookup per search, which is small and easy to cache briefly. This is the right default.</li>
+        <li><strong class="text-[var(--foreground)]">Expand at index time.</strong> Store on each chunk the full list of users who can read it. Queries are trivial. Every membership change now rewrites every chunk the group could see, so adding one person to a company-wide group can touch millions of rows, and until that finishes the index is wrong. Use it only when membership rarely changes.</li>
+      </ul>
+      <p>
+        Inherited permissions need the same care. If a document inherits access from a folder, changing the folder changes every chunk beneath it. Store a reference to the permission <strong class="text-[var(--foreground)]">scope</strong>, such as a folder or project ID, on the chunk, and resolve the user's readable scopes at query time. The index then never needs rewriting when sharing changes.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Three Leaks That Survive a Correct Filter</h4>
+      <ul class="list-disc pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]">Deleted and superseded content.</strong> A deleted document's chunks must leave the index in the same transaction, or a search can quote text that no longer exists. Keeping chunks in the same database as documents makes this a foreign key with cascade.</li>
+        <li><strong class="text-[var(--foreground)]">Counts and suggestions.</strong> "About 1,240 results", facet counts and autocomplete are computed from the index. If they are computed before the access filter, they reveal that documents exist, and sometimes what they are called.</li>
+        <li><strong class="text-[var(--foreground)]">Caches and logs.</strong> A cached answer or result list served to a second user skips the filter entirely. Prompt and retrieval logs hold the retrieved text and need the same access rules as the source.</li>
+      </ul>
+      <p>
+        The test that catches all of these is simple to describe: for a sample of users, run a set of queries and assert that every returned chunk, count and suggestion is one that user can open through the normal application. Run it in CI and against production. A permission model is only as good as the last time it was checked from the outside.
+      </p>
+    </div>
+  </section>
+
   <!-- SECTION 4: 20% CODING BLOCK -->
   <section class="space-y-5 pt-4 border-t border-[var(--border)]">
     <div class="measure space-y-2">
-      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~13 Minutes</p>
-      <h3 class="section-heading font-bold">4. Binary Search Mastery #6 (Grand Finale): Binary Partition Cut (<code class="inline-code">Median of Two Sorted Arrays</code>, LC #4)</h3>
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~14 Minutes</p>
+      <h3 class="section-heading font-bold">8. Binary Search Mastery #6 (Grand Finale): Binary Partition Cut (<code class="inline-code">Median of Two Sorted Arrays</code>, LC #4)</h3>
       <p class="text-[var(--muted-foreground)]">
         <strong class="text-[var(--foreground)]">Median of Two Sorted Arrays (LC #4)</strong> is widely considered the hardest classic binary-search prompt—yet once you see the <strong class="text-[var(--foreground)]">partition cut invariant</strong>, it shrinks into 20 crystal-clear lines running in <code class="inline-code">O(log min(m, n))</code> time and <code class="inline-code">O(1)</code> space!
       </p>
       <p class="text-[var(--muted-foreground)]">
         Think about what a median actually is: a <strong class="text-[var(--foreground)]">cut</strong> dividing all <code class="inline-code">m + n</code> elements into a <em>Left Half</em> of exact size <code class="inline-code">half = (m + n + 1) // 2</code> and a <em>Right Half</em> such that <strong class="text-[var(--foreground)]">every element on the left &le; every element on the right</strong>. Always binary-search the cut index <code class="inline-code">i &isin; [0 .. m]</code> on the <em>shorter</em> array <code class="inline-code">A</code>; that immediately pins <code class="inline-code">B</code>'s cut at <code class="inline-code">j = half - i</code>! Because <code class="inline-code">A</code> and <code class="inline-code">B</code> are already individually sorted, you only need to verify two cross-boundary checks using <code class="inline-code">&minus;&infin; / +&infin;</code> sentinels for empty halves: <code class="inline-code">A_left &le; B_right</code> AND <code class="inline-code">B_left &le; A_right</code>.
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">Walk one example before coding.</strong> Take <code class="inline-code">A = [1, 3]</code> and <code class="inline-code">B = [2, 4, 5, 6]</code>. There are six elements, so <code class="inline-code">half = 3</code>. Try <code class="inline-code">i = 1</code>: the left side takes <code class="inline-code">[1]</code> from A and, with <code class="inline-code">j = 2</code>, <code class="inline-code">[2, 4]</code> from B. Check the two cross conditions: <code class="inline-code">A_left = 1 <= B_right = 5</code> holds, and <code class="inline-code">B_left = 4 <= A_right = 3</code> fails. B's left side reaches too far, so take more from A: <code class="inline-code">lo = 2</code>. With <code class="inline-code">i = 2</code> and <code class="inline-code">j = 1</code> the left side is <code class="inline-code">[1, 3]</code> and <code class="inline-code">[2]</code>, and <code class="inline-code">A_right</code> is infinity because A is used up. Both conditions hold. The total is even, so the median is <code class="inline-code">(max(3, 2) + min(inf, 4)) / 2 = 3.5</code>.
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        The infinities are what remove the special cases. A cut at the very start or end of an array has no neighbour on one side, and an infinite sentinel makes that comparison pass automatically. If the interviewer accepts a simpler solution first, offer the O(m + n) merge that walks both arrays to the middle, state its cost, and then present the partition as the improvement. Reaching the logarithmic version from a correct linear one is a stronger showing than attempting it cold and stalling.
       </p>
     </div>
 
@@ -439,12 +588,14 @@ LIMIT 30;                                          -- Pass Top-30 to Cross-Encod
 
   <!-- SECTION 5: RAPID RETENTION CHECK -->
   <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
-    <h3 class="section-heading font-bold">5. 3-Minute Rapid Retention Check</h3>
+    <h3 class="section-heading font-bold">9. 3-Minute Rapid Retention Check</h3>
     <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Why does Reciprocal Rank Fusion (<code class="inline-code">k = 60</code>) outperform raw score averaging when merging BM25 and dense vectors?</strong> BM25 scores are unbounded while cosine similarities cluster tightly near 0.8; fusing by ordinal rank needs zero score normalization and rewards documents agreed upon by both retrievers.</li>
       <li><strong class="text-[var(--foreground)]">Why is a Cross-Encoder applied only to the Top-30 survivors instead of all 10 million documents?</strong> Cross-encoders must run joint transformer attention on every <code class="inline-code">(query, doc)</code> pair at query time (cannot pre-index embeddings), making 30 pairs fast (~55ms) but 10M pairs impossible.</li>
       <li><strong class="text-[var(--foreground)]">What breaks when you post-filter multi-tenant ACLs after running a global Top-20 vector query?</strong> A large tenant can occupy all 20 returned vectors, leaving smaller tenants with 0 results even when they own exact matching documents; use pre-filtering with <code class="inline-code">pgvector</code> iterative scans or per-tenant partitions.</li>
       <li><strong class="text-[var(--foreground)]">In LC #4, why must we binary-search the partition cut on the <em>shorter</em> array <code class="inline-code">A</code>?</strong> Searching the longer array can produce negative <code class="inline-code">j = half - i &lt; 0</code> or <code class="inline-code">j &gt; len(B)</code> out-of-bounds indices, whereas <code class="inline-code">len(A) &le; len(B)</code> mathematically pins <code class="inline-code">0 &le; j &le; len(B)</code>.</li>
+      <li><strong class="text-[var(--foreground)]">Why is Postgres ts_rank not BM25, and when does the difference matter?</strong> It scores a document from its own term counts and proximity and uses no corpus statistics, so a rare identifier weighs the same as a common word. It matters on large or noisy corpora where rarity should decide the order; a BM25 index or a search engine supplies it.</li>
+      <li><strong class="text-[var(--foreground)]">Final answers are poor. Which three measurements tell you which stage to fix?</strong> Recall@50 per retriever (low means tokenization, chunking or embeddings), recall after fusion (a drop means weights or depth), and nDCG@5 after reranking (low with good recall means the reranker).</li>
     </ol>
   </section>
 
