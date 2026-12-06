@@ -1,17 +1,17 @@
-<article id="day-53" tabindex="-1" data-part="6" data-nav="Day 53 · PR Audit #3: Auth, BOLA, SSRF & GraphQL" data-time="~35 min (19m read · 16m code)" class="space-y-10">
+<article id="day-53" tabindex="-1" data-part="6" data-nav="Day 53 · PR Audit #3: Auth, BOLA, SSRF & GraphQL" data-time="~50 min (33m read · 17m code)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 53 of 90 · Part VI: Brownfield Reviews, Concurrency &amp; Intervals/Heaps · ~19 min reading + ~16 min coding (~35 min total)</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 53 of 90 · Part VI: Brownfield Reviews, Concurrency &amp; Intervals/Heaps · ~33 min reading + ~17 min coding (~50 min total)</p>
     <h2 class="day-heading font-bold">Live Code Review Workshop #3: Auditing an Auth, OAuth/JWT &amp; Multi-Tenant API PR (BOLA, Mass Assignment, SSRF &amp; GraphQL DoS)</h2>
     <p class="text-[var(--muted-foreground)]">
-      Master the 2026 OWASP API Security Top 10 code-review bar across Big Tech &amp; B2B SaaS: spotting Broken Object Level Authorization (BOLA), JWT algorithm confusion, Mass Assignment privilege escalation, TOCTOU DNS-rebinding SSRF against cloud metadata, GraphQL batching DoS, and Kth Largest Selection (LC #215).
+      Master the OWASP API Security Top 10 (2023 edition, the current one) code-review bar across Big Tech &amp; B2B SaaS: spotting Broken Object Level Authorization (BOLA), JWT algorithm confusion, Mass Assignment privilege escalation, TOCTOU DNS-rebinding SSRF against cloud metadata, GraphQL batching DoS, and Kth Largest Selection (LC #215).
     </p>
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~19 Min Reading / ~16 Min Coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~33 Min Reading / ~17 Min Coding</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">BOLA / IDOR (OWASP API1) is the #1 enterprise SaaS data breach:</strong> Checking <em>"Is the user logged in?"</em> is useless if <code class="inline-code">GET /invoices/:id</code> never scopes <code class="inline-code">WHERE id = $1 AND tenant_id = $auth.tenantId</code>; enforce tenant isolation structurally via Postgres Row-Level Security (RLS) or scoped repository wrappers!</li>
-      <li><strong class="text-[var(--foreground)]">Pin JWT signing algorithms &amp; verify all claims strictly:</strong> Never call <code class="inline-code">jwt.decode()</code> (skips signature check!) or omit <code class="inline-code">algorithms: ["RS256"]</code> (permits <code class="inline-code">alg: "none"</code> and RSA-public-key-as-HMAC confusion attacks!); enforce <code class="inline-code">iss</code>, <code class="inline-code">aud</code>, and <code class="inline-code">exp</code> on every request!</li>
+      <li><strong class="text-[var(--foreground)]">Pin JWT signing algorithms &amp; verify all claims strictly:</strong> Never call <code class="inline-code">jwt.decode()</code> (skips signature check!) or omit <code class="inline-code">algorithms: ["RS256"]</code> (this leaves the choice to library defaults; older and other JWT libraries then accepted <code class="inline-code">alg: "none"</code> or an HS256 token signed with the RSA public key); enforce <code class="inline-code">iss</code>, <code class="inline-code">aud</code>, and <code class="inline-code">exp</code> on every request!</li>
       <li><strong class="text-[var(--foreground)]">Never spread <code class="inline-code">...req.body</code> into ORM updates (Mass Assignment — API3):</strong> An attacker sending <code class="inline-code">{"displayName": "Sam", "role": "OWNER", "planCredits": 999999}</code> hijacks admin privileges unless you parse strictly through an explicit Zod/Pydantic allowlist DTO!</li>
       <li><strong class="text-[var(--foreground)]">Defeat SSRF &amp; DNS Rebinding (API7) at socket connect time:</strong> Checking <code class="inline-code">dns.lookup()</code> before calling <code class="inline-code">fetch(userUrl)</code> still leaks AWS <code class="inline-code">169.254.169.254</code> if an attacker flips a TTL=0 DNS record between lookup and connect—pin resolved public IPs inside a custom HTTP Agent, disable redirects, and enforce AWS IMDSv2!</li>
       <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Heaps &amp; Selection Mastery #1 — <em>Kth Largest Element in an Array</em> (LC #215) comparing streaming-optimal <code class="inline-code">O(N log K)</code> Size-K Min-Heap against duplicate-proof 3-Way Randomized Quickselect (<code class="inline-code">O(N)</code> avg!).</li>
@@ -37,7 +37,8 @@ import jwt from "jsonwebtoken";
 export function authMiddleware(req: Request, res: Response, next: NextFunction) {
   const token = req.headers.authorization?.split(" ")[1];
   if (!token) return res.status(401).send("Missing token");
-  // BUG 1 &amp; 2: Unpinned algorithm (allows alg:none / RS256-&gt;HS256 confusion!) &amp; missing iss/aud check!
+  // BUG 1 &amp; 2: Algorithm left to library defaults (pin RS256; older/other libraries allowed alg:none or
+  // HS256 signed with the public key) &amp; missing iss/aud check (cross-service token replay)!
   req.user = jwt.verify(token, process.env.JWT_PUBLIC_KEY!) as AuthUser;
   next();
 }
@@ -81,7 +82,7 @@ export async function importAvatarFromUrl(req: Request, res: Response, s3: S3) {
     <!-- Figure 53.1: Multi-Tenant API Attack Surface Map -->
     <figure class="book-figure">
       <svg viewBox="0 0 660 198" class="w-full h-auto" role="img" aria-labelledby="fig531-title fig531-desc">
-        <title id="fig531-title">Figure 53.1: 2026 OWASP API Security Top-10 Multi-Tenant Attack Surface &amp; Structural Defenses</title>
+        <title id="fig531-title">Figure 53.1: OWASP API Security Top 10 (2023) Multi-Tenant Attack Surface &amp; Structural Defenses</title>
         <desc id="fig531-desc">Six color-coded vulnerability-to-defense cards covering API1 BOLA (fix via Postgres RLS + mandatory tenant_id context), API2 JWT Auth (fix via pinned RS256/EdDSA + iss/aud/exp), API3 Mass Assignment/BOPLA (fix via strict Zod DTO allowlist + response serializer), API4 Resource/GraphQL DoS (fix via depth/complexity caps + persisted queries), API7 SSRF (fix via socket IP pinning + egress proxy + IMDSv2), and OAuth 2.1 (PKCE + exact redirect_uri match).</desc>
 
         <g font-size="7.9">
@@ -132,7 +133,7 @@ export async function importAvatarFromUrl(req: Request, res: Response, s3: S3) {
       <ul class="list-disc pl-5 space-y-2">
         <li><strong class="text-[var(--foreground)]">Exploit 1 — JWT Asymmetric-to-Symmetric Key Confusion (Figure 53.2):</strong> Suppose your auth service signs tokens with <code class="inline-code">RS256</code> (private key signs; public PEM certificate verifies). If PR #5304 calls <code class="inline-code">jwt.verify(token, PUBLIC_KEY)</code> without explicitly pinning <code class="inline-code">{ algorithms: ["RS256"] }</code>, an attacker downloads your public key (exposed intentionally at <code class="inline-code">/.well-known/jwks.json</code>!), crafts a forged header <code class="inline-code">{"alg": "HS256"}</code> with payload <code class="inline-code">{"role": "ADMIN"}</code>, and signs it symmetrically using your <em>public key bytes</em> as the HMAC secret! Older/misconfigured verifiers trust the attacker's <code class="inline-code">alg</code> header and verify the forged admin token as 100% valid! Fix: ALWAYS hardcode <code class="inline-code">algorithms: ["RS256"]</code> (or <code class="inline-code">EdDSA</code>), verify <code class="inline-code">issuer</code> and <code class="inline-code">audience</code> (blocking cross-service token replay!), and use short 10–15 minute access tokens + rotating HttpOnly refresh tokens!</li>
         <li><strong class="text-[var(--foreground)]">Exploit 2 — SSRF Redirects &amp; TOCTOU DNS Rebinding (Figure 53.3):</strong> Checking <code class="inline-code">url.includes("localhost")</code> is trivially bypassed ten ways: IPv4 decimal (<code class="inline-code">http://2130706433</code>), IPv6 (<code class="inline-code">http://[::1]</code>), cloud metadata (<code class="inline-code">http://169.254.169.254/latest/meta-data/iam/security-credentials/</code>), HTTP <code class="inline-code">302 Found</code> redirect from <code class="inline-code">https://evil.com/pic.png</code> straight to <code class="inline-code">http://169.254.169.254/</code>, AND <strong class="text-[var(--foreground)]">DNS Rebinding</strong> (attacker's DNS returns public IP <code class="inline-code">93.184.216.34</code> with <code class="inline-code">TTL=0</code> during your pre-check <code class="inline-code">dns.lookup()</code>, then returns private <code class="inline-code">10.0.0.5</code> 2 ms later when <code class="inline-code">fetch()</code> opens the TCP socket!). Fix structurally: route all user-supplied outbound fetches through a dedicated isolated <strong class="inline-code">SSRF Egress Proxy</strong> (e.g., Smokescreen) that resolves DNS ONCE, blocks all RFC 1918 / loopback / link-local / IPv6-mapped IPv4 CIDRs, connects directly to that exact pinned IP with <code class="inline-code">redirect: "error"</code>, enforces a hard 5 MB streamed byte cap + 5s timeout, AND mandates AWS <strong class="inline-code">IMDSv2</strong> (requiring a PUT session token header that simple GET SSRF cannot send!).</li>
-        <li><strong class="text-[var(--foreground)]">Exploit 3 — GraphQL Nested Recursion &amp; Alias Batching DoS (Figure 53.4):</strong> GraphQL shifts query shape control to untrusted clients. One single HTTP POST can bypass IP rate limiters by stuffing <strong>500 aliased <code class="inline-code">login(pass: "...")</code> mutations</strong> into one JSON body, OR send a 12-level circular query (<code class="inline-code">org { members { projects { members { ... } } } }</code>) exploding into millions of SQL rows! Fix: disable production <code class="inline-code">__schema</code> introspection, enforce strict <strong>Max Depth (&le; 6)</strong> and <strong>Static Query Complexity Cost Budgeting</strong> (rejecting queries above cost 1,000 <em>before</em> executing a single resolver!), count batched operations individually against rate limits, use <strong class="inline-code">Persisted Queries (APQ allowlists)</strong> for first-party apps, and wrap every resolver in per-request <strong class="inline-code">DataLoader</strong> batching!</li>
+        <li><strong class="text-[var(--foreground)]">Exploit 3 — GraphQL Nested Recursion &amp; Alias Batching DoS (Figure 53.4):</strong> GraphQL shifts query shape control to untrusted clients. One single HTTP POST can bypass IP rate limiters by stuffing <strong>500 aliased <code class="inline-code">login(pass: "...")</code> mutations</strong> into one JSON body, OR send a 12-level circular query (<code class="inline-code">org { members { projects { members { ... } } } }</code>) exploding into millions of SQL rows! Fix: disable production <code class="inline-code">__schema</code> introspection, enforce strict <strong>Max Depth (&le; 6)</strong> and <strong>Static Query Complexity Cost Budgeting</strong> (rejecting queries above cost 1,000 <em>before</em> executing a single resolver!), count batched operations individually against rate limits, use a <strong class="inline-code">persisted-query safelist</strong> (trusted operations registered at build time; not APQ, which lets any client register a new query at runtime) for first-party apps, and wrap every resolver in per-request <strong class="inline-code">DataLoader</strong> batching!</li>
       </ul>
     </div>
 
@@ -221,7 +222,7 @@ export async function importAvatarFromUrl(req: Request, res: Response, s3: S3) {
           <tr>
             <th scope="row">#1 &amp; #2 · API2</th>
             <td data-label="Pattern">Unpinned <code class="inline-code">jwt.verify(tok, pubKey)</code></td>
-            <td data-label="Exploit"><strong>P0</strong> — HS256 pubkey confusion / cross-service token replay</td>
+            <td data-label="Exploit"><strong>P0</strong> — cross-service token replay (no <code class="inline-code">iss</code>/<code class="inline-code">aud</code>); algorithm unpinned (HS256 public-key confusion on older or other verifiers)</td>
             <td data-label="Fix">Pin <code class="inline-code">algorithms: ["RS256"]</code> + validate <code class="inline-code">iss, aud, exp</code></td>
           </tr>
           <tr>
@@ -272,7 +273,7 @@ export async function importAvatarFromUrl(req: Request, res: Response, s3: S3) {
           <tr>
             <th scope="row">Mass Assignment</th>
             <td data-label="Why">Convenient ORM spread syntax sneaks in during tight sprints</td>
-            <td data-label="Guardrail">Typed Zod/OpenAPI request schemas stripping unknown fields globally (<code class="inline-code">.strict()</code>)</td>
+            <td data-label="Guardrail">Typed Zod/OpenAPI request schemas rejecting unknown fields globally (<code class="inline-code">z.strictObject()</code>; a plain <code class="inline-code">z.object()</code> silently strips them)</td>
           </tr>
           <tr>
             <th scope="row">SSRF to Internal Cloud</th>
@@ -286,7 +287,7 @@ export async function importAvatarFromUrl(req: Request, res: Response, s3: S3) {
     <div class="measure space-y-4 text-[var(--muted-foreground)]">
       <h4 class="font-bold text-[var(--foreground)] text-lg">2.1 OAuth 2.1 Hygiene &amp; Automated Cross-Tenant Security Regression Tests</h4>
       <p>
-        When reviewing any OAuth/OIDC login or third-party integration PR in 2026–2027, verify four strict <strong class="text-[var(--foreground)]">OAuth 2.1 invariants</strong>: (1) <strong class="text-[var(--foreground)]">Mandatory PKCE (<code class="inline-code">S256</code>)</strong> on <em>every</em> authorization-code client (including confidential server-side apps) to block authorization-code interception; (2) <strong class="text-[var(--foreground)]">Exact string-equality <code class="inline-code">redirect_uri</code> matching</strong> (zero wildcards like <code class="inline-code">https://*.app.com</code> that let open redirects steal auth codes!); (3) zero access tokens ever placed in URL query strings (which leak straight into CDN logs and <code class="inline-code">Referer</code> headers); and (4) single-use rotating refresh tokens with reuse detection that immediately revokes the entire token family if a stolen refresh token is replayed!
+        When reviewing any OAuth/OIDC login or third-party integration PR in 2026–2027, verify four <strong class="text-[var(--foreground)]">OAuth 2.1 invariants</strong>: (1) <strong class="text-[var(--foreground)]">Mandatory PKCE (<code class="inline-code">S256</code>)</strong> on <em>every</em> authorization-code client (including confidential server-side apps) to block authorization-code interception; (2) <strong class="text-[var(--foreground)]">Exact string-equality <code class="inline-code">redirect_uri</code> matching</strong> (zero wildcards like <code class="inline-code">https://*.app.com</code> that let open redirects steal auth codes!); (3) zero access tokens ever placed in URL query strings (which leak straight into CDN logs and <code class="inline-code">Referer</code> headers); and (4) refresh tokens for public clients that are either sender-constrained or single-use and rotating, with reuse detection that immediately revokes the entire token family if a stolen refresh token is replayed! OAuth 2.1 is still an IETF draft (draft 17, October 2026), not an RFC; these four rules come from its list of changes from OAuth 2.0, which also drops the implicit and password grants and, in the current draft, the PKCE <code class="inline-code">plain</code> method. The draft lets a confidential client skip PKCE only under narrow conditions and still recommends it, so in review treat PKCE as required.
       </p>
       <p>
         Finally, elevate your PR review from reactive bug-hunting to <strong class="text-[var(--foreground)]">permanent org-wide defense</strong> by requiring one automated <strong class="text-[var(--foreground)]">Negative Cross-Tenant Integration Test</strong> on every new endpoint: seed Tenant A and Tenant B in the test suite, authenticate as a low-privilege member of Tenant A, and explicitly assert <code class="inline-code">HTTP 404</code> on <code class="inline-code">GET /invoices/{tenantB_id}</code> (returning <code class="inline-code">404</code> rather than <code class="inline-code">403</code> so attackers cannot enumerate valid IDs!), AND assert that sending extra privileged JSON keys (<code class="inline-code">{"role": "SUPERADMIN"}</code>) is rejected with <code class="inline-code">HTTP 400</code>!
@@ -294,22 +295,293 @@ export async function importAvatarFromUrl(req: Request, res: Response, s3: S3) {
     </div>
   </section>
 
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">3. A Hardened Version of PR #5304, Tested Against Each Attack</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">What the Library Really Does With the Unpinned Call</h4>
+        <p>
+          Before writing the review comment, check the claim against the library in the diff. The PR imports <code class="inline-code">jsonwebtoken</code>. Its documentation says that when <code class="inline-code">algorithms</code> is omitted, the allowed list is chosen from the type of key: an RSA public key allows RS256, RS384 and RS512, and a shared secret allows the HS family. Run against version 9.0.3, a forged HS256 token signed with the public key is rejected with <code class="inline-code">invalid algorithm</code>, and an unsigned <code class="inline-code">alg: none</code> token is rejected with <code class="inline-code">jwt signature is required</code>. So the line in Listing 53.1 is not open to algorithm confusion today.
+        </p>
+
+        <p>
+          The pin is still worth asking for, and the reason belongs in the comment. The protection is a default of one library at one version. It disappears when the team moves to a library that reads the algorithm from the token header, when the key becomes a function that returns different key types, or when the same code is ported to a service in another language. One explicit option makes the intent visible in the diff and costs nothing. The defect that is live today is the second one. With no <code class="inline-code">issuer</code> or <code class="inline-code">audience</code> check, any token signed by the same identity provider for another service verifies here. A reviewer who files the first as P0 and misses the second has the severity the wrong way round, and an author who tests the claim will stop trusting the rest of the review.
+        </p>
+
+    </div>
+    <div>
+      <p class="code-caption">Listing 53.2 · src/api/tenant-routes.ts after review — Pinned Verification, Tenant-Scoped Query, Strict Patch Schema, Address-Pinned Download With Size and Time Limits (TypeScript)</p>
+<pre class="book-code"><code class="language-typescript">import jwt from "jsonwebtoken";
+import https from "node:https";
+import { lookup } from "node:dns/promises";
+import { BlockList } from "node:net";
+import { z } from "zod";
+
+const ISSUER = "https://auth.example.com";
+const AUDIENCE = "tenant-api";
+const MAX_AVATAR_BYTES = 5 * 1024 * 1024;
+
+export class HttpError extends Error {
+  constructor(readonly status: number, message: string) { super(message); }
+}
+
+const AuthClaims = z.object({
+  sub: z.string().min(1),
+  tenantId: z.string().min(1),
+  role: z.enum(["MEMBER", "ADMIN"]),
+});
+export type AuthUser = z.infer&lt;typeof AuthClaims&gt;;
+
+export function authenticate(header: string | undefined, publicKeyPem: string): AuthUser {
+  const [scheme, token] = (header ?? "").split(" ");
+  if (scheme !== "Bearer" || !token) throw new HttpError(401, "Missing token");
+  try {
+    const payload = jwt.verify(token, publicKeyPem, {
+      algorithms: ["RS256"], issuer: ISSUER, audience: AUDIENCE, maxAge: "15m",
+    });
+    return AuthClaims.parse(payload);
+  } catch {
+    throw new HttpError(401, "Invalid token");
+  }
+}
+
+export async function getInvoice(user: AuthUser, invoiceId: string, db: Db) {
+  const row = await db.queryOne(
+    `SELECT id, number, amount_cents, currency, status, issued_at
+       FROM invoices WHERE id = $1 AND tenant_id = $2`,
+    [invoiceId, user.tenantId],
+  );
+  if (!row) throw new HttpError(404, "Not found");
+  return row;
+}
+
+const ProfilePatch = z.strictObject({
+  displayName: z.string().min(1).max(80).optional(),
+  locale: z.string().max(12).optional(),
+});
+
+export async function updateProfile(user: AuthUser, body: unknown, db: Db) {
+  const patch = ProfilePatch.safeParse(body);
+  if (!patch.success) throw new HttpError(400, "Unknown or invalid field");
+  return db.users.update({
+    where: { id: user.sub, tenantId: user.tenantId },
+    data: patch.data,
+    select: { id: true, displayName: true, locale: true },
+  });
+}
+
+const forbidden = new BlockList();
+const V4 = [["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8],
+  ["169.254.0.0", 16], ["172.16.0.0", 12], ["192.168.0.0", 16], ["224.0.0.0", 3]] as const;
+const V6 = [["::", 127], ["64:ff9b::", 96], ["fc00::", 7], ["fe80::", 10], ["ff00::", 8]] as const;
+for (const [net, bits] of V4) forbidden.addSubnet(net, bits, "ipv4");
+for (const [net, bits] of V6) forbidden.addSubnet(net, bits, "ipv6");
+
+type Pinned = { address: string; family: number };
+
+export async function resolvePublicAddress(hostname: string, resolve = lookup): Promise&lt;Pinned&gt; {
+  const answers = await resolve(hostname.replace(/^\[|\]$/g, ""), { all: true });
+  if (answers.length === 0) throw new HttpError(400, "Host does not resolve");
+  for (const a of answers) {
+    if (forbidden.check(a.address, a.family === 6 ? "ipv6" : "ipv4")) {
+      throw new HttpError(400, "Forbidden address");
+    }
+  }
+  return answers[0];
+}
+
+export function downloadPinned(url: URL, pinned: Pinned, maxBytes: number, timeoutMs: number) {
+  return new Promise&lt;Buffer&gt;((resolve, reject) =&gt; {
+    const req = https.get(url, {
+      agent: false,
+      signal: AbortSignal.timeout(timeoutMs),
+      lookup: (_host, opts, cb) =&gt;
+        opts.all ? cb(null, [pinned]) : cb(null, pinned.address, pinned.family),
+    }, (res) =&gt; {
+      if (res.statusCode !== 200) {
+        req.destroy();
+        return reject(new HttpError(502, `Upstream answered ${res.statusCode}`));
+      }
+      const chunks: Buffer[] = [];
+      let received = 0;
+      res.on("data", (chunk: Buffer) =&gt; {
+        received += chunk.length;
+        if (received &gt; maxBytes) {
+          req.destroy();
+          return reject(new HttpError(413, "Avatar too large"));
+        }
+        chunks.push(chunk);
+      });
+      res.on("end", () =&gt; resolve(Buffer.concat(chunks)));
+    });
+    req.on("error", () =&gt; reject(new HttpError(502, "Download failed")));
+  });
+}
+
+const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+export async function importAvatarFromUrl(user: AuthUser, rawUrl: unknown, s3: S3) {
+  let url: URL;
+  try {
+    url = new URL(z.string().max(2048).parse(rawUrl));
+  } catch {
+    throw new HttpError(400, "Invalid URL");
+  }
+  if (url.protocol !== "https:" || url.username || url.password || url.port) {
+    throw new HttpError(400, "Only plain https URLs on port 443");
+  }
+  const pinned = await resolvePublicAddress(url.hostname);
+  const bytes = await downloadPinned(url, pinned, MAX_AVATAR_BYTES, 5_000);
+  if (!bytes.subarray(0, 8).equals(PNG_MAGIC)) throw new HttpError(415, "Not a PNG");
+  await s3.putObject(`avatars/${user.tenantId}/${user.sub}.png`, bytes);
+  return { ok: true };
+}</code></pre>
+    </div>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Authentication and Tenant Scope</h4>
+        <p>
+          <code class="inline-code">authenticate</code> pins the algorithm, checks issuer and audience, and adds <code class="inline-code">maxAge</code> so that a token with a far-off expiry is still refused after 15 minutes. The payload then goes through a schema. A signature proves who issued the token, not that the claims have the shape this service expects, and a role outside the enum is refused instead of flowing into an authorisation check as an unknown string. Every failure returns the same 401 with no detail. The handlers take the tenant from the verified claims and never from a path, query or body parameter.
+        </p>
+
+        <p>
+          <code class="inline-code">getInvoice</code> puts the tenant in the WHERE clause and names its columns. A missing row and another tenant's row both return 404, so the response does not confirm that an id exists. Row-level security is the second layer, and it has three conditions a reviewer should check. The policy must read a setting that is applied with <code class="inline-code">SET LOCAL</code> inside the request's transaction, because a pooled connection keeps a session-level setting for the next tenant. The application must not connect as a superuser or a role with <code class="inline-code">BYPASSRLS</code>, which skip policies. And the PostgreSQL documentation states that table owners normally bypass row security too, unless the table is altered with <code class="inline-code">FORCE ROW LEVEL SECURITY</code>. An application that owns its tables and migrates them with the same role has policies that never run.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Unknown Fields: Strip, Reject or Pass</h4>
+        <p>
+          The fix for mass assignment is a schema, and the mode matters. Zod's documentation gives three, shown in Table 53.3. The default strips unknown keys, which closes the privilege escalation but hides the attempt and hides client bugs. The strict form fails the parse, which is what the regression test in section 2.1 expects. <code class="inline-code">updateProfile</code> uses the strict form, scopes the update by tenant as well as user, and selects the columns it returns, since an update that returns the whole row leaks the same fields the invoice endpoint did.
+        </p>
+
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="t53a-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t53a-cap">Table 53.3. Three Zod Object Modes and What Each Does With an Extra role Key.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Schema</th>
+            <th scope="col">Unknown key in the body</th>
+            <th scope="col">Use it for</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row"><code class="inline-code">z.object({...})</code></th>
+            <td data-label="Unknown key in the body">Stripped from the parsed result; the request succeeds</td>
+            <td data-label="Use it for">Token claims and upstream payloads that carry fields you do not use</td>
+          </tr>
+          <tr>
+            <th scope="row"><code class="inline-code">z.strictObject({...})</code></th>
+            <td data-label="Unknown key in the body">Parsing fails; the handler returns 400</td>
+            <td data-label="Use it for">Request bodies that are written to the database</td>
+          </tr>
+          <tr>
+            <th scope="row"><code class="inline-code">z.looseObject({...})</code></th>
+            <td data-label="Unknown key in the body">Passed through untouched</td>
+            <td data-label="Use it for">Almost never on a write path; this is the spread bug with a schema in front of it</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">The Download: Resolve Once, Connect to What You Checked</h4>
+        <p>
+          The avatar import has four separate jobs. First, parse the URL with the platform parser and refuse anything but https on the default port with no credentials. Parsing first matters because the parser normalises the disguises: in the tests, <code class="inline-code">https://2130706433/</code> and <code class="inline-code">https://0x7f000001/</code> both become 127.0.0.1 before any check runs. Second, resolve the name once and refuse the request if any returned address is non-public. The list covers loopback, the RFC 1918 ranges, link-local (which holds the metadata address), carrier-grade NAT, multicast, and the IPv6 unspecified, loopback, unique-local and link-local ranges. Node's <code class="inline-code">BlockList</code> matched IPv4-mapped IPv6 forms such as <code class="inline-code">::ffff:10.0.0.5</code> against the IPv4 rules in the tests, and the NAT64 prefix is listed because it can embed an internal IPv4 address.
+        </p>
+
+        <p>
+          Third, connect to the address that was checked. <code class="inline-code">downloadPinned</code> passes a <code class="inline-code">lookup</code> function that returns the pinned address, so the socket cannot be steered by a second DNS answer. The URL still carries the hostname, so the TLS handshake and certificate check use the real name. The low-level client does not follow redirects, and any status other than 200 is refused, so a 302 to the metadata address ends as a 502. Fourth, bound the work. The byte counter runs on received data, since a Content-Length header is a claim by the sender. The deadline is one timer for the whole request. A socket idle timeout would not do, because a server that sends one byte every 50 ms never goes idle. The PNG signature check at the end is a type check on the bytes, and it does not make the image safe to decode.
+        </p>
+
+        <p>
+          This function protects one call site. Any other outbound fetch in the codebase, including one inside a dependency, is unprotected, which is why Table 53.2 also asks for an egress proxy and a network policy. Stripe's Smokescreen, cited in Exploit 2, is an HTTP CONNECT proxy built for this job. The instance metadata hardening sits a layer below again: with session-token metadata access, a request needs a token first obtained with a PUT, which a GET-only fetch cannot perform. Treat the three as layers, and expect the review to ask which ones exist.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Turning the Audit Into Tests</h4>
+        <p>
+          Table 53.4 pairs each of the eight bugs with the line that closes it and a test. Listing 53.2 was run against all of them: real RS256 keys and forged tokens for the first two, a stub database for the next three, and a local server that redirects, streams without end, or drips bytes for the last three. Ask the author for the same list in the PR. A security fix without a failing-then-passing test is a claim, and the next refactor can remove it without anyone noticing.
+        </p>
+
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="t53b-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t53b-cap">Table 53.4. Each Bug in PR #5304, the Line That Closes It, and the Test That Proves It.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Bug</th>
+            <th scope="col">What Listing 53.2 does</th>
+            <th scope="col">Test to ask for</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">1 · algorithm</th>
+            <td data-label="What Listing 53.2 does"><code class="inline-code">algorithms: ["RS256"]</code></td>
+            <td data-label="Test to ask for">An HS256 token signed with the public key and an unsigned token both get 401</td>
+          </tr>
+          <tr>
+            <th scope="row">2 · claims</th>
+            <td data-label="What Listing 53.2 does">Checks issuer, audience and a 15-minute maximum age, then parses claims with a schema</td>
+            <td data-label="Test to ask for">A token for another audience, another issuer, or an hour old gets 401</td>
+          </tr>
+          <tr>
+            <th scope="row">3 · BOLA</th>
+            <td data-label="What Listing 53.2 does">Tenant id from the token in the WHERE clause</td>
+            <td data-label="Test to ask for">Tenant B asking for tenant A's invoice gets 404</td>
+          </tr>
+          <tr>
+            <th scope="row">4 · data exposure</th>
+            <td data-label="What Listing 53.2 does">Explicit column list</td>
+            <td data-label="Test to ask for">The response has no fraud or cost fields; a new column does not appear by default</td>
+          </tr>
+          <tr>
+            <th scope="row">5 · mass assignment</th>
+            <td data-label="What Listing 53.2 does">Strict schema with two editable fields</td>
+            <td data-label="Test to ask for">A body with role gets 400 and the row is unchanged</td>
+          </tr>
+          <tr>
+            <th scope="row">6 · SSRF</th>
+            <td data-label="What Listing 53.2 does">Resolve once, reject if any answer is non-public</td>
+            <td data-label="Test to ask for">Loopback, RFC 1918, link-local, CGNAT, unique-local, IPv4-mapped and NAT64 addresses get 400</td>
+          </tr>
+          <tr>
+            <th scope="row">7 · redirect and rebinding</th>
+            <td data-label="What Listing 53.2 does">Connect to the address that was checked; do not follow redirects</td>
+            <td data-label="Test to ask for">A 302 to the metadata address gets 502; the request reaches the pinned address with the original Host header</td>
+          </tr>
+          <tr>
+            <th scope="row">8 · unbounded download</th>
+            <td data-label="What Listing 53.2 does">Byte counter and one total deadline</td>
+            <td data-label="Test to ask for">An endless body gets 413; a one-byte-every-50-ms body is cut off at the deadline</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+        <p>
+          For GraphQL the same discipline applies to the persisted-query rule. Apollo's documentation describes automatic persisted queries as a network optimisation: the client sends a SHA-256 hash, and when the server does not know it the client sends the full query, which the server then stores. Any client can register any query, so it restricts nothing. The control is a persisted query list built from operations that first-party apps register at build time, with the router set to reject everything else. The test is one request with an unregistered operation that must fail.
+        </p>
+
+    </div>
+  </section>
+
   <!-- SECTION 3: 20% CODING BLOCK -->
   <section class="space-y-5 pt-4 border-t border-[var(--border)]">
     <div class="measure space-y-2">
-      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~16 Minutes</p>
-      <h3 class="section-heading font-bold">3. Heaps &amp; Selection Mastery #1: <code class="inline-code">Kth Largest Element in an Array</code> (LC #215 — Size-K Min-Heap vs. 3-Way Quickselect)</h3>
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~17 Minutes</p>
+      <h3 class="section-heading font-bold">4. Heaps &amp; Selection Mastery #1: <code class="inline-code">Kth Largest Element in an Array</code> (LC #215 — Size-K Min-Heap vs. 3-Way Quickselect)</h3>
       <p class="text-[var(--muted-foreground)]">
-        <strong class="text-[var(--foreground)]">LC #215 (Kth Largest Element in an Array)</strong> is Meta's #1 Top-5 most-asked phone-screen problem—and interviewers LOVE probing both algorithms and their exact trade-offs:
+        <strong class="text-[var(--foreground)]">LC #215 (Kth Largest Element in an Array)</strong> is a staple phone-screen problem, and interviewers probe both algorithms and their exact trade-offs:
       </p>
       <ul class="list-disc pl-5 space-y-1 text-sm text-[var(--muted-foreground)]">
         <li><strong class="text-[var(--foreground)]">Approach 1 — Bounded Size-K Min-Heap (<code class="inline-code">O(N log K)</code> time, <code class="inline-code">O(K)</code> space):</strong> Maintain a Min-Heap holding strictly the <code class="inline-code">K</code> largest elements seen so far! Whenever <code class="inline-code">len(heap) &gt; K</code>, pop the smallest element—leaving the <code class="inline-code">K</code>-th largest sitting right at <code class="inline-code">heap[0]</code>! Unbeatable for <strong>unbounded streaming telemetry</strong> or when <code class="inline-code">K &lt;&lt; N</code>, with guaranteed worst-case <code class="inline-code">O(N log K)</code>!</li>
         <li><strong class="text-[var(--foreground)]">Approach 2 — 3-Way Randomized Quickselect (<code class="inline-code">O(N)</code> avg time, <code class="inline-code">O(1)</code> space!):</strong> Pick a random pivot and partition into <em>three</em> regions (<code class="inline-code">&gt; pivot</code>, <code class="inline-code">== pivot</code>, <code class="inline-code">&lt; pivot</code> — Dutch National Flag!), then discard the irrelevant side! Why 3-way instead of standard 2-way Lomuto? Standard 2-way Quickselect degrades to quadratic <code class="inline-code">O(N<sup>2</sup>)</code> and TLEs on adversarial all-duplicate arrays like <code class="inline-code">[1, 1, 1, ..., 1]</code>—3-way partitioning finishes that exact test case in ONE single <code class="inline-code">O(N)</code> pass!</li>
       </ul>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">How much work the heap really does.</strong> The guard <code class="inline-code">x &gt; min_heap[0]</code> in Listing 53.3 means most elements cost one comparison and no heap operation. For input in random order, element <code class="inline-code">i</code> enters the heap with probability <code class="inline-code">K / i</code>, so the expected number of replacements is about <code class="inline-code">K × ln(N / K)</code>. With N = 1,000,000 and K = 10 that is about 115 sift operations in a million elements, which is why the heap version is often faster in practice than its <code class="inline-code">O(N log K)</code> bound suggests. Sorted ascending input is the worst case: every element replaces the root. Randomised quickselect uses about <code class="inline-code">3.4 × N</code> comparisons on average to find a median and fewer for ranks near either end, but it reorders the input and needs all of it in memory, so it does not apply to a stream. Say which constraint decides before you pick one.
+      </p>
     </div>
 
     <div>
-      <p class="code-caption">Listing 53.2 · Python — LC #215 Kth Largest Element (Size-K Min-Heap + Duplicate-Proof 3-Way Randomized Quickselect)</p>
+      <p class="code-caption">Listing 53.3 · Python — LC #215 Kth Largest Element (Size-K Min-Heap + Duplicate-Proof 3-Way Randomized Quickselect)</p>
 <pre class="book-code"><code class="language-python">import heapq
 import random
 
@@ -403,12 +675,14 @@ def find_kth_largest_quickselect(nums: list[int], k: int) -&gt; int:
 
   <!-- SECTION 4: RAPID RETENTION CHECK -->
   <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
-    <h3 class="section-heading font-bold">4. 3-Minute Rapid Retention Check</h3>
+    <h3 class="section-heading font-bold">5. 3-Minute Rapid Retention Check</h3>
     <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
-      <li><strong class="text-[var(--foreground)]">How does the JWT RS256-to-HS256 algorithm-confusion exploit work, and what single option blocks it completely?</strong> An attacker downloads your public RSA key and signs a forged <code class="inline-code">alg:"HS256"</code> token using those public key bytes as an HMAC secret; pinning <code class="inline-code">algorithms: ["RS256"]</code> inside <code class="inline-code">jwt.verify()</code> blocks it completely!</li>
+      <li><strong class="text-[var(--foreground)]">How does the JWT RS256-to-HS256 algorithm-confusion exploit work, and what single option blocks it completely?</strong> An attacker downloads your public RSA key and signs a forged <code class="inline-code">alg:"HS256"</code> token using those public key bytes as an HMAC secret; pinning <code class="inline-code">algorithms: ["RS256"]</code> inside <code class="inline-code">jwt.verify()</code> blocks it in every library. Current <code class="inline-code">jsonwebtoken</code> already derives the allowed list from the key type, so the pin there is a guard against a library or key change, and the missing <code class="inline-code">iss</code>/<code class="inline-code">aud</code> check is the live defect.</li>
       <li><strong class="text-[var(--foreground)]">Why is checking <code class="inline-code">dns.lookup(userUrl)</code> before calling <code class="inline-code">fetch(userUrl)</code> still vulnerable to SSRF?</strong> An attacker's DNS server returns a safe public IP with <code class="inline-code">TTL=0</code> for your check, then flips to <code class="inline-code">169.254.169.254</code> milliseconds later when <code class="inline-code">fetch()</code> connects (DNS Rebinding)—defeated only by socket-level IP pinning, disabling redirects, and AWS IMDSv2!</li>
-      <li><strong class="text-[var(--foreground)]">How do you defend a production GraphQL endpoint against alias-batching brute force and deeply nested DoS queries?</strong> Enforce static AST max-depth and complexity budgets before execution, rate-limit individual batched operations, disable production <code class="inline-code">__schema</code> introspection, and use Persisted Query allowlists for first-party apps!</li>
+      <li><strong class="text-[var(--foreground)]">How do you defend a production GraphQL endpoint against alias-batching brute force and deeply nested DoS queries?</strong> Enforce static AST max-depth and complexity budgets before execution, rate-limit individual batched operations, disable production <code class="inline-code">__schema</code> introspection, and use a persisted-query safelist (not APQ) for first-party apps!</li>
       <li><strong class="text-[var(--foreground)]">Why does 3-Way Dutch-Flag Quickselect outperform standard 2-Way Quickselect on LC #215?</strong> Standard 2-way partitioning degrades to quadratic <code class="inline-code">O(N<sup>2</sup>)</code> on arrays with massive duplicate values, whereas 3-way partitioning collapses all equal elements into a middle band resolved in a single <code class="inline-code">O(N)</code> pass!</li>
+      <li><strong class="text-[var(--foreground)]">Does the unpinned jwt.verify call in Listing 53.1 accept an HS256 token signed with the public key?</strong> Not with current <code class="inline-code">jsonwebtoken</code>: it derives the allowed algorithms from the key type and rejects the token. Pin <code class="inline-code">RS256</code> anyway so the protection does not depend on a library default, and treat the missing issuer and audience checks as the live defect.</li>
+      <li><strong class="text-[var(--foreground)]">A download helper sets a 5-second socket timeout and trusts Content-Length for size. What gets through?</strong> A body that drips one byte at a time never trips an idle timeout, and a sender can lie about length. Use one deadline for the whole request and count received bytes.</li>
     </ol>
   </section>
 
