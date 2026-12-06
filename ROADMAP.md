@@ -1,8 +1,8 @@
 # Playbook27 — Complete 90-Day Curriculum Map
 
 **Live eBook:** https://aharita.github.io/playbook27/  
-**Edition Status:** Complete `90/90` chapters (`~328,100` pure prose words · `6,500` code lines · `450` custom inline SVGs) · Synced `2026-12-05`  
-**Realistic Pacing:** The target is **`~50–70 min`** of active study a day (reading + 5 diagrams + coding block). Chapters currently run **`25–65 min`** (median `50 min`), and **`74/90`** are at the target; the rest are being deepened part by part. Full calibration mocks (Days 87–89) take **`3–4 hours`** if run live under onsite timers.  
+**Edition Status:** Complete `90/90` chapters (`~329,984` pure prose words · `6,500` code lines · `450` custom inline SVGs) · Synced `2026-12-05`  
+**Realistic Pacing:** The target is **`~50–70 min`** of active study a day (reading + 5 diagrams + coding block). Chapters currently run **`25–65 min`** (median `50 min`), and **`75/90`** are at the target; the rest are being deepened part by part. Full calibration mocks (Days 87–89) take **`3–4 hours`** if run live under onsite timers.  
 **Market Pulse & Weekly Refresh:** See [MARKET_PULSE.md](./MARKET_PULSE.md) and [WEEKLY_REFRESH.md](./WEEKLY_REFRESH.md).
 
 ---
@@ -142,7 +142,7 @@
 - [x] **[Day 72](https://aharita.github.io/playbook27/day-72.html):** Measuring Engineering Performance Without "Tokenmaxxing": DX Core 4 × DORA 5 Dashboards & Executive QBRs — *Coding: LC #39 Combination Sum* `(~50 min (36m read · 12m code))`
 - [x] **[Day 73](https://aharita.github.io/playbook27/day-73.html):** Business P&L, Headcount ROI & Annual Planning: 60 / 20 / 20 Capacity Allocation, Focus Factors & Securing Engineering Headcount — *Coding: LC #79 Word Search* `(~50 min (34m read · 14m code))`
 - [x] **[Day 74](https://aharita.github.io/playbook27/day-74.html):** Eliminating Hero-Engineer Silos & Bus-Factor=1 Risk: Succession Pairing, On-Call Rotation Equity & Architectural Ownership Maps — *Coding: LC #131 Palindrome Partitioning* `(~50 min (35m read · 13m code))`
-- [x] **[Day 75](https://aharita.github.io/playbook27/day-75.html):** Skill vs. Will Underperformance, Coaching Turnarounds & The Fair, Evidence-Based 30-Day PIP / Exit Playbook — *Coding: LC #51 N-Queens* `(~30 min (21m read · 8m code))`
+- [x] **[Day 75](https://aharita.github.io/playbook27/day-75.html):** Skill vs. Will Underperformance, Coaching Turnarounds & The Fair, Evidence-Based 30-Day PIP / Exit Playbook — *Coding: LC #51 N-Queens* `(~50 min (39m read · 13m code))`
 - [x] **[Day 76](https://aharita.github.io/playbook27/day-76.html):** Partnering With & Unblocking Staff / Principal Engineers: Breaking Architectural Deadlocks, Escalation Hygiene & Shared Credit — *Coding: LC #53 Maximum Subarray & LC #55 Jump Game* `(~25 min (17m read · 8m code))`
 - [x] **[Day 77](https://aharita.github.io/playbook27/day-77.html):** Stakeholder Management & Pushing Back on Executive Scope Creep: Data-Backed Trade-Off Menus Instead of Saying "No" — *Coding: LC #45 Jump Game II & LC #134 Gas Station* `(~25 min (17m read · 8m code))`
 - [x] **[Day 78](https://aharita.github.io/playbook27/day-78.html):** Cross-Org Influence Without Authority, Post-Acquisition Integrations & Navigating Reorgs With Psychological Safety — *Coding: LC #846 Hand of Straights* `(~30 min (21m read · 8m code))`
