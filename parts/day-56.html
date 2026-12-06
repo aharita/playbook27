@@ -1,6 +1,6 @@
-<article id="day-56" tabindex="-1" data-part="6" data-nav="Day 56 · Stripe Practical #1: Parsers & FX Graphs" data-time="~30 min (17m read · 13m code)" class="space-y-10">
+<article id="day-56" tabindex="-1" data-part="6" data-nav="Day 56 · Stripe Practical #1: Parsers & FX Graphs" data-time="~50 min (33m read · 15m code)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 56 of 90 · Part VI: Brownfield Reviews, Concurrency &amp; Intervals/Heaps · ~17 min reading + ~13 min coding (~30 min total)</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 56 of 90 · Part VI: Brownfield Reviews, Concurrency &amp; Intervals/Heaps · ~33 min reading + ~15 min coding (~50 min total)</p>
     <h2 class="day-heading font-bold">Stripe-Style Practical Coding #1: Multi-Stage Protocol Parsers, FX Conversion Graphs &amp; Deterministic State Machines</h2>
     <p class="text-[var(--muted-foreground)]">
       Master Stripe, Anthropic, and modern product-engineering practical coding rounds: shipping clean, PR-grade code across 4 incremental spec reveals (HTTP <code class="inline-code">Accept-Language</code> negotiation, multi-hop currency conversion, table-driven FSMs) without brittle regex hacks, plus K Closest Points to Origin (LC #973).
@@ -8,7 +8,7 @@
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~17 Min Reading / ~13 Min Coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~33 Min Reading / ~15 Min Coding</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Stripe practical rounds grade PR craftsmanship &amp; incremental extensibility, NOT clever bit-tricks:</strong> You receive 4 progressive requirements (Part 1 &rarr; Part 4) one at a time; write modular, readable, well-tested code for Part 1 so Parts 2–4 slot in cleanly without throwing away your implementation!</li>
       <li><strong class="text-[var(--foreground)]">Normalize early, validate defensively, and preserve stable order:</strong> On protocol/header parsers (like HTTP <code class="inline-code">Accept-Language</code>), trim whitespace, handle case-insensitive tags cleanly, respect <code class="inline-code">q=0</code> explicit exclusions, deduplicate preserving caller priority, and never crash on malformed headers!</li>
@@ -25,7 +25,7 @@
       Many strong algorithm competitors unexpectedly fail Stripe, Plaid, Ramp, or Anthropic's practical coding rounds because they carry destructive LeetCode habits straight into a production simulation: cryptic 1-letter variable names (<code class="inline-code">d</code>, <code class="inline-code">res2</code>, <code class="inline-code">mp</code>), skipping helper functions, hardcoding happy-path inputs without writing quick runnable test assertions, or over-engineering a huge generic framework during Part 1 and running out of time before Part 3!
     </p>
     <p>
-      Stripe evaluates every practical coding session as if you were merging code into a live developer-infrastructure repository (Figure 56.1 &amp; Table 56.1). Remember the four golden execution rules for progressive 4-part rounds:
+      Candidates describe these sessions as graded like a merge into a live developer-infrastructure repository. Stripe publishes no rubric for the round, so treat the format here as reported and confirm it with your recruiter (Figure 56.1 &amp; Table 56.1). Remember the four golden execution rules for progressive 4-part rounds:
     </p>
     <ol class="list-decimal pl-5 space-y-1.5">
       <li><strong class="text-[var(--foreground)]">Ship Part 1 Clean &amp; Tested in 8 Minutes:</strong> Don't speculate wildly about Parts 3–4 before seeing them, yet separate <em>parsing</em> from <em>matching/scoring</em> cleanly into two tiny helper functions so future spec additions drop straight into the right boundary!</li>
@@ -84,7 +84,7 @@
         Nearly all Stripe / developer-infrastructure practical coding problems fall cleanly into three battle-tested patterns (Figures 56.2, 56.3, and 56.4):
       </p>
       <ul class="list-disc pl-5 space-y-2">
-        <li><strong class="text-[var(--foreground)]">Archetype 1 — HTTP Protocol &amp; Header Negotiation (<code class="inline-code">Accept-Language</code> / RFC 4647 — Figure 56.2):</strong> Given a header like <code class="inline-code">"fr-CA;q=0.9, en;q=0.8, fr;q=0.9, *;q=0.1, de;q=0"</code> and supported locales <code class="inline-code">["en-US", "fr-FR", "fr-CA", "de-DE", "es-ES"]</code>, return ordered supported matches! The clean invariant: (1) parse each comma-separated entry into <code class="inline-code">(tag, q)</code> defaulting <code class="inline-code">q = 1.0</code>; (2) collect <code class="inline-code">q == 0</code> tags into an explicit <em>exclusion set</em> (so wildcard <code class="inline-code">*</code> never re-adds an explicitly banned language like <code class="inline-code">de</code>!); (3) leverage Python's guaranteed <strong class="text-[var(--foreground)]">Timsort stability</strong> sorting strictly by <code class="inline-code">key=lambda x: -x.q</code> so equal-weight entries preserve exact left-to-right caller order!; and (4) resolve each tag cleanly via exact match &rarr; primary-prefix match (<code class="inline-code">supported.split("-")[0] == tag</code>) &rarr; wildcard sweep, deduplicating with a <code class="inline-code">seen</code> set!</li>
+        <li><strong class="text-[var(--foreground)]">Archetype 1 — HTTP Protocol &amp; Header Negotiation (<code class="inline-code">Accept-Language</code> / RFC 9110 and RFC 4647 — Figure 56.2):</strong> Given a header like <code class="inline-code">"fr-CA;q=0.9, en;q=0.8, fr;q=0.9, *;q=0.1, de;q=0"</code> and supported locales <code class="inline-code">["en-US", "fr-FR", "fr-CA", "de-DE", "es-ES"]</code>, return ordered supported matches! The clean invariant: (1) parse each comma-separated entry into <code class="inline-code">(tag, q)</code> defaulting <code class="inline-code">q = 1.0</code>; (2) treat <code class="inline-code">q == 0</code> as an <em>exclusion</em> decided by the most specific range that names a tag (so wildcard <code class="inline-code">*</code> never re-adds a banned language like <code class="inline-code">de</code>, and <code class="inline-code">en-US, *;q=0</code> still returns <code class="inline-code">en-US</code>); (3) leverage Python's guaranteed <strong class="text-[var(--foreground)]">Timsort stability</strong> sorting strictly by <code class="inline-code">key=lambda x: -x.q</code> so equal-weight entries preserve exact left-to-right caller order!; and (4) resolve each tag cleanly via exact match &rarr; prefix match on a subtag boundary (<code class="inline-code">supported.startswith(tag + "-")</code>) &rarr; wildcard sweep, deduplicating with a <code class="inline-code">seen</code> set!</li>
         <li><strong class="text-[var(--foreground)]">Archetype 2 — Multi-Hop Currency Conversion &amp; Best-Rate Routing (Figure 56.3):</strong> Given FX quotes <code class="inline-code">"USD:CAD:1.36,CAD:EUR:0.68,USD:GBP:0.79,GBP:EUR:1.17"</code>: Part 1 parses direct 1-hop pairs; Part 2 runs BFS/DFS for any valid multi-hop path (adding reciprocal edges <code class="inline-code">1.0 / rate</code> if allowed and tracking <code class="inline-code">visited</code> to stop cycles!); Part 3 asks for the <strong>highest possible conversion rate</strong> (or lowest fee path)! Notice the elegant Staff insight: maximizing a product <code class="inline-code">r_1 &times; r_2 &times; ... &times; r_k</code> is mathematically equivalent to <em>minimizing</em> the additive sum <code class="inline-code">(-log r_1) + (-log r_2) + ... + (-log r_k)</code>—meaning Day 47's <strong class="text-[var(--foreground)]">Bellman-Ford</strong> finds BOTH the exact optimal multi-hop FX route AND automatically detects profitable FX arbitrage cycles (negative-weight cycles where product &gt; 1.0)!</li>
         <li><strong class="text-[var(--foreground)]">Archetype 3 — Table-Driven Deterministic State Machines (Figure 56.4):</strong> Subscription billing, refund workflows, and shipping trackers quickly turn into unreadable nested <code class="inline-code">if state == X and event == Y</code> trees during Part 3! Model every legal transition declaratively inside an immutable transition table <code class="inline-code">TRANSITIONS[(State, Event)] = (NextState, guard_fn)</code> so invalid transitions raise explicit typed domain errors (<code class="inline-code">InvalidTransitionError</code>) and every event log replays deterministically!</li>
       </ul>
@@ -93,7 +93,7 @@
     <!-- Figure 56.2: Accept-Language Parsing & Resolution Pipeline -->
     <figure class="book-figure">
       <svg viewBox="0 0 660 176" class="w-full h-auto" role="img" aria-labelledby="fig562-title fig562-desc">
-        <title id="fig562-title">Figure 56.2: RFC 4647 Accept-Language Parser Pipeline (Quality Sorting, Exclusions &amp; Stable Dedup)</title>
+        <title id="fig562-title">Figure 56.2: RFC 9110 / RFC 4647 Accept-Language Parser Pipeline (Quality Sorting, Exclusions &amp; Stable Dedup)</title>
         <desc id="fig562-desc">Four-step parsing pipeline for "fr;q=0.9, en-US, de;q=0, *;q=0.1": Step 1 Tokenize &amp; lowercase + validate q in [0,1]; Step 2 Partition q=0 into banned set {"de"}; Step 3 Stable-sort remaining entries descending by q: [(en-US, 1.0), (fr, 0.9), (*, 0.1)]; Step 4 Match exact -&gt; primary prefix -&gt; wildcard skipping banned/seen -&gt; clean ordered output!</desc>
 
         <rect x="10" y="24" width="144" height="122" rx="7" fill="var(--content)" stroke="var(--primary)" stroke-width="1.4" />
@@ -287,19 +287,27 @@ def _parse_header(header: str) -&gt; list[LangRange]:
     return parsed
 
 
+def _matches(rng: LangRange, lowered_tag: str) -&gt; bool:
+    return rng.tag == "*" or lowered_tag == rng.tag or lowered_tag.startswith(rng.tag + "-")
+
+
 def parse_accept_language(header: str, supported: list[str]) -&gt; list[str]:
     """
     Handles all 4 progressive Stripe specs cleanly:
     1) Exact matches  2) Primary language prefix ("fr" -&gt; "fr-CA", "fr-FR")
-    3) Wildcard "*"   4) Quality factors ";q=0.8" (stable desc) + q=0 explicit exclusion!
+    3) Wildcard "*"   4) Quality factors ";q=0.8" (stable desc) + q=0 exclusion decided by the
+       most specific range that names the tag, so "en-US, *;q=0" still returns en-US!
     """
     ranges = _parse_header(header)
-    excluded = {r.tag for r in ranges if r.q == 0.0}
     active = sorted((r for r in ranges if r.q &gt; 0.0), key=lambda r: -r.q)
 
     def is_excluded(canon_tag: str) -&gt; bool:
         lo = canon_tag.lower()
-        return lo in excluded or lo.split("-")[0] in excluded or "*" in excluded
+        matching = [r for r in ranges if _matches(r, lo)]
+        if not matching:
+            return False
+        most_specific = max(matching, key=lambda r: -1 if r.tag == "*" else len(r.tag))
+        return most_specific.q == 0.0
 
     result: list[str] = []
     seen: set[str] = set()
@@ -308,7 +316,7 @@ def parse_accept_language(header: str, supported: list[str]) -&gt; list[str]:
             if canon in seen or is_excluded(canon):
                 continue
             lo = canon.lower()
-            if rng.tag == "*" or lo == rng.tag or lo.split("-")[0] == rng.tag:
+            if _matches(rng, lo):
                 seen.add(canon)
                 result.append(canon)
     return result</code></pre>
@@ -316,7 +324,7 @@ def parse_accept_language(header: str, supported: list[str]) -&gt; list[str]:
     <div class="measure space-y-4 text-[var(--muted-foreground)]">
       <h4 class="font-bold text-[var(--foreground)] text-lg">2.1 Live Test-First Cadence &amp; The Part 4 Scale-Up Follow-Up</h4>
       <p>
-        Notice one subtle complexity detail inside Listing 56.1: iterating through all <code class="inline-code">supported</code> locales inside every incoming header range runs in <code class="inline-code">O(R &times; S)</code> time—completely clean and readable for <code class="inline-code">S = 20</code> locales during Parts 1–3! Then, when a Stripe or Anthropic Staff interviewer asks the classic closing scale probe—<em>"Suppose our CDN supports 500 regional locales and parses 200,000 headers per second; how would you optimize this without hurting readability?"</em>—you deliver two crisp production upgrades on the spot: (1) pre-index <code class="inline-code">supported</code> once at startup into two <code class="inline-code">O(1)</code> lookup maps (<code class="inline-code">exact_map[lo] = canon</code> and <code class="inline-code">prefix_map[primary] = [canon_1, canon_2, ...]</code>), slashing lookup time per header from <code class="inline-code">O(R &times; S)</code> down to <code class="inline-code">O(R log R + K_matches)</code>; and (2) wrap the pure negotiation function behind a small 4,096-entry bounded LRU cache keyed on the normalized raw header string, since 99% of global browser traffic repeats the exact same ~300 <code class="inline-code">Accept-Language</code> strings!
+        Notice one subtle complexity detail inside Listing 56.1: iterating through all <code class="inline-code">supported</code> locales inside every incoming header range runs in <code class="inline-code">O(R &times; S)</code> time—completely clean and readable for <code class="inline-code">S = 20</code> locales during Parts 1–3! Then, when a Stripe or Anthropic Staff interviewer asks the classic closing scale probe—<em>"Suppose our CDN supports 500 regional locales and parses 200,000 headers per second; how would you optimize this without hurting readability?"</em>—you deliver two crisp production upgrades on the spot: (1) pre-index <code class="inline-code">supported</code> once at startup into two <code class="inline-code">O(1)</code> lookup maps (<code class="inline-code">exact_map[lo] = canon</code> and <code class="inline-code">prefix_map[primary] = [canon_1, canon_2, ...]</code>), slashing lookup time per header from <code class="inline-code">O(R &times; S)</code> down to <code class="inline-code">O(R log R + K_matches)</code>; and (2) wrap the pure negotiation function behind a small 4,096-entry bounded LRU cache keyed on the normalized raw header string, since a small set of distinct <code class="inline-code">Accept-Language</code> strings accounts for most browser traffic. Measure the hit rate before relying on it, and remember that a response chosen by this header needs <code class="inline-code">Vary: Accept-Language</code> so that shared caches keep the variants apart.
       </p>
       <p>
         Finally, always close every progressive part by running a crisp 5-case inline assertion block in your terminal before moving on: (1) exact happy path, (2) prefix fallback preserving server order, (3) ties with equal <code class="inline-code">q</code> preserving caller left-to-right order, (4) <code class="inline-code">q=0</code> explicit exclusion surviving a trailing <code class="inline-code">*</code> wildcard, and (5) messy whitespace, mixed case, and malformed <code class="inline-code">q=nan</code> tokens handled cleanly without throwing unhandled exceptions!
@@ -324,16 +332,164 @@ def parse_accept_language(header: str, supported: list[str]) -&gt; list[str]:
     </div>
   </section>
 
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">3. Reading the Specification Before Writing the Parser</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Two Documents, and Which One Says What</h4>
+        <p>
+          The header problem has a real specification, and knowing which document says what settles most of the clarifying questions. RFC 9110 defines HTTP, including the <code class="inline-code">Accept-Language</code> field and its weights. A weight runs from 0 to 1, a range with no weight counts as 1, and a weight of 0 means not acceptable. It adds a warning that bears directly on the tie rule: some recipients treat the order of equally weighted tags as priority, but that behaviour cannot be relied upon. Sorting ties by header position is therefore a reasonable policy to state aloud, not something the standard requires.
+        </p>
+
+        <p>
+          RFC 4647 defines how a range is compared with a tag, and it describes two families of matching. Filtering returns every tag that matches, which is what Listing 56.1 does. Lookup returns one best tag, by cutting subtags off the end of the range until something matches and then falling back to a default. A request for a list of acceptable locales is filtering, and a request to pick the page language is lookup. Ask which is wanted, because the two give different answers for the same header. RFC 9110 says implementations can choose the scheme that fits and notes that basic filtering is the one HTTP used originally.
+        </p>
+
+        <p>
+          Basic filtering has an exact definition. A range matches a tag when, ignoring case, it equals the tag or equals a prefix of the tag that is followed by a hyphen. The specification's own example is that <code class="inline-code">de-de</code> matches <code class="inline-code">de-DE-1996</code> and does not match <code class="inline-code">de-Latn-DE</code>. Two common shortcuts get this wrong. Comparing only the first subtag handles <code class="inline-code">fr</code> and fails for <code class="inline-code">zh-Hant</code>, which never equals the first subtag of <code class="inline-code">zh-Hant-TW</code>. A substring or plain prefix test matches across subtag boundaries. The wildcard carries a rule as well: RFC 4647 records that in HTTP <code class="inline-code">*</code> matches only languages not matched by another range in the header.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">What Changed in Listing 56.1</h4>
+        <p>
+          The earlier version of the listing collected every range with weight 0 into a set and dropped any supported tag whose first subtag, or the wildcard, was in it. That made <code class="inline-code">en-US, *;q=0</code> return nothing, although it is the standard way to say English as used in the United States and nothing else. The listing now applies the wildcard rule in general form: among the ranges that match a tag, the most specific one decides whether it is excluded. A named variant survives a ban on its parent, and a ban on a variant leaves the parent's other variants alone. Matching moved into one helper used by both the exclusion check and the main loop, so the two can no longer disagree. Table 56.3 lists five headers worth keeping as assertions, since each one fails a version that looks correct on the happy path.
+        </p>
+        <p>
+          The parser is still more permissive than the grammar, and it is worth saying so before the interviewer does. RFC 9110 writes a weight as 0 or 1 with at most three decimal places. Python's <code class="inline-code">float</code> also accepts <code class="inline-code">1e-1</code> and <code class="inline-code">0.5_5</code>, so the listing treats both as valid weights. Whether to accept them is a policy question with two defensible answers: be lenient with headers from real browsers, or reject what the grammar rejects with a small pattern match. A header also arrives from an untrusted client, so bound it. Cap the number of ranges considered, since the matching loop is ranges times supported locales, and decide whether one malformed entry is skipped, as here, or whether it invalidates the whole header and the server falls back to its default language.
+        </p>
+
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="t56a-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t56a-cap">Table 56.3. Five Headers That Separate a Correct Negotiator From a Plausible One.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Header</th>
+            <th scope="col">Supported</th>
+            <th scope="col">Correct result</th>
+            <th scope="col">What a naive version returns</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row"><code class="inline-code">en-US, *;q=0</code></th>
+            <td data-label="Supported">en-US, fr-FR</td>
+            <td data-label="Correct result">en-US</td>
+            <td data-label="What a naive version returns">Nothing: the wildcard exclusion removes every tag</td>
+          </tr>
+          <tr>
+            <th scope="row"><code class="inline-code">fr-CA, fr;q=0</code></th>
+            <td data-label="Supported">fr-FR, fr-CA</td>
+            <td data-label="Correct result">fr-CA</td>
+            <td data-label="What a naive version returns">Nothing: excluding the primary language removes the named variant</td>
+          </tr>
+          <tr>
+            <th scope="row"><code class="inline-code">zh-Hant</code></th>
+            <td data-label="Supported">zh-Hans-CN, zh-Hant-TW</td>
+            <td data-label="Correct result">zh-Hant-TW</td>
+            <td data-label="What a naive version returns">Nothing: comparing only the first subtag never matches a two-subtag range</td>
+          </tr>
+          <tr>
+            <th scope="row"><code class="inline-code">de-de</code></th>
+            <td data-label="Supported">de-DE-1996, de-Latn-DE</td>
+            <td data-label="Correct result">de-DE-1996</td>
+            <td data-label="What a naive version returns">Both, if the match is a substring test instead of a prefix on a hyphen</td>
+          </tr>
+          <tr>
+            <th scope="row"><code class="inline-code">es;q=0.5, de;q=0.5</code></th>
+            <td data-label="Supported">de-DE, es-ES</td>
+            <td data-label="Correct result">es-ES, de-DE</td>
+            <td data-label="What a naive version returns">de-DE first, if results follow server order instead of header order</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">The Currency Graph, Worked</h4>
+        <p>
+          The quotes in Archetype 2 give two routes from USD to EUR. Through CAD the rate is 1.36 × 0.68 = 0.9248. Through GBP it is 0.79 × 1.17 = 0.9243. A breadth-first search returns whichever it reaches first, since both are two hops, and the best-rate question needs the comparison. Taking <code class="inline-code">-log</code> of each rate turns the product into a sum and the larger product into the shorter path.
+        </p>
+
+        <p>
+          Three details decide whether that version is right. First, the weights can be negative: any rate above 1 has a negative <code class="inline-code">-log</code>, so Dijkstra's algorithm does not apply and Bellman-Ford does. The cost is small. A full mesh of 150 currencies has 22,350 directed edges, and 149 rounds over them is about 3.3 million relaxations. Second, arbitrage is a cycle whose rates multiply to more than 1. With USD to EUR at 0.92, EUR to GBP at 0.86 and GBP to USD at 1.27, the round trip is 1.0048, a gain of 0.48% per loop, and the best rate is then unbounded, so the function has to report the cycle. Third, a reverse edge computed as <code class="inline-code">1 / rate</code> makes every pair a cycle with product exactly 1 in arithmetic and slightly more or less in floating point. Compare against a small tolerance, or a rounding error will be reported as arbitrage. Real quotes have separate buy and sell rates, so the reverse rate is a little worse than the reciprocal and that problem does not arise. Ask whether reciprocal edges are allowed.
+        </p>
+
+        <p>
+          Search over rates can use floating point, since it only compares routes. The amount paid out should not. Convert the amount with decimal arithmetic along the chosen path and round once, at the end, to the target currency's minor unit, as Day 52 did for fees.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">State Machines: the Pairs the Table Leaves Out</h4>
+        <p>
+          A transition table lists the legal moves. The design work is in the pairs it does not list. Five states and six events make 30 pairs, a subscription lifecycle typically allows about ten, and each of the other twenty needs a deliberate answer. Table 56.4 groups them. The distinction that matters in payments is between an event that repeats a transition already made and one that is simply illegal. Providers deliver events more than once and out of order, so a duplicate must succeed quietly while an illegal event must fail loudly, and a table that treats both as errors turns every redelivery into an alert.
+        </p>
+
+        <p>
+          Because the table is data, the test can be exhaustive. Loop over every state and every event, and assert that the result is either the listed next state or the expected rejection. Thirty assertions in four lines of test code is a strong signal in a practical round, and it is the test that catches the transition added in Part 3 that broke one from Part 1. When the state lives in a database, the transition is a guarded update that names the expected current state, as in Listing 52.2, so two workers handling the same event cannot both apply it.
+        </p>
+
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="t56b-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t56b-cap">Table 56.4. What a Transition Table Has to Decide for Every Pair It Does Not List.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Situation</th>
+            <th scope="col">Example</th>
+            <th scope="col">Decision to make explicit</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Event repeats the last transition</th>
+            <td data-label="Example">A second <code class="inline-code">payment_succeeded</code> for an ACTIVE subscription</td>
+            <td data-label="Decision to make explicit">Accept as a duplicate and change nothing</td>
+          </tr>
+          <tr>
+            <th scope="row">Event is legal later, not now</th>
+            <td data-label="Example"><code class="inline-code">resume</code> arrives before <code class="inline-code">pause</code> is recorded</td>
+            <td data-label="Decision to make explicit">Reject with a retryable error, or queue; never apply out of order</td>
+          </tr>
+          <tr>
+            <th scope="row">Event is never legal from this state</th>
+            <td data-label="Example"><code class="inline-code">refund</code> on a subscription that never charged</td>
+            <td data-label="Decision to make explicit">Reject with a typed error that names state and event</td>
+          </tr>
+          <tr>
+            <th scope="row">Unknown event name</th>
+            <td data-label="Example">A provider adds a new event type</td>
+            <td data-label="Decision to make explicit">Log and ignore, or quarantine; do not crash the consumer</td>
+          </tr>
+          <tr>
+            <th scope="row">Terminal state</th>
+            <td data-label="Example">Any event after CANCELED</td>
+            <td data-label="Decision to make explicit">Reject; a new subscription is a new row</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Handling a New Part Without Starting Over</h4>
+        <p>
+          When a new requirement arrives, first restate it with one example and its expected output, and get agreement. Then say where it lands in the code you have: a new field on the parsed record, a new branch in the matcher, or a change to ordering. If it lands in two places at once, the boundary from Part 1 was wrong, and a two-minute refactor before adding the feature is cheaper than threading it through. Keep every earlier assertion and run all of them after each part. An interviewer watching Part 3 break a Part 1 case and seeing it caught in seconds learns more about how you work than from a clean first attempt.
+        </p>
+
+    </div>
+  </section>
+
   <!-- SECTION 3: 20% CODING BLOCK -->
   <section class="space-y-5 pt-4 border-t border-[var(--border)]">
     <div class="measure space-y-2">
-      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~13 Minutes</p>
-      <h3 class="section-heading font-bold">3. Heaps Mastery #4: <code class="inline-code">K Closest Points to Origin</code> (LC #973 — Size-K Max-Heap Without <code class="inline-code">sqrt()</code>)</h3>
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~15 Minutes</p>
+      <h3 class="section-heading font-bold">4. Heaps Mastery #4: <code class="inline-code">K Closest Points to Origin</code> (LC #973 — Size-K Max-Heap Without <code class="inline-code">sqrt()</code>)</h3>
       <p class="text-[var(--muted-foreground)]">
-        <strong class="text-[var(--foreground)]">LC #973 (K Closest Points to Origin)</strong> is Meta's quintessential Top-K heap problem—and it reinforces the exact opposite heap polarity from Day 53's Kth Largest! To keep the <code class="inline-code">K</code> <em>smallest</em> distances in <code class="inline-code">O(N log K)</code> time and <code class="inline-code">O(K)</code> space, maintain a <strong class="text-[var(--foreground)]">Size-K Max-Heap</strong> (negating distances in Python's <code class="inline-code">heapq</code>!) so the <em>farthest</em> point among your top-K sits right at the root ready to be evicted whenever a closer point arrives!
+        <strong class="text-[var(--foreground)]">LC #973 (K Closest Points to Origin)</strong> is a standard Top-K heap problem, and it reinforces the exact opposite heap polarity from Day 53's Kth Largest! To keep the <code class="inline-code">K</code> <em>smallest</em> distances in <code class="inline-code">O(N log K)</code> time and <code class="inline-code">O(K)</code> space, maintain a <strong class="text-[var(--foreground)]">Size-K Max-Heap</strong> (negating distances in Python's <code class="inline-code">heapq</code>!) so the <em>farthest</em> point among your top-K sits right at the root ready to be evicted whenever a closer point arrives!
       </p>
       <p class="text-[var(--muted-foreground)]">
         Crucial optimization: never call <code class="inline-code">math.sqrt(x*x + y*y)</code>! Because <code class="inline-code">sqrt</code> is strictly monotonically increasing on non-negative numbers, exact integer <code class="inline-code">x*x + y*y</code> preserves identical ordering with zero floating-point precision loss and faster CPU throughput!
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">Integer range and ties.</strong> With coordinates up to 10,000 in absolute value, as in the problem statement, <code class="inline-code">x*x + y*y</code> is at most 200,000,000 and fits a 32-bit integer. Python integers do not overflow, but in Java, Go or C++ say the bound aloud, and use a 64-bit type once coordinates can reach 46,341, where a single square passes the 32-bit limit. Two points at the same distance are both valid answers. Listing 56.2 breaks the tie by comparing <code class="inline-code">x</code> and then <code class="inline-code">y</code>, because the tuples are compared in full, so its output is deterministic. If the heap held objects instead of tuples, it would need the index tie-breaker from Day 55.
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">Three other correct answers.</strong> Sorting by squared distance and slicing is <code class="inline-code">O(N log N)</code>, two lines long, and the right choice when K is close to N or the input is small. Quickselect from Day 53 is <code class="inline-code">O(N)</code> on average but reorders the input and cannot run on a stream. <code class="inline-code">heapq.nsmallest(k, points, key=...)</code> is the library form of the bounded heap. The heap is the answer to defend when points arrive over time or K is far smaller than N: by the estimate from Day 53, a million points in random order with K = 10 cause about 115 heap replacements, and every other point costs one comparison.
       </p>
     </div>
 
@@ -388,20 +544,22 @@ def k_closest(points: list[list[int]], k: int) -&gt; list[list[int]]:
 
   <!-- SECTION 4: RAPID RETENTION CHECK -->
   <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
-    <h3 class="section-heading font-bold">4. 3-Minute Rapid Retention Check</h3>
+    <h3 class="section-heading font-bold">5. 3-Minute Rapid Retention Check</h3>
     <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">How should you structure Part 1 of a 4-part Stripe progressive practical coding interview?</strong> Keep it crisp and tested in ~8 minutes without over-engineering, yet split parsing/normalization cleanly from matching/evaluation into modular typed functions so Parts 2–4 slot straight in without rewrites!</li>
-      <li><strong class="text-[var(--foreground)]">In an HTTP <code class="inline-code">Accept-Language</code> negotiator, why must <code class="inline-code">q=0</code> entries be captured in an explicit exclusion set?</strong> Otherwise a trailing wildcard <code class="inline-code">*</code> would mistakenly match and re-include a language the client explicitly forbade!</li>
+      <li><strong class="text-[var(--foreground)]">In an HTTP <code class="inline-code">Accept-Language</code> negotiator, why must <code class="inline-code">q=0</code> entries be applied as exclusions before matching?</strong> Otherwise a trailing wildcard <code class="inline-code">*</code> would mistakenly match and re-include a language the client explicitly forbade!</li>
       <li><strong class="text-[var(--foreground)]">How do you find both the best multi-hop FX conversion rate AND detect arbitrage cycles using standard graph algorithms?</strong> Transform each directed edge rate into weight <code class="inline-code">-math.log(rate)</code> so maximizing a multiplicative rate product becomes minimizing an additive sum—letting Bellman-Ford find optimal paths and flag arbitrage via negative cycles!</li>
       <li><strong class="text-[var(--foreground)]">In LC #973 (K Closest Points), why use a Size-K Max-Heap with <code class="inline-code">x<sup>2</sup> + y<sup>2</sup></code> instead of a Min-Heap with <code class="inline-code">sqrt()</code>?</strong> A Max-Heap puts the farthest point in our Top-K at the root for O(1) eviction checks in O(N log K) / O(K) space, and squared integers preserve exact distance ordering without floating-point overhead!</li>
+      <li><strong class="text-[var(--foreground)]">What does the header en-US, *;q=0 ask for, and what must the parser do with it?</strong> English as used in the United States and nothing else. The wildcard applies only to tags no other range matches, so the most specific matching range decides exclusion and <code class="inline-code">en-US</code> is returned.</li>
+      <li><strong class="text-[var(--foreground)]">Why can the best multi-hop FX rate not be found with Dijkstra on -log(rate) weights?</strong> Any rate above 1 gives a negative weight, which Dijkstra does not handle. Bellman-Ford does, and a negative cycle it finds is an arbitrage loop, for which no best rate exists.</li>
     </ol>
   </section>
 
   <section class="refs-box measure space-y-2 text-sm text-[var(--muted-foreground)]">
     <h3 class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">Optional Further Reading</h3>
     <ul class="list-disc pl-5 space-y-1">
-      <li><a href="https://datatracker.ietf.org/doc/html/rfc4647" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">IETF RFC 4647 — Matching of Language Tags &amp; Accept-Language Quality Negotiation</a> — The exact protocol specification behind Stripe's classic header negotiation interview.</li>
-      <li><a href="https://stripe.com/jobs/university" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Stripe Engineering — Practical Programming &amp; Integration Interview Philosophy</a> — Why clean code, defensive edge-case handling, and live tests outweigh trivia.</li>
+      <li><a href="https://datatracker.ietf.org/doc/html/rfc4647" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">IETF RFC 4647 — Matching of Language Tags</a> — Language ranges and the filtering and lookup matching schemes.</li>
+      <li><a href="https://www.rfc-editor.org/rfc/rfc9110.html#name-accept-language" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">IETF RFC 9110 §12.5.4 — Accept-Language</a> — The header itself, its quality values, and the note that order among equal weights cannot be relied upon.</li>
     </ul>
   </section>
 
