@@ -1,6 +1,6 @@
-<article id="day-60" tabindex="-1" data-part="6" data-nav="Day 60 · Part VI Synthesis & Skyline Problem" data-time="~30 min (21m read · 9m code)" class="space-y-10">
+<article id="day-60" tabindex="-1" data-part="6" data-nav="Day 60 · Part VI Synthesis & Skyline Problem" data-time="~50 min (36m read · 12m code)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 60 of 90 · Part VI Synthesis: Brownfield Reviews, Concurrency &amp; Intervals/Heaps · ~21 min reading + ~9 min coding (~30 min total)</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 60 of 90 · Part VI Synthesis: Brownfield Reviews, Concurrency &amp; Intervals/Heaps · ~36 min reading + ~12 min coding (~50 min total)</p>
     <h2 class="day-heading font-bold">Part VI Synthesis: The Senior EM Code Review Calibration Rubric &amp; Complete Heap / Interval Decision Matrix</h2>
     <p class="text-[var(--muted-foreground)]">
       Consolidate everything from Days 51–59 into two interview-ready mental models: (1) the Google/Meta/Stripe Senior EM &amp; Staff Code Review Calibration Rubric separating L5 bug-hunting from L6/M1/M2 systemic risk triage, and (2) the unified Intervals, Sweep-Line &amp; Priority-Queue Decision Matrix crowned by the classic Hard sweep-line capstone (LC #218 The Skyline Problem).
@@ -8,9 +8,9 @@
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · Part VI Capstone (~21 Min Reading / ~9 Min Coding)</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · Part VI Capstone (~36 Min Reading / ~12 Min Coding)</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
-      <li><strong class="text-[var(--foreground)]">L5 reviewers fix syntax; L6/M1/M2 reviewers triage systemic blast radius:</strong> Always scan a PR in strict priority order: (1) AuthZ &amp; Security (BOLA/SSRF), (2) Data/Money Atomicity &amp; Races, (3) Operational Failure Modes (timeouts/retries/locks), (4) API &amp; Migration Reversibility, and (5) Testability—leaving formatting to automated linters!</li>
+      <li><strong class="text-[var(--foreground)]">L5 reviewers fix syntax; L6/M1/M2 reviewers triage systemic blast radius:</strong> By default, scan a PR in this priority order (section 2 of the rubric explains when a specific change reorders it): (1) AuthZ &amp; Security (BOLA/SSRF), (2) Data/Money Atomicity &amp; Races, (3) Operational Failure Modes (timeouts/retries/locks), (4) API &amp; Migration Reversibility, and (5) Testability—leaving formatting to automated linters!</li>
       <li><strong class="text-[var(--foreground)]">Separate "Blocking" from "Nit" explicitly in every comment:</strong> High-trust Staff/EM reviewers state the concrete failure scenario, propose the minimal surgical fix, and explain the systemic preventive guardrail (CI lint rule, helper extraction, or contract test) so the whole org stops repeating the bug class!</li>
       <li><strong class="text-[var(--foreground)]">Master the 5-Second Concurrency &amp; Brownfield Triage Reflex:</strong> Whether debugging a Go goroutine leak, a Node event-loop stall, a Stripe multi-file bug squash, or an AI coding agent diff, enforce bounded work, invariant characterization tests, and instant rollback seams!</li>
       <li><strong class="text-[var(--foreground)]">Intervals &amp; Heaps collapse into 6 reusable templates:</strong> Sort-by-Start Merge, Sort-by-End Greedy, Fixed-K Selection Heap, Cooldown/Alternation Max-Heap, Two-Structure Unlock/Median Heap, and Sweep-Line Lazy-Deletion Heap!</li>
@@ -116,7 +116,7 @@
     <div class="measure space-y-4">
       <h4 class="subsection-heading font-semibold">1.1 Conventional Comments &amp; Fast-Path Review SLAs for High-Velocity Teams</h4>
       <p class="text-[var(--muted-foreground)]">
-        As an Engineering Manager leading 12–15 engineers, your review culture directly governs DORA lead time for changes. Slow, ambiguous reviews stall work-in-progress, inflate merge conflicts, and encourage engineers to bundle massive 1,000-line PRs to avoid waiting through three review cycles! Adopt <strong class="text-[var(--foreground)]">Conventional Comments</strong> team-wide (<code class="inline-code">issue (blocking):</code>, <code class="inline-code">suggestion (non-blocking):</code>, <code class="inline-code">question:</code>, <code class="inline-code">praise:</code>) combined with two hard team norms: (1) a <strong class="text-[var(--foreground)]">4-business-hour first-response review SLA</strong> for PRs under 300 lines, and (2) <strong class="text-[var(--foreground)]">"Approve with Nits"</strong>—if a PR has zero blocking issues, click Approve immediately so the author can address optional nits and merge without losing another half-day waiting for re-approval!
+        As an Engineering Manager leading 12–15 engineers, your review culture directly governs DORA's change lead time, the time from a commit to its deployment in production. Slow, ambiguous reviews stall work-in-progress, inflate merge conflicts, and encourage engineers to bundle massive 1,000-line PRs to avoid waiting through three review cycles! Adopt <strong class="text-[var(--foreground)]">Conventional Comments</strong> team-wide (<code class="inline-code">issue (blocking):</code>, <code class="inline-code">suggestion (non-blocking):</code>, <code class="inline-code">question:</code>, <code class="inline-code">praise:</code>) combined with two hard team norms: (1) a <strong class="text-[var(--foreground)]">4-business-hour first-response review SLA</strong> for PRs under 300 lines, and (2) <strong class="text-[var(--foreground)]">"Approve with Nits"</strong>—if a PR has zero blocking issues, click Approve immediately so the author can address optional nits and merge without losing another half-day waiting for re-approval!
       </p>
     </div>
 
@@ -136,7 +136,7 @@ without a timeout. A 500-item batch will exhaust our connection pool and trigger
 
 ### 3. Non-Blocking Approve-With-Nits Comment (Zero Velocity Drag!)
 **praise:** Super clean Scientist seam extraction—zero mutation of the legacy pricing path!
-**nit (non-blocking):** Feel free to extract `normalizeQuote()` into `quoteDiff.ts` before merging, or in a
+**nitpick (non-blocking):** Feel free to extract `normalizeQuote()` into `quoteDiff.ts` before merging, or in a
 follow-up; approving now so this isn't blocked on another round-trip.</code></pre>
     </div>
 
@@ -176,7 +176,7 @@ follow-up; approving now so this isn't blocked on another round-trip.</code></pr
         <text x="350" y="172" fill="var(--foreground)" font-size="7.8">&bull; Scientist dual-run diffing + randomized safe arms</text>
         <text x="350" y="186" fill="var(--foreground)" font-size="7.8">&bull; TTL-enforced flags + tombstone zero-hit deletion PRs</text>
       </svg>
-      <figcaption class="figure-caption">Figure 60.2 — The four operational pillars mastered across Part VI cover every non-algorithmic coding round used by Meta, Google, Stripe, Anthropic, and Amazon in 2026–2027.</figcaption>
+      <figcaption class="figure-caption">Figure 60.2 — The four operational pillars mastered across Part VI cover the practical, non-algorithmic coding rounds this guide prepares for: review, debugging, concurrency and AI-assisted work.</figcaption>
     </figure>
   </section>
 
@@ -353,11 +353,145 @@ follow-up; approving now so this isn't blocked on another round-trip.</code></pr
     </figure>
   </section>
 
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">3. Calibrating the Rubric: One Ordering Rule, Published Standards and the Arithmetic of Review Speed</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Why Days 51, 52 and 60 Scan in Different Orders</h4>
+        <p>
+          The three review funnels in this part do not agree on the order of passes, and that is deliberate. Day 51 starts with races, Day 52 with the signature check, and Figure 60.1 with tenant authorisation. They are applications of one rule: look first where the worst outcome is, weighing how bad it is by how hard it is to undo. Data shown to the wrong tenant cannot be recalled. Money moved twice can be repaired, at a cost. An outage ends when the change is rolled back. A slow page or an awkward abstraction can be fixed next week. Table 60.3 applies the rule to each chapter's change. For a cache, wrong data and a stalled Redis are the worst cases, so races and scale lead. For a webhook, accepting a forged event is worse than any race, so the signature leads.
+        </p>
+
+        <p>
+          Use the five passes of Figure 60.1 when you know nothing about the change, and reorder them in the first minute once you do. The pull request title and the list of touched files are enough: a diff under <code class="inline-code">auth/</code> or a new public route puts authorisation first, a migration or a ledger table puts atomicity and reversibility first, and a new background worker puts bounded resources first. In an interview, say the order you chose and the reason. The choice is itself a signal the interviewer can score, and it explains why you have not yet commented on something they can see.
+        </p>
+
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="t60a-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t60a-cap">Table 60.3. One Ordering Rule, Four Orders.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Change under review</th>
+            <th scope="col">Where the worst outcome is</th>
+            <th scope="col">Order used</th>
+            <th scope="col">Chapter</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">A cache in front of a profile store</th>
+            <td data-label="Where the worst outcome is">Stale or wrong data served from a race; an outage from one slow command</td>
+            <td data-label="Order used">Correctness and races, then scale, then security, then craft</td>
+            <td data-label="Chapter">Day 51</td>
+          </tr>
+          <tr>
+            <th scope="row">A payment webhook handler</th>
+            <td data-label="Where the worst outcome is">Forged or duplicated money movement</td>
+            <td data-label="Order used">Security, then atomicity and idempotency, then money arithmetic, then operations</td>
+            <td data-label="Chapter">Day 52</td>
+          </tr>
+          <tr>
+            <th scope="row">An authentication and tenant API</th>
+            <td data-label="Where the worst outcome is">Another tenant's data returned</td>
+            <td data-label="Order used">Authorisation first, then input handling, then resource limits</td>
+            <td data-label="Chapter">Day 53</td>
+          </tr>
+          <tr>
+            <th scope="row">Unknown, or mixed</th>
+            <td data-label="Where the worst outcome is">Not yet known</td>
+            <td data-label="Order used">The five passes of Figure 60.1</td>
+            <td data-label="Chapter">Day 60</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">What the Published Standards Say</h4>
+        <p>
+          Google's engineering practices guide, linked in the further reading, is the most widely cited public standard, and four of its points bear on this rubric. A reviewer should respond within one business day at most, and a typical change should get several rounds of review within a day. A reviewer in the middle of focused work should not interrupt it, since the guide judges the interruption more expensive than a short wait. A reviewer can approve with comments left for the author to handle, which the guide calls LGTM with Comments, and it suggests labelling severity with prefixes such as Nit, Optional and FYI. When a change is too large to review promptly, the usual response is to ask for it to be split into smaller changes that build on each other.
+        </p>
+
+        <p>
+          Conventional Comments gives the same idea a fixed grammar: a label, optional decorations in brackets, a subject, and then discussion. Its suggested labels include <code class="inline-code">praise</code>, <code class="inline-code">nitpick</code>, <code class="inline-code">suggestion</code>, <code class="inline-code">issue</code>, <code class="inline-code">todo</code> and <code class="inline-code">question</code>, and it describes a nitpick as non-blocking by nature. The decorations <code class="inline-code">(blocking)</code> and <code class="inline-code">(non-blocking)</code> carry the decision this chapter cares about. The two vocabularies overlap, and Nit in Google's guide is nitpick in this one, so pick one for the team and write it down. The label matters less than the rule that every comment states whether it blocks.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">The Arithmetic of Review Latency</h4>
+        <p>
+          The four-hour norm in section 1.1 is stricter than Google's one business day, and the reason is arithmetic. A change that needs three rounds waits three times. At one business day per round the review alone adds three days. At four working hours it adds a day and a half. The second-order effect is larger. When each round costs a day, authors batch more into each pull request to pay the toll less often, larger changes take longer to review and hide more, and the wait grows again. DORA's current model measures delivery with five metrics: change lead time, deployment frequency and failed deployment recovery time for throughput, and change fail rate and deployment rework rate for instability. Review wait sits inside the first, and review quality shows up in the last two.
+        </p>
+
+        <p>
+          The capacity needed is small enough to plan. Take twelve engineers merging three changes each in two days, or 18 a day. If a careful review of a small change takes 20 minutes, the team needs six hours of review a day, which is 30 minutes per person. A team that cannot find that has a prioritisation problem and not a capacity problem. Two practices keep the number honest: a size limit, because review time grows faster than line count, and a rotation or pairing rule, so the queue is not one senior engineer's inbox.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Deciding What Blocks</h4>
+        <p>
+          Most review friction comes from comments whose weight is unclear. Table 60.4 gives six questions that sort a comment, in the order to ask them. The first three describe outcomes that are expensive to reverse, and a yes to any of them blocks. The last three do not block, and one of them should not be a comment at all: anything a formatter or linter can decide belongs in the tool, and raising it by hand tells the author the reviewer's attention went to the wrong place. When author and reviewer still disagree after two rounds, stop writing. A ten-minute conversation settles what a third round would not, and the outcome goes back into the pull request in one sentence so the record is complete. Approving does not end the reviewer's part either. If you approved with open non-blocking comments, check a day later that the ones worth doing were done or turned into tickets, because a team that sees optional comments vanish stops reading them, and then stops writing them.
+        </p>
+
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="t60b-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t60b-cap">Table 60.4. Deciding Whether a Comment Blocks.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Question</th>
+            <th scope="col">If yes</th>
+            <th scope="col">Example</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Would you roll this back if it shipped as written?</th>
+            <td data-label="If yes">Blocking</td>
+            <td data-label="Example">A query without a tenant filter</td>
+          </tr>
+          <tr>
+            <th scope="row">Can it lose, leak or corrupt data that cannot be restored?</th>
+            <td data-label="If yes">Blocking</td>
+            <td data-label="Example">Two writes outside one transaction</td>
+          </tr>
+          <tr>
+            <th scope="row">Does it fix a contract that cannot be changed later without a migration?</th>
+            <td data-label="If yes">Blocking, or agree the migration now</td>
+            <td data-label="Example">A public response field, a column type, an event schema</td>
+          </tr>
+          <tr>
+            <th scope="row">Is it a different design of about equal merit?</th>
+            <td data-label="If yes">Non-blocking; say why you would choose it</td>
+            <td data-label="Example">A helper extracted now or in a follow-up</td>
+          </tr>
+          <tr>
+            <th scope="row">Is it style a tool could enforce?</th>
+            <td data-label="If yes">Not a comment; fix the tool</td>
+            <td data-label="Example">Import order, naming case</td>
+          </tr>
+          <tr>
+            <th scope="row">Is it protection against a future that may not arrive?</th>
+            <td data-label="If yes">Non-blocking</td>
+            <td data-label="Example">Pagination for a list capped at 20 items</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Stating a Finding So It Lands</h4>
+        <p>
+          A blocking comment has four parts, and Listing 60.1 shows them. Name the line. Give the concrete sequence that goes wrong, with two requests or two tenants and an order of events, because a trace can be checked and a feeling cannot. Offer the smallest fix. Then name the test that would have caught it. The prevention step, a lint rule or a shared helper, is a separate follow-up and should be raised as one, since attaching it to the pull request makes the author pay for the whole class of bug. In a 45-minute interview that gives a workable plan: about five minutes to read the description and choose an order, twenty-five on the passes with findings stated in this form, ten on the two or three that matter most and how you would phrase them to the author, and five on prevention. If a pass finds nothing, say that you checked and what you looked for.
+        </p>
+
+        <p>
+          One caution about Table 60.1. Level names such as L5, L6, M1 and M2 differ between companies, and no company publishes a review rubric in this form. The table is a calibration aid built from the behaviours this part has practised. Use it to check your own answers for scope, moving from the bug to the bug class and then to the control that prevents it, and not as a statement of how a particular employer scores.
+        </p>
+
+    </div>
+  </section>
+
   <!-- SECTION 3: 20% CODING BLOCK -->
   <section class="space-y-5 pt-4 border-t border-[var(--border)]">
     <div class="measure space-y-2">
-      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · Part VI Capstone · ~12 Minutes</p>
-      <h3 class="section-heading font-bold">3. Sweep-Line Capstone: <code class="inline-code">The Skyline Problem</code> (LC #218)</h3>
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~12 Minutes</p>
+      <h3 class="section-heading font-bold">4. Sweep-Line Capstone: <code class="inline-code">The Skyline Problem</code> (LC #218)</h3>
       <p class="text-[var(--muted-foreground)]">
         <strong class="text-[var(--foreground)]">LC #218 (The Skyline Problem)</strong> is one of the most famous Hard sweep-line problems in Big Tech interviews. Given rectangular buildings <code class="inline-code">[left, right, height]</code>, return the list of critical <code class="inline-code">[x, y]</code> keypoints where the outer silhouette changes elevation (ending at ground height <code class="inline-code">0</code>).
       </p>
@@ -369,6 +503,15 @@ follow-up; approving now so this isn't blocked on another round-trip.</code></pr
         <li><strong class="text-[var(--foreground)]">Two buildings END at the same <code class="inline-code">x</code>:</strong> Smaller positive <code class="inline-code">+h</code> exits FIRST (e.g., <code class="inline-code">+10 &lt; +15</code>), so the shorter building drops silently underneath the taller one—preventing a bogus drop before the taller exits!</li>
         <li><strong class="text-[var(--foreground)]">One building ENDS and another STARTS at the same <code class="inline-code">x</code>:</strong> Negative enters (<code class="inline-code">-h</code>) ALWAYS sort before positive exits (<code class="inline-code">+h</code>), so the new building enters BEFORE the old exits—preventing a false dip down to ground height <code class="inline-code">0</code>!</li>
       </ol>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">Cost, including the dead entries.</strong> There are <code class="inline-code">2N</code> events and the sort is <code class="inline-code">O(N log N)</code>. Each building height is pushed once and popped at most once, so heap work is also <code class="inline-code">O(N log N)</code> in total, even though one event can trigger several pops. Lazy deletion trades memory for simplicity: the heap may hold heights of buildings that have already ended, but never more than <code class="inline-code">N</code> entries, and a dead entry can only be at the root if nothing live is taller. The <code class="inline-code">delayed</code> counter is keyed by height, which is safe because two buildings of equal height are interchangeable for the maximum.
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">Two other correct designs.</strong> With an ordered multiset, as in C++ or Java, an exit removes its height directly and no tombstones are needed, at the same <code class="inline-code">O(N log N)</code> cost. The divide-and-conquer solution splits the buildings in half, solves each half, and merges the two skylines the way merge sort merges lists, tracking the current height of each side and emitting a point when the larger of the two changes. It also runs in <code class="inline-code">O(N log N)</code> and is the version to offer if asked to avoid a heap.
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">How to test it.</strong> The reference is easy to write: at each distinct x coordinate, take the tallest building with <code class="inline-code">left ≤ x &lt; right</code>, and emit a point when that height differs from the previous one. Listing 60.2 matched this reference on 20,000 random inputs with small coordinates, which makes shared edges and equal heights frequent. Keep the three tie cases from the list above as named tests, since each one fails for a different wrong event order, and add two buildings of equal height that touch end to start, where no point may be emitted at the join.
+      </p>
     </div>
 
     <div>
@@ -473,7 +616,7 @@ def get_skyline(buildings: list[list[int]]) -&gt; list[list[int]]:
 
   <!-- RAPID RETENTION CHECK -->
   <section class="space-y-4 pt-4 border-t border-[var(--border)] measure">
-    <h3 class="section-heading font-bold">4. 3-Minute Rapid Retention Check</h3>
+    <h3 class="section-heading font-bold">5. 3-Minute Rapid Retention Check</h3>
     <div class="space-y-3 text-sm text-[var(--muted-foreground)]">
       <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
         <p class="font-semibold text-[var(--foreground)]">Q1: What is the exact priority scan order a Staff/EM reviewer uses on a live 200-line pull request?</p>
@@ -490,6 +633,14 @@ def get_skyline(buildings: list[list[int]]) -&gt; list[list[int]]:
       <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
         <p class="font-semibold text-[var(--foreground)]">Q4: In LC #218 (The Skyline Problem), why do we encode enter events as <code class="inline-code">(x, -h)</code> and exit events as <code class="inline-code">(x, +h)</code>?</p>
         <p>Ascending tuple sort then processes (1) taller enters before shorter enters at the same <code class="inline-code">x</code>, (2) shorter exits before taller exits at the same <code class="inline-code">x</code>, and (3) all enters before any exits at touching boundaries—preventing every phantom step or false drop to zero automatically!</p>
+      </div>
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q5: Days 51, 52 and 60 scan a pull request in different orders. What single rule produces all three?</p>
+        <p>Look first where the worst outcome is, weighing severity by how hard it is to undo: leaked data, then lost or duplicated money and data, then outages, then slowness and maintainability. A cache change leads with races, a webhook with the signature, and an unknown change with the five default passes.</p>
+      </div>
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q6: A reviewer wants an import reordered and a helper renamed. Blocking, non-blocking, or neither?</p>
+        <p>The import order is neither: a formatter should decide it, so fix the tool. The rename is a non-blocking nitpick unless the name is misleading about behaviour, and the comment should say so in its label.</p>
       </div>
     </div>
   </section>
