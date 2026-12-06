@@ -1,8 +1,8 @@
 # Playbook27 — Complete 90-Day Curriculum Map
 
 **Live eBook:** https://aharita.github.io/playbook27/  
-**Edition Status:** Complete `90/90` chapters (`~252,537` pure prose words · `6,082` code lines · `450` custom inline SVGs) · Synced `2026-12-05`  
-**Realistic Pacing:** The target is **`~50–70 min`** of active study a day (reading + 5 diagrams + coding block). Chapters currently run **`25–65 min`** (median `35 min`), and **`38/90`** are at the target; the rest are being deepened part by part. Full calibration mocks (Days 87–89) take **`3–4 hours`** if run live under onsite timers.  
+**Edition Status:** Complete `90/90` chapters (`~254,177` pure prose words · `6,090` code lines · `450` custom inline SVGs) · Synced `2026-12-05`  
+**Realistic Pacing:** The target is **`~50–70 min`** of active study a day (reading + 5 diagrams + coding block). Chapters currently run **`25–65 min`** (median `35 min`), and **`39/90`** are at the target; the rest are being deepened part by part. Full calibration mocks (Days 87–89) take **`3–4 hours`** if run live under onsite timers.  
 **Market Pulse & Weekly Refresh:** See [MARKET_PULSE.md](./MARKET_PULSE.md) and [WEEKLY_REFRESH.md](./WEEKLY_REFRESH.md).
 
 ---
@@ -86,7 +86,7 @@
 - [x] **[Day 36](https://aharita.github.io/playbook27/day-36.html):** Blueprint #6: Real-Time Collaborative Editing & Presence (WebSockets, Sticky Gateways, CRDT/OT Sync & Heartbeat Storms) — *Coding: LC #105 Construct Binary Tree from Preorder & Inorder* `(~55 min (38m read · 17m code))`
 - [x] **[Day 37](https://aharita.github.io/playbook27/day-37.html):** Blueprint #7: Global Notification & Push Fan-Out Platform (Priority Lanes, Provider Rate Limits, Quiet Hours & Deduplication) — *Coding: LC #124 Binary Tree Maximum Path Sum* `(~50 min (36m read · 14m code))`
 - [x] **[Day 38](https://aharita.github.io/playbook27/day-38.html):** Blueprint #8: Geospatial Dispatch & Proximity Matching (Uber H3 Hexagons, Geohash, PostGIS & Moving-Object Updates) — *Coding: LC #297 Serialize and Deserialize Binary Tree* `(~50 min (35m read · 16m code))`
-- [x] **[Day 39](https://aharita.github.io/playbook27/day-39.html):** Blueprint #9: Global File Sync & Deduplicated Media Pipeline (Content-Addressable Chunks, Presigned S3 URLs, CDN & Delta Sync) — *Coding: LC #212 Word Search II (Trie + Backtracking)* `(~35 min (17m read · 18m code))`
+- [x] **[Day 39](https://aharita.github.io/playbook27/day-39.html):** Blueprint #9: Global File Sync & Deduplicated Media Pipeline (Content-Addressable Chunks, Presigned S3 URLs, CDN & Delta Sync) — *Coding: LC #212 Word Search II (Trie + Backtracking)* `(~50 min (33m read · 19m code))`
 - [x] **[Day 40](https://aharita.github.io/playbook27/day-40.html):** Part IV Synthesis: The 45-Minute Big Tech System Design Pacing Rubric (Meta vs. Google vs. Amazon) & Complete Tree Pattern Map — *Coding: LC #450 Delete Node in a BST* `(~30 min (20m read · 10m code))`
 
 ---

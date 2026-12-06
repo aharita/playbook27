@@ -1,6 +1,6 @@
-<article id="day-39" tabindex="-1" data-part="4" data-nav="Day 39 · Blueprint #9: Global File Sync & Media" data-time="~35 min (17m read · 18m code)" class="space-y-10">
+<article id="day-39" tabindex="-1" data-part="4" data-nav="Day 39 · Blueprint #9: Global File Sync & Media" data-time="~50 min (33m read · 19m code)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 39 of 90 · Part IV: Classic Scale Architectures &amp; Trees · ~17 min reading + ~18 min coding (~35 min total)</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 39 of 90 · Part IV: Classic Scale Architectures &amp; Trees · ~33 min reading + ~19 min coding (~50 min total)</p>
     <h2 class="day-heading font-bold">Blueprint #9: Global File Sync &amp; Deduplicated Media Pipeline (Content-Addressable Chunks, Presigned S3 URLs, CDN &amp; Delta Sync)</h2>
     <p class="text-[var(--muted-foreground)]">
       Master Dropbox, Google Drive, iCloud, and YouTube Upload's signature storage-engineering round: separating control-plane metadata from zero-proxy direct S3/R2 uploads, Content-Defined Chunking (FastCDC) vs. fixed 4 MB blocks, preventing cross-tenant deduplication side-channel attacks, safe CAS garbage collection, and Trie-pruned backtracking (LC #212).
@@ -8,10 +8,10 @@
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~17 Min Reading / ~18 Min Coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~33 Min Reading / ~19 Min Coding</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Split Control Plane from Data Plane strictly:</strong> Never stream 4 GB video uploads through stateless API pods (wastes 2&times; NIC bandwidth and OOMs buffers); clients authenticate to your Metadata Service, receive short-lived <strong class="text-[var(--foreground)]">Presigned Object Storage URLs</strong>, and upload chunks straight to S3/GCS/R2 over TLS!</li>
-      <li><strong class="text-[var(--foreground)]">Content-Addressable Storage (CAS) + FastCDC unlocks delta sync:</strong> Split large files into ~4 MB immutable chunks keyed by <code class="inline-code">SHA-256(chunk_bytes)</code> using <strong class="text-[var(--foreground)]">Content-Defined Chunking (FastCDC / Rabin rolling hash)</strong> so editing 1 byte at the front of a 500 MB file only re-uploads 1 chunk instead of invalidating all 125 blocks!</li>
+      <li><strong class="text-[var(--foreground)]">Content-Addressable Storage (CAS) + FastCDC unlocks delta sync:</strong> Split large files into ~4 MB immutable chunks keyed by <code class="inline-code">SHA-256(chunk_bytes)</code> using <strong class="text-[var(--foreground)]">Content-Defined Chunking (FastCDC / Rabin rolling hash)</strong> so inserting 1 byte at the front of a 500 MB file only re-uploads 1 chunk instead of invalidating all 125 blocks!</li>
       <li><strong class="text-[var(--foreground)]">Never run naive global cross-tenant deduplication without proof-of-ownership:</strong> Telling an untrusted user <em>"skip upload—we already have SHA-256(X)!"</em> creates a catastrophic <strong class="text-[var(--foreground)]">existence oracle side-channel</strong> leaking whether another company holds a confidential contract; scope dedup strictly per tenant/org (or require convergent encryption + cryptographic proof-of-ownership)!</li>
       <li><strong class="text-[var(--foreground)]">Optimistic versioning beats broken distributed file locks:</strong> When two offline laptops edit <code class="inline-code">budget.xlsx</code> simultaneously, detect the <code class="inline-code">base_rev</code> mismatch on commit and materialize an explicit <code class="inline-code">budget (Alice's conflicted copy).xlsx</code> rather than silently overwriting someone's afternoon work!</li>
       <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Word Search II (LC #212)—combining a Prefix Trie with in-place grid backtracking AND dynamic dead-branch Trie pruning to prevent TLE on dense grids.</li>
@@ -27,7 +27,7 @@
     <ul class="list-disc pl-5 space-y-1.5">
       <li><strong class="text-[var(--foreground)]">Scale Assumptions:</strong> <strong>500M total users</strong> (100M DAU, average 3 synced devices/user = 300M sync endpoints). Average daily activity: <strong>200M file uploads/edits/day</strong> (~2,300 avg file commits/sec; <strong>~12,000 peak commits/sec</strong>) averaging 2 MB per delta upload &rarr; <strong>~400 TB new bytes/day (~146 PB/year raw before deduplication &amp; compression)</strong>!</li>
       <li><strong class="text-[var(--foreground)]">Metadata vs. Blob Separation:</strong> File metadata (<code class="inline-code">file_id, parent_folder_id, name, rev_id, chunk_hash_list[], size, acl_id</code>) averages ~1 KB per file. Even for <strong>50 billion files</strong>, total relational metadata is strictly <strong>~50 TB</strong> (easily sharded across PostgreSQL/Vitess/Spanner by <code class="inline-code">namespace_id</code> / <code class="inline-code">org_id</code>!), whereas raw file bytes live at <strong>Exabyte scale</strong> on Erasure-Coded Object Storage (S3 / Dropbox Magic Pocket / Cloudflare R2)!</li>
-      <li><strong class="text-[var(--foreground)]">The FinOps Egress Bombshell (Why CDN + R2 / Private Backbone Matter!):</strong> Serving 5 PB/month of downloads directly off AWS S3 internet egress at ~$0.09/GB costs <strong>$450,000/month ($5.4M/year)</strong> in raw data-transfer fees alone! Routing hot shared media and team assets through an Edge CDN (CloudFront / Fastly / Cloudflare with tiered origin shielding—hitting 85–95% edge cache hit ratio) or zero-egress object storage (Cloudflare R2 / private peering) slashes bandwidth spend by <strong>70–90%</strong>!</li>
+      <li><strong class="text-[var(--foreground)]">The FinOps Egress Bombshell (Why CDN + R2 / Private Backbone Matter!):</strong> Serving 5 PB/month of downloads directly off AWS S3 internet egress at the ~$0.09/GB first-tier list price costs <strong>$450,000/month ($5.4M/year)</strong> in raw data-transfer fees alone! Routing hot shared media and team assets through an Edge CDN (CloudFront / Fastly / Cloudflare with tiered origin shielding—hitting 85–95% edge cache hit ratio) or zero-egress object storage (Cloudflare R2 / private peering) slashes bandwidth spend by <strong>70–90%</strong>!</li>
       <li><strong class="text-[var(--foreground)]">Reliability &amp; Durability Targets:</strong> <strong>99.999999999% (11 nines)</strong> blob durability (cross-AZ Reed-Solomon erasure coding + immutable write-once CAS objects), resumable uploads surviving mobile tunnel drops without restarting a 4 GB file from byte 0, and &lt; 3 seconds cross-device sync notification propagation!</li>
     </ul>
   </section>
@@ -115,7 +115,7 @@
         Splitting large files into <strong>~4 MB chunks</strong> unlocks three superpowers instantly: parallel multi-TCP uploads (saturating gigabit links), chunk-level resume after Wi-Fi drops, and sub-file delta synchronization when only one slide inside a 200 MB presentation changes. Yet naive <strong class="text-[var(--foreground)]">Fixed-Size Chunking</strong> (slicing every exact 4,194,304 bytes) suffers from the devastating <strong class="text-[var(--foreground)]">Boundary-Shift Cascade</strong> (Figure 39.2): insert just <em>one byte</em> at offset 0 of a 400 MB disk image or uncompressed video file, and every single 4 MB boundary shifts right by 1 byte—changing the SHA-256 hash of all 100 chunks and forcing a full 400 MB re-upload!
       </p>
       <p>
-        Production sync engines solve boundary shifting with <strong class="text-[var(--foreground)]">Content-Defined Chunking (CDC)</strong>—specifically <strong class="text-[var(--foreground)]">FastCDC</strong> (Gear-based rolling hash, 5–10&times; faster than classic Rabin fingerprints!). Instead of cutting at fixed byte offsets, a tiny sliding window scans byte-by-byte and emits a chunk boundary strictly when the rolling hash matches a low-bit mask (e.g., <code class="inline-code">(hash &amp; 0x3FFFFF) == 0</code>, bounded by <code class="inline-code">min=1 MB</code> and <code class="inline-code">max=8 MB</code> so chunks average 4 MB). Now inserting 1 byte at offset 0 changes <em>only Chunk #1</em>; the rolling hash hits the exact same byte pattern at boundary #1, keeping Chunks #2 through #100 bit-for-bit identical with <strong>99% upload savings!</strong>
+        Production sync engines solve boundary shifting with <strong class="text-[var(--foreground)]">Content-Defined Chunking (CDC)</strong>—specifically <strong class="text-[var(--foreground)]">FastCDC</strong> (Gear-based rolling hash, about 10&times; faster than Rabin-based chunking and about 3&times; faster than earlier Gear-based chunking in the authors' evaluation). Instead of cutting at fixed byte offsets, a tiny sliding window scans byte-by-byte and emits a chunk boundary strictly when the rolling hash matches a low-bit mask (e.g., <code class="inline-code">(hash &amp; 0x3FFFFF) == 0</code>, bounded by <code class="inline-code">min=1 MB</code> and <code class="inline-code">max=8 MB</code> so chunks average 4 MB). Now inserting 1 byte at offset 0 changes <em>only Chunk #1</em>; the rolling hash hits the exact same byte pattern at boundary #1, keeping Chunks #2 through #100 bit-for-bit identical with <strong>99% upload savings!</strong>
       </p>
     </div>
 
@@ -186,7 +186,7 @@
             <th scope="row">FastCDC (1–8 MB Variable)</th>
             <td data-label="Impact"><strong>70–99% delta savings</strong> on edited docs, VM images &amp; archives</td>
             <td data-label="Overhead">Fast ~2 GB/s Gear hash on client CPU</td>
-            <td data-label="Sweet Spot">Dropbox / Google Drive / Backup sync clients</td>
+            <td data-label="Sweet Spot">Backup and sync clients whose files change in the middle (Dropbox itself uses fixed 4 MB blocks)</td>
           </tr>
           <tr>
             <th scope="row">S3 + CloudFront / R2 Zero-Egress</th>
@@ -374,31 +374,135 @@ export async function commitUpload(
   sessionId: string,
   actorName: string,
   deps: { db: MetadataDb; s3: S3Verifier }
-) {
+): Promise&lt;CommitResult&gt; {
   const session = await deps.db.getUploadSession(orgId, sessionId);
+  if (session.result) return session.result;
+  if (session.expiresAtMs &lt;= Date.now()) return { status: "SESSION_EXPIRED" };
   await deps.s3.verifyAllChunksPresent(orgId, session.chunks);
 
-  // Optimistic CAS update on file head revision — fork cleanly on concurrent offline edit!
-  const updated = await deps.db.tryAdvanceRevision(session.fileId, session.baseRev, session.chunks);
-  if (updated) {
-    return { status: "COMMITTED", newRev: session.baseRev + 1 };
-  }
-  const conflictId = await deps.db.createConflictedCopy(session.fileId, actorName, session.chunks);
-  return { status: "CONFLICT_FORKED", conflictFileId: conflictId };
+  return deps.db.transaction(async (tx) =&gt; {
+    const locked = await tx.lockUploadSession(orgId, sessionId);
+    if (locked.result) return locked.result;
+
+    const advanced = await tx.tryAdvanceRevision(session.fileId, session.baseRev, session.chunks);
+    const result: CommitResult = advanced
+      ? { status: "COMMITTED", newRev: session.baseRev + 1 }
+      : {
+          status: "CONFLICT_FORKED",
+          conflictFileId: await tx.createConflictedCopy(session.fileId, actorName, session.chunks),
+        };
+    await tx.saveSessionResult(sessionId, result);
+    return result;
+  });
 }</code></pre>
+    </div>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+        <p>
+          The commit in Listing 39.1 is written to be retried. A client that times out waiting for the response sends the same commit again, and by then its own first attempt has advanced the revision, so a second attempt that simply compared revisions would see a mismatch and create a conflicted copy of the user's own file. The session therefore stores its result: the handler returns a stored result at once, and inside the transaction it locks the session row and checks again, so two simultaneous retries also agree. The expiry check ties the session to garbage collection: a session lives for hours, far less than the 7-day grace window, so a chunk that the init step reported as present cannot be swept before the commit that references it.
+        </p>
+
+  </section>
+
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">3. The Sync Client, Storage Economics and the Details Behind the Handshake</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">What the Client Does Between Uploads</h4>
+        <p>
+          Most of the complexity of a sync product is on the device. The client keeps a local database with one row per file: path, size, modification time, the chunk list and the last server revision it has seen. A file-system watcher tells it what changed, and a periodic full scan catches what the watcher missed, because watchers drop events under load and do not run while the app is closed. A changed file is re-chunked, and only chunks whose hashes are not in the local database are candidates for upload.
+        </p>
+
+        <p>
+          The other direction is a cursor, not a push of content. The server keeps an ordered journal of changes per namespace. Dropbox describes a namespace as the root of a directory tree: each user owns one and every shared folder is another, mounted into the namespaces of its members, so a file is identified by a namespace and a relative path. The client holds a long poll or socket that says only "this namespace changed". It then asks for journal entries after its cursor, downloads the chunks it lacks, assembles the file under a temporary name, and renames it into place so that no application ever sees a half-written file. Because the notification carries no data, losing one costs nothing: the next poll returns everything after the cursor. This is also what limits the fan-out when one file is saved in a folder with 5,000 members: 5,000 small notifications and then 5,000 fetches of the same immutable chunks, spread out by a random delay and served from cache.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Paths Are Not Identities</h4>
+        <p>
+          Model the tree as nodes with a stable ID and a parent pointer, not as rows keyed by full path. Renaming a folder that holds a million files is then one row update, and a client that was editing a file inside it while offline still commits against the same file ID. Path-keyed designs turn that rename into a million writes and break every concurrent edit beneath it. The model has its own conflicts, which the commit protocol does not cover. Two devices can create different files with the same name in one folder, which is resolved by keeping both and renaming one. A file can be edited on one device and deleted on another, where the usual rule is that the edit wins and the file comes back. And names that differ only by letter case are distinct on one operating system and the same file on another, so the server enforces case-insensitive uniqueness within a folder even when the first client did not need it.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">What Deduplication and Chunk Size Buy</h4>
+        <p>
+          Chunk size is a trade between three costs. Smaller chunks find more duplicate data and re-send less after an edit, and they multiply metadata: at 4 MB a 1 TB account is about 250,000 chunk references, and at 64 KB it is 16 million. They also multiply object-store requests, which are billed per call. Larger chunks reverse all three. Content-defined chunking is only worth its CPU for files that are modified in the middle; photos and videos are written once and never edited in place, so fixed blocks lose nothing there, which is the choice Dropbox documents (every file is split into 4 MB blocks). Whichever you choose, billions of small objects are expensive to list and to delete one at a time, so large systems pack many chunks into bigger container files and keep an index from chunk hash to container and offset; garbage collection then rewrites a container when enough of it is dead.
+        </p>
+
+        <p>
+          Scoping deduplication to one organization gives up very little. Most duplicate data is within a tenant: the same deck in forty inboxes, successive versions of one file, the same installer on every laptop. Cross-tenant savings come mostly from public files, and the price is the existence oracle described earlier. Convergent encryption, where the key is derived from the content so that identical files encrypt identically, keeps global deduplication possible and keeps the leak too: anyone who can guess a file's content can confirm that someone stores it.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Durability Is Bought with Redundancy and Repair</h4>
+        <p>
+          Eleven nines is not a property of a disk; it is the result of how many independent failures the layout survives and how quickly a lost piece is rebuilt. Table 39.3 compares the usual layouts for this chapter's 400 TB of new data a day. Erasure coding halves the raw storage of three replicas while tolerating more losses, and it pays at repair time: rebuilding one fragment means reading several others, so a failed disk causes a burst of cross-node traffic, and reading through a failure is slower. The common arrangement is to replicate data while it is new and hot and to convert it to an erasure-coded layout once it is cold, with fragments spread across zones so that losing a zone removes no more fragments than the code tolerates.
+        </p>
+
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="t39a-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t39a-cap">Table 39.3. Replication and Erasure Coding for 400 TB of New Data per Day.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Scheme</th>
+            <th scope="col">Raw Bytes Stored per Day</th>
+            <th scope="col">Fragments It Can Lose</th>
+            <th scope="col">Cost of Repairing One Lost Fragment</th>
+            <th scope="col">Typical Use</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">3 full replicas</th>
+            <td data-label="Raw Bytes Stored per Day">1,200 TB (3.0&times;)</td>
+            <td data-label="Fragments It Can Lose">2</td>
+            <td data-label="Cost of Repairing One Lost Fragment">Copy one replica</td>
+            <td data-label="Typical Use">Metadata, small or very hot objects</td>
+          </tr>
+          <tr>
+            <th scope="row">Reed-Solomon 6 data + 3 parity</th>
+            <td data-label="Raw Bytes Stored per Day">600 TB (1.5&times;)</td>
+            <td data-label="Fragments It Can Lose">3</td>
+            <td data-label="Cost of Repairing One Lost Fragment">Read 6 fragments to rebuild 1</td>
+            <td data-label="Typical Use">Bulk blob storage</td>
+          </tr>
+          <tr>
+            <th scope="row">Reed-Solomon 10 data + 4 parity</th>
+            <td data-label="Raw Bytes Stored per Day">560 TB (1.4&times;)</td>
+            <td data-label="Fragments It Can Lose">4</td>
+            <td data-label="Cost of Repairing One Lost Fragment">Read 10 fragments to rebuild 1</td>
+            <td data-label="Typical Use">Cold data, where repair traffic is acceptable</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+        <p>
+          Redundancy protects against hardware and not against your own software. A garbage collector with a bug deletes all copies at once. That is why the sweep is conservative and reversible: it works from a snapshot of the reference table, deletes only chunks that are both unreferenced and older than the grace window, re-checks the reference immediately before deleting, and moves data to a tombstoned state (or relies on object versioning) for a further period before the bytes are gone. Run the mark phase in report-only mode after every change to it, and alert when the volume it wants to delete is far from the usual daily figure.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Encryption and Tenant Isolation</h4>
+        <p>
+          Encrypt chunks with a data key per organization, itself wrapped by a key in a key-management service. This costs nothing in deduplication, which is already per organization, and it gives offboarding a clean meaning: destroying the organization's key makes every one of its chunks unreadable at once, long before the sweeper has deleted the objects. End-to-end encryption, where only clients hold the keys, is a different product: the server can no longer deduplicate across users, generate previews, scan for malware or search content, and each of those features has to move to the client or be dropped. Name that trade if the interviewer asks for it; do not present it as a setting.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Downloads and the CDN</h4>
+        <p>
+          A chunk named by its hash never changes, so it can be cached indefinitely, and the cache key needs no version. Authorization is the difficulty: the object is immutable and the right to read it is not. Keep the bucket private and have the metadata service issue short-lived signed URLs or signed cookies after checking the caller's access to the file, so that revoking a share takes effect when the current signature expires, in minutes. The CDN validates the signature at the edge and serves the cached bytes. For video, the player requests byte ranges or segments, so the same rules apply to each piece and a viewer who stops after ten seconds never downloads the rest.
+        </p>
+
     </div>
   </section>
 
   <!-- SECTION 3: 20% CODING BLOCK -->
   <section class="space-y-5 pt-4 border-t border-[var(--border)]">
     <div class="measure space-y-2">
-      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~18 Minutes</p>
-      <h3 class="section-heading font-bold">3. Trees &amp; Tries Mastery #9: Trie-Pruned Backtracking (<code class="inline-code">Word Search II</code> LC #212)</h3>
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~19 Minutes</p>
+      <h3 class="section-heading font-bold">4. Trees &amp; Tries Mastery #9: Trie-Pruned Backtracking (<code class="inline-code">Word Search II</code> LC #212)</h3>
       <p class="text-[var(--muted-foreground)]">
         <strong class="text-[var(--foreground)]">LC #212 (Word Search II)</strong> is one of Google, Meta, and Amazon's sharpest Hard coding benchmarks—combining Day 24's Prefix Trie with 2D grid DFS backtracking. Running independent Word Search I (LC #79) per word across 30,000 target words explodes into <code class="inline-code">O(W &times; M &times; N &times; 3<sup>L</sup>)</code> and times out immediately!
       </p>
       <p class="text-[var(--muted-foreground)]">
         Instead, insert all target words into a single <strong class="text-[var(--foreground)]">Prefix Trie</strong> so one single DFS sweep from each cell explores <em>all</em> matching words simultaneously, aborting instantly whenever the next grid character is absent from <code class="inline-code">node.children</code>. Then apply the two <strong class="text-[var(--foreground)]">Staff-level optimizations</strong> that separate clean passes from TLE: (1) mark the current cell in-place as <code class="inline-code">"#"</code> before recursing and restore it on backtrack (zero <code class="inline-code">visited</code> hash-set overhead!), and (2) <strong class="text-[var(--foreground)]">Dynamic Dead-Leaf Trie Pruning</strong>—once you match <code class="inline-code">nxt.word</code>, clear it to <code class="inline-code">None</code> (preventing duplicates) AND delete <code class="inline-code">node.children[ch]</code> whenever <code class="inline-code">nxt.children</code> becomes empty! That shrinks the Trie monotonically toward zero during the search, slashing worst-case runtime by 50&times;!
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        State the complexity precisely when asked. With an <code class="inline-code">M &times; N</code> board and words up to length <code class="inline-code">L</code>, each start cell explores at most 4 directions for the first step and 3 for every later one, so the bound is <code class="inline-code">O(M &times; N &times; 4 &times; 3^(L-1))</code>, independent of the number of words; building the trie costs the total number of characters. Storing the whole word at its final trie node, and clearing it when found, gives two things at once: no string is built during the search, and a word that appears twice on the board is reported once.
       </p>
     </div>
 
@@ -509,12 +613,14 @@ def find_words(board: list[list[str]], words: list[str]) -&gt; list[str]:
 
   <!-- SECTION 4: RAPID RETENTION CHECK -->
   <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
-    <h3 class="section-heading font-bold">4. 3-Minute Rapid Retention Check</h3>
+    <h3 class="section-heading font-bold">5. 3-Minute Rapid Retention Check</h3>
     <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Why does Content-Defined Chunking (FastCDC) dramatically beat fixed 4 MB chunking for edited files?</strong> Inserting 1 byte at offset 0 shifts every fixed 4 MB boundary (100% cache miss), whereas FastCDC anchors boundaries to content rolling-hash cutpoints so only Chunk #1 changes and 99% of downstream blocks deduplicate cleanly.</li>
       <li><strong class="text-[var(--foreground)]">Why is global cross-tenant chunk deduplication a critical security vulnerability?</strong> Skipping upload for a hash already uploaded by another company creates an existence-oracle side channel leaking confidential files; scope dedup strictly per tenant/org or enforce convergent encryption + proof-of-ownership!</li>
       <li><strong class="text-[var(--foreground)]">Why does naive real-time refcounting risk corrupting files in a Content-Addressable Store?</strong> A concurrent delete can drop <code class="inline-code">ref_count</code> to 0 and erase an S3 chunk right between another client's dedup check and manifest commit; use Mark-and-Sweep GC with a 7-day <code class="inline-code">last_referenced_at</code> grace window instead!</li>
       <li><strong class="text-[var(--foreground)]">In LC #212 (Word Search II), what single optimization eliminates TLE on adversarial repeated-character grids?</strong> Dynamically pruning exhausted leaf nodes upward from the Trie (<code class="inline-code">if not nxt.children: del parent.children[ch]</code>) as DFS unwinds so already-found branches are never re-traversed.</li>
+      <li><strong class="text-[var(--foreground)]">A client times out on commit and retries. Why must the upload session store its result?</strong> The first attempt already advanced the revision, so a retry that compared revisions again would see a mismatch and fork a conflicted copy of the user's own file. The handler returns the stored result, and checks it again under a row lock inside the transaction so that simultaneous retries agree.</li>
+      <li><strong class="text-[var(--foreground)]">Why is the file tree modelled as IDs with parent pointers and not as rows keyed by path?</strong> A folder rename becomes one row update instead of one per descendant, and offline edits inside the folder still commit against the same file ID.</li>
     </ol>
   </section>
 
@@ -522,7 +628,7 @@ def find_words(board: list[list[str]], words: list[str]) -&gt; list[str]:
     <h3 class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">Optional Further Reading</h3>
     <ul class="list-disc pl-5 space-y-1">
       <li><a href="https://dropbox.tech/infrastructure/inside-the-magic-pocket" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Dropbox Tech — Inside Magic Pocket (Exabyte Erasure-Coded Block Storage)</a> — Separating control-plane metadata from immutable content-addressed block storage.</li>
-      <li><a href="https://www.usenix.org/conference/atc16/technical-sessions/presentation/xia" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">USENIX ATC — FastCDC: A Fast and Efficient Content-Defined Chunking Approach</a> — Gear rolling-hash chunking delivering 5–10&times; speedup over Rabin fingerprints.</li>
+      <li><a href="https://www.usenix.org/conference/atc16/technical-sessions/presentation/xia" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">USENIX ATC — FastCDC: A Fast and Efficient Content-Defined Chunking Approach</a> — Gear rolling-hash chunking delivering about 10&times; speedup over Rabin-based chunking.</li>
       <li><a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/using-presigned-url.html" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">AWS S3 Docs — Zero-Proxy Presigned URLs, Checksum Locking &amp; Multipart Lifecycle Rules</a> — Production upload security and orphan-part FinOps hygiene.</li>
     </ul>
   </section>
