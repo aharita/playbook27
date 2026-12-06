@@ -2,7 +2,7 @@
   <header class="space-y-3 measure">
     <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 40 of 90 · Part IV Synthesis: Classic Scale Architectures &amp; Trees · ~37 min reading + ~11 min coding (~50 min total)</p>
     <h2 class="day-heading font-bold">Part IV Synthesis: The 45-Minute Big Tech System Design Pacing Rubric (Meta vs. Google vs. Amazon) &amp; Complete Tree Pattern Map</h2>
-    <p class="text-[var(--muted-foreground)]">
+        <p class="text-[var(--muted-foreground)]">
       Consolidate all nine internet-scale blueprints (Days 31–39) into a disciplined, repeatable 45-minute execution clock calibrated to Meta M1/E6, Google L6/L7, Amazon SDM, and Stripe rubrics—eliminating down-leveling pacing traps, linking every prompt to its killer invariant, and mastering BST Deletion (LC #450).
     </p>
   </header>
@@ -21,10 +21,10 @@
   <!-- SECTION 1 -->
   <section class="measure space-y-4 text-[var(--muted-foreground)]">
     <h3 class="section-heading font-bold text-[var(--foreground)]">1. Why Experienced Engineers Get Down-Leveled to L5—and the 45-Minute Clock That Fixes It</h3>
-    <p>
+        <p>
       In candidate and interviewer accounts of Big Tech loops, the most painful outcome for an engineer with 15+ years of real-world production leadership is not a flat rejection—it is a <strong class="text-[var(--foreground)]">Senior (L5/E5) down-level</strong> caused by running out of time before demonstrating Staff/EM depth. When an interviewer says <em>"Design a global notification system"</em> or <em>"Design a payment ledger,"</em> they intentionally hand you an ambiguous 10-word prompt to test whether <strong>you drive the room</strong> like an L6/L7 owner or wait passively for hints like an L4/L5 implementer.
     </p>
-    <p>
+        <p>
       Treat the 45-minute clock as a hard SLA (Figure 40.1). Literally write timestamps in the corner of your Excalidraw/whiteboard (<code class="inline-code">04 · 08 · 18 · 38 · 45</code>) and narrate transitions cleanly out loud: <em>"Now that we have a working end-to-end write and read path at minute 17, I see three critical bottlenecks that will break at 250K QPS—celebrity fan-out skew, cache memory economics, and ranker timeouts. Let's drill into #1 and #2 first; does that align with what you'd like to explore?"</em> That single sentence signals <strong class="text-[var(--foreground)]">executive composure, proactive bottleneck identification, and collaborative alignment</strong> in ten seconds!
     </p>
     <ul class="list-disc pl-5 space-y-1.5">
@@ -96,7 +96,7 @@
   <section class="space-y-5">
     <h3 class="section-heading font-bold">2. Company Rubric Calibration (Meta vs. Google vs. Amazon vs. Stripe) &amp; Complete Blueprint Map</h3>
     <div class="measure space-y-4 text-[var(--muted-foreground)]">
-      <p>
+            <p>
         Not all system design interviews grade the same dimension equally. Presenting a 15-minute Raft quorum proof in a Meta Product Architecture round loses points for over-engineering, whereas hand-waving consistency invariants in a Google L6 Infrastructure round triggers an instant down-level! Before every onsite, tune your emphasis to what each company's interviewers tend to weigh (Figure 40.2). These profiles are compiled from the companies' public preparation pages and from candidate reports; none of them publishes a scoring rubric, so confirm the format of each round with your recruiter:
       </p>
       <ul class="list-disc pl-5 space-y-1.5">
@@ -187,7 +187,7 @@
           <rect x="10" y="82" width="208" height="64" rx="6" fill="var(--content)" stroke="var(--chart-2)" stroke-width="1.2" />
           <text x="20" y="99" fill="var(--chart-2)" font-weight="700" font-size="8.8">D34 · Global Payment Ledger</text>
           <text x="20" y="115" fill="var(--foreground)">Bottleneck: Zero-sum &amp; fee locks</text>
-          <text x="20" y="131" fill="var(--success)" font-weight="700">Split-Plane + Sub-Shards + 3-Way Recon</text>
+          <text x="20" y="131" fill="var(--success)" font-weight="700">Split-Plane + Sub-Shards + Recon</text>
 
           <rect x="226" y="82" width="208" height="64" rx="6" fill="var(--content)" stroke="var(--chart-2)" stroke-width="1.2" />
           <text x="236" y="99" fill="var(--chart-2)" font-weight="700" font-size="8.8">D35 · Real-Time Analytics / Top-K</text>
@@ -197,7 +197,7 @@
           <rect x="442" y="82" width="208" height="64" rx="6" fill="var(--content)" stroke="var(--chart-2)" stroke-width="1.2" />
           <text x="452" y="99" fill="var(--chart-2)" font-weight="700" font-size="8.8">D36 · Collab Editing &amp; Presence</text>
           <text x="452" y="115" fill="var(--foreground)">Bottleneck: Convergence &amp; O(N&sup2;)</text>
-          <text x="452" y="131" fill="var(--success)" font-weight="700">WS Edge + CRDT Actors + Viewport Sub</text>
+          <text x="452" y="131" fill="var(--success)" font-weight="700">WS Edge + CRDT + Viewport Sub</text>
 
           <!-- Row 3 -->
           <rect x="10" y="154" width="208" height="64" rx="6" fill="var(--content)" stroke="var(--warning)" stroke-width="1.2" />
@@ -378,7 +378,8 @@ export const SYSTEM_DESIGN_45M_PROTOCOL = {
 
       <h4 class="font-bold text-[var(--foreground)] text-lg">Minutes 4&ndash;8: Math That Changes a Box</h4>
         <p>
-          If 1% of viewers send one message every 10 seconds, the platform receives 10M &times; 0.01 / 10 = 10,000 messages a second, which is small, and at 200 bytes each it is 2 MB a second, about 173 GB a day of history. The write side is not the problem. Now the largest channel: 1M viewers produce 1,000 messages a second, and delivering each to every viewer is 1B deliveries a second. No person reads 1,000 messages a second, so this is not a scaling target to hit; it is a product decision to make. Cap what a viewer receives at about 20 messages a second, batched into 5 frames. That is 5M frames a second for the one channel, and at about 1 KB per frame, 5 GB a second of egress, or 40 Gbps. This calculation changed two boxes: there must be a sampling stage in front of large rooms, and egress, not storage or compute, is the cost to watch. Table 40.3 lists the shortcuts that make this arithmetic quick.
+          If 1% of viewers send one message every 10 seconds, the platform receives 10M &times; 0.01 / 10 = 10,000 messages a second, which is small, and at 200 bytes each it is 2 MB a second, about 173 GB a day of history. The write side is not the problem. Now the largest channel: 1M viewers produce 1,000 messages a second, and delivering each to every viewer is 1B deliveries a second. No person reads 1,000 messages a second, so this is not a scaling target to hit; it is a product decision to make.</p>
+        <p>Cap what a viewer receives at about 20 messages a second, batched into 5 frames. That is 5M frames a second for the one channel, and at about 1 KB per frame, 5 GB a second of egress, or 40 Gbps. This calculation changed two boxes: there must be a sampling stage in front of large rooms, and egress, not storage or compute, is the cost to watch. Table 40.3 lists the shortcuts that make this arithmetic quick.
         </p>
 
     </div>
@@ -516,7 +517,12 @@ export const SYSTEM_DESIGN_45M_PROTOCOL = {
 
     <div>
       <p class="code-caption">Listing 40.2 · Python — LC #450 Delete Node in a BST (Clean 3-Case Recursive O(h) Solution)</p>
-<pre class="book-code"><code class="language-python">def delete_node(root: Optional[TreeNode], key: int) -&gt; Optional[TreeNode]:
+<pre class="book-code"><code class="language-python">from __future__ import annotations
+
+from typing import Optional
+
+
+def delete_node(root: Optional[TreeNode], key: int) -&gt; Optional[TreeNode]:
     """
     LC #450: Locate `key` in O(h), then resolve 0/1/2-child deletion preserving BST invariant.
     For 2 children: swap value with In-Order Successor (leftmost of right subtree) and

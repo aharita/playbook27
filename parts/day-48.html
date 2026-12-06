@@ -2,7 +2,7 @@
   <header class="space-y-3 measure">
     <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 48 of 90 · Part V: AI/ML Infrastructure &amp; Graphs · ~35 min reading + ~16 min coding (~50 min total)</p>
     <h2 class="day-heading font-bold">AI Blueprint #8: Multimodal Voice &amp; Video Real-Time AI Streaming (WebRTC, VAD Turn-Taking, Speculative Tool Calls &amp; Sub-500ms E2E)</h2>
-    <p class="text-[var(--muted-foreground)]">
+        <p class="text-[var(--muted-foreground)]">
       Master OpenAI Realtime, Google Gemini Live, and LiveKit's signature 2026–2027 architecture round: engineering sub-500ms human-cadence voice loops over UDP WebRTC instead of TCP WebSockets, Cascaded Streaming vs. Native Speech-to-Speech trade-offs, semantic turn detection, instant barge-in cancellation, and Minimum Spanning Trees (LC #1584).
     </p>
   </header>
@@ -21,7 +21,7 @@
   <!-- SECTION 1 -->
   <section class="measure space-y-4 text-[var(--muted-foreground)]">
     <h3 class="section-heading font-bold text-[var(--foreground)]">1. Human Conversational Physics, Bandwidth Math &amp; Why WebSockets Fail Over Cellular</h3>
-    <p>
+        <p>
       "Design a Real-Time Multimodal Voice &amp; Video AI Assistant (Customer Support Agent, Live Tutor, or Gemini Live / ChatGPT Voice)" tests a uniquely unforgiving constraint: <strong class="text-[var(--foreground)]">human conversation breaks down psychologically above 500–700 milliseconds of turn-response latency</strong>! Above 800 ms, humans assume the other party didn't hear them, start repeating themselves, collide directly with the delayed bot audio, and hang up in frustration. Anchor your design with crisp real-time media and latency math:
     </p>
     <ul class="list-disc pl-5 space-y-1.5">
@@ -114,13 +114,13 @@
     <h3 class="section-heading font-bold">2. Pipeline Overlapping, Semantic Turn-Taking, Barge-In &amp; Tool Latency Masking</h3>
     <div class="measure space-y-4 text-[var(--muted-foreground)]">
       <h4 class="font-bold text-[var(--foreground)] text-lg">2.1 Breaking the 2.5-Second Wall: Clause-Level Overlapping vs. Native Speech-to-Speech</h4>
-      <p>
+            <p>
         If a naive developer chains REST APIs sequentially—wait for user to finish (400 ms) &rarr; upload WAV to Whisper (500 ms) &rarr; wait for entire LLM paragraph (1,200 ms) &rarr; synthesize full MP3 in TTS (600 ms)—the user endures <strong>2.7 seconds of dead silence</strong> after every sentence!
       </p>
-      <p>
+            <p>
         Achieve natural ~480 ms turn-around inside a <strong class="text-[var(--foreground)]">Cascaded Streaming Pipeline</strong> by overlapping every single stage continuously (Figure 48.2): stream raw 20 ms audio frames live into a streaming ASR model (Deepgram Nova / Speechmatics / Whisper-Streaming) so the transcript is 95% complete the <em>moment</em> the user stops talking (~100 ms finalization!). Immediately stream LLM tokens into a <strong class="text-[var(--foreground)]">Clause/Punctuation Splitter</strong>—the very instant the first short speakable clause finishes (e.g., <em>"Sure, let me check that for you."</em>, complete about 40 ms after the 180 ms TTFT), flush it over an already-warm persistent WebSocket to a streaming neural TTS engine (Cartesia / ElevenLabs Flash) emitting First-Audio-Byte in ~75 ms! While the user's ears hear Clause #1, the LLM and TTS are already streaming Clauses #2 and #3 behind it!
       </p>
-      <p>
+            <p>
         When should you pick <strong class="text-[var(--foreground)]">Native Multimodal Speech-to-Speech (S2S)</strong> (Gemini Live / OpenAI Realtime) instead of Cascaded? Native S2S skips intermediate text transcription completely—cutting latency down to <strong>~280–350 ms</strong> AND hearing laughter, sarcasm, sighs, and background urgency directly from audio tokens! However, regulated enterprises (banking, healthcare) still frequently choose Cascaded when they need deterministic VPC PII redaction (Day 47), strict word-for-word legal disclaimers, custom brand voice cloning, or cheaper swap-in LLMs!
       </p>
     </div>
@@ -205,7 +205,7 @@
 
     <div class="measure space-y-4 text-[var(--muted-foreground)]">
       <h4 class="font-bold text-[var(--foreground)] text-lg">2.2 Semantic End-of-Turn Detection, Instant Barge-In &amp; Speculative Tool Masking</h4>
-      <p>
+            <p>
         Two UX engineering details separate uncanny-valley voice bots from genuinely magical conversational systems (Figures 48.3 &amp; 48.4):
       </p>
       <ul class="list-disc pl-5 space-y-2">
@@ -394,7 +394,8 @@ export function textHeardBy(clauses: SpokenClause[], playedMs: number): string {
   return heard.trim();
 }</code></pre>
       <p class="text-[var(--muted-foreground)]">
-        The listing separates what was synthesised from what was heard. A streaming TTS engine produces audio several times faster than real time, so three seconds of speech can be queued within a few hundred milliseconds, long before the user hears the end of it. Each clause therefore records where its audio starts on the turn's timeline and how long it lasts, and <code class="inline-code">flushPlaybackQueue</code> returns how many milliseconds of this turn were actually played. <code class="inline-code">textHeardBy</code> keeps whole clauses that finished playing and cuts the clause in progress at a word boundary in proportion to elapsed audio; a clause still being synthesised is dropped. The caller stores that text as the assistant's turn. Production systems replace the proportional cut with the word timestamps their TTS engine returns. OpenAI's Realtime API documents the same problem and offers a truncate event carrying the played position in milliseconds. The loop also catches the rejection an aborted stream throws, so a barge-in does not surface as an error.
+        The listing separates what was synthesised from what was heard. A streaming TTS engine produces audio several times faster than real time, so three seconds of speech can be queued within a few hundred milliseconds, long before the user hears the end of it. Each clause therefore records where its audio starts on the turn's timeline and how long it lasts, and <code class="inline-code">flushPlaybackQueue</code> returns how many milliseconds of this turn were actually played.</p>
+      <p class="text-[var(--muted-foreground)]"><code class="inline-code">textHeardBy</code> keeps whole clauses that finished playing and cuts the clause in progress at a word boundary in proportion to elapsed audio; a clause still being synthesised is dropped. The caller stores that text as the assistant's turn. Production systems replace the proportional cut with the word timestamps their TTS engine returns. OpenAI's Realtime API documents the same problem and offers a truncate event carrying the played position in milliseconds. The loop also catches the rejection an aborted stream throws, so a barge-in does not surface as an error.
       </p>
     </div>
   </section>

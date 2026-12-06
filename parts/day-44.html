@@ -2,7 +2,7 @@
   <header class="space-y-3 measure">
     <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 44 of 90 · Part V: AI/ML Infrastructure &amp; Graphs · ~35 min reading + ~13 min coding (~50 min total)</p>
     <h2 class="day-heading font-bold">AI Blueprint #4: GPU Inference Serving at Scale (vLLM PagedAttention, SGLang RadixAttention, Continuous Batching &amp; P/D Disaggregation)</h2>
-    <p class="text-[var(--muted-foreground)]">
+        <p class="text-[var(--muted-foreground)]">
       Master NVIDIA, Meta, OpenAI, Anthropic, and Google's flagship AI systems round: deriving HBM memory-bandwidth physics from first principles, eliminating GPU fragmentation with PagedAttention and RadixAttention, decoupling TTFT from TPOT via Prefill-Decode Disaggregation + RDMA NIXL transport, speculative decoding, and Reverse Multi-Source Graph Traversal (LC #417).
     </p>
   </header>
@@ -21,7 +21,7 @@
   <!-- SECTION 1 -->
   <section class="measure space-y-4 text-[var(--muted-foreground)]">
     <h3 class="section-heading font-bold text-[var(--foreground)]">1. First-Principles GPU Inference Physics (The Math That Wins NVIDIA &amp; Frontier Lab Loops)</h3>
-    <p>
+        <p>
       "Design a High-Throughput Self-Hosted LLM Inference Platform serving a 70B-parameter (or 671B MoE) model at 100K+ tokens/sec" instantly separates systems engineers who understand <strong class="text-[var(--foreground)]">hardware roofline physics</strong> from candidates who merely name-drop GPUs. Do three rapid back-of-the-envelope calculations at the whiteboard before drawing a single box:
     </p>
     <ul class="list-disc pl-5 space-y-1.5">
@@ -101,10 +101,10 @@
     <h3 class="section-heading font-bold">2. Continuous Batching, PagedAttention vs. RadixAttention &amp; Speculative Decoding</h3>
     <div class="measure space-y-4 text-[var(--muted-foreground)]">
       <h4 class="font-bold text-[var(--foreground)] text-lg">2.1 Static Batching Waste vs. Continuous Iteration-Level Batching &amp; Chunked Prefill</h4>
-      <p>
+            <p>
         Classic ML inference servers (like legacy Triton static batchers for ResNet images) assemble a batch of 8 requests and hold all 8 GPU slots hostage until the <em>single longest request</em> emits <code class="inline-code">&lt;EOS&gt;</code>! If Request A finishes in 15 tokens while Request B runs 800 tokens, Slot A burns 785 empty pad iterations doing zero useful work—wasting &gt; 60% of your $30,000 H100!
       </p>
-      <p>
+            <p>
         <strong class="text-[var(--foreground)]">Continuous (Iteration-Level) Batching</strong> (Orca / vLLM / SGLang — Figure 44.2) reschedules the active GPU batch at <em>every single forward-pass step</em> (~18 ms): the exact microsecond Request A emits <code class="inline-code">&lt;EOS&gt;</code>, its KV pages return to the free pool and queued Request E slots straight into the very next step! On monolithic (non-disaggregated) clusters, pairing Continuous Batching with <strong class="text-[var(--foreground)]">Chunked Prefill</strong> slices an incoming 16,384-token prompt into 512-token micro-chunks interleaved cleanly alongside active decode tokens—preventing massive TTFT bursts from freezing interactive TPOT streams!
       </p>
     </div>
@@ -147,7 +147,7 @@
 
     <div class="measure space-y-4 text-[var(--muted-foreground)]">
       <h4 class="font-bold text-[var(--foreground)] text-lg">2.2 PagedAttention (vLLM) vs. RadixAttention (SGLang) &amp; Speculative Decoding</h4>
-      <p>
+            <p>
         Even with Continuous Batching, early serving engines pre-allocated one giant <em>contiguous</em> HBM slab sized for <code class="inline-code">max_seq_len</code> (say 32K tokens) per request because output length is unknown ahead of time—leaving <strong>60–80% of GPU HBM stranded in internal and external fragmentation!</strong>
       </p>
       <ul class="list-disc pl-5 space-y-2">
@@ -443,7 +443,8 @@ def estimate_serving_envelope(spec: ModelHardwareSpec, avg_ctx_tokens: int) -&gt
     <div class="measure space-y-3 text-[var(--muted-foreground)]">
       <h4 class="font-bold text-[var(--foreground)] text-lg">How Much Speculative Decoding Really Buys</h4>
         <p>
-          Figure 44.4 shows a good step. The average depends on the acceptance rate. If each draft token is accepted with probability <code class="inline-code">a</code> and the draft proposes <code class="inline-code">K</code> tokens, the expected number of tokens produced per verification pass is <code class="inline-code">(1 - a^(K+1)) / (1 - a)</code>, the result from the original speculative decoding paper. With K = 5, a 1 ms draft step and a 19 ms target pass, every pass costs 24 ms. At a = 0.8 it yields 3.69 tokens, 6.5 ms each, a 2.9 times speedup. At a = 0.6 it yields 2.38 tokens, 10.1 ms each, 1.9 times. At a = 0.3 it yields 1.43 tokens at 16.8 ms each, barely faster than the 19 ms baseline, and with a slower draft model it would be a loss. Acceptance is high on predictable text such as code and boilerplate and low on creative output, so measure it per workload and turn the feature off where it does not pay.
+          Figure 44.4 shows a good step. The average depends on the acceptance rate. If each draft token is accepted with probability <code class="inline-code">a</code> and the draft proposes <code class="inline-code">K</code> tokens, the expected number of tokens produced per verification pass is <code class="inline-code">(1 - a^(K+1)) / (1 - a)</code>, the result from the original speculative decoding paper. With K = 5, a 1 ms draft step and a 19 ms target pass, every pass costs 24 ms. At a = 0.8 it yields 3.69 tokens, 6.5 ms each, a 2.9 times speedup.</p>
+        <p>At a = 0.6 it yields 2.38 tokens, 10.1 ms each, 1.9 times. At a = 0.3 it yields 1.43 tokens at 16.8 ms each, barely faster than the 19 ms baseline, and with a slower draft model it would be a loss. Acceptance is high on predictable text such as code and boilerplate and low on creative output, so measure it per workload and turn the feature off where it does not pay.
         </p>
 
         <p>

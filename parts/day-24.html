@@ -2,7 +2,7 @@
   <header class="space-y-3 measure">
     <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 24 of 90 · Part III: Transactions, Consensus &amp; Stateful Design · ~30 min reading + ~36 min coding (~65 min total)</p>
     <h2 class="day-heading font-bold">Distributed Transactions: Two-Phase Commit (2PC) Failure Modes vs. Saga Orchestration &amp; Temporal</h2>
-    <p class="text-[var(--muted-foreground)]">
+        <p class="text-[var(--muted-foreground)]">
       Cross the single-database boundary without freezing your fleet: diagnose why Two-Phase Commit (2PC) stalls participants "in-doubt" on coordinator crashes, why internal Spanner and CockroachDB 2PC succeeds where cross-microservice XA fails, how Sagas replace distributed locks with LIFO compensations and Pivot Transactions, how Temporal's deterministic event-history replay kills choreography spaghetti, and how to build a production Trie (LC #208).
     </p>
   </header>
@@ -21,26 +21,26 @@
   <!-- SECTION 1 -->
   <section class="measure space-y-4 text-[var(--muted-foreground)]">
     <h3 class="section-heading font-bold text-[var(--foreground)]">1. Two-Phase Commit (2PC / XA): Blocking Failure Modes &amp; Why Spanner Succeeds Where XA Fails</h3>
-    <p>
+        <p>
       In Days 21 and 22, we operated comfortably inside a single relational database where MVCC snapshots, row locks, and Serializable Snapshot Isolation (SSI) enforce all-or-nothing ACID atomicity over microseconds. In Day 23, we used Raft and Paxos consensus to replicate <em>one</em> unified state machine across fault-tolerant replicas. Today we confront a harder production boundary: <strong class="text-[var(--foreground)]">atomic commitment across multiple independent data stores or microservices</strong>. When a customer clicks "Place Order," your platform must deduct warehouse inventory in the Inventory database, charge a credit card via a Payment ledger or Stripe, and reserve a shipping label with a Logistics provider. If inventory decrements and the card succeeds, but the carrier rejects the parcel, leaving the customer billed with no shipment is a Severity-1 data corruption bug.
     </p>
-    <p>
+        <p>
       The textbook answer from classical database theory is <strong class="text-[var(--foreground)]">Two-Phase Commit (2PC)</strong>, standardized across heterogeneous databases and message brokers via the X/Open XA protocol (<code class="inline-code">PREPARE TRANSACTION</code> in PostgreSQL, <code class="inline-code">XA START/PREPARE</code> in MySQL). Unlike single-node commits, 2PC introduces a central <strong class="text-[var(--foreground)]">Coordinator</strong> (transaction manager) that splits commitment into two synchronous rounds across every <strong class="text-[var(--foreground)]">Participant</strong>:
     </p>
     <ul class="list-disc pl-5 space-y-2">
       <li><strong class="text-[var(--foreground)]">Phase 1 — Prepare (Voting Phase):</strong> The Coordinator allocates a global transaction ID (<code class="inline-code">tx_id</code>) and sends <code class="inline-code">PREPARE(tx_id)</code> to every participant. Each participant executes its local SQL statements, validates foreign keys and constraints, acquires exclusive row or predicate locks, and <strong class="text-[var(--foreground)]">fsyncs a <code class="inline-code">PREPARED</code> record to its Write-Ahead Log (WAL)</strong> before replying <code class="inline-code">YES</code>. Voting <code class="inline-code">YES</code> is a legally binding, crash-durable contract: even if that database node immediately loses power and reboots, it <em>must</em> still be able to commit when instructed. If any check fails or locks cannot be acquired, the participant aborts locally, releases locks, and replies <code class="inline-code">NO</code>.</li>
       <li><strong class="text-[var(--foreground)]">Phase 2 — Commit or Abort (Decision Phase):</strong> Only if <em>100% of participants</em> reply <code class="inline-code">YES</code>, the Coordinator <strong class="text-[var(--foreground)]">fsyncs <code class="inline-code">COMMIT(tx_id)</code> to its own WAL</strong>. That single disk flush on the Coordinator is the irrevocable <strong class="text-[var(--foreground)]">commit point</strong>. The Coordinator then sends <code class="inline-code">COMMIT</code> to every participant, retrying indefinitely until every node commits locally, releases its locks, and acknowledges. If even one participant voted <code class="inline-code">NO</code> (or timed out before the commit point), the Coordinator writes <code class="inline-code">ABORT</code> and tells all prepared participants to roll back and drop their locks.</li>
     </ul>
-    <p>
+        <p>
       At first glance, 2PC looks airtight—and during normal execution it guarantees strict atomic commitment across nodes. The catastrophic flaw surfaces the moment the Coordinator crashes (or suffers a network partition) <strong class="text-[var(--foreground)]">inside the narrow window after participants have voted <code class="inline-code">YES</code> and flushed <code class="inline-code">PREPARED</code> to disk, before Phase 2 messages arrive</strong> (Figure 24.1).
     </p>
-    <p>
+        <p>
       Why is 2PC formally classified as a <strong class="text-[var(--foreground)]">blocking atomic commitment protocol</strong>? Put yourself inside Participant A (Inventory) when the Coordinator goes dark. Participant A is now <strong class="text-[var(--foreground)]">"in-doubt"</strong>. Can it unilaterally time out and abort to free its database locks? <em>No!</em> The Coordinator may have already written <code class="inline-code">COMMIT</code> to its disk and told Participant B (Ledger) to commit—unilaterally aborting would split the transaction permanently, violating atomicity. Can Participant A unilaterally commit instead? <em>No!</em> Participant B may have voted <code class="inline-code">NO</code> and rolled back! Consequently, Participant A has zero safe local move: it <strong>must hold every acquired database row lock indefinitely</strong> until the Coordinator resurrects and reads its own WAL to broadcast the final verdict.
     </p>
-    <p>
+        <p>
       In production, holding the locks of prepared (in-doubt) transactions across an outage cascades rapidly. Every unrelated checkout trying to read or reserve that same popular SKU queues behind the in-doubt lock; connection pools saturate within seconds; upstream API gateways time out and trigger retry storms (Day 7). Worse, if the Coordinator's local EBS volume is lost before replicating its decision log, an on-call engineer at 3 AM faces the dreaded <strong class="text-[var(--foreground)]">heuristic decision</strong>: manually inspecting PostgreSQL's <code class="inline-code">pg_prepared_xacts</code> table and guessing whether to run <code class="inline-code">COMMIT PREPARED</code> or <code class="inline-code">ROLLBACK PREPARED</code>—explicitly accepting potential cross-service corruption just to get the site back online.
     </p>
-    <p>
+        <p>
       Beyond coordinator crashes, cross-microservice XA 2PC suffers two additional structural disqualifiers in cloud architectures. First, <strong class="text-[var(--foreground)]">multiplicative availability degradation</strong>: because every participant must be simultaneously reachable during Phase 1, coordinating five 99.9%-available services drops composite transaction availability to <code class="inline-code">0.999<sup>5</sup> &asymp; 99.5%</code>—roughly 43 hours of checkout failures per year—while amplifying tail latency to the slowest participant plus two full network round-trips and multiple synchronous disk fsyncs. Second, <strong class="text-[var(--foreground)]">protocol heterogeneity</strong>: third-party SaaS APIs (Stripe, Adyen, FedEx, Twilio) and modern cloud stores (DynamoDB, S3, Kafka) do not expose XA prepare locks. (Kafka has accepted KIP-939, which lets a transactional producer act as a participant under an external two-phase coordinator, but it is not XA and does nothing for SaaS APIs.) You cannot ask Visa's clearing network to hold an uncommitted database lock on a consumer's credit limit while your warehouse checks shelf inventory!
     </p>
     <div class="callout-rule space-y-2 text-sm">
@@ -246,7 +246,8 @@
       <div class="callout-warn space-y-1.5 text-sm">
         <p class="font-semibold text-[var(--foreground)]">The #1 Production Gotcha With Durable Execution: Determinism &amp; Safe Versioning</p>
         <p>
-          Because Temporal reconstructs in-memory state by replaying workflow code against historical events, <strong class="text-[var(--foreground)]">Workflow code must be 100% deterministic</strong>. In every SDK, never do network or disk I/O (a direct <code class="inline-code">fetch()</code>, a database call) inside a workflow function; put it in an Activity. In Go, Java, and Python workflows also never read the wall clock, draw random numbers, or iterate a Go map directly—use the SDK's deterministic clock, random, and UUID helpers—otherwise a replay after a pod crash can take a different <code class="inline-code">if</code> branch and fail with a non-determinism error. The TypeScript SDK is the exception on clocks and randomness: workflows run in a sandbox where <code class="inline-code">Date</code>, <code class="inline-code">Math.random()</code>, and <code class="inline-code">setTimeout()</code> are replaced with deterministic versions, so those calls are safe there. Gate structural changes to in-flight long-running workflows behind <code class="inline-code">patched("v2-add-tax-step")</code> (TypeScript; <code class="inline-code">workflow.patched(...)</code> in Python), retire the old branch with <code class="inline-code">deprecatePatch()</code>, or use Temporal Worker Versioning.
+          Because Temporal reconstructs in-memory state by replaying workflow code against historical events, <strong class="text-[var(--foreground)]">Workflow code must be 100% deterministic</strong>. In every SDK, never do network or disk I/O (a direct <code class="inline-code">fetch()</code>, a database call) inside a workflow function; put it in an Activity. In Go, Java, and Python workflows also never read the wall clock, draw random numbers, or iterate a Go map directly—use the SDK's deterministic clock, random, and UUID helpers—otherwise a replay after a pod crash can take a different <code class="inline-code">if</code> branch and fail with a non-determinism error.</p>
+        <p>The TypeScript SDK is the exception on clocks and randomness: workflows run in a sandbox where <code class="inline-code">Date</code>, <code class="inline-code">Math.random()</code>, and <code class="inline-code">setTimeout()</code> are replaced with deterministic versions, so those calls are safe there. Gate structural changes to in-flight long-running workflows behind <code class="inline-code">patched("v2-add-tax-step")</code> (TypeScript; <code class="inline-code">workflow.patched(...)</code> in Python), retire the old branch with <code class="inline-code">deprecatePatch()</code>, or use Temporal Worker Versioning.
         </p>
       </div>
     </div>
@@ -699,7 +700,9 @@ export async function orderCheckoutSaga(input: CheckoutInput): Promise&lt;Checko
 
     <div>
       <p class="code-caption">Listing 24.2 · Python — Implement Trie / Prefix Tree With __slots__ &amp; Shared Traversal Helper (LC #208)</p>
-<pre class="book-code"><code class="language-python">class TrieNode:
+<pre class="book-code"><code class="language-python">from __future__ import annotations
+
+class TrieNode:
     """
     Compact prefix-tree node using __slots__ to avoid per-node __dict__ RAM bloat.
     Using a dict for `children` keeps sparse branches compact and supports arbitrary

@@ -2,7 +2,7 @@
   <header class="space-y-3 measure">
     <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 42 of 90 · Part V: AI/ML Infrastructure &amp; Graphs · ~30 min reading + ~20 min coding (~50 min total)</p>
     <h2 class="day-heading font-bold">AI Blueprint #2: Multi-Tenant LLM Gateway &amp; Token Rate Limiter (Streaming SSE, Semantic Caching, Multi-Provider Failover &amp; Chargeback)</h2>
-    <p class="text-[var(--muted-foreground)]">
+        <p class="text-[var(--muted-foreground)]">
       Master the core AI platform engineering round across Fortune 500s and AI labs: building a sub-10ms overhead LLM proxy handling 100K+ concurrent SSE streams, two-phase token-budget reservation/settlement, tenant-safe semantic caching, prefix-affinity multi-provider failover without thrashing KV caches, and Graph Cloning + Multi-Source BFS (LC #133 &amp; LC #994).
     </p>
   </header>
@@ -21,7 +21,7 @@
   <!-- SECTION 1 -->
   <section class="measure space-y-4 text-[var(--muted-foreground)]">
     <h3 class="section-heading font-bold text-[var(--foreground)]">1. Requirements, Asymmetric Cost Math &amp; Why Standard API Gateways Break</h3>
-    <p>
+        <p>
       "Design an Enterprise Multi-Tenant LLM Gateway (like Cloudflare AI Gateway, OpenRouter, or an internal Big Tech GenAI Proxy)" tests whether you can bridge classic high-concurrency networking with <strong class="text-[var(--foreground)]">streaming token economics, variable multi-second request lifetimes, and FinOps chargeback governance</strong>. Standard NGINX/Envoy gateways assume stateless 50 ms REST calls with uniform cost per request; LLM traffic breaks every single assumption:
     </p>
     <ul class="list-disc pl-5 space-y-1.5">
@@ -112,10 +112,10 @@
     <h3 class="section-heading font-bold">2. Two-Phase Token Reservation, Tenant-Safe Semantic Caching &amp; Streaming Failover</h3>
     <div class="measure space-y-4 text-[var(--muted-foreground)]">
       <h4 class="font-bold text-[var(--foreground)] text-lg">2.1 Two-Phase Token &amp; Budget Reservation (Stopping Concurrent Over-Drafts!)</h4>
-      <p>
+            <p>
         Why can't you just deduct tokens <em>after</em> the LLM finishes responding? Imagine Tenant X has strictly <strong>$5.00</strong> remaining in their daily budget, and an infinite retry loop launches <strong>200 concurrent long-context reasoning calls</strong> at the exact same millisecond! If you check <code class="inline-code">spend &lt; $5.00</code> pre-flight without reserving budget, all 200 requests see $5.00 remaining, pass through simultaneously, and rack up <strong>$300.00 in upstream charges</strong> before Stream #1 finishes!
       </p>
-      <p>
+            <p>
         Solve concurrent quota bypass cleanly with <strong class="text-[var(--foreground)]">Two-Phase Token &amp; Micro-Dollar Reservation</strong> (Figure 42.2):
       </p>
       <ol class="list-decimal pl-5 space-y-1.5">
@@ -201,7 +201,7 @@
 
     <div class="measure space-y-4 text-[var(--muted-foreground)]">
       <h4 class="font-bold text-[var(--foreground)] text-lg">2.2 Tenant-Scoped Semantic Caching &amp; Pre-Byte-1 Multi-Provider Failover</h4>
-      <p>
+            <p>
         Interviewers love probing two subtle traps inside LLM Gateways: <strong class="text-[var(--foreground)]">Semantic Caching Privacy</strong> and <strong class="text-[var(--foreground)]">Mid-Stream Failover Semantics</strong> (Figures 42.3 &amp; 42.4):
       </p>
       <ul class="list-disc pl-5 space-y-2">
@@ -402,12 +402,14 @@
         </p>
 
         <p>
-          Take a tenant whose system prompt is requested on average once every 2 minutes, with arrivals at random. On one endpoint the chance that the gap between two requests exceeds the 5-minute lifetime is <code class="inline-code">e^(-5/2)</code>, about 8%, so roughly 92% of requests read the cache. Split the same traffic evenly across two endpoints and each sees a request every 4 minutes: the chance of a gap over 5 minutes is <code class="inline-code">e^(-5/4)</code>, about 29%, so the read rate falls to about 71% and nearly a third of requests pay the write premium on the full prefix. That is the case affinity exists for: many tenants, each with its own moderately used prefix. The routing key should therefore be the cached prefix itself (its hash), not the tenant alone, and failover should accept one cold write on the backup instead of spreading load permanently.
+          Take a tenant whose system prompt is requested on average once every 2 minutes, with arrivals at random. On one endpoint the chance that the gap between two requests exceeds the 5-minute lifetime is <code class="inline-code">e^(-5/2)</code>, about 8%, so roughly 92% of requests read the cache.</p>
+        <p>Split the same traffic evenly across two endpoints and each sees a request every 4 minutes: the chance of a gap over 5 minutes is <code class="inline-code">e^(-5/4)</code>, about 29%, so the read rate falls to about 71% and nearly a third of requests pay the write premium on the full prefix. That is the case affinity exists for: many tenants, each with its own moderately used prefix. The routing key should therefore be the cached prefix itself (its hash), not the tenant alone, and failover should accept one cold write on the backup instead of spreading load permanently.
         </p>
 
       <h4 class="font-bold text-[var(--foreground)] text-lg">How Much to Reserve</h4>
         <p>
-          A reservation that is too large is its own outage. If every request reserves 4,096 output tokens and the typical answer is 600, the ledger holds almost seven times the money that will be spent, and a tenant with 100 concurrent streams is refused at a fraction of its real budget. A reservation that is too small lets a stampede overdraw. Three rules keep both failures bounded. Reserve by route, using a high percentile of that route's recent output length and not the global maximum. Send the same ceiling upstream as <code class="inline-code">max_tokens</code>, which Listing 42.1 does by forwarding the clamped request, so the reservation is a true upper bound and not a guess. And state the residual risk as a number: the worst overdraft is the number of concurrent streams times the gap between the ceiling and the reservation, which is zero when the two are equal.
+          A reservation that is too large is its own outage. If every request reserves 4,096 output tokens and the typical answer is 600, the ledger holds almost seven times the money that will be spent, and a tenant with 100 concurrent streams is refused at a fraction of its real budget. A reservation that is too small lets a stampede overdraw. Three rules keep both failures bounded.</p>
+        <p>Reserve by route, using a high percentile of that route's recent output length and not the global maximum. Send the same ceiling upstream as <code class="inline-code">max_tokens</code>, which Listing 42.1 does by forwarding the clamped request, so the reservation is a true upper bound and not a guess. And state the residual risk as a number: the worst overdraft is the number of concurrent streams times the gap between the ceiling and the reservation, which is zero when the two are equal.
         </p>
 
         <p>
@@ -509,7 +511,10 @@
 
     <div>
       <p class="code-caption">Listing 42.2 · Python — LC #133 Clone Graph (Cycle-Safe Memo DFS) &amp; LC #994 Rotting Oranges (Multi-Source BFS)</p>
-<pre class="book-code"><code class="language-python">from collections import deque
+<pre class="book-code"><code class="language-python">from __future__ import annotations
+
+from collections import deque
+from typing import Optional
 
 
 def clone_graph(node: Optional["Node"]) -&gt; Optional["Node"]:

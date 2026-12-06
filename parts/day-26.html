@@ -2,7 +2,7 @@
   <header class="space-y-3 measure">
     <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 26 of 90 · Part III: Transactions, Consensus &amp; Stateful Design · ~30 min reading + ~20 min coding (~50 min total)</p>
     <h2 class="day-heading font-bold">Exactly-Once Semantics Myth: Atomic Idempotency Keys, Double-Entry Ledgers &amp; Webhook Deduplication</h2>
-    <p class="text-[var(--muted-foreground)]">
+        <p class="text-[var(--muted-foreground)]">
       Learn why true network "exactly-once delivery" is impossible, implement Stripe-grade atomic idempotency keys with payload fingerprinting, build immutable zero-sum double-entry financial ledgers that survive audits and retries, harden webhook ingestion against replays, and master <code class="inline-code">O(1)</code> swap-with-last randomized sets.
     </p>
   </header>
@@ -21,17 +21,17 @@
   <!-- SECTION 1 -->
   <section class="measure space-y-4 text-[var(--muted-foreground)]">
     <h3 class="section-heading font-bold text-[var(--foreground)]">1. Why "Exactly-Once Delivery" Is a Network Myth (And What Replaces It)</h3>
-    <p>
+        <p>
       One of the fastest ways to spot an engineer who has never owned a real billing, order-capture, or webhook pipeline is hearing them say, <em>"We'll just turn on Kafka or SQS exactly-once delivery so we don't have to worry about duplicates."</em> In distributed systems theory (the <strong class="text-[var(--foreground)]">Two Generals' Problem</strong>), exact single delivery across an unreliable network with external side effects is provably impossible.
     </p>
-    <p>
+        <p>
       Trace a single HTTP checkout call: the mobile app sends <code class="inline-code">POST /charges ($100)</code>. Your API server commits the database transaction and charges the payment gateway—then a cellular tower drops the TCP packet carrying the <code class="inline-code">200 OK</code> response back to the phone. From the client's perspective, a timeout after server commit is <strong class="text-[var(--foreground)]">indistinguishable</strong> from a timeout before the request ever reached your load balancer! You have only two options:
     </p>
     <ul class="list-disc pl-5 space-y-1.5">
       <li><strong class="text-[var(--foreground)]">At-Most-Once Delivery (Zero Retries):</strong> Never retry on timeout. Guarantees zero duplicates, but drops valid customer orders or warehouse scans on every transient Wi-Fi blip—unacceptable for commerce or compliance.</li>
       <li><strong class="text-[var(--foreground)]">At-Least-Once Delivery (Retry Until ACK):</strong> The client (or queue/outbox relay from Day 25) retries until it receives a definitive answer—guaranteeing zero silent drops, at the cost of guaranteed duplicate deliveries under network timeouts and pod restarts.</li>
     </ul>
-    <p>
+        <p>
       Therefore, Big Tech payment rails (Stripe, Adyen, Square, Uber Payments) never promise magical "exactly-once transport." They engineer <strong class="text-[var(--foreground)]">Effectively-Once Business Processing</strong> by pairing <strong class="text-[var(--foreground)]">At-Least-Once Retries</strong> with a <strong class="text-[var(--foreground)]">Client-Generated Idempotency Key</strong> enforced atomically inside the server's own ACID database transaction.
     </p>
   </section>
@@ -156,7 +156,8 @@
       </p>
       <h4 class="font-bold text-[var(--foreground)] text-lg">All the work is local: one transaction, and no request ever sees IN_PROGRESS</h4>
       <p>
-        Listing 26.1 posts ledger rows in the same database as the key, so it claims the key, writes the entries and stores the response in a single transaction. An uncommitted row is invisible to other sessions. When a duplicate arrives 3ms later, its <code class="inline-code">INSERT ... ON CONFLICT DO NOTHING</code> does not return immediately: it waits on the first transaction's uncommitted unique-index entry. If the first transaction commits, the duplicate's insert returns zero rows, it reads the finished row and replays the stored response. If the first transaction rolls back, the claim vanishes with it and the duplicate proceeds as the first attempt. There is no window in which a second request can observe <code class="inline-code">IN_PROGRESS</code>, so this design needs neither a <code class="inline-code">409</code> branch nor a lease, and a crashed pod cannot leave a stuck key behind. Prefer it whenever it is possible. Its one cost is that a duplicate holds a connection while it waits, which is why the transaction must stay short.
+        Listing 26.1 posts ledger rows in the same database as the key, so it claims the key, writes the entries and stores the response in a single transaction. An uncommitted row is invisible to other sessions. When a duplicate arrives 3ms later, its <code class="inline-code">INSERT ... ON CONFLICT DO NOTHING</code> does not return immediately: it waits on the first transaction's uncommitted unique-index entry. If the first transaction commits, the duplicate's insert returns zero rows, it reads the finished row and replays the stored response.</p>
+      <p>If the first transaction rolls back, the claim vanishes with it and the duplicate proceeds as the first attempt. There is no window in which a second request can observe <code class="inline-code">IN_PROGRESS</code>, so this design needs neither a <code class="inline-code">409</code> branch nor a lease, and a crashed pod cannot leave a stuck key behind. Prefer it whenever it is possible. Its one cost is that a duplicate holds a connection while it waits, which is why the transaction must stay short.
       </p>
       <h4 class="font-bold text-[var(--foreground)] text-lg">The work calls another system: two transactions, a lease and a downstream key</h4>
       <p>

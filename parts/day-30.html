@@ -2,7 +2,7 @@
   <header class="space-y-3 measure">
     <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 30 of 90 · Part III Milestone Synthesis · ~37 min reading + ~11 min coding (~50 min total)</p>
     <h2 class="day-heading font-bold">Part III Synthesis: Consistency &amp; Async Reliability Decision Trees + Stateful Design Capstone</h2>
-    <p class="text-[var(--muted-foreground)]">
+        <p class="text-[var(--muted-foreground)]">
       Consolidate one-third of Playbook27: synthesize transactions, Raft fencing, Temporal Sagas, Outbox CDC, double-entry ledgers, Kafka 4.0, Redis Lua limiters, and clocks into rapid whiteboard decision trees, master the 10 hardest Part III probes, and cap off Stateful Designs with the Two-Heap Median Stream (LC #295).
     </p>
   </header>
@@ -21,10 +21,10 @@
   <!-- SECTION 1 -->
   <section class="measure space-y-4 text-[var(--muted-foreground)]">
     <h3 class="section-heading font-bold text-[var(--foreground)]">1. The Unified Part III Stack: Correctness Under Concurrency, Crashes &amp; Retries</h3>
-    <p>
+        <p>
       Part II taught you how to store and scale data horizontally across disks, shards, and continents. Part III tackled the far subtler discipline that separates senior application builders from true Principal Engineers and Technical EMs: <strong class="text-[var(--foreground)]">keeping state mathematically correct when thousands of requests race simultaneously, pods crash mid-flight, packets duplicate, clocks jump backward, and downstream APIs stall</strong>.
     </p>
-    <p>
+        <p>
       Notice how every single chapter in Days 21–29 clicks tightly together into one defensible engineering vocabulary (Figure 30.1): when you spot a multi-row race under Snapshot Isolation, you immediately diagnose <em>Write Skew</em> and choose between Postgres SSI (<code class="inline-code">40001</code> retry), deterministic sorted row locks (<code class="inline-code">ORDER BY id ASC</code>), or exclusion constraints. When a lease-holding worker pauses during GC, you immediately reject time-only locks in favor of Raft-issued <em>monotonic fencing tokens</em> checked at the storage layer. And when money or cross-service events must never drift, you combine <em>Transactional Outbox + Debezium CDC</em> (or <em>Temporal Durable Sagas</em>) with <em>Stripe 3-state Idempotency Keys</em> and <em>immutable zero-sum Double-Entry Ledgers</em>.
     </p>
   </section>
@@ -498,7 +498,8 @@
         <li><strong class="text-[var(--foreground)]">Two Clean Invariants:</strong> (1) Every value in <code class="inline-code">small</code> &le; every value in <code class="inline-code">large</code>, and (2) <code class="inline-code">len(small) == len(large)</code> OR <code class="inline-code">len(small) == len(large) + 1</code>. Clean 3-line <code class="inline-code">addNum</code> trick: push <code class="inline-code">num</code> to <code class="inline-code">small</code>, immediately move <code class="inline-code">max(small)</code> over to <code class="inline-code">large</code> (guarantees ordering!), then if <code class="inline-code">len(large) &gt; len(small)</code> move <code class="inline-code">min(large)</code> back to <code class="inline-code">small</code> (guarantees size balance!). Zero brittle <code class="inline-code">if/elif</code> branches!</li>
       </ul>
       <p>
-        <strong class="text-[var(--foreground)]">The follow-ups, answered.</strong> If every value lies in <code class="inline-code">[0, 100]</code>, replace the heaps with 101 counters: insertion is one increment and the median is a walk across at most 101 buckets, constant in the number of values. If 99% lie in that range, keep the 101 counters and add two more, one for values below 0 and one for values above 100; the median still falls inside the buckets, but its rank must be computed against the true total, so the outliers have to be counted even though their values are not stored. For a sliding-window median, a heap cannot remove an arbitrary element, so mark departed values in a hash map and discard them lazily when they reach the top, tracking each heap's count of live elements for the balance check. And for a percentile over an unbounded stream in production, exact answers are not worth the memory: latency trackers keep fixed histogram buckets or a sketch such as a t-digest and report an approximate p95 or p99.
+        <strong class="text-[var(--foreground)]">The follow-ups, answered.</strong> If every value lies in <code class="inline-code">[0, 100]</code>, replace the heaps with 101 counters: insertion is one increment and the median is a walk across at most 101 buckets, constant in the number of values. If 99% lie in that range, keep the 101 counters and add two more, one for values below 0 and one for values above 100; the median still falls inside the buckets, but its rank must be computed against the true total, so the outliers have to be counted even though their values are not stored.</p>
+      <p>For a sliding-window median, a heap cannot remove an arbitrary element, so mark departed values in a hash map and discard them lazily when they reach the top, tracking each heap's count of live elements for the balance check. And for a percentile over an unbounded stream in production, exact answers are not worth the memory: latency trackers keep fixed histogram buckets or a sketch such as a t-digest and report an approximate p95 or p99.
       </p>
     </div>
 

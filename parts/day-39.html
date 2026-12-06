@@ -2,7 +2,7 @@
   <header class="space-y-3 measure">
     <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 39 of 90 · Part IV: Classic Scale Architectures &amp; Trees · ~33 min reading + ~19 min coding (~50 min total)</p>
     <h2 class="day-heading font-bold">Blueprint #9: Global File Sync &amp; Deduplicated Media Pipeline (Content-Addressable Chunks, Presigned S3 URLs, CDN &amp; Delta Sync)</h2>
-    <p class="text-[var(--muted-foreground)]">
+        <p class="text-[var(--muted-foreground)]">
       Master Dropbox, Google Drive, iCloud, and YouTube Upload's signature storage-engineering round: separating control-plane metadata from zero-proxy direct S3/R2 uploads, Content-Defined Chunking (FastCDC) vs. fixed 4 MB blocks, preventing cross-tenant deduplication side-channel attacks, safe CAS garbage collection, and Trie-pruned backtracking (LC #212).
     </p>
   </header>
@@ -21,7 +21,7 @@
   <!-- SECTION 1 -->
   <section class="measure space-y-4 text-[var(--muted-foreground)]">
     <h3 class="section-heading font-bold text-[var(--foreground)]">1. Requirements, Bandwidth Math &amp; FinOps Economics (Dropbox / Drive / iCloud Bar)</h3>
-    <p>
+        <p>
       "Design Dropbox / Google Drive / Global Media Upload" is a masterclass in <strong class="text-[var(--foreground)]">network economics, storage deduplication, client-side state machines, and safe garbage collection</strong>. Unlike database-bound blueprints, the dominant cost line item here is <em>exabyte-scale object storage and multi-petabyte CDN egress</em>. Anchor your architecture with crisp back-of-the-envelope numbers:
     </p>
     <ul class="list-disc pl-5 space-y-1.5">
@@ -111,10 +111,10 @@
     <h3 class="section-heading font-bold">2. Content-Defined Chunking (FastCDC), Zero-Proxy Uploads, Conflicts &amp; Safe CAS GC</h3>
     <div class="measure space-y-4 text-[var(--muted-foreground)]">
       <h4 class="font-bold text-[var(--foreground)] text-lg">2.1 Fixed-Size Blocks vs. Content-Defined Chunking (FastCDC)</h4>
-      <p>
+            <p>
         Splitting large files into <strong>~4 MB chunks</strong> unlocks three superpowers instantly: parallel multi-TCP uploads (saturating gigabit links), chunk-level resume after Wi-Fi drops, and sub-file delta synchronization when only one slide inside a 200 MB presentation changes. Yet naive <strong class="text-[var(--foreground)]">Fixed-Size Chunking</strong> (slicing every exact 4,194,304 bytes) suffers from the devastating <strong class="text-[var(--foreground)]">Boundary-Shift Cascade</strong> (Figure 39.2): insert just <em>one byte</em> at offset 0 of a 400 MB disk image or uncompressed video file, and every single 4 MB boundary shifts right by 1 byte—changing the SHA-256 hash of all 100 chunks and forcing a full 400 MB re-upload!
       </p>
-      <p>
+            <p>
         Production sync engines solve boundary shifting with <strong class="text-[var(--foreground)]">Content-Defined Chunking (CDC)</strong>—specifically <strong class="text-[var(--foreground)]">FastCDC</strong> (Gear-based rolling hash, about 10&times; faster than Rabin-based chunking and about 3&times; faster than earlier Gear-based chunking in the authors' evaluation). Instead of cutting at fixed byte offsets, a tiny sliding window scans byte-by-byte and emits a chunk boundary strictly when the rolling hash matches a low-bit mask (e.g., <code class="inline-code">(hash &amp; 0x3FFFFF) == 0</code>, bounded by <code class="inline-code">min=1 MB</code> and <code class="inline-code">max=8 MB</code> so chunks average 4 MB). Now inserting 1 byte at offset 0 changes <em>only Chunk #1</em>; the rolling hash hits the exact same byte pattern at boundary #1, keeping Chunks #2 through #100 bit-for-bit identical with <strong>99% upload savings!</strong>
       </p>
     </div>
@@ -200,7 +200,7 @@
 
     <div class="measure space-y-4 text-[var(--muted-foreground)]">
       <h4 class="font-bold text-[var(--foreground)] text-lg">2.2 Zero-Proxy Upload Handshake, Deduplication Security &amp; Safe CAS Garbage Collection</h4>
-      <p>
+            <p>
         Walk your interviewer cleanly through the exact 3-step zero-proxy upload protocol (Figure 39.3):
       </p>
       <ol class="list-decimal pl-5 space-y-1.5">
@@ -208,7 +208,7 @@
         <li><strong class="text-[var(--foreground)]">Step 2 — Direct Parallel Blob Upload:</strong> Client compresses each missing chunk with ZSTD (skipping already-compressed MP4/JPEG/ZIP formats to save CPU!), encrypts or streams over TLS directly to Object Storage (4–8 concurrent connections), and retries only failed individual chunks on network drops!</li>
         <li><strong class="text-[var(--foreground)]">Step 3 — Atomic Optimistic Manifest Commit (<code class="inline-code">POST /v1/uploads/commit</code>):</strong> Client sends the upload session ID. The server verifies every missing chunk landed safely in S3 (via S3 event notification or <code class="inline-code">HeadObject</code>/checksum manifest), then executes a single ACID transaction inserting a new immutable <code class="inline-code">file_revisions</code> row with <code class="inline-code">WHERE file_id = $1 AND current_rev = $base_rev</code> + an Outbox sync event! If <code class="inline-code">current_rev != base_rev</code> (concurrent offline edit!), commit saves the upload automatically as a clean <em>Conflicted Copy</em> so zero user edits are ever lost!</li>
       </ol>
-      <p>
+            <p>
         <strong class="text-[var(--foreground)]">The Subtle CAS Garbage Collection Trap (Figure 39.4):</strong> Because immutable chunks are shared across multiple file revisions and copies, you CANNOT delete an S3 chunk immediately when a user deletes one file! Even worse: naive synchronous reference counting (<code class="inline-code">ref_count++ / ref_count--</code>) suffers from a deadly race condition—while User A is uploading Chunk X (after Step 1 saw it existed), User B deletes the last file referencing Chunk X, drops <code class="inline-code">ref_count</code> to 0, and deletes the S3 object right before User A commits Step 3 (corrupting User A's file forever!). Solve this cleanly with <strong class="text-[var(--foreground)]">Two-Phase Mark-and-Sweep With a 7-Day Grace Tombstone</strong>: Step 1 always refreshes <code class="inline-code">last_referenced_at = NOW()</code> on reused chunks; an offline sweeper only marks chunks with zero live revision pointers AND <code class="inline-code">last_referenced_at &lt; NOW() - 7 days</code> (respecting 30-day Recycle Bin retention too!), guaranteeing zero in-flight upload races!
       </p>
     </div>
@@ -412,17 +412,20 @@ export async function commitUpload(
         </p>
 
         <p>
-          The other direction is a cursor, not a push of content. The server keeps an ordered journal of changes per namespace. Dropbox describes a namespace as the root of a directory tree: each user owns one and every shared folder is another, mounted into the namespaces of its members, so a file is identified by a namespace and a relative path. The client holds a long poll or socket that says only "this namespace changed". It then asks for journal entries after its cursor, downloads the chunks it lacks, assembles the file under a temporary name, and renames it into place so that no application ever sees a half-written file. Because the notification carries no data, losing one costs nothing: the next poll returns everything after the cursor. This is also what limits the fan-out when one file is saved in a folder with 5,000 members: 5,000 small notifications and then 5,000 fetches of the same immutable chunks, spread out by a random delay and served from cache.
+          The other direction is a cursor, not a push of content. The server keeps an ordered journal of changes per namespace. Dropbox describes a namespace as the root of a directory tree: each user owns one and every shared folder is another, mounted into the namespaces of its members, so a file is identified by a namespace and a relative path. The client holds a long poll or socket that says only "this namespace changed".</p>
+        <p>It then asks for journal entries after its cursor, downloads the chunks it lacks, assembles the file under a temporary name, and renames it into place so that no application ever sees a half-written file. Because the notification carries no data, losing one costs nothing: the next poll returns everything after the cursor. This is also what limits the fan-out when one file is saved in a folder with 5,000 members: 5,000 small notifications and then 5,000 fetches of the same immutable chunks, spread out by a random delay and served from cache.
         </p>
 
       <h4 class="font-bold text-[var(--foreground)] text-lg">Paths Are Not Identities</h4>
         <p>
-          Model the tree as nodes with a stable ID and a parent pointer, not as rows keyed by full path. Renaming a folder that holds a million files is then one row update, and a client that was editing a file inside it while offline still commits against the same file ID. Path-keyed designs turn that rename into a million writes and break every concurrent edit beneath it. The model has its own conflicts, which the commit protocol does not cover. Two devices can create different files with the same name in one folder, which is resolved by keeping both and renaming one. A file can be edited on one device and deleted on another, where the usual rule is that the edit wins and the file comes back. And names that differ only by letter case are distinct on one operating system and the same file on another, so the server enforces case-insensitive uniqueness within a folder even when the first client did not need it.
+          Model the tree as nodes with a stable ID and a parent pointer, not as rows keyed by full path. Renaming a folder that holds a million files is then one row update, and a client that was editing a file inside it while offline still commits against the same file ID. Path-keyed designs turn that rename into a million writes and break every concurrent edit beneath it. The model has its own conflicts, which the commit protocol does not cover.</p>
+        <p>Two devices can create different files with the same name in one folder, which is resolved by keeping both and renaming one. A file can be edited on one device and deleted on another, where the usual rule is that the edit wins and the file comes back. And names that differ only by letter case are distinct on one operating system and the same file on another, so the server enforces case-insensitive uniqueness within a folder even when the first client did not need it.
         </p>
 
       <h4 class="font-bold text-[var(--foreground)] text-lg">What Deduplication and Chunk Size Buy</h4>
         <p>
-          Chunk size is a trade between three costs. Smaller chunks find more duplicate data and re-send less after an edit, and they multiply metadata: at 4 MB a 1 TB account is about 250,000 chunk references, and at 64 KB it is 16 million. They also multiply object-store requests, which are billed per call. Larger chunks reverse all three. Content-defined chunking is only worth its CPU for files that are modified in the middle; photos and videos are written once and never edited in place, so fixed blocks lose nothing there, which is the choice Dropbox documents (every file is split into 4 MB blocks). Whichever you choose, billions of small objects are expensive to list and to delete one at a time, so large systems pack many chunks into bigger container files and keep an index from chunk hash to container and offset; garbage collection then rewrites a container when enough of it is dead.
+          Chunk size is a trade between three costs. Smaller chunks find more duplicate data and re-send less after an edit, and they multiply metadata: at 4 MB a 1 TB account is about 250,000 chunk references, and at 64 KB it is 16 million. They also multiply object-store requests, which are billed per call. Larger chunks reverse all three.</p>
+        <p>Content-defined chunking is only worth its CPU for files that are modified in the middle; photos and videos are written once and never edited in place, so fixed blocks lose nothing there, which is the choice Dropbox documents (every file is split into 4 MB blocks). Whichever you choose, billions of small objects are expensive to list and to delete one at a time, so large systems pack many chunks into bigger container files and keep an index from chunk hash to container and offset; garbage collection then rewrites a container when enough of it is dead.
         </p>
 
         <p>
@@ -508,7 +511,12 @@ export async function commitUpload(
 
     <div>
       <p class="code-caption">Listing 39.2 · Python — LC #212 Word Search II (Prefix Trie + In-Place Backtracking + Dynamic Dead-Branch Pruning)</p>
-<pre class="book-code"><code class="language-python">class TrieNode:
+<pre class="book-code"><code class="language-python">from __future__ import annotations
+
+from typing import Optional
+
+
+class TrieNode:
     __slots__ = ("children", "word")
 
     def __init__(self) -&gt; None:

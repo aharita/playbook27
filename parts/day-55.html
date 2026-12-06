@@ -2,7 +2,7 @@
   <header class="space-y-3 measure">
     <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 55 of 90 · Part VI: Brownfield Reviews, Concurrency &amp; Intervals/Heaps · ~36 min reading + ~12 min coding (~50 min total)</p>
     <h2 class="day-heading font-bold">Concurrency Deep Dive #2: Deadlocks, Livelocks, Priority Inversion, Reader-Writer Locks &amp; Thread-Safe Rate Limiters</h2>
-    <p class="text-[var(--muted-foreground)]">
+        <p class="text-[var(--muted-foreground)]">
       Master Apple, Google, NVIDIA, and Uber's classic multi-threaded concurrency coding &amp; debugging round: breaking Coffman's deadlock conditions, distinguishing livelock and Mars-Pathfinder priority inversion, eliminating RWLock writer starvation via sharded striped locks, coding a monotonic thread-safe token bucket, and K-Way Merging (LC #23).
     </p>
   </header>
@@ -21,14 +21,15 @@
   <!-- SECTION 1 -->
   <section class="measure space-y-4 text-[var(--muted-foreground)]">
     <h3 class="section-heading font-bold text-[var(--foreground)]">1. Deadlocks, Livelocks, Starvation &amp; Priority Inversion (The Four Pathologies)</h3>
-    <p>
+        <p>
       In systems-heavy interviews (Google, Apple, NVIDIA, Uber, Databricks), interviewers routinely ask you to implement a thread-safe data structure (a bounded blocking queue, a concurrent rate limiter, or a thread-safe LRU cache) and immediately stress-test your design against four classic failure modes. Confusing a livelock with a deadlock—or failing to recognize writer starvation in a naive <code class="inline-code">RWLock</code>—quickly signals theoretical knowledge rather than battle-hardened production systems fluency.
     </p>
-    <p>
+        <p>
       Start with <strong class="text-[var(--foreground)]">Coffman's Four Deadlock Conditions</strong> (Figure 55.1): a deadlock occurs if and only if ALL four hold simultaneously: (1) <em>Mutual Exclusion</em> (only one thread owns the resource), (2) <em>Hold-and-Wait</em> (holding Lock A while blocking for Lock B), (3) <em>No Preemption</em> (the OS cannot yank Lock A away forcefully), and (4) <em>Circular Wait</em> (Thread 1 holds A waiting for B; Thread 2 holds B waiting for A). Because breaking Mutual Exclusion is impossible for mutable shared balances, production systems break <strong class="text-[var(--foreground)]">Circular Wait</strong> via strict <strong class="text-[var(--foreground)]">Global Lock Ordering</strong> (sort every lock pointer or integer <code class="inline-code">account_id</code> ascending before acquiring!), OR break <em>Hold-and-Wait</em> via non-blocking <code class="inline-code">try_lock()</code> with randomized backoff—which leads directly to the next subtle trap!
     </p>
     <p>
-      If two threads both call <code class="inline-code">try_lock(B)</code>, fail simultaneously, release Lock A, sleep for the <em>exact same fixed 5 ms</em>, and retry together forever, your service hits <strong class="text-[var(--foreground)]">Livelock</strong>: CPU pegs at 100%, logs flood with retries, yet zero work completes (like two polite people stepping left-right-left-right in a narrow hallway!). Fix livelock immediately with <strong class="text-[var(--foreground)]">randomized exponential backoff jitter</strong>! Finally, remember the legendary Mars Pathfinder bug—<strong class="text-[var(--foreground)]">Priority Inversion</strong> (Figure 55.2): a low-priority meteorological-data task acquires a shared mutex, a medium-priority communications task then runs ahead of it, and the high-priority information-bus task stays blocked on that mutex until a watchdog timer notices the bus task has not run and resets the entire spacecraft! Operating systems and realtime runtimes solve this via <strong class="text-[var(--foreground)]">Priority Inheritance</strong>: while Low holds a lock needed by High, the scheduler temporarily boosts Low's priority up to High so Medium cannot preempt it!
+      If two threads both call <code class="inline-code">try_lock(B)</code>, fail simultaneously, release Lock A, sleep for the <em>exact same fixed 5 ms</em>, and retry together forever, your service hits <strong class="text-[var(--foreground)]">Livelock</strong>: CPU pegs at 100%, logs flood with retries, yet zero work completes (like two polite people stepping left-right-left-right in a narrow hallway!). Fix livelock immediately with <strong class="text-[var(--foreground)]">randomized exponential backoff jitter</strong>!</p>
+    <p>Finally, remember the legendary Mars Pathfinder bug—<strong class="text-[var(--foreground)]">Priority Inversion</strong> (Figure 55.2): a low-priority meteorological-data task acquires a shared mutex, a medium-priority communications task then runs ahead of it, and the high-priority information-bus task stays blocked on that mutex until a watchdog timer notices the bus task has not run and resets the entire spacecraft! Operating systems and realtime runtimes solve this via <strong class="text-[var(--foreground)]">Priority Inheritance</strong>: while Low holds a lock needed by High, the scheduler temporarily boosts Low's priority up to High so Medium cannot preempt it!
     </p>
   </section>
 
@@ -92,7 +93,7 @@
   <section class="space-y-5">
     <h3 class="section-heading font-bold">2. Fair Reader-Writer Locks, Lock Striping &amp; Thread-Safe Token-Bucket Rate Limiters</h3>
     <div class="measure space-y-4 text-[var(--muted-foreground)]">
-      <p>
+            <p>
         Two high-frequency concurrency coding challenges show up constantly in Big Tech Staff and Senior loops:
       </p>
       <ul class="list-disc pl-5 space-y-2">
@@ -260,10 +261,10 @@ class StripedTokenBucketLimiter:
     </div>
     <div class="measure space-y-4 text-[var(--muted-foreground)]">
       <h4 class="font-bold text-[var(--foreground)] text-lg">2.1 Condition Variables (<code class="inline-code">while</code> Never <code class="inline-code">if</code>!) &amp; Lock-Free RCU Config Swaps</h4>
-      <p>
+            <p>
         Whenever a concurrency coding round asks you to implement a <strong class="text-[var(--foreground)]">Bounded Blocking Queue</strong> or <strong class="text-[var(--foreground)]">Reader-Writer Lock</strong> using a Condition Variable, one single keyword separates Senior passes from immediate bugs: <strong class="text-[var(--foreground)]">ALWAYS guard <code class="inline-code">cond.wait()</code> inside a <code class="inline-code">while</code> loop, NEVER an <code class="inline-code">if</code> statement!</strong> Both POSIX (<code class="inline-code">pthread_cond_wait</code>) and JVM/Python condition variables permit <em>spurious wakeups</em> AND another consumer thread can steal the newly queued item between <code class="inline-code">notify()</code> and your thread re-acquiring the mutex! Writing <code class="inline-code">while len(buf) == 0: not_empty.wait()</code> re-checks the invariant atomically before proceeding—preventing subtle intermittent crashes under heavy contention.
       </p>
-      <p>
+            <p>
         Finally, notice when you can skip locking on the read path altogether: for read-mostly global metadata (feature flags, routing tables, JWT JWKS public keys updated once every 60 seconds and read 500,000 times/sec), skip even an <code class="inline-code">RWLock</code>—build an immutable new snapshot object in the background and swap a single atomic reference pointer (<strong class="text-[var(--foreground)]">Read-Copy-Update / RCU</strong>)! Readers pay zero lock overhead and zero cache-line invalidation!
       </p>
     </div>
@@ -274,7 +275,8 @@ class StripedTokenBucketLimiter:
     <div class="measure space-y-3 text-[var(--muted-foreground)]">
       <h4 class="font-bold text-[var(--foreground)] text-lg">Lock Ordering Is a Proof, and It Has Preconditions</h4>
         <p>
-          The argument for lock ordering is short enough to give in an interview. Give every lock a rank and require that a thread only waits for a lock ranked higher than every lock it holds. Suppose a cycle of waiting threads existed. Following the cycle, each thread waits for a lock ranked above the one it holds, so the ranks rise at every step and can never return to the start. No cycle can exist, so no deadlock can. The proof needs every acquisition in the program to follow the rule, which is where real code breaks it. A callback invoked while a lock is held can take any lock at all. A method that locks its own object and then calls a method on another object has ordered two locks by call direction, and the reverse call somewhere else orders them the other way. The review rule that follows is to call no code you do not control while holding a lock.
+          The argument for lock ordering is short enough to give in an interview. Give every lock a rank and require that a thread only waits for a lock ranked higher than every lock it holds. Suppose a cycle of waiting threads existed. Following the cycle, each thread waits for a lock ranked above the one it holds, so the ranks rise at every step and can never return to the start. No cycle can exist, so no deadlock can.</p>
+        <p>The proof needs every acquisition in the program to follow the rule, which is where real code breaks it. A callback invoked while a lock is held can take any lock at all. A method that locks its own object and then calls a method on another object has ordered two locks by call direction, and the reverse call somewhere else orders them the other way. The review rule that follows is to call no code you do not control while holding a lock.
         </p>
 
         <p>
@@ -327,7 +329,8 @@ class StripedTokenBucketLimiter:
     <div class="measure space-y-3 text-[var(--muted-foreground)]">
       <h4 class="font-bold text-[var(--foreground)] text-lg">What Happened on Mars Pathfinder</h4>
         <p>
-          The account usually cited is Mike Jones's 1997 summary of a talk by the engineers involved, linked in the further reading. A high-priority task managed the spacecraft's information bus. A low-priority task that gathered meteorological data published to the bus under a mutex. If the bus task was scheduled while the low-priority task held the mutex, it blocked, which is ordinary and brief. The failure needed a third party: a medium-priority communications task that became runnable in that window. It outranked the meteorological task, so the mutex holder did not run, and the bus task waited for as long as the communications task kept the CPU. A watchdog timer saw that the bus task had not run, concluded something was badly wrong, and reset the system. The fix was to enable priority inheritance on that mutex, so the holder ran at the priority of the task waiting for it.
+          The account usually cited is Mike Jones's 1997 summary of a talk by the engineers involved, linked in the further reading. A high-priority task managed the spacecraft's information bus. A low-priority task that gathered meteorological data published to the bus under a mutex. If the bus task was scheduled while the low-priority task held the mutex, it blocked, which is ordinary and brief. The failure needed a third party: a medium-priority communications task that became runnable in that window.</p>
+        <p>It outranked the meteorological task, so the mutex holder did not run, and the bus task waited for as long as the communications task kept the CPU. A watchdog timer saw that the bus task had not run, concluded something was badly wrong, and reset the system. The fix was to enable priority inheritance on that mutex, so the holder ran at the priority of the task waiting for it.
         </p>
 
         <p>
@@ -434,7 +437,10 @@ class StripedTokenBucketLimiter:
 
     <div>
       <p class="code-caption">Listing 55.2 · Python — LC #23 Merge K Sorted Lists (Size-K Min-Heap With Deterministic Tie-Breaker · O(N log K))</p>
-<pre class="book-code"><code class="language-python">import heapq
+<pre class="book-code"><code class="language-python">from __future__ import annotations
+
+import heapq
+from typing import Optional
 
 
 def merge_k_lists(lists: list[Optional[ListNode]]) -&gt; Optional[ListNode]:

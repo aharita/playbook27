@@ -50,10 +50,13 @@ function inferLanguage(codeAttrs, precedingHtml) {
   return null;
 }
 
-function highlightCodeBlocks(articleHtml) {
+function highlightCodeBlocks(articleHtml, dayNum) {
+  let codeIdx = 0;
+  const pDay = pad2(dayNum);
   return articleHtml.replace(
     /<pre([^>]*class="[^"]*book-code[^"]*"[^>]*)><code([^>]*)>([\s\S]*?)<\/code><\/pre>/g,
     (fullMatch, preAttrs, codeAttrs, rawInner, offset) => {
+      codeIdx++;
       const before = articleHtml.slice(Math.max(0, offset - 350), offset);
       const lang = inferLanguage(codeAttrs, before);
       const decoded = decodeHtmlEntities(rawInner);
@@ -61,9 +64,165 @@ function highlightCodeBlocks(articleHtml) {
         ? hljs.highlight(decoded, { language: lang, ignoreIllegals: true })
         : hljs.highlightAuto(decoded, ["typescript", "python", "sql", "yaml", "json", "bash", "markdown"]);
       const detectedLang = lang || result.language || "plaintext";
-      return `<pre${preAttrs} data-lang="${detectedLang}"><code class="hljs language-${detectedLang}">${result.value}</code></pre>`;
+      const codeId = `code-d${pDay}-${codeIdx}`;
+      const langLabel = detectedLang === "plaintext" ? "code" : detectedLang;
+      return `<div class="code-block-wrap copyable"><span class="copy"><button type="button" class="copy-button" command="--copy" commandfor="${codeId}" aria-label="Copy ${escapeAttr(langLabel)} code"><span class="copy-icon" aria-hidden="true"></span></button><span class="copy-tip" role="status"></span></span><pre${preAttrs} tabindex="0" data-lang="${detectedLang}"><code id="${codeId}" class="hljs language-${detectedLang}">${result.value}</code></pre></div>`;
     }
   );
+}
+
+function addHeadingIds(articleHtml) {
+  const headerRanges = [];
+  for (const hm of articleHtml.matchAll(/<header\b[\s\S]*?<\/header>/gi)) {
+    headerRanges.push([hm.index, hm.index + hm[0].length]);
+  }
+  const inHeader = (pos) => headerRanges.some(([s, e]) => pos >= s && pos < e);
+  const usedIds = new Set();
+  for (const im of articleHtml.matchAll(/\bid="([^"]+)"/gi)) usedIds.add(im[1]);
+
+  let secIdx = 0;
+  return articleHtml.replace(/<(h[23])([^>]*)>([\s\S]*?)<\/\1>/gi, (full, tag, attrs, inner, offset) => {
+    if (inHeader(offset)) return full;
+    secIdx++;
+    if (/\bid="/i.test(attrs)) return full;
+    const plain = decodeHtmlEntities(inner.replace(/<[^>]+>/g, " ")).replace(/\s+/g, " ").trim();
+    const slug = plain.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 48);
+    let candidate = slug ? `sec-${secIdx}-${slug}` : `sec-${secIdx}`;
+    let uniq = candidate;
+    let suffix = 2;
+    while (usedIds.has(uniq)) uniq = `${candidate}-${suffix++}`;
+    usedIds.add(uniq);
+    return `<${tag}${attrs} id="${uniq}">${inner}</${tag}>`;
+  });
+}
+
+function splitFirstBalancedStrong(liHtml) {
+  const openRe = /<strong\b[^>]*>/i;
+  const openMatch = openRe.exec(liHtml);
+  if (!openMatch) return null;
+  let pos = openMatch.index + openMatch[0].length;
+  let depth = 1;
+  const tagRe = /<\/?strong\b[^>]*>/gi;
+  tagRe.lastIndex = pos;
+  let m;
+  while ((m = tagRe.exec(liHtml)) !== null) {
+    if (m[0].toLowerCase().startsWith("</")) {
+      depth--;
+      if (depth === 0) {
+        const qHtml = liHtml.slice(0, m.index + m[0].length).trim();
+        const aHtml = liHtml.slice(m.index + m[0].length).trim();
+        if (!aHtml) return null;
+        return { qHtml, aHtml };
+      }
+    } else {
+      depth++;
+    }
+  }
+  return null;
+}
+
+function appendClassAttr(attrs, extraClasses) {
+  if (/\bclass="/i.test(attrs)) {
+    return attrs.replace(/\bclass="([^"]*)"/i, (_, existing) => `class="${existing} ${extraClasses}"`);
+  }
+  return `${attrs} class="${extraClasses}"`;
+}
+
+function enhanceRetentionChecks(articleHtml, dayNum) {
+  const pDay = pad2(dayNum);
+  let itemIdx = 0;
+
+  return articleHtml.replace(
+    /(<section\b[^>]*>)([\s\S]*?)(<\/section>)/gi,
+    (secFull, secOpen, secBody, secClose) => {
+      if (!/<h[234]\b[^>]*>[^<]*(?:Retention Check|Rapid Retention)/i.test(secBody)) {
+        return secFull;
+      }
+
+      let body = secBody;
+      let count = 0;
+
+      if (/<ol\b/i.test(body)) {
+        body = body.replace(/<li\b([^>]*)>([\s\S]*?)<\/li>/gi, (liFull, liAttrs, liInner) => {
+          const split = splitFirstBalancedStrong(liInner);
+          if (!split) return liFull;
+          itemIdx++;
+          count++;
+          const ansId = `rc-d${pDay}-${itemIdx}`;
+          return `<li${appendClassAttr(liAttrs, "rc-item")}><div class="rc-q-row"><div class="rc-q-text">${split.qHtml}</div><button type="button" class="rc-toggle-btn" aria-expanded="false" aria-controls="${ansId}">Reveal answer</button></div><div class="rc-answer-shell" id="${ansId}" hidden="until-found"><div class="rc-answer-body">${split.aHtml}</div></div></li>`;
+        });
+      } else {
+        body = body.replace(
+          /<div\b([^>]*)>\s*(<p\b[^>]*font-semibold[^>]*>[\s\S]*?<\/p>)\s*((?:<p\b[\s\S]*?<\/p>\s*)+)<\/div>/gi,
+          (cardFull, divAttrs, qPara, ansParas) => {
+            itemIdx++;
+            count++;
+            const ansId = `rc-d${pDay}-${itemIdx}`;
+            return `<div${appendClassAttr(divAttrs, "rc-card-item")}><div class="rc-q-row">${qPara.trim()}<button type="button" class="rc-toggle-btn" aria-expanded="false" aria-controls="${ansId}">Reveal answer</button></div><div class="rc-answer-shell" id="${ansId}" hidden="until-found"><div class="rc-answer-body space-y-1.5">${ansParas.trim()}</div></div></div>`;
+          }
+        );
+      }
+
+      if (count === 0) return secFull;
+
+      const toolbarHtml = `<div class="rc-toolbar" data-rc-toolbar><span class="rc-status" data-rc-status>0 / ${count} revealed</span><div class="rc-toolbar-actions"><button type="button" class="rc-toolbar-btn" data-rc-quiz-toggle aria-pressed="true">Quiz Mode: On</button><button type="button" class="rc-toolbar-btn" data-rc-reveal-all>Reveal all</button></div></div>`;
+      body = body.replace(/(<\/h[234]>)/i, `$1\n${toolbarHtml}`);
+      return `${secOpen.replace(/^<section\b/i, "<section data-rc-section")}${body}${secClose}`;
+    }
+  );
+}
+
+function extractDaySearchSections(articleHtml, fallbackTitle) {
+  const cleanHtml = articleHtml
+    .replace(/<svg\b[\s\S]*?<\/svg>/gi, " ")
+    .replace(/<header\b[\s\S]*?<\/header>/gi, " ");
+  const hMatches = [...cleanHtml.matchAll(/<h([23])\b[^>]*id="([^"]+)"[^>]*>([\s\S]*?)<\/h\1>/gi)];
+  const toPlain = (s) =>
+    decodeHtmlEntities(
+      s
+        .replace(/<pre\b[\s\S]*?<\/pre>/gi, " ")
+        .replace(/<[^>]+>/g, " ")
+    )
+      .replace(/&[a-z#0-9]+;/gi, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+
+  if (hMatches.length === 0) {
+    return [{ id: "page-content", h: fallbackTitle, s: toPlain(cleanHtml).slice(0, 260), k: toPlain(cleanHtml).slice(0, 900) }];
+  }
+
+  const out = [];
+  for (let i = 0; i < hMatches.length; i++) {
+    const cur = hMatches[i];
+    const start = cur.index + cur[0].length;
+    const end = i + 1 < hMatches.length ? hMatches[i + 1].index : cleanHtml.length;
+    const slice = cleanHtml.slice(start, end);
+    const heading = decodeHtmlEntities(cur[3].replace(/<[^>]+>/g, " ")).replace(/\s+/g, " ").trim();
+    const bodyText = toPlain(slice);
+    // Keep concise readable preview `s` plus deduplicated keyword terms `k` for fast accurate matching
+    const snippet = bodyText.slice(0, 220);
+    const tailWords = bodyText
+      .slice(220, 1400)
+      .toLowerCase()
+      .split(/[^a-z0-9_+#.-]+/)
+      .filter((w) => w.length >= 3);
+    const seen = new Set(snippet.toLowerCase().split(/[^a-z0-9_+#.-]+/));
+    const uniqKeywords = [];
+    for (const w of tailWords) {
+      if (!seen.has(w)) {
+        seen.add(w);
+        uniqKeywords.push(w);
+        if (uniqKeywords.length >= 45) break;
+      }
+    }
+    out.push({
+      id: cur[2],
+      h: heading,
+      s: snippet,
+      k: uniqKeywords.join(" "),
+    });
+  }
+  return out;
 }
 
 fs.mkdirSync(partsDir, { recursive: true });
@@ -194,20 +353,35 @@ for (const file of partFiles) {
     totalCodeLines += codeLines;
     totalSvgs += svgs;
 
-    const pageArticle = highlightCodeBlocks(
+    const pageTitleM = body.match(/<h2\b[^>]*>([\s\S]*?)<\/h2>/i);
+    const fullTitle = pageTitleM
+      ? decodeHtmlEntities(pageTitleM[1].replace(/<[^>]+>/g, " ")).replace(/\s+/g, " ").trim()
+      : label;
+
+    const withHeadingIds = addHeadingIds(
       fullArticle.replace(/\s*pb-16 border-b border-\[var\(--border\)\]/g, "")
     );
+    const withQuiz = enhanceRetentionChecks(withHeadingIds, dayNum);
+    const pageArticle = highlightCodeBlocks(withQuiz, dayNum);
+
+    if (!/data-rc-section/.test(pageArticle)) {
+      errors.push(`${file} (day-${dayNum}): Retention Check Quiz Mode transform did not match any Q&A items.`);
+    }
+
+    const searchSections = extractDaySearchSections(withHeadingIds, fullTitle);
 
     days.push({
       dayNum,
       slug: `day-${pad2(dayNum)}.html`,
       label,
+      fullTitle,
       shortLabel: stripDayPrefix(label),
       partNum,
       readTime,
       proseWords,
       codeLines,
       svgs,
+      searchSections,
       html: pageArticle
     });
   }
@@ -302,12 +476,31 @@ function buildTopbarStepper(prev, next, currentDay) {
   return `<div class="topbar-stepper" role="group" aria-label="Chapter quick navigation">${prevLink}${nextLink}</div>`;
 }
 
+// Build static offline search index first so its content hash can cache-bust links
+const searchIndexPayload = {
+  days: days.map((d) => ({
+    d: d.dayNum,
+    u: d.slug,
+    p: d.partNum,
+    r: (PART_META[d.partNum] && PART_META[d.partNum].roman) || String(d.partNum),
+    t: d.fullTitle,
+    l: d.label,
+    m: d.readTime,
+    sec: d.searchSections,
+  })),
+};
+const searchIndexJson = JSON.stringify(searchIndexPayload);
+const searchIndexPath = path.join(outDir, "search-index.json");
+fs.writeFileSync(searchIndexPath, searchIndexJson, "utf8");
+const searchVersion = createHash("sha256").update(searchIndexJson).digest("hex").slice(0, 10);
+
 function renderPage({ title, activeKey, activePartNum, breadcrumb, topbarStepper, content, pagination }) {
   const sidebarHtml = buildSidebar(activeKey, activePartNum);
   return shell
     .replace("<!-- {{PAGE_TITLE}} -->", title)
     .replaceAll("<!-- {{BUILD_STATUS}} -->", buildStatus)
     .replaceAll("<!-- {{TOTAL_BUILT}} -->", String(totalDays))
+    .replaceAll("<!-- {{SEARCH_INDEX_URL}} -->", `./search-index.json?v=${searchVersion}`)
     .replace("<!-- {{PAGE_BREADCRUMB}} -->", breadcrumb)
     .replace("<!-- {{TOPBAR_STEPPER}} -->", topbarStepper)
     .replaceAll("<!-- {{SIDEBAR_NAV}} -->", sidebarHtml)

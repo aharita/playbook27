@@ -2,7 +2,7 @@
   <header class="space-y-3 measure">
     <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 37 of 90 · Part IV: Classic Scale Architectures &amp; Trees · ~36 min reading + ~14 min coding (~50 min total)</p>
     <h2 class="day-heading font-bold">Blueprint #7: Global Notification &amp; Push Fan-Out Platform (Priority Lanes, Provider Rate Limits, Quiet Hours &amp; Deduplication)</h2>
-    <p class="text-[var(--muted-foreground)]">
+        <p class="text-[var(--muted-foreground)]">
       Master Amazon, Uber, and Meta's classic multi-channel messaging round: isolating sub-2-second OTP alerts from 50M-user marketing blasts via dedicated priority bulkheads, enforcing user preferences, local quiet hours, and fatigue caps, surviving third-party APNs/FCM/SMS outages with multi-vendor failover, and conquering Binary Tree Maximum Path Sum (LC #124).
     </p>
   </header>
@@ -21,7 +21,7 @@
   <!-- SECTION 1 -->
   <section class="measure space-y-4 text-[var(--muted-foreground)]">
     <h3 class="section-heading font-bold text-[var(--foreground)]">1. Requirements, FinOps Math &amp; Why Naive Queues Fail (Amazon / Uber / Meta Bar)</h3>
-    <p>
+        <p>
       "Design a Global Notification Service" looks deceptively simple in Minute 5—just an API, a queue, and workers calling APNs/FCM/Twilio/SES—which is precisely why Staff and Engineering Manager loops use it as a diagnostic filter. Senior candidates draw boxes; Principal candidates immediately zero in on <strong class="text-[var(--foreground)]">priority isolation, multi-million-user fan-out spikes, carrier FinOps/fraud economics, GDPR/TCPA opt-out compliance, and graceful third-party degradation</strong>. Set crisp quantitative targets upfront:
     </p>
     <ul class="list-disc pl-5 space-y-1.5">
@@ -119,13 +119,13 @@
     <h3 class="section-heading font-bold">2. Priority Bulkheads, Campaign Fan-Out, User Policies &amp; Multi-Vendor Failover</h3>
     <div class="measure space-y-4 text-[var(--muted-foreground)]">
       <h4 class="font-bold text-[var(--foreground)] text-lg">2.1 Priority Isolation &amp; Two-Stage Campaign Fan-Out</h4>
-      <p>
+            <p>
         The #1 production outage in notification systems happens when Marketing launches a 30-million-user "Flash Sale Starts Now!" campaign at 10:00 AM, flooding a shared notification queue with 30M messages. While workers chew through marketing emails for the next 22 minutes, every customer trying to log in with a 2FA code waits behind 30M promos—causing a full P0 login outage!
       </p>
-      <p>
+            <p>
         Eliminate head-of-line blocking structurally using <strong class="text-[var(--foreground)]">End-to-End Priority Bulkheads</strong> (Figure 37.2): separate Kafka topics (<code class="inline-code">notif.p0</code>, <code class="inline-code">notif.p1</code>, <code class="inline-code">notif.p2</code>), separate Kubernetes Deployment worker pools with independent Horizontal Pod Autoscalers, AND separate downstream provider credentials or reserved token-bucket quota slices (for example, reserve 60% of your SES/Twilio contractual RPS for P0/P1, split 25% and 35%, and cap P2 at 40%, so bulk dispatchers can never exhaust your vendor's rate limit).
       </p>
-      <p>
+            <p>
         Equally important: how do you ingest a 30-million-user broadcast without an upstream Marketing service making 30M synchronous HTTP calls? Expose a <strong class="text-[var(--foreground)]">Two-Stage Segment Fan-Out API</strong> (<code class="inline-code">POST /v1/campaigns</code>): Marketing passes a single <code class="inline-code">segment_id</code> + template ID. A dedicated <strong class="text-[var(--foreground)]">Campaign Splitter</strong> pages through the segment snapshot (keyset pagination on <code class="inline-code">user_id &gt; last_id</code> in batches of 10,000, persisted via checkpoint cursor so crashes resume without resending Batch #1!), writing compact recipient batches into <code class="inline-code">notif.p2</code> paced strictly to your configured campaign send-rate budget (e.g., 50,000 sends/sec) so downstream app login servers don't get DDoS'd by 30 million users tapping the push banner in the exact same second!
       </p>
     </div>
@@ -175,7 +175,7 @@
 
     <div class="measure space-y-4 text-[var(--muted-foreground)]">
       <h4 class="font-bold text-[var(--foreground)] text-lg">2.2 Deduplication, Quiet Hours, Fatigue Capping &amp; Channel Cascades</h4>
-      <p>
+            <p>
         Nothing drives users to revoke push permissions or mark your domain as spam faster than receiving the same promo push five times at 3:14 AM! Every worker in the <strong class="text-[var(--foreground)]">Policy &amp; Render Pool</strong> evaluates a deterministic four-gate compliance pipeline before invoking any external provider (Figure 37.3):
       </p>
       <ol class="list-decimal pl-5 space-y-1.5">
@@ -188,7 +188,7 @@
 
     <!-- Figure 37.3: Policy Gate Pipeline & Smart Channel Cascade -->
     <figure class="book-figure">
-      <svg viewBox="0 0 660 202" class="w-full h-auto" role="img" aria-labelledby="fig373-title fig373-desc">
+      <svg viewBox="0 0 660 212" class="w-full h-auto" role="img" aria-labelledby="fig373-title fig373-desc">
         <title id="fig373-title">Figure 37.3: Four-Gate Policy &amp; Compliance Pipeline With Quiet-Hours Deferral and Cost-Aware Channel Cascade</title>
         <desc id="fig373-desc">Horizontal 4-gate pipeline on top: Gate 1 Opt-Out &amp; Suppression Check -&gt; Gate 2 Atomic Idempotency Dedup -&gt; Gate 3 Fatigue Cap &amp; 30s Collapse -&gt; Gate 4 IANA Quiet Hours (defers P2 to 08:00+jitter local time). Bottom bar shows Cost-Aware Channel Cascade for high-value alerts: Try Free Push/In-App first -&gt; wait 30s for delivery/ack -&gt; only fall back to paid SMS if undelivered, saving 70%+ SMS spend.</desc>
 
@@ -226,9 +226,9 @@
         <text x="492" y="66" text-anchor="middle" fill="var(--muted-foreground)" font-size="12" font-weight="700">&rarr;</text>
 
         <!-- Cost-Aware Fallback Cascade -->
-        <rect x="10" y="128" width="640" height="60" rx="8" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
+        <rect x="10" y="128" width="640" height="72" rx="8" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
         <text x="330" y="148" text-anchor="middle" fill="var(--success)" font-size="9.3" font-weight="700">FINOPS CHANNEL CASCADE (SLASHES GLOBAL SMS BILLS BY 70%+)</text>
-        <text x="330" y="167" text-anchor="middle" fill="var(--foreground)" font-size="8.6">Step 1: Free In-App / APNs / FCM Push ($0) &rarr; Wait 30s ack &rarr; Step 2: Email ($0.0001) or WhatsApp &rarr; Step 3: SMS Fallback ($0.01–$0.12) ONLY if critical!</text>
+        <text x="330" y="167" text-anchor="middle" fill="var(--foreground)" font-size="8.6"><tspan x="330">Step 1: Free In-App / APNs / FCM Push ($0) &rarr; Wait 30s ack &rarr; Step 2: Email ($0.0001) or WhatsApp</tspan><tspan x="330" dy="14">&rarr; Step 3: SMS Fallback ($0.01–$0.12) ONLY if undelivered &amp; critical!</tspan></text>
       </svg>
       <figcaption><strong>Figure 37.3.</strong> Notice the jitter on 08:00 AM quiet-hours release: without 0–15 minute randomized jitter, millions of deferred notifications in the Eastern Time Zone fire simultaneously at 08:00:00 sharp!</figcaption>
     </figure>
@@ -276,7 +276,7 @@
 
     <div class="measure space-y-4 text-[var(--muted-foreground)]">
       <h4 class="font-bold text-[var(--foreground)] text-lg">2.3 Multi-Vendor Failover, Token Hygiene &amp; Email IP-Reputation Isolation</h4>
-      <p>
+            <p>
         Two operational details instantly signal real-world Staff/EM experience on this blueprint:
       </p>
       <ul class="list-disc pl-5 space-y-1.5">
@@ -530,7 +530,8 @@ export async function processNotification(
 
       <h4 class="font-bold text-[var(--foreground)] text-lg">Running a 30-Million-User Campaign</h4>
         <p>
-          At 50,000 sends a second a 30M campaign takes 10 minutes, and the pacing is chosen for the systems behind the tap, not for the dispatchers. The splitter works from a snapshot of the segment taken at launch, so a user who qualifies halfway through is neither missed nor sent twice, and it records a cursor after every page so that a restart resumes where it stopped. Each message key is <code class="inline-code">campaign_id:user_id</code>, which makes a second launch of the same campaign a no-op at the claim. Two controls are worth naming because they are what an on-call engineer reaches for: a pause flag the splitter checks before each page, and a kill switch the dispatchers check before each send, since by the time someone notices a wrong template millions of messages are already queued. Launch to 1% first, watch errors and unsubscribes for a few minutes, then release the rest.
+          At 50,000 sends a second a 30M campaign takes 10 minutes, and the pacing is chosen for the systems behind the tap, not for the dispatchers. The splitter works from a snapshot of the segment taken at launch, so a user who qualifies halfway through is neither missed nor sent twice, and it records a cursor after every page so that a restart resumes where it stopped.</p>
+        <p>Each message key is <code class="inline-code">campaign_id:user_id</code>, which makes a second launch of the same campaign a no-op at the claim. Two controls are worth naming because they are what an on-call engineer reaches for: a pause flag the splitter checks before each page, and a kill switch the dispatchers check before each send, since by the time someone notices a wrong template millions of messages are already queued. Launch to 1% first, watch errors and unsubscribes for a few minutes, then release the rest.
         </p>
 
         <p>
@@ -565,7 +566,12 @@ export async function processNotification(
 
     <div>
       <p class="code-caption">Listing 37.2 · Python — LC #124 Binary Tree Maximum Path Sum (Strict O(n) Single-Pass Post-Order DFS)</p>
-<pre class="book-code"><code class="language-python">def max_path_sum(root: Optional[TreeNode]) -&gt; int:
+<pre class="book-code"><code class="language-python">from __future__ import annotations
+
+from typing import Optional
+
+
+def max_path_sum(root: Optional[TreeNode]) -&gt; int:
     """
     LC #124: Separate the global split path (left + node + right) from the
     single-branch gain returned to parent (node + max(left, right)).

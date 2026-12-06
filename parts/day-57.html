@@ -2,7 +2,7 @@
   <header class="space-y-3 measure">
     <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 57 of 90 · Part VI: Brownfield Reviews, Concurrency &amp; Intervals/Heaps · ~35 min reading + ~13 min coding (~50 min total)</p>
     <h2 class="day-heading font-bold">Stripe-Style Practical Coding #2: Bug Squash in an Unfamiliar Multi-File Repo (Reproduce &rarr; Bisect &rarr; Minimal Fix &rarr; Regression Test)</h2>
-    <p class="text-[var(--muted-foreground)]">
+        <p class="text-[var(--muted-foreground)]">
       Master Stripe, Meta, and Anthropic's signature real-world brownfield debugging interview: navigating an unfamiliar 30-file codebase without panicking, replacing shotgun edits with binary-search hypothesis bisection, shipping minimal surgical patches with hermetic regression tests, and solving Reorganize String (LC #767).
     </p>
   </header>
@@ -21,10 +21,10 @@
   <!-- SECTION 1 -->
   <section class="measure space-y-4 text-[var(--muted-foreground)]">
     <h3 class="section-heading font-bold text-[var(--foreground)]">1. The Scientific Bug-Squash Loop (Reproduce &rarr; Bisect &rarr; Surgical Patch &rarr; Harden)</h3>
-    <p>
+        <p>
       In the debugging round that candidates at Stripe call <strong>Bug Squash</strong>, and in the multi-file brownfield debugging exercises reported at Meta, you clone a real open-source or simulated 20–50 file repository (for example, an HTTP client library, a Markdown parser, a billing webhook engine, or a task queue) accompanied by a real user bug ticket. You have 45–60 minutes, full access to terminal tools and language documentation, and a live interviewer observing your exact diagnostic workflow.
     </p>
-    <p>
+        <p>
       What separates a flustered candidate who burns 40 minutes bouncing randomly between files from a calm Staff engineer who nails two bugs with 10 minutes to spare? Treating debugging strictly as <strong class="text-[var(--foreground)]">binary search over state transitions</strong> rather than linear code reading (Figure 57.1):
     </p>
     <ol class="list-decimal pl-5 space-y-2">
@@ -81,7 +81,7 @@
   <section class="space-y-5">
     <h3 class="section-heading font-bold">2. Multi-File Bisection Mechanics &amp; Four Classic Brownfield Bug Archetypes</h3>
     <div class="measure space-y-4 text-[var(--muted-foreground)]">
-      <p>
+            <p>
         In real multi-file repositories, the symptom almost never lives in the same file as the root cause! A user sees a missing invoice in <code class="inline-code">api/export.py</code>, yet the real corruption happened three hops upstream inside <code class="inline-code">cache/tenant_config.py</code> or <code class="inline-code">db/cursor_pager.py</code>. Learn to recognize the <strong class="text-[var(--foreground)]">four highest-frequency multi-file brownfield bug archetypes</strong> (Figures 57.2 &amp; 57.3):
       </p>
       <ul class="list-disc pl-5 space-y-2">
@@ -106,7 +106,7 @@
           <rect x="220" y="42" width="96" height="36" rx="5" fill="color-mix(in srgb, var(--error) 18%, var(--card))" stroke="var(--error)" stroke-width="1.8" /><text x="268" y="64" fill="var(--error)">3. Cache BUG!</text>
           <rect x="332" y="42" width="94" height="36" rx="5" fill="var(--content)" stroke="var(--border)" stroke-dasharray="3 2" /><text x="379" y="64" fill="var(--muted-foreground)">4. Pager (skip)</text>
           <rect x="442" y="42" width="94" height="36" rx="5" fill="var(--content)" stroke="var(--border)" stroke-dasharray="3 2" /><text x="489" y="64" fill="var(--muted-foreground)">5. Format (skip)</text>
-          <rect x="552" y="42" width="96" height="36" rx="5" fill="color-mix(in srgb, var(--warning) 16%, var(--card))" stroke="var(--warning)" /><text x="600" y="64" fill="var(--warning)">6. Fail Symptom</text>
+          <rect x="552" y="42" width="96" height="36" rx="5" fill="color-mix(in srgb, var(--warning) 16%, var(--card))" stroke="var(--warning)" /><text x="600" y="64" fill="var(--warning)" font-size="7.5">6. Fail Symptom</text>
         </g>
 
         <line x1="100" y1="60" x2="115" y2="60" stroke="var(--muted-foreground)" stroke-width="1.4" />
@@ -238,7 +238,9 @@
     <!-- Listing 57.1 -->
     <div>
       <p class="code-caption">Listing 57.1 · tests/test_cursor_regression.py — Hermetic Regression Test &amp; Minimal Surgical Tuple-Cursor Fix (Python)</p>
-<pre class="book-code"><code class="language-python">from dataclasses import dataclass
+<pre class="book-code"><code class="language-python">from __future__ import annotations
+
+from dataclasses import dataclass
 
 
 @dataclass(frozen=True)
@@ -278,7 +280,8 @@ def test_same_millisecond_boundary_never_drops_invoices():
     <div class="measure space-y-3 text-[var(--muted-foreground)]">
       <h4 class="font-bold text-[var(--foreground)] text-lg">Three Search Spaces, One Method</h4>
         <p>
-          Bisection works on anything ordered where a test separates the good side from the bad. Table 57.3 lists three such spaces, and choosing among them is the first decision of the round. If the ticket says the export worked last month, history is the cheapest search. The Git documentation gives the contract for <code class="inline-code">git bisect run</code>: the script exits 0 when the commit is good, any code from 1 to 127 except 125 when it is bad, and 125 when the commit cannot be tested, which tells Git to skip it. That third code matters in practice, because some commits in a range of a thousand will not build. If nobody knows a good version, search the call chain. If the input is a 5 MB file, cut it down first, since everything after that runs faster and the smaller input often names the bug by itself.
+          Bisection works on anything ordered where a test separates the good side from the bad. Table 57.3 lists three such spaces, and choosing among them is the first decision of the round. If the ticket says the export worked last month, history is the cheapest search. The Git documentation gives the contract for <code class="inline-code">git bisect run</code>: the script exits 0 when the commit is good, any code from 1 to 127 except 125 when it is bad, and 125 when the commit cannot be tested, which tells Git to skip it.</p>
+        <p>That third code matters in practice, because some commits in a range of a thousand will not build. If nobody knows a good version, search the call chain. If the input is a 5 MB file, cut it down first, since everything after that runs faster and the smaller input often names the bug by itself.
         </p>
 
         <p>
@@ -322,7 +325,8 @@ def test_same_millisecond_boundary_never_drops_invoices():
     <div class="measure space-y-3 text-[var(--muted-foreground)]">
       <h4 class="font-bold text-[var(--foreground)] text-lg">When the Test Does Not Fail Every Time</h4>
         <p>
-          Bisection assumes a verdict can be trusted, and an intermittent bug breaks that in one direction only. A failure is proof the bug is present. A pass is weak evidence that it is absent. If the bug shows up in one run in five, a commit that contains it passes a single run 80% of the time, and one wrong good verdict sends the search into the half that does not contain the cause. The number of clean runs needed before calling a commit good follows from the failure rate <code class="inline-code">p</code>: the chance of n passes in a row on a bad commit is <code class="inline-code">(1 − p)ⁿ</code>. For that to fall under 5%, a bug that fails half the time needs 5 runs, one in five needs 14, and one in twenty needs 59. Put the loop inside the bisect script, so each step runs the test that many times and reports bad on the first failure.
+          Bisection assumes a verdict can be trusted, and an intermittent bug breaks that in one direction only. A failure is proof the bug is present. A pass is weak evidence that it is absent. If the bug shows up in one run in five, a commit that contains it passes a single run 80% of the time, and one wrong good verdict sends the search into the half that does not contain the cause.</p>
+        <p>The number of clean runs needed before calling a commit good follows from the failure rate <code class="inline-code">p</code>: the chance of n passes in a row on a bad commit is <code class="inline-code">(1 − p)ⁿ</code>. For that to fall under 5%, a bug that fails half the time needs 5 runs, one in five needs 14, and one in twenty needs 59. Put the loop inside the bisect script, so each step runs the test that many times and reports bad on the first failure.
         </p>
 
         <p>
@@ -331,7 +335,8 @@ def test_same_millisecond_boundary_never_drops_invoices():
 
       <h4 class="font-bold text-[var(--foreground)] text-lg">Aliasing: Why the Second Tenant Sees the First One's Data</h4>
         <p>
-          Python's FAQ states the rule behind the mutable-default form of this bug: default values are created exactly once, when the function is defined, so a dictionary used as a default is shared by every call. The cached-config form is the same fault without the syntax. A function returns a reference to an object it also keeps, and the caller cannot tell that writing to it changes the next caller's view. Three fixes exist, and they differ in cost. A copy on every read is safe and pays for the copy on every request, and a shallow copy still shares nested lists and dictionaries. A frozen object makes the write fail loudly at the line that attempts it, which turns silent corruption into a stack trace pointing at the bug. A read-only view such as <code class="inline-code">MappingProxyType</code> is free to create but protects only the top level. For the regression test, call the function for tenant A, change the result, then call it for tenant B and assert that B is clean. A test with one tenant can never fail.
+          Python's FAQ states the rule behind the mutable-default form of this bug: default values are created exactly once, when the function is defined, so a dictionary used as a default is shared by every call. The cached-config form is the same fault without the syntax. A function returns a reference to an object it also keeps, and the caller cannot tell that writing to it changes the next caller's view. Three fixes exist, and they differ in cost.</p>
+        <p>A copy on every read is safe and pays for the copy on every request, and a shallow copy still shares nested lists and dictionaries. A frozen object makes the write fail loudly at the line that attempts it, which turns silent corruption into a stack trace pointing at the bug. A read-only view such as <code class="inline-code">MappingProxyType</code> is free to create but protects only the top level. For the regression test, call the function for tenant A, change the result, then call it for tenant B and assert that B is clean. A test with one tenant can never fail.
         </p>
 
       <h4 class="font-bold text-[var(--foreground)] text-lg">Keyset Pagination: the Condition, the Index and the Portability Catch</h4>
@@ -432,7 +437,9 @@ def test_same_millisecond_boundary_never_drops_invoices():
 
     <div>
       <p class="code-caption">Listing 57.2 · Python — LC #767 Reorganize String (Max-Heap + 1-Step Cooldown Holder · O(N) Time)</p>
-<pre class="book-code"><code class="language-python">from collections import Counter
+<pre class="book-code"><code class="language-python">from __future__ import annotations
+
+from collections import Counter
 import heapq
 
 

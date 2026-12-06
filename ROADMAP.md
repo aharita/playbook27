@@ -1,8 +1,8 @@
 # Playbook27 — Complete 90-Day Curriculum Map
 
 **Live eBook:** https://aharita.github.io/playbook27/  
-**Edition Status:** Complete `90/90` chapters (`~355,975` pure prose words · `6,505` code lines · `450` custom inline SVGs) · Synced `2026-12-05`  
-**Realistic Pacing:** The target is **`~50–70 min`** of active study a day (reading + 5 diagrams + coding block). Chapters currently run **`30–65 min`** (median `50 min`), and **`87/90`** are at the target; the rest are being deepened part by part. Full calibration mocks (Days 87–89) take **`3–4 hours`** if run live under onsite timers.  
+**Edition Status:** Complete `90/90` chapters (`~362,423` pure prose words · `6,634` code lines · `450` custom inline SVGs) · Synced `2026-12-06`  
+**Realistic Pacing:** All **`90/90`** chapters are complete (`50–68 min` active study guide per day, median `50 min`; **`90/90`** run `50–70 min`). The three full calibration mocks (Days 87–89) pair a concise study guide with **`3–4 hours`** of timed practice using built-in round countdown timers.  
 **Market Pulse & Weekly Refresh:** See [MARKET_PULSE.md](./MARKET_PULSE.md) and [WEEKLY_REFRESH.md](./WEEKLY_REFRESH.md).
 
 ---
@@ -64,7 +64,7 @@
 ## Part III · Transactions, Consensus, Async Reliability & Stateful Design (Days 21–30)
 
 - [x] **[Day 21](https://aharita.github.io/playbook27/day-21.html):** ACID Isolation Levels Deep Dive: Read Committed, Snapshot Isolation (MVCC), Phantom Reads & Write Skew — *Coding: LC #146 LRU Cache* `(~60 min (33m read · 25m code))`
-- [x] **[Day 22](https://aharita.github.io/playbook27/day-22.html):** Concurrency Control: Pessimistic Locks, Optimistic CAS, Materializing Conflicts & Deadlock Prevention — *Coding: LC #460 LFU Cache* `(~60 min (23m read · 37m code))`
+- [x] **[Day 22](https://aharita.github.io/playbook27/day-22.html):** Concurrency Control: Pessimistic Locks, Optimistic CAS, Materializing Conflicts & Deadlock Prevention — *Coding: LC #460 LFU Cache* `(~68 min (33m read · 35m code))`
 - [x] **[Day 23](https://aharita.github.io/playbook27/day-23.html):** Distributed Consensus (Raft & Paxos), Linearizability vs. Serializability, Leader Leases & Fencing Tokens — *Coding: LC #1146 Snapshot Array* `(~60 min (38m read · 21m code))`
 - [x] **[Day 24](https://aharita.github.io/playbook27/day-24.html):** Distributed Transactions: Two-Phase Commit (2PC) Failure Modes vs. Saga Orchestration & Temporal — *Coding: LC #208 Implement Trie (Prefix Tree)* `(~65 min (30m read · 36m code))`
 - [x] **[Day 25](https://aharita.github.io/playbook27/day-25.html):** Event-Driven Reliability: The Transactional Outbox Pattern, Debezium CDC & Solving Dual-Write Corruption — *Coding: LC #211 Design Add and Search Words Data Structure* `(~55 min (30m read · 27m code))`
@@ -80,7 +80,7 @@
 
 - [x] **[Day 31](https://aharita.github.io/playbook27/day-31.html):** Blueprint #1: High-Contention Flash-Sale & Ticket Booking Engine — *Coding: LC #226 Invert Binary Tree & LC #104 Max Depth* `(~50 min (36m read · 12m code))`
 - [x] **[Day 32](https://aharita.github.io/playbook27/day-32.html):** Blueprint #2: Global Social News Feed (Hybrid Fan-Out, Celebrity Pull & Two-Stage Ranking) — *Coding: LC #543 Diameter of Binary Tree & LC #110 Balanced Tree* `(~50 min (35m read · 15m code))`
-- [x] **[Day 33](https://aharita.github.io/playbook27/day-33.html):** Blueprint #3: Distributed Job Scheduler & Durable Cron (Delay Queues, Leases & Zombie Reapers) — *Coding: LC #102 Binary Tree Level Order Traversal & LC #199 Right Side View* `(~50 min (23m read · 27m code))`
+- [x] **[Day 33](https://aharita.github.io/playbook27/day-33.html):** Blueprint #3: Distributed Job Scheduler & Durable Cron (Delay Queues, Leases & Zombie Reapers) — *Coding: LC #102 Binary Tree Level Order Traversal & LC #199 Right Side View* `(~60 min (33m read · 27m code))`
 - [x] **[Day 34](https://aharita.github.io/playbook27/day-34.html):** Blueprint #4: Multi-Region Payment Ledger & Settlement Engine (Double-Entry ACID, Split-Plane Ledgers, Reconciliation & PCI) — *Coding: LC #235 LCA of BST & LC #236 LCA of Binary Tree* `(~50 min (26m read · 25m code))`
 - [x] **[Day 35](https://aharita.github.io/playbook27/day-35.html):** Blueprint #5: Real-Time Analytics & Top-K Heavy Hitters (Count-Min Sketch, HyperLogLog, ClickHouse/Pinot & Watermarks) — *Coding: LC #98 Validate Binary Search Tree & LC #230 Kth Smallest in BST* `(~55 min (43m read · 13m code))`
 - [x] **[Day 36](https://aharita.github.io/playbook27/day-36.html):** Blueprint #6: Real-Time Collaborative Editing & Presence (WebSockets, Sticky Gateways, CRDT/OT Sync & Heartbeat Storms) — *Coding: LC #105 Construct Binary Tree from Preorder & Inorder* `(~55 min (38m read · 17m code))`
@@ -159,7 +159,7 @@
 - [x] **[Day 84](https://aharita.github.io/playbook27/day-84.html):** Designing AI-Era Hiring Loops, Calibration Rubrics, Work-Sample Assessments & Closing Senior / Staff Talent — *Coding: Timed Drill #4 (Heaps + Intervals)* `(~55 min (39m read · 14m code))`
 - [x] **[Day 85](https://aharita.github.io/playbook27/day-85.html):** Dual-Track Positioning (M1/M2 EM & L6/L7 Staff IC), Executive Resume Architecture & High-Signal Portfolio Framing — *Coding: Timed Drill #5 (Stateful Design + Concurrency)* `(~50 min (35m read · 14m code))`
 - [x] **[Day 86](https://aharita.github.io/playbook27/day-86.html):** Compensation Mechanics & Multi-Offer Negotiation — *Coding: Timed Drill #6 (1D/2D DP)* `(~60 min (41m read · 20m code))`
-- [x] **[Day 87](https://aharita.github.io/playbook27/day-87.html):** Full Simulated Calibration Mock #1 — Meta M1/M2 & E6 Loop `(~40 min guide · 3–4h live mock)`
-- [x] **[Day 88](https://aharita.github.io/playbook27/day-88.html):** Full Simulated Calibration Mock #2 — Google L6/L7 EM Loop `(~30 min guide · 3–4h live mock)`
-- [x] **[Day 89](https://aharita.github.io/playbook27/day-89.html):** Full Simulated Calibration Mock #3 — Amazon SDM / Anthropic / Stripe Loop `(~45 min guide · 3–4h live mock)`
+- [x] **[Day 87](https://aharita.github.io/playbook27/day-87.html):** Full Simulated Calibration Mock #1 — Meta M1/M2 & E6 Loop `(~55 min guide · 3–4h live mock)`
+- [x] **[Day 88](https://aharita.github.io/playbook27/day-88.html):** Full Simulated Calibration Mock #2 — Google L6/L7 EM Loop `(~55 min guide · 3–4h live mock)`
+- [x] **[Day 89](https://aharita.github.io/playbook27/day-89.html):** Full Simulated Calibration Mock #3 — Amazon SDM / Anthropic / Stripe Loop `(~55 min guide · 3–4h live mock)`
 - [x] **[Day 90](https://aharita.github.io/playbook27/day-90.html):** Playbook27 Final Readiness Audit, 7-Day Taper & Post-Offer 90-Day Launch `(~50 min (38m read · 14m code))`

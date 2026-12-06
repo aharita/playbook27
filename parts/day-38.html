@@ -2,7 +2,7 @@
   <header class="space-y-3 measure">
     <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 38 of 90 · Part IV: Classic Scale Architectures &amp; Trees · ~35 min reading + ~16 min coding (~50 min total)</p>
     <h2 class="day-heading font-bold">Blueprint #8: Geospatial Dispatch &amp; Proximity Matching (Uber H3 Hexagons, Geohash, PostGIS &amp; Moving-Object Updates)</h2>
-    <p class="text-[var(--muted-foreground)]">
+        <p class="text-[var(--muted-foreground)]">
       Master Uber, Lyft, DoorDash, and Instacart's flagship architecture round: ingesting 1.25M moving GPS pings/sec without melting PostGIS MVCC, why Uber H3 hexagons beat Geohash squares for spatial indexing and surge heatmaps, road-network ETA reranking, batched bipartite dispatch with atomic driver locks, and lossless Binary Tree Serialization (LC #297).
     </p>
   </header>
@@ -21,7 +21,7 @@
   <!-- SECTION 1 -->
   <section class="measure space-y-4 text-[var(--muted-foreground)]">
     <h3 class="section-heading font-bold text-[var(--foreground)]">1. Requirements &amp; 3-Minute Capacity Math (Uber / DoorDash / Lyft Bar)</h3>
-    <p>
+        <p>
       "Design Uber Dispatch / Nearby Drivers / DoorDash Couriers" stands apart from static POI search ("Design Yelp") because <strong class="text-[var(--foreground)]">every single indexed entity moves every 4 seconds</strong>! A static Quadtree or Postgres GiST index that easily serves 100K read QPS for restaurants collapses instantly under 1.25M moving-object write updates/sec. Anchor your design with crisp capacity math in the first three minutes:
     </p>
     <ul class="list-disc pl-5 space-y-1.5">
@@ -110,7 +110,7 @@
     <h3 class="section-heading font-bold">2. Spatial Indexing Geometry (H3 vs. Geohash vs. Quadtrees), Road ETAs &amp; Bipartite Dispatch</h3>
     <div class="measure space-y-4 text-[var(--muted-foreground)]">
       <h4 class="font-bold text-[var(--foreground)] text-lg">2.1 Why Equidistant Hexagons (Uber H3) Beat Squares (Geohash / S2 / Quadtrees)</h4>
-      <p>
+            <p>
         Every geospatial system must map 2D spherical coordinates <code class="inline-code">(lat, lng)</code> into a fast 1D index key. Three classic families dominate interviews—knowing <em>why</em> Uber invented H3 immediately puts you in Staff territory (Figure 38.2):
       </p>
       <ul class="list-disc pl-5 space-y-2">
@@ -229,14 +229,15 @@
 
     <div class="measure space-y-4 text-[var(--muted-foreground)]">
       <h4 class="font-bold text-[var(--foreground)] text-lg">2.2 Adaptive K-Ring Expansion, Road-Network ETAs &amp; Batched Bipartite Matching</h4>
-      <p>
+            <p>
         Finding nearby drivers in downtown San Francisco behaves totally differently from rural Montana. Never run a fixed 10 km global scan on every request! Use <strong class="text-[var(--foreground)]">Adaptive Ring Expansion</strong> (Figure 38.3): query <code class="inline-code">gridDisk(origin, k=1)</code> (7 hexes, ~400 m radius) first. If &ge; 25 available drivers match vehicle type and filters, stop immediately—you just answered a dense urban lookup with 7 hash-set reads! Only if fewer than 25 candidates exist do you expand incrementally to <code class="inline-code">gridRing(k=2)</code> (12 new border hexes), <code class="inline-code">k=3</code> (18 hexes), up to a hard cap (e.g., <code class="inline-code">k=8</code> or parent Res-7 coarse cells in rural areas!).
       </p>
-      <p>
+            <p>
         Next comes the <strong class="text-[var(--foreground)]">River / Highway Divider Trap</strong>: Driver A sits 300 meters across the Hudson River (18 minutes driving via bridge!), while Driver B sits 900 meters straight down the same avenue (2 minutes driving!). Straight-line Haversine distance picks Driver A every time! Always pass the Top-30 H3 candidates in one batched RPC to a <strong class="text-[var(--foreground)]">Road-Network ETA Service</strong> (OSRM or Valhalla running <strong class="text-[var(--foreground)]">Contraction Hierarchies</strong> over OpenStreetMap graphs enriched with live traffic speed segments from recent driver GPS pings!), returning a many-to-one driving ETA matrix in ~15–25 ms!
       </p>
       <p>
-        Finally, explain <strong class="text-[var(--foreground)]">Batched Bipartite Dispatch &amp; Atomic Offer Locking</strong> (Figure 38.4): matching riders immediately one-by-one (Greedy FCFS) traps the global fleet in locally suboptimal matches—assigning Driver 1 to Rider A (3 min) forces Rider B (arriving 1 second later!) to wait 11 minutes for Driver 2, whereas swapping them gives 4 min + 4 min! Pooling pending riders and free drivers inside a city shard every <strong>2–5 seconds</strong> and solving a lightweight <strong class="text-[var(--foreground)]">Min-Weight Bipartite Assignment (Hungarian / Min-Cost Flow)</strong> lowers the total pickup time of the batch; the size of the gain depends on how dense supply and demand are, so present any percentage as an assumption to measure. Before pushing the ride offer to Driver B's phone, acquire an atomic <strong class="text-[var(--foreground)]">15-second fenced reservation lease</strong> (<code class="inline-code">SET driver_lock:{driver_id} {offer_id} NX PX 15000</code>)—guaranteeing two overlapping dispatch batches can <em>never</em> assign the same driver to two riders simultaneously!
+        Finally, explain <strong class="text-[var(--foreground)]">Batched Bipartite Dispatch &amp; Atomic Offer Locking</strong> (Figure 38.4): matching riders immediately one-by-one (Greedy FCFS) traps the global fleet in locally suboptimal matches—assigning Driver 1 to Rider A (3 min) forces Rider B (arriving 1 second later!) to wait 11 minutes for Driver 2, whereas swapping them gives 4 min + 4 min!</p>
+      <p>Pooling pending riders and free drivers inside a city shard every <strong>2–5 seconds</strong> and solving a lightweight <strong class="text-[var(--foreground)]">Min-Weight Bipartite Assignment (Hungarian / Min-Cost Flow)</strong> lowers the total pickup time of the batch; the size of the gain depends on how dense supply and demand are, so present any percentage as an assumption to measure. Before pushing the ride offer to Driver B's phone, acquire an atomic <strong class="text-[var(--foreground)]">15-second fenced reservation lease</strong> (<code class="inline-code">SET driver_lock:{driver_id} {offer_id} NX PX 15000</code>)—guaranteeing two overlapping dispatch batches can <em>never</em> assign the same driver to two riders simultaneously!
       </p>
     </div>
 
@@ -311,7 +312,7 @@
 
         <rect x="384" y="16" width="264" height="58" rx="7" fill="color-mix(in srgb, var(--primary) 12%, var(--card))" stroke="var(--primary)" stroke-width="1.5" />
         <text x="516" y="36" text-anchor="middle" fill="var(--primary)" font-size="9.4" font-weight="700">ACCEPT (&le;15s) &rarr; EN_ROUTE (COMMITTED)</text>
-        <text x="516" y="54" text-anchor="middle" fill="var(--foreground)" font-size="8.2">Verify lock token matches offer_id &rarr; write Trip DB + evict from free H3 set</text>
+        <text x="516" y="54" text-anchor="middle" fill="var(--foreground)" font-size="7.8">Verify token == offer_id &rarr; Trip DB + evict H3 cell</text>
 
         <rect x="384" y="92" width="264" height="62" rx="7" fill="color-mix(in srgb, var(--error) 10%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
         <text x="516" y="112" text-anchor="middle" fill="var(--error)" font-size="9.4" font-weight="700">DECLINE / TIMEOUT &rarr; RELEASE &amp; CASCADE</text>
@@ -416,7 +417,8 @@ export async function findNearbyCandidates(
     </div>
     <div class="measure space-y-3 text-[var(--muted-foreground)]">
         <p>
-          Listing 38.1 keeps two structures with different jobs. The driver hash, with its 15-second expiry, is the truth: a driver who stops pinging disappears on its own. The cell sets are an index that can be wrong, because a set member has no expiry and a driver who goes offline stays listed. So the lookup never trusts a set: it reads each listed driver's hash, keeps only those whose current cell matches the set they were found in, and removes the rest. The script touches one key, which keeps it legal on a cluster, where every key a script uses must be passed in and must hash to the same slot; the set updates that follow are separate commands and are safe to repeat. The ping adds the driver to its cell set every time, not only when the cell changes, so a shard that loses its sets is repopulated by the next round of pings.
+          Listing 38.1 keeps two structures with different jobs. The driver hash, with its 15-second expiry, is the truth: a driver who stops pinging disappears on its own. The cell sets are an index that can be wrong, because a set member has no expiry and a driver who goes offline stays listed. So the lookup never trusts a set: it reads each listed driver's hash, keeps only those whose current cell matches the set they were found in, and removes the rest.</p>
+        <p>The script touches one key, which keeps it legal on a cluster, where every key a script uses must be passed in and must hash to the same slot; the set updates that follow are separate commands and are safe to repeat. The ping adds the driver to its cell set every time, not only when the cell changes, so a shard that loses its sets is repopulated by the next round of pings.
         </p>
 
   </section>
@@ -430,7 +432,8 @@ export async function findNearbyCandidates(
         </p>
 
         <p>
-          Three properties are easy to state wrongly. <strong class="text-[var(--foreground)]">First</strong>, the grid is not all hexagons: every resolution contains exactly 12 pentagons, placed over oceans where possible. A pentagon has five neighbours, and the fast traversal functions can fail near one, so production code uses the safe <code class="inline-code">gridDisk</code> and does not assume a disk of radius <code class="inline-code">k</code> has exactly <code class="inline-code">3k(k+1)+1</code> cells. <strong class="text-[var(--foreground)]">Second</strong>, hexagons do not subdivide exactly into seven smaller hexagons. A cell's parent is exact as an index operation and only approximate as geography, so a point inside a resolution-9 cell can lie slightly outside that cell's resolution-7 parent. Coarse parents are fine for sharding and heatmaps and wrong for deciding whether a pickup is inside an airport boundary, which is the polygon test's job. <strong class="text-[var(--foreground)]">Third</strong>, neighbours are equidistant only approximately on a sphere; the practical claim is that all six share an edge and none is a diagonal, which is what makes ring expansion and smoothing simpler than on squares.
+          Three properties are easy to state wrongly. <strong class="text-[var(--foreground)]">First</strong>, the grid is not all hexagons: every resolution contains exactly 12 pentagons, placed over oceans where possible. A pentagon has five neighbours, and the fast traversal functions can fail near one, so production code uses the safe <code class="inline-code">gridDisk</code> and does not assume a disk of radius <code class="inline-code">k</code> has exactly <code class="inline-code">3k(k+1)+1</code> cells. <strong class="text-[var(--foreground)]">Second</strong>, hexagons do not subdivide exactly into seven smaller hexagons.</p>
+        <p>A cell's parent is exact as an index operation and only approximate as geography, so a point inside a resolution-9 cell can lie slightly outside that cell's resolution-7 parent. Coarse parents are fine for sharding and heatmaps and wrong for deciding whether a pickup is inside an airport boundary, which is the polygon test's job. <strong class="text-[var(--foreground)]">Third</strong>, neighbours are equidistant only approximately on a sphere; the practical claim is that all six share an edge and none is a diagonal, which is what makes ring expansion and smoothing simpler than on squares.
         </p>
 
       <h4 class="font-bold text-[var(--foreground)] text-lg">Sharding a Moving Index</h4>
@@ -494,12 +497,14 @@ export async function findNearbyCandidates(
 
       <h4 class="font-bold text-[var(--foreground)] text-lg">Batch Matching Within a Budget</h4>
         <p>
-          The batch window trades waiting for match quality: every rider waits up to the window before matching starts, so a 2-second window adds 1 second on average to every request in exchange for better assignments when demand is heavy. In a quiet area there is nothing to optimise, so the window shrinks to zero when a shard has few open requests. The cost matrix is not only ETA. It includes a penalty for making a driver wait long without a ride, a term for acceptance likelihood, and hard exclusions (vehicle type, a driver who just declined this rider). An exact assignment solver is cubic in the batch size, which is fine for a few hundred requests in one shard and not for a whole metropolitan area in one problem, so the area is cut into zones solved independently and requests near a zone edge are allowed into both. Give the solver a deadline and keep the greedy assignment as the fallback when it is missed; a late optimal answer is worse than a prompt good one.
+          The batch window trades waiting for match quality: every rider waits up to the window before matching starts, so a 2-second window adds 1 second on average to every request in exchange for better assignments when demand is heavy. In a quiet area there is nothing to optimise, so the window shrinks to zero when a shard has few open requests. The cost matrix is not only ETA. It includes a penalty for making a driver wait long without a ride, a term for acceptance likelihood, and hard exclusions (vehicle type, a driver who just declined this rider).</p>
+        <p>An exact assignment solver is cubic in the batch size, which is fine for a few hundred requests in one shard and not for a whole metropolitan area in one problem, so the area is cut into zones solved independently and requests near a zone edge are allowed into both. Give the solver a deadline and keep the greedy assignment as the fallback when it is missed; a late optimal answer is worse than a prompt good one.
         </p>
 
       <h4 class="font-bold text-[var(--foreground)] text-lg">The ETA Service Is the Likely Bottleneck</h4>
         <p>
-          At 20,000 matches a second with 30 candidates each, the router answers 600,000 point-to-point estimates a second, far more work than the spatial lookup. Three things keep it affordable. The request is batched as one many-to-one query per rider, which a contraction-hierarchy router answers much faster than 30 separate routes. Estimates are cached by origin cell, destination cell and a time bucket of a minute or so, because nearby pairs repeat. And the candidate list is trimmed before routing: anything whose straight-line distance already exceeds the best plausible road ETA is dropped. Contraction hierarchies get their speed from preprocessing the road graph, which is why live traffic is usually applied as a re-weighting step on a prepared graph and not as a rebuild. When the router is slow or down, dispatch degrades to straight-line distance times a per-city factor and keeps matching; the matches are worse and the service stays up.
+          At 20,000 matches a second with 30 candidates each, the router answers 600,000 point-to-point estimates a second, far more work than the spatial lookup. Three things keep it affordable. The request is batched as one many-to-one query per rider, which a contraction-hierarchy router answers much faster than 30 separate routes. Estimates are cached by origin cell, destination cell and a time bucket of a minute or so, because nearby pairs repeat.</p>
+        <p>And the candidate list is trimmed before routing: anything whose straight-line distance already exceeds the best plausible road ETA is dropped. Contraction hierarchies get their speed from preprocessing the road graph, which is why live traffic is usually applied as a re-weighting step on a prepared graph and not as a rebuild. When the router is slow or down, dispatch degrades to straight-line distance times a per-city factor and keeps matching; the matches are worse and the service stays up.
         </p>
 
       <h4 class="font-bold text-[var(--foreground)] text-lg">Location Is Sensitive Data</h4>
@@ -528,7 +533,12 @@ export async function findNearbyCandidates(
 
     <div>
       <p class="code-caption">Listing 38.2 · Python — LC #297 Serialize and Deserialize Binary Tree (Preorder DFS + Null Sentinels · Strict O(n))</p>
-<pre class="book-code"><code class="language-python">class Codec:
+<pre class="book-code"><code class="language-python">from __future__ import annotations
+
+from typing import Optional
+
+
+class Codec:
     """
     LC #297: Preorder DFS with '#' null sentinels encodes tree structure unambiguously
     (works cleanly with negative values and duplicate node values!).

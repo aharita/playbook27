@@ -41,7 +41,7 @@
   <title><!-- {{PAGE_TITLE}} --></title>
   <link rel="stylesheet" href="./styles.css" />
 </head>
-<body class="m-0 p-0 antialiased" data-total-built="<!-- {{TOTAL_BUILT}} -->">
+<body class="m-0 p-0 antialiased" data-total-built="<!-- {{TOTAL_BUILT}} -->" data-search-index="<!-- {{SEARCH_INDEX_URL}} -->">
   <a href="#page-content" class="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:px-3 focus:py-2 focus:rounded-md focus:bg-[var(--primary)] focus:text-[var(--primary-foreground)]">
     Skip to content
   </a>
@@ -90,6 +90,42 @@
       <div class="sidebar-footer">
         <button type="button" data-reset-progress class="nav-text-btn underline">Reset saved progress</button>
       </div>
+    </div>
+  </dialog>
+
+  <!-- Full-Book Concept & Keyword Search Modal Dialog -->
+  <dialog id="book-search-dialog" class="search-dialog" closedby="any" aria-labelledby="search-dialog-title">
+    <div class="search-dialog-inner">
+      <div class="search-dialog-head">
+        <h1 id="search-dialog-title" class="sr-only">Search all 90 chapters</h1>
+        <div class="search-input-wrap">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true" class="search-input-icon"><circle cx="7" cy="7" r="4.8"/><line x1="10.8" y1="10.8" x2="14" y2="14"/></svg>
+          <input id="book-search-input" type="search" autofocus autocomplete="off" spellcheck="false" placeholder="Search concepts, algorithms, tradeoffs across all 90 days…" aria-label="Search Playbook27 chapters and sections" class="search-dialog-input" />
+        </div>
+        <form method="dialog" class="shrink-0">
+          <button type="submit" value="close" class="popover-close-btn" aria-label="Close search dialog">✕</button>
+        </form>
+      </div>
+
+      <div class="search-filter-bar" role="group" aria-label="Filter results by book part">
+        <button type="button" data-search-part="all" aria-pressed="true" class="search-part-chip">All</button>
+        <button type="button" data-search-part="1" aria-pressed="false" class="search-part-chip">P1</button>
+        <button type="button" data-search-part="2" aria-pressed="false" class="search-part-chip">P2</button>
+        <button type="button" data-search-part="3" aria-pressed="false" class="search-part-chip">P3</button>
+        <button type="button" data-search-part="4" aria-pressed="false" class="search-part-chip">P4</button>
+        <button type="button" data-search-part="5" aria-pressed="false" class="search-part-chip">P5</button>
+        <button type="button" data-search-part="6" aria-pressed="false" class="search-part-chip">P6</button>
+        <button type="button" data-search-part="7" aria-pressed="false" class="search-part-chip">P7</button>
+        <button type="button" data-search-part="8" aria-pressed="false" class="search-part-chip">P8</button>
+        <button type="button" data-search-part="9" aria-pressed="false" class="search-part-chip">P9</button>
+      </div>
+
+      <div class="search-status-row">
+        <span role="status" data-search-status class="text-xs text-[var(--muted-foreground)] tabular-nums">Type to search 355k+ words &amp; 900+ sections</span>
+        <span class="hidden sm:inline text-[11px] text-[var(--muted-foreground)]"><kbd class="kbd-chip">↑</kbd><kbd class="kbd-chip">↓</kbd> navigate · <kbd class="kbd-chip">↵</kbd> open · <kbd class="kbd-chip">Esc</kbd> close</span>
+      </div>
+
+      <nav aria-label="Search results" class="search-results" data-search-results></nav>
     </div>
   </dialog>
 
@@ -166,6 +202,12 @@
           </div>
 
           <div class="topbar-right">
+            <button type="button" id="search-trigger" command="show-modal" commandfor="book-search-dialog" class="topbar-pill-btn" aria-label="Search all 90 chapters (Cmd or Ctrl + K)" title="Full-book search (⌘K / Ctrl+K)">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="7" cy="7" r="4.8"/><line x1="10.8" y1="10.8" x2="14" y2="14"/></svg>
+              <span class="hidden sm:inline">Search</span>
+              <kbd class="kbd-chip search-kbd-chip">⌘K</kbd>
+            </button>
+
             <button type="button" id="outline-trigger" popovertarget="toc-outline-popover" class="topbar-pill-btn hidden" title="Jump to a section on this page">
               <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><line x1="2.5" y1="4" x2="13.5" y2="4"/><line x1="5" y1="8" x2="13.5" y2="8"/><line x1="5" y1="12" x2="11.5" y2="12"/></svg>
               <span class="hidden sm:inline">Outline</span>
@@ -357,7 +399,7 @@
         <footer class="reader-footer">
           <div class="space-y-1">
             <div>The 2027 Technical Generalist · Progress &amp; display preferences save locally in your browser.</div>
-            <div class="text-[11px] opacity-80 hidden sm:block">Shortcuts: <kbd class="kbd-chip">/</kbd> filter chapters · <kbd class="kbd-chip">[</kbd> focus sidebar · <kbd class="kbd-chip">Alt</kbd>+<kbd class="kbd-chip">←</kbd>/<kbd class="kbd-chip">→</kbd> prev/next day</div>
+            <div class="text-[11px] opacity-80 hidden sm:block">Shortcuts: <kbd class="kbd-chip">⌘K</kbd> search · <kbd class="kbd-chip">/</kbd> filter chapters · <kbd class="kbd-chip">[</kbd> focus sidebar · <kbd class="kbd-chip">Alt</kbd>+<kbd class="kbd-chip">←</kbd>/<kbd class="kbd-chip">→</kbd> prev/next day</div>
           </div>
           <div class="flex items-center gap-4 shrink-0">
             <a href="#page-content" data-scroll-top class="underline text-[var(--muted-foreground)] hover:text-[var(--foreground)]">↑ Back to top</a>
@@ -942,6 +984,542 @@
       const activeSidebarLink = document.querySelector('#book-sidebar a[aria-current="page"]');
       if (activeSidebarLink) {
         activeSidebarLink.scrollIntoView({ block: 'center' });
+      }
+
+      // ---------- 10. Copy-Code Buttons (Invoker Commands + Clipboard Fallback) ----------
+      const copyTimers = new WeakMap();
+      let lastCopyAnnouncement = '';
+
+      function legacyCopyText(text) {
+        const previousFocus = document.activeElement;
+        const field = Object.assign(document.createElement('textarea'), { value: text });
+        field.setAttribute('readonly', '');
+        field.style.cssText = 'position:fixed;inset-block-start:0;opacity:0';
+        document.body.append(field);
+        field.select();
+        try {
+          return document.execCommand('copy');
+        } catch {
+          return false;
+        } finally {
+          field.remove();
+          if (previousFocus && typeof previousFocus.focus === 'function') {
+            previousFocus.focus({ preventScroll: true });
+          }
+        }
+      }
+
+      function reportCopyStatus(button, ok) {
+        const tip = button.nextElementSibling;
+        if (!tip) return;
+        clearTimeout(copyTimers.get(button));
+        button.removeAttribute('data-copied');
+        button.removeAttribute('data-failed');
+        let message = ok ? 'Copied' : 'Copy failed';
+        if (message === lastCopyAnnouncement) message += '\u00A0';
+        lastCopyAnnouncement = message;
+        tip.textContent = '';
+        void button.offsetWidth;
+        button.setAttribute(ok ? 'data-copied' : 'data-failed', '');
+        requestAnimationFrame(() => { tip.textContent = message; });
+        copyTimers.set(button, setTimeout(() => {
+          button.removeAttribute('data-copied');
+          button.removeAttribute('data-failed');
+          tip.textContent = '';
+        }, 1800));
+      }
+
+      async function performCopyCommand(button, target) {
+        if (!target) return;
+        const text = target.matches('input, textarea') ? target.value : target.innerText.replace(/\n+$/, '');
+        if (!text) return;
+        try {
+          if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') {
+            throw new Error('Clipboard unavailable');
+          }
+          await navigator.clipboard.writeText(text);
+          reportCopyStatus(button, true);
+        } catch {
+          reportCopyStatus(button, legacyCopyText(text));
+        }
+      }
+
+      if ('CommandEvent' in window) {
+        document.addEventListener('command', (event) => {
+          if (event.command && event.command.startsWith('--copy')) {
+            performCopyCommand(event.source, event.target);
+          }
+        }, true);
+      } else {
+        document.addEventListener('click', (event) => {
+          if (event.defaultPrevented) return;
+          const button = event.target.closest('button[command^="--copy"]');
+          if (!button) return;
+          const target = document.getElementById(button.getAttribute('commandfor'));
+          if (target) performCopyCommand(button, target);
+        });
+      }
+
+      // Polyfill fallbacks ONLY when declarative show-modal / closedby are absent
+      if (!('commandForElement' in HTMLButtonElement.prototype)) {
+        document.addEventListener('click', (event) => {
+          if (event.defaultPrevented) return;
+          const btn = event.target.closest('button[command="show-modal"][commandfor]');
+          if (!btn) return;
+          const dlg = document.getElementById(btn.getAttribute('commandfor'));
+          if (dlg && typeof dlg.showModal === 'function' && !dlg.open) dlg.showModal();
+        });
+      }
+
+      if (!('closedBy' in HTMLDialogElement.prototype)) {
+        const isOutsideDialog = (e, dlg) => {
+          const r = dlg.getBoundingClientRect();
+          return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+        };
+        document.querySelectorAll('dialog[closedby="any"]').forEach((dlg) => {
+          let pressedOutside = false;
+          dlg.addEventListener('pointerdown', (e) => { pressedOutside = isOutsideDialog(e, dlg); });
+          dlg.addEventListener('pointerup', (e) => {
+            if (pressedOutside && isOutsideDialog(e, dlg)) dlg.close();
+          });
+        });
+      }
+
+      // ---------- 11. Active-Recall Quiz Mode (Retention Check) ----------
+      const QUIZ_MODE_KEY = 'playbook27_quiz_mode_v1';
+      const supportsUntilFound = 'onbeforematch' in HTMLElement.prototype;
+      const rcSections = Array.from(document.querySelectorAll('[data-rc-section]'));
+
+      function getSavedQuizMode() {
+        try {
+          return localStorage.getItem(QUIZ_MODE_KEY) !== 'off';
+        } catch {
+          return true;
+        }
+      }
+
+      function syncRcSections(quizOn) {
+        rcSections.forEach((sec) => {
+          const quizToggle = sec.querySelector('[data-rc-quiz-toggle]');
+          const revealAllBtn = sec.querySelector('[data-rc-reveal-all]');
+          const statusEl = sec.querySelector('[data-rc-status]');
+          const items = Array.from(sec.querySelectorAll('.rc-answer-shell'));
+
+          function updateItemDom(shell, open) {
+            const btn = sec.querySelector(`.rc-toggle-btn[aria-controls="${shell.id}"]`);
+            if (supportsUntilFound) {
+              if (open) shell.removeAttribute('hidden');
+              else shell.setAttribute('hidden', 'until-found');
+              shell.classList.remove('is-masked');
+            } else {
+              shell.removeAttribute('hidden');
+              shell.classList.toggle('is-masked', !open);
+            }
+            if (btn) {
+              btn.setAttribute('aria-expanded', String(open));
+              btn.textContent = open ? 'Hide answer' : 'Reveal answer';
+            }
+          }
+
+          function refreshStats() {
+            const openCount = items.filter((s) =>
+              supportsUntilFound ? !s.hasAttribute('hidden') : !s.classList.contains('is-masked')
+            ).length;
+            if (statusEl) statusEl.textContent = `${openCount} / ${items.length} revealed`;
+            if (revealAllBtn) {
+              const allOpen = items.length > 0 && openCount === items.length;
+              revealAllBtn.textContent = allOpen ? 'Hide all' : 'Reveal all';
+              revealAllBtn.dataset.rcAllOpen = String(allOpen);
+            }
+          }
+
+          if (quizToggle) {
+            quizToggle.setAttribute('aria-pressed', String(quizOn));
+            quizToggle.textContent = quizOn ? 'Quiz Mode: On' : 'Quiz Mode: Off';
+          }
+          items.forEach((shell) => updateItemDom(shell, !quizOn));
+          refreshStats();
+
+          if (!sec.dataset.rcBound) {
+            sec.dataset.rcBound = '1';
+            sec._syncQuizState = (nextQuiz) => {
+              if (quizToggle) {
+                quizToggle.setAttribute('aria-pressed', String(nextQuiz));
+                quizToggle.textContent = nextQuiz ? 'Quiz Mode: On' : 'Quiz Mode: Off';
+              }
+              items.forEach((shell) => updateItemDom(shell, !nextQuiz));
+              refreshStats();
+            };
+
+            sec.addEventListener('click', (e) => {
+              const toggleBtn = e.target.closest('.rc-toggle-btn');
+              if (toggleBtn) {
+                const shell = document.getElementById(toggleBtn.getAttribute('aria-controls'));
+                if (!shell) return;
+                const isOpen = supportsUntilFound ? !shell.hasAttribute('hidden') : !shell.classList.contains('is-masked');
+                updateItemDom(shell, !isOpen);
+                refreshStats();
+                return;
+              }
+              const maskedBody = e.target.closest('.rc-answer-shell.is-masked');
+              if (maskedBody) {
+                updateItemDom(maskedBody, true);
+                refreshStats();
+                return;
+              }
+              const qt = e.target.closest('[data-rc-quiz-toggle]');
+              if (qt) {
+                const next = qt.getAttribute('aria-pressed') !== 'true';
+                try { localStorage.setItem(QUIZ_MODE_KEY, next ? 'on' : 'off'); } catch {}
+                syncRcSections(next);
+                return;
+              }
+              const ra = e.target.closest('[data-rc-reveal-all]');
+              if (ra) {
+                const openAll = ra.dataset.rcAllOpen !== 'true';
+                items.forEach((shell) => updateItemDom(shell, openAll));
+                refreshStats();
+              }
+            });
+
+            if (supportsUntilFound) {
+              sec.addEventListener('beforematch', (e) => {
+                const shell = e.target.closest('.rc-answer-shell');
+                if (!shell) return;
+                const btn = sec.querySelector(`.rc-toggle-btn[aria-controls="${shell.id}"]`);
+                if (btn) {
+                  btn.setAttribute('aria-expanded', 'true');
+                  btn.textContent = 'Hide answer';
+                }
+                requestAnimationFrame(refreshStats);
+              });
+            }
+          }
+        });
+      }
+
+      if (rcSections.length > 0) {
+        syncRcSections(getSavedQuizMode());
+        window.addEventListener('storage', (e) => {
+          if (e.key === QUIZ_MODE_KEY) syncRcSections(getSavedQuizMode());
+        });
+      }
+
+      // ---------- 12. Timed Mock Countdown Widgets (Days 87–89) ----------
+      document.querySelectorAll('.mock-timer[data-minutes]').forEach((mount) => {
+        const defaultMins = Math.max(1, Number(mount.dataset.minutes) || 45);
+        const label = mount.dataset.label || `${defaultMins}-Min Timed Round`;
+        let totalSecs = defaultMins * 60;
+        let remaining = totalSecs;
+        let intervalId = null;
+        let warnedFiveMin = false;
+
+        mount.classList.add('mock-timer-bar');
+        const info = document.createElement('div');
+        info.className = 'mock-timer-meta';
+        const titleEl = document.createElement('span');
+        titleEl.className = 'mock-timer-label';
+        titleEl.textContent = label;
+        const clockEl = document.createElement('span');
+        clockEl.className = 'mock-timer-clock';
+        clockEl.setAttribute('role', 'timer');
+        const liveEl = document.createElement('span');
+        liveEl.className = 'sr-only';
+        liveEl.setAttribute('role', 'status');
+        info.append(titleEl, clockEl, liveEl);
+
+        const controls = document.createElement('div');
+        controls.className = 'mock-timer-controls';
+        const startBtn = document.createElement('button');
+        startBtn.type = 'button';
+        startBtn.className = 'mock-timer-btn is-primary';
+        const minusBtn = document.createElement('button');
+        minusBtn.type = 'button';
+        minusBtn.className = 'mock-timer-btn';
+        minusBtn.textContent = '−5m';
+        minusBtn.setAttribute('aria-label', 'Subtract 5 minutes');
+        const plusBtn = document.createElement('button');
+        plusBtn.type = 'button';
+        plusBtn.className = 'mock-timer-btn';
+        plusBtn.textContent = '+5m';
+        plusBtn.setAttribute('aria-label', 'Add 5 minutes');
+        const resetBtn = document.createElement('button');
+        resetBtn.type = 'button';
+        resetBtn.className = 'mock-timer-btn';
+        resetBtn.textContent = 'Reset';
+        controls.append(startBtn, minusBtn, plusBtn, resetBtn);
+        mount.replaceChildren(info, controls);
+
+        function fmtTime(sec) {
+          const m = Math.floor(sec / 60);
+          const s = sec % 60;
+          return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+        }
+
+        function renderClock() {
+          clockEl.textContent = fmtTime(remaining);
+          mount.classList.toggle('is-warning', remaining > 0 && remaining <= 300);
+          mount.classList.toggle('is-expired', remaining === 0);
+          startBtn.textContent = intervalId ? 'Pause' : (remaining < totalSecs && remaining > 0 ? 'Resume' : 'Start');
+        }
+
+        function stopTimer() {
+          if (intervalId) {
+            clearInterval(intervalId);
+            intervalId = null;
+          }
+          renderClock();
+        }
+
+        startBtn.addEventListener('click', () => {
+          if (intervalId) {
+            stopTimer();
+            return;
+          }
+          if (remaining <= 0) remaining = totalSecs;
+          intervalId = setInterval(() => {
+            remaining = Math.max(0, remaining - 1);
+            if (remaining === 300 && !warnedFiveMin) {
+              warnedFiveMin = true;
+              liveEl.textContent = '5 minutes remaining.';
+            } else if (remaining === 0) {
+              liveEl.textContent = `${label}: time is up.`;
+              stopTimer();
+              return;
+            }
+            renderClock();
+          }, 1000);
+          renderClock();
+        });
+
+        minusBtn.addEventListener('click', () => {
+          remaining = Math.max(60, remaining - 300);
+          renderClock();
+        });
+        plusBtn.addEventListener('click', () => {
+          remaining = Math.min(7200, remaining + 300);
+          totalSecs = Math.max(totalSecs, remaining);
+          renderClock();
+        });
+        resetBtn.addEventListener('click', () => {
+          stopTimer();
+          totalSecs = defaultMins * 60;
+          remaining = totalSecs;
+          warnedFiveMin = false;
+          liveEl.textContent = '';
+          renderClock();
+        });
+
+        renderClock();
+      });
+
+      // ---------- 13. Full-Book Offline Search Modal (Cmd+K / Ctrl+K) ----------
+      const searchDialog = document.getElementById('book-search-dialog');
+      const searchInput = document.getElementById('book-search-input');
+      const searchResults = document.querySelector('[data-search-results]');
+      const searchStatus = document.querySelector('[data-search-status]');
+      const partChips = Array.from(document.querySelectorAll('[data-search-part]'));
+      const searchUrl = document.body.dataset.searchIndex;
+
+      let searchData = null;
+      let searchLoadPromise = null;
+      let selectedPart = 'all';
+      let activeIdx = -1;
+
+      function loadSearchIndex() {
+        if (searchData) return Promise.resolve(searchData);
+        if (searchLoadPromise) return searchLoadPromise;
+        if (!searchUrl) return Promise.reject(new Error('No search index URL'));
+        if (searchStatus) searchStatus.textContent = 'Loading full-book index…';
+        searchLoadPromise = fetch(searchUrl)
+          .then((r) => {
+            if (!r.ok) throw new Error(`HTTP ${r.status}`);
+            return r.json();
+          })
+          .then((json) => {
+            searchData = json && Array.isArray(json.days) ? json.days : [];
+            return searchData;
+          });
+        return searchLoadPromise;
+      }
+
+      function highlightTextSafe(parent, text, terms) {
+        if (!terms.length) {
+          parent.textContent = text;
+          return;
+        }
+        const escaped = terms.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).filter(Boolean);
+        if (!escaped.length) {
+          parent.textContent = text;
+          return;
+        }
+        const re = new RegExp(`(${escaped.join('|')})`, 'gi');
+        let last = 0;
+        for (const m of text.matchAll(re)) {
+          if (m.index > last) parent.append(document.createTextNode(text.slice(last, m.index)));
+          const mark = document.createElement('mark');
+          mark.className = 'search-mark';
+          mark.textContent = m[0];
+          parent.append(mark);
+          last = m.index + m[0].length;
+        }
+        if (last < text.length) parent.append(document.createTextNode(text.slice(last)));
+      }
+
+      function runBookSearch() {
+        if (!searchResults || !searchStatus || !searchInput) return;
+        const rawQ = searchInput.value.trim();
+        if (!searchData) return;
+
+        if (!rawQ) {
+          searchResults.replaceChildren();
+          searchStatus.textContent = `Ready across all ${searchData.length} chapters — try "flamegraph", "Raft", "Zanzibar", "Two-Tower", or "S-C-A-R-R"`;
+          activeIdx = -1;
+          return;
+        }
+
+        const terms = rawQ.toLowerCase().split(/\s+/).filter(Boolean);
+        const matches = [];
+
+        for (const day of searchData) {
+          if (selectedPart !== 'all' && String(day.p) !== selectedPart) continue;
+          const titleLow = `${day.l} ${day.t}`.toLowerCase();
+          const dayNumStr = String(day.d);
+
+          for (const sec of day.sec) {
+            const hLow = sec.h.toLowerCase();
+            const sLow = sec.s.toLowerCase();
+            const kLow = (sec.k || '').toLowerCase();
+            const blob = `${titleLow} ${hLow} ${sLow} ${kLow}`;
+            if (!terms.every((t) => blob.includes(t))) continue;
+
+            let score = 0;
+            if (terms.some((t) => t === dayNumStr || t === `day ${dayNumStr}`)) score += 25;
+            if (terms.every((t) => titleLow.includes(t))) score += 16;
+            if (terms.every((t) => hLow.includes(t))) score += 18;
+            for (const t of terms) {
+              if (hLow.includes(t)) score += 7;
+              if (titleLow.includes(t)) score += 5;
+              if (sLow.includes(t)) score += 3;
+              if (kLow.includes(t)) score += 1;
+            }
+            matches.push({ day, sec, score });
+          }
+        }
+
+        matches.sort((a, b) => b.score - a.score || a.day.d - b.day.d);
+        const shown = matches.slice(0, 36);
+        searchStatus.textContent = matches.length === 0
+          ? `No matches for "${rawQ}"`
+          : matches.length > shown.length
+            ? `Showing top ${shown.length} of ${matches.length} matching sections`
+            : `${matches.length} matching section${matches.length === 1 ? '' : 's'}`;
+
+        const frag = document.createDocumentFragment();
+        shown.forEach((item, idx) => {
+          const a = document.createElement('a');
+          a.href = `./${item.day.u}#${item.sec.id}`;
+          a.className = idx === 0 ? 'search-result is-selected' : 'search-result';
+          a.dataset.resultIdx = String(idx);
+
+          const meta = document.createElement('div');
+          meta.className = 'search-result-meta';
+          const badge = document.createElement('span');
+          badge.className = 'search-day-pill';
+          badge.textContent = `Day ${pad2(item.day.d)} · P${item.day.r}`;
+          const headingEl = document.createElement('span');
+          headingEl.className = 'search-result-heading';
+          highlightTextSafe(headingEl, item.sec.h, terms);
+          meta.append(badge, headingEl);
+
+          const chTitle = document.createElement('div');
+          chTitle.className = 'search-result-chapter';
+          highlightTextSafe(chTitle, item.day.t, terms);
+
+          const snip = document.createElement('div');
+          snip.className = 'search-result-snippet';
+          highlightTextSafe(snip, item.sec.s + (item.sec.s.length >= 220 ? '…' : ''), terms);
+
+          a.append(meta, chTitle, snip);
+          a.addEventListener('click', () => {
+            if (searchDialog && searchDialog.open) searchDialog.close();
+          });
+          frag.append(a);
+        });
+        searchResults.replaceChildren(frag);
+        activeIdx = shown.length > 0 ? 0 : -1;
+      }
+
+      function updateActiveSearchRow(nextIdx) {
+        if (!searchResults) return;
+        const rows = Array.from(searchResults.querySelectorAll('.search-result'));
+        if (!rows.length) { activeIdx = -1; return; }
+        activeIdx = (nextIdx + rows.length) % rows.length;
+        rows.forEach((r, i) => r.classList.toggle('is-selected', i === activeIdx));
+        rows[activeIdx].scrollIntoView({ block: 'nearest' });
+      }
+
+      if (searchDialog && searchInput) {
+        const prepareSearch = () => {
+          loadSearchIndex()
+            .then(() => { runBookSearch(); })
+            .catch(() => {
+              if (searchStatus) searchStatus.textContent = 'Search index unavailable in offline file:// mode — run `npm run dev` or use GitHub Pages.';
+            });
+          requestAnimationFrame(() => {
+            searchInput.focus();
+            searchInput.select();
+          });
+        };
+
+        const obs = new MutationObserver(() => {
+          if (searchDialog.open) prepareSearch();
+        });
+        obs.observe(searchDialog, { attributes: true, attributeFilter: ['open'] });
+
+        const searchBtn = document.getElementById('search-trigger');
+        if (searchBtn) searchBtn.addEventListener('click', prepareSearch);
+
+        searchInput.addEventListener('input', () => {
+          if (searchData) runBookSearch();
+          else prepareSearch();
+        });
+
+        searchInput.addEventListener('keydown', (e) => {
+          if (e.key === 'ArrowDown') {
+            e.preventDefault();
+            updateActiveSearchRow(activeIdx + 1);
+          } else if (e.key === 'ArrowUp') {
+            e.preventDefault();
+            updateActiveSearchRow(activeIdx - 1);
+          } else if (e.key === 'Enter' && activeIdx >= 0 && searchResults) {
+            const active = searchResults.querySelectorAll('.search-result')[activeIdx];
+            if (active && active.href) {
+              e.preventDefault();
+              searchDialog.close();
+              window.location.href = active.href;
+            }
+          }
+        });
+
+        partChips.forEach((chip) => {
+          chip.addEventListener('click', () => {
+            selectedPart = chip.dataset.searchPart || 'all';
+            partChips.forEach((c) => c.setAttribute('aria-pressed', String(c === chip)));
+            runBookSearch();
+          });
+        });
+
+        document.addEventListener('keydown', (e) => {
+          if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+            e.preventDefault();
+            if (searchDialog.open) searchDialog.close();
+            else {
+              if (typeof searchDialog.showModal === 'function') searchDialog.showModal();
+              prepareSearch();
+            }
+          }
+        });
       }
 
       renderProgress();

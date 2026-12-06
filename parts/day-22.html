@@ -1,6 +1,6 @@
-<article id="day-22" tabindex="-1" data-part="3" data-nav="Day 22 · Locks, CAS, SSI &amp; Deadlocks" data-time="~60 min (23m read · 37m code)" class="space-y-10">
+<article id="day-22" tabindex="-1" data-part="3" data-nav="Day 22 · Locks, CAS, SSI &amp; Deadlocks" data-time="~68 min (33m read · 35m code)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 22 of 90 · Part III: Transactions, Consensus &amp; Stateful Design · ~23 min reading + ~37 min coding (~60 min total)</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 22 of 90 · Part III: Transactions, Consensus &amp; Stateful Design · ~33 min reading + ~35 min coding (~68 min total)</p>
     <h2 class="day-heading font-bold">Concurrency Control: Pessimistic Locks, Optimistic CAS, Materializing Conflicts &amp; Deadlock Prevention</h2>
     <p class="text-[var(--muted-foreground)]">
       Turn isolation theory into production concurrency engineering: defeat lost updates via atomic SQL, row locks, optimistic CAS, and SSI; master the contention crossover curve; kill deadlocks via deterministic lock ordering; block phantom double-bookings with materialized conflicts and PostgreSQL exclusion constraints; and build an <code class="inline-code">O(1)</code> LFU Cache.
@@ -8,7 +8,7 @@
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~23 Min Reading / ~37 Min Coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~33 Min Reading / ~35 Min Coding</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Pick the lightest primitive that protects your invariant:</strong> Prefer atomic SQL (<code class="inline-code">SET qty = qty - 1 WHERE qty &ge; 1</code>) first, Optimistic CAS (<code class="inline-code">version</code>) under low contention, Pessimistic Row Locks on hot rows, and Serializable SSI for cross-table invariants.</li>
       <li><strong class="text-[var(--foreground)]">Contention flips the winner between OCC and 2PL:</strong> OCC wins when conflicts stay below ~1–5% (zero lock holds across user think-time), but collapses into an <code class="inline-code">O(k&sup2;)</code> retry storm on flash-sale hot rows where pessimistic row locks (or Vitess hot-row queuing) hold a flat throughput plateau.</li>
@@ -35,7 +35,17 @@
         <li><strong class="text-[var(--foreground)]">Serializable Snapshot Isolation (SSI):</strong> PostgreSQL <code class="inline-code">SERIALIZABLE</code> tracks non-blocking <code class="inline-code">SIREAD</code> predicate locks and aborts rw-antidependency cycles with <code class="inline-code">40001</code>. It prevents lost updates, write skew, and phantoms—provided <em>every</em> transaction touching the invariant uses <code class="inline-code">SERIALIZABLE</code> (mixing <code class="inline-code">READ COMMITTED</code> silently breaks safety!) and callers wrap commits in idempotent retries.</li>
       </ol>
       <p>
-        <strong class="text-[var(--foreground)]">Why Pessimistic Locking Crushes OCC on Hot Rows:</strong> Suppose <code class="inline-code">k</code> concurrent buyers hammer one flash-sale SKU, each taking time <code class="inline-code">T</code>. Under OCC, all <code class="inline-code">k</code> read <code class="inline-code">version = 42</code> simultaneously; strictly <strong class="text-[var(--foreground)]">1</strong> commits while <strong class="text-[var(--foreground)]"><code class="inline-code">k &minus; 1</code></strong> abort with <code class="inline-code">0 rows affected</code> and retry. Effective goodput plunges as <code class="inline-code">1 / k</code> while wasted statements, round-trips, and <code class="inline-code">XID</code> burn explode at <code class="inline-code">O(k&sup2;)</code>—an <strong class="text-[var(--foreground)]">OCC retry storm</strong> (Figure 22.1). Under pessimistic row locks, waiters serialize in memory so each transaction executes exactly once, holding a steady plateau at <code class="inline-code">1 / T<sub>lock</sub></code>. At extreme scale (thousands of buyers on one SKU), even DB lock queues saturate connection slots—so <strong class="text-[var(--foreground)]">Vitess <code class="inline-code">hot_row_protection</code></strong> queues duplicate key updates inside lightweight proxy goroutines before hitting InnoDB, or teams salt inventory across <code class="inline-code">N</code> stock buckets (Day 16). Conversely, under low contention (<code class="inline-code">&lt; 1%</code> conflict rate), OCC wins cleanly with zero lock overhead.
+        <strong class="text-[var(--foreground)]">Why Pessimistic Locking Crushes OCC on Hot Rows:</strong> Suppose <code class="inline-code">k</code> concurrent buyers hammer one flash-sale SKU, each taking time <code class="inline-code">T</code>. Under OCC, all <code class="inline-code">k</code> read <code class="inline-code">version = 42</code> simultaneously; strictly <strong class="text-[var(--foreground)]">1</strong> commits while <strong class="text-[var(--foreground)]"><code class="inline-code">k &minus; 1</code></strong> abort with <code class="inline-code">0 rows affected</code> and retry. Effective goodput plunges as <code class="inline-code">1 / k</code> while wasted statements, round-trips, and <code class="inline-code">XID</code> burn explode at <code class="inline-code">O(k&sup2;)</code>—an <strong class="text-[var(--foreground)]">OCC retry storm</strong> (Figure 22.1).
+      </p>
+      <p>
+        Under pessimistic row locks, waiters serialize in memory so each transaction executes exactly once, holding a steady plateau at <code class="inline-code">1 / T<sub>lock</sub></code>. Conversely, under low contention (<code class="inline-code">&lt; 1%</code> conflict rate), OCC wins cleanly with zero lock overhead because reads never pin database sessions across user think-time.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Hot-Row Contention Math: <code class="inline-code">N(N &minus; 1)/2</code> Retry Amplification vs. Lock Convoys</h4>
+      <p>
+        Quantifying an <code class="inline-code">N</code>-writer burst on one hot row shows why Optimistic CAS collapses violently. In Wave 1, <code class="inline-code">N</code> writers read <code class="inline-code">version = v</code> and issue <code class="inline-code">UPDATE ... WHERE version = v</code>: one succeeds and <code class="inline-code">N &minus; 1</code> get zero rows updated. In Wave 2, those <code class="inline-code">N &minus; 1</code> writers retry, leaving <code class="inline-code">N &minus; 2</code> losers. Summing across waves yields <code class="inline-code">N(N &minus; 1)/2</code> wasted write round-trips per batch—so <code class="inline-code">N = 100</code> buyers burn <strong class="text-[var(--foreground)]">4,950 wasted DB round-trips</strong> (plus re-reads) for 100 commits!
+      </p>
+      <p>
+        Under <code class="inline-code">SELECT ... FOR UPDATE</code>, those <code class="inline-code">N</code> writers enqueue on the row lock and execute once (<code class="inline-code">N</code> total writes, zero wasted work). Yet pessimistic queues risk <strong class="text-[var(--foreground)]">lock-queue convoying</strong>: if <code class="inline-code">N</code> exceeds your connection pool, waiting writers pin every backend slot and starve unrelated reads. Above single-row lock capacity (10,000+ QPS), break the hotspot outside Postgres—use <strong class="text-[var(--foreground)]">Vitess <code class="inline-code">hot_row_protection</code></strong> proxy queuing, in-memory coalescing, or <code class="inline-code">B</code> salted stock buckets (Day 16).
       </p>
     </div>
 
@@ -165,6 +175,19 @@
           </tr>
         </tbody>
       </table>
+    </div>
+
+    <div class="measure space-y-4 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">MVCC Tuple Visibility, HOT Updates &amp; Long-Query Bloat</h4>
+      <p>
+        Every PostgreSQL heap tuple stores <code class="inline-code">xmin</code> (creating XID) and <code class="inline-code">xmax</code> (deleting/updating XID). Under MVCC snapshot isolation, a reader sees a tuple when <code class="inline-code">xmin</code> committed before its snapshot and <code class="inline-code">xmax</code> is zero or invisible. Crucially, row locks like <code class="inline-code">FOR NO KEY UPDATE</code> write the locker's XID into <code class="inline-code">xmax</code> with <code class="inline-code">HEAP_XMAX_LOCK_ONLY</code> flags (or a <code class="inline-code">MultiXactId</code> for shared locks), keeping millions of row locks out of shared RAM.
+      </p>
+      <p>
+        PostgreSQL never overwrites tuples in place; every <code class="inline-code">UPDATE</code> appends a new version and links the prior <code class="inline-code">ctid</code> forward. Normally, new versions insert entries into <em>every</em> secondary B-tree index—causing severe write amplification. A <strong class="text-[var(--foreground)]">Heap-Only Tuple (HOT)</strong> update skips all index writes by placing the new version on the <em>same</em> 8 KB heap page, provided zero indexed columns change and the page has free space.
+      </p>
+      <p>
+        Indexing <code class="inline-code">version</code>, <code class="inline-code">updated_at</code>, or status columns silently disables HOT and multiplies B-tree WAL volume. Setting <code class="inline-code">fillfactor = 80</code> reserves 20% page headroom so inline HOT pruning recycles dead tuples cleanly. Equally dangerous are long-running reads or <code class="inline-code">idle in transaction</code> sessions: they pin the global <code class="inline-code">BackendXmin</code> horizon, blocking <code class="inline-code">autovacuum</code> from reclaiming dead tuples and driving severe table bloat.
+      </p>
     </div>
   </section>
 
@@ -314,6 +337,19 @@
           </tr>
         </tbody>
       </table>
+    </div>
+
+    <div class="measure space-y-4 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">MVCC Tuple Visibility, HOT Updates &amp; Long-Query Bloat</h4>
+      <p>
+        Every PostgreSQL heap tuple stores <code class="inline-code">xmin</code> (creating XID) and <code class="inline-code">xmax</code> (deleting/updating XID). Under MVCC snapshot isolation, a reader sees a tuple when <code class="inline-code">xmin</code> committed before its snapshot and <code class="inline-code">xmax</code> is zero or invisible. Crucially, row locks like <code class="inline-code">FOR NO KEY UPDATE</code> write the locker's XID into <code class="inline-code">xmax</code> with <code class="inline-code">HEAP_XMAX_LOCK_ONLY</code> flags (or a <code class="inline-code">MultiXactId</code> for shared locks), keeping millions of row locks out of shared RAM.
+      </p>
+      <p>
+        PostgreSQL never overwrites tuples in place; every <code class="inline-code">UPDATE</code> appends a new version and links the prior <code class="inline-code">ctid</code> forward. Normally, new versions insert entries into <em>every</em> secondary B-tree index—causing severe write amplification. A <strong class="text-[var(--foreground)]">Heap-Only Tuple (HOT)</strong> update skips all index writes by placing the new version on the <em>same</em> 8 KB heap page, provided zero indexed columns change and the page has free space.
+      </p>
+      <p>
+        Indexing <code class="inline-code">version</code>, <code class="inline-code">updated_at</code>, or status columns silently disables HOT and multiplies B-tree WAL volume. Setting <code class="inline-code">fillfactor = 80</code> reserves 20% page headroom so inline HOT pruning recycles dead tuples cleanly. Equally dangerous are long-running reads or <code class="inline-code">idle in transaction</code> sessions: they pin the global <code class="inline-code">BackendXmin</code> horizon, blocking <code class="inline-code">autovacuum</code> from reclaiming dead tuples and driving severe table bloat.
+      </p>
     </div>
   </section>
 
@@ -504,6 +540,34 @@ export async function updateProfileOCC(
   return res.rows[0].version;
 }</code></pre>
     </div>
+
+    <div class="measure space-y-4 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Diagnosing Contention Live via <code class="inline-code">pg_locks</code> &amp; <code class="inline-code">pg_blocking_pids</code></h4>
+      <p>
+        During a production lock pileup, distinguish your timeout layers carefully. Setting <code class="inline-code">lock_timeout = '2s'</code> caps how long a statement waits for any single lock before aborting cleanly (<code class="inline-code">55P03</code>), while <code class="inline-code">deadlock_timeout = '1s'</code> only sets the delay before Postgres runs its wait-for-graph cycle detector. Shrinking <code class="inline-code">deadlock_timeout</code> below ~200ms wastes CPU scanning lock graphs under ordinary burst contention.
+      </p>
+      <p>
+        When latency spikes with <code class="inline-code">wait_event_type = 'Lock'</code>, query <code class="inline-code">pg_stat_activity</code> joined with <code class="inline-code">pg_blocking_pids(pid)</code> and <code class="inline-code">pg_locks</code> (Listing 22.1b) to pinpoint the root blocker—often an <code class="inline-code">idle in transaction</code> session holding a row or relation lock for minutes rather than the innocent waiters stacked behind it.
+      </p>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 22.1b · sql — Live PostgreSQL Wait-For Chain &amp; Blocker Inspection via <code class="inline-code">pg_locks</code></p>
+<pre class="book-code"><code class="language-sql">SELECT
+  blocked.pid                          AS blocked_pid,
+  NOW() - blocked.state_change         AS wait_duration,
+  blocked.wait_event                   AS lock_wait_type,
+  blocker.pid                          AS blocking_pid,
+  blocker.state                        AS blocker_state,
+  NOW() - blocker.xact_start           AS blocker_xact_age,
+  LEFT(blocker.query, 90)              AS blocker_query
+FROM pg_stat_activity AS blocked
+JOIN LATERAL unnest(pg_blocking_pids(blocked.pid)) AS bp(pid) ON TRUE
+JOIN pg_stat_activity AS blocker ON blocker.pid = bp.pid
+JOIN pg_locks AS lk ON lk.pid = blocked.pid AND NOT lk.granted
+WHERE blocked.wait_event_type = 'Lock'
+ORDER BY wait_duration DESC;</code></pre>
+    </div>
   </section>
 
   <!-- SECTION 4 -->
@@ -521,6 +585,9 @@ export async function updateProfileOCC(
         <li><strong class="text-[var(--foreground)]">Parent-Entity Anchor Lock:</strong> On engines without exclusion constraints (MySQL, Vitess), lock the existing parent row first (<code class="inline-code">SELECT id FROM rooms WHERE id = 101 FOR UPDATE</code>; MySQL has no <code class="inline-code">FOR NO KEY UPDATE</code>, which is the PostgreSQL form to prefer there because it does not block foreign-key checks). Bookings for Room 101 serialize safely while Rooms 102–999 run completely in parallel.</li>
         <li><strong class="text-[var(--foreground)]">Materializing Conflicts (Pre-Populated Slot Rows):</strong> When one parent entity is too hot for a coarse lock, materialize physical rows in <code class="inline-code">room_slots(room_id, slot_start)</code> (e.g., 15-minute buckets). Lock the exact spanned slots <code class="inline-code">ORDER BY slot_start ASC</code> so a 9:00 AM booking never blocks a 2:00 PM booking—at the operational cost of pre-populating rolling future slots.</li>
       </ul>
+      <p>
+        Internally, <code class="inline-code">EXCLUDE USING gist</code> uses PostgreSQL speculative insertion tokens to resolve concurrent overlapping <code class="inline-code">INSERT</code> races directly inside the index without deadlocks. When two bookings collide, the loser receives <code class="inline-code">SQLSTATE 23P01</code> (<code class="inline-code">exclusion_violation</code>)—treat <code class="inline-code">23P01</code> as a true domain conflict (HTTP <code class="inline-code">409 Conflict</code>) rather than blindly retrying like <code class="inline-code">40001</code>. Adding the partial predicate <code class="inline-code">WHERE (status = 'CONFIRMED')</code> keeps cancelled rows out of the GiST index and preserves fast tree lookups.
+      </p>
     </div>
 
     <!-- Figure 22.4: Materializing Conflicts / Postgres Exclusion Constraint -->
@@ -602,7 +669,7 @@ CREATE TABLE room_bookings (
   <!-- SECTION 5: 20% CODING BLOCK -->
   <section class="space-y-5 pt-4 border-t border-[var(--border)]">
     <div class="measure space-y-3">
-      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~37 Minutes</p>
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~35 Minutes</p>
       <h3 class="section-heading font-bold">5. Stateful Design #2: Strict <code class="inline-code">O(1)</code> LFU Cache (LC #460)</h3>
       <p class="text-[var(--muted-foreground)]">
         Building on Day 21's LRU Cache, <strong class="text-[var(--foreground)]">LFU Cache (LC #460)</strong> requires strict <code class="inline-code">O(1)</code> <code class="inline-code">get()</code> and <code class="inline-code">put()</code> while evicting the <em>Least Frequently Used</em> key—breaking ties via <em>Least Recently Used</em>. Heaps degrade to <code class="inline-code">O(log n)</code>. Instead, combine two hash maps (<code class="inline-code">key_to_node</code> and <code class="inline-code">freq_to_list</code> of sentinel doubly linked lists) plus a scalar <code class="inline-code">min_freq</code> pointer:
@@ -726,6 +793,93 @@ class LFUCache:
         self.min_freq = 1</code></pre>
     </div>
 
+    <div class="measure space-y-4 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Step-by-Step Dry-Run Trace (<code class="inline-code">capacity = 2</code>) &amp; Zero-Capacity Guard</h4>
+      <p>
+        Tracing every mutation across <code class="inline-code">vals</code> (<code class="inline-code">key_to_node</code>), <code class="inline-code">freq_buckets</code> (<code class="inline-code">freq_to_list</code> ordered MRU &rarr; LRU), and <code class="inline-code">min_freq</code> confirms why order-of-operations matters. Notice the mandatory <code class="inline-code">if self.capacity &lt;= 0: return</code> guard at the top of <code class="inline-code">put()</code>: without it, a zero-capacity cache would fall through to eviction on an empty bucket or insert entries while <code class="inline-code">len == 0</code>, breaking the capacity invariant while <code class="inline-code">get()</code> safely returns <code class="inline-code">-1</code>.
+      </p>
+    </div>
+
+    <div tabindex="0" role="region" aria-labelledby="t223-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t223-cap">Table 22.3. Step-by-Step LFU Cache Dry-Run Trace (capacity = 2).</caption>
+        <thead>
+          <tr>
+            <th scope="col">Step</th>
+            <th scope="col">Operation</th>
+            <th scope="col"><code class="inline-code">vals</code> (<code class="inline-code">k:v@f</code>)</th>
+            <th scope="col"><code class="inline-code">freq_buckets</code> (MRU &rarr; LRU)</th>
+            <th scope="col"><code class="inline-code">min_freq</code></th>
+            <th scope="col">State Transition &amp; Eviction Rule</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">1</th>
+            <td data-label="Operation"><code class="inline-code">put(1, 1)</code></td>
+            <td data-label="vals"><code class="inline-code">{1:1@1}</code></td>
+            <td data-label="freq_buckets"><code class="inline-code">1: [1]</code></td>
+            <td data-label="min_freq"><code class="inline-code">1</code></td>
+            <td data-label="Transition">Room available; insert key <code class="inline-code">1</code> at <code class="inline-code">f=1</code>, set <code class="inline-code">min_freq = 1</code>.</td>
+          </tr>
+          <tr>
+            <th scope="row">2</th>
+            <td data-label="Operation"><code class="inline-code">put(2, 2)</code></td>
+            <td data-label="vals"><code class="inline-code">{1:1@1, 2:2@1}</code></td>
+            <td data-label="freq_buckets"><code class="inline-code">1: [2, 1]</code></td>
+            <td data-label="min_freq"><code class="inline-code">1</code></td>
+            <td data-label="Transition">Push key <code class="inline-code">2</code> to MRU head of bucket <code class="inline-code">1</code>; key <code class="inline-code">1</code> shifts to LRU tail.</td>
+          </tr>
+          <tr>
+            <th scope="row">3</th>
+            <td data-label="Operation"><code class="inline-code">get(1) &rarr; 1</code></td>
+            <td data-label="vals"><code class="inline-code">{1:1@2, 2:2@1}</code></td>
+            <td data-label="freq_buckets"><code class="inline-code">1: [2]</code>, <code class="inline-code">2: [1]</code></td>
+            <td data-label="min_freq"><code class="inline-code">1</code></td>
+            <td data-label="Transition"><code class="inline-code">_touch(1)</code> promotes key <code class="inline-code">1</code> from <code class="inline-code">1 &rarr; 2</code>; bucket <code class="inline-code">1</code> keeps <code class="inline-code">[2]</code> so <code class="inline-code">min_freq</code> stays <code class="inline-code">1</code>.</td>
+          </tr>
+          <tr>
+            <th scope="row">4</th>
+            <td data-label="Operation"><code class="inline-code">put(3, 3)</code></td>
+            <td data-label="vals"><code class="inline-code">{1:1@2, 3:3@1}</code></td>
+            <td data-label="freq_buckets"><code class="inline-code">1: [3]</code>, <code class="inline-code">2: [1]</code></td>
+            <td data-label="min_freq"><code class="inline-code">1</code></td>
+            <td data-label="Transition">Cache full: pop tail of <code class="inline-code">min_freq=1</code> (evicts key <code class="inline-code">2</code>), delete empty bucket <code class="inline-code">1</code>, then add <code class="inline-code">3</code> at <code class="inline-code">f=1</code>.</td>
+          </tr>
+          <tr>
+            <th scope="row">5</th>
+            <td data-label="Operation"><code class="inline-code">put(4, 4)</code></td>
+            <td data-label="vals"><code class="inline-code">{1:1@2, 4:4@1}</code></td>
+            <td data-label="freq_buckets"><code class="inline-code">1: [4]</code>, <code class="inline-code">2: [1]</code></td>
+            <td data-label="min_freq"><code class="inline-code">1</code></td>
+            <td data-label="Transition">Full: <code class="inline-code">min_freq=1</code> holds <code class="inline-code">[3]</code>, so key <code class="inline-code">3</code> is evicted despite being newer than <code class="inline-code">1</code> (LFU beats LRU); insert <code class="inline-code">4</code> at <code class="inline-code">f=1</code>.</td>
+          </tr>
+          <tr>
+            <th scope="row">6</th>
+            <td data-label="Operation"><code class="inline-code">get(4) &rarr; 4</code></td>
+            <td data-label="vals"><code class="inline-code">{1:1@2, 4:4@2}</code></td>
+            <td data-label="freq_buckets"><code class="inline-code">2: [4, 1]</code></td>
+            <td data-label="min_freq"><code class="inline-code">2</code></td>
+            <td data-label="Transition"><code class="inline-code">_touch(4)</code> promotes <code class="inline-code">4</code> to head of <code class="inline-code">f=2</code>; bucket <code class="inline-code">1</code> empties and deletes, advancing <code class="inline-code">min_freq: 1 &rarr; 2</code>.</td>
+          </tr>
+          <tr>
+            <th scope="row">7</th>
+            <td data-label="Operation"><code class="inline-code">put(5, 5)</code></td>
+            <td data-label="vals"><code class="inline-code">{4:4@2, 5:5@1}</code></td>
+            <td data-label="freq_buckets"><code class="inline-code">1: [5]</code>, <code class="inline-code">2: [4]</code></td>
+            <td data-label="min_freq"><code class="inline-code">1</code></td>
+            <td data-label="Transition">Tie at <code class="inline-code">min_freq=2</code> between <code class="inline-code">4</code> (MRU) and <code class="inline-code">1</code> (LRU): tail rule evicts key <code class="inline-code">1</code>; insert <code class="inline-code">5</code> at <code class="inline-code">f=1</code>, reset <code class="inline-code">min_freq = 1</code>.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Notice two invariants proven by Steps 4–7. First, eviction must execute <em>before</em> inserting the new key and resetting <code class="inline-code">min_freq = 1</code>; otherwise Step 4 or Step 7 would overwrite <code class="inline-code">min_freq</code> prematurely or evict the incoming key. Second, deleting empty buckets inside <code class="inline-code">_touch()</code> and eviction keeps <code class="inline-code">freq_to_list</code> bounded strictly by <code class="inline-code">O(capacity)</code>.
+      </p>
+    </div>
+
     <!-- Figure 22.5: LC #460 LFU Cache Architecture Visual -->
     <figure class="book-figure">
       <svg viewBox="0 0 660 246" class="w-full h-auto" role="img" aria-labelledby="fig225-title fig225-desc">
@@ -824,6 +978,7 @@ class LFUCache:
       <li><strong class="text-[var(--foreground)]">Why choose <code class="inline-code">FOR NO KEY UPDATE</code> over <code class="inline-code">FOR UPDATE</code> on parent rows in PostgreSQL?</strong> <code class="inline-code">FOR UPDATE</code> blocks <code class="inline-code">FOR KEY SHARE</code> locks taken implicitly during child foreign-key inserts; <code class="inline-code">FOR NO KEY UPDATE</code> blocks rival updates while letting child inserts proceed unblocked.</li>
       <li><strong class="text-[var(--foreground)]">Why can't <code class="inline-code">SELECT ... FOR UPDATE</code> stop double-booking an empty room, and how do you fix it?</strong> Zero matching rows means zero tuple locks (phantom write skew). Fix it with PostgreSQL <code class="inline-code">EXCLUDE USING gist (room_id WITH =, during WITH &amp;&amp;)</code>, a parent <code class="inline-code">rooms</code> row lock, or materialized slot rows locked ascending.</li>
       <li><strong class="text-[var(--foreground)]">In LC #460, what breaks if you reset <code class="inline-code">min_freq = 1</code> before running eviction on a new <code class="inline-code">put()</code>?</strong> Eviction pops from <code class="inline-code">freq_to_list[min_freq]</code>, so resetting <code class="inline-code">min_freq = 1</code> first targets bucket 1 and risks evicting the newly inserted key instead of the true LFU victim!</li>
+      <li><strong class="text-[var(--foreground)]">Why can indexing <code class="inline-code">version</code> or <code class="inline-code">updated_at</code> degrade PostgreSQL write throughput, and how do long reads worsen bloat?</strong> Mutating any indexed column disqualifies Heap-Only Tuple (HOT) updates, triggering index-write amplification across every B-tree on the table; meanwhile, long-running snapshots pin the global <code class="inline-code">BackendXmin</code> horizon, blocking <code class="inline-code">autovacuum</code> from reclaiming dead tuples and inflating heap pages.</li>
     </ol>
   </section>
 

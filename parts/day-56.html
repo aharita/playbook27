@@ -2,7 +2,7 @@
   <header class="space-y-3 measure">
     <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 56 of 90 · Part VI: Brownfield Reviews, Concurrency &amp; Intervals/Heaps · ~33 min reading + ~15 min coding (~50 min total)</p>
     <h2 class="day-heading font-bold">Stripe-Style Practical Coding #1: Multi-Stage Protocol Parsers, FX Conversion Graphs &amp; Deterministic State Machines</h2>
-    <p class="text-[var(--muted-foreground)]">
+        <p class="text-[var(--muted-foreground)]">
       Master Stripe, Anthropic, and modern product-engineering practical coding rounds: shipping clean, PR-grade code across 4 incremental spec reveals (HTTP <code class="inline-code">Accept-Language</code> negotiation, multi-hop currency conversion, table-driven FSMs) without brittle regex hacks, plus K Closest Points to Origin (LC #973).
     </p>
   </header>
@@ -21,10 +21,10 @@
   <!-- SECTION 1 -->
   <section class="measure space-y-4 text-[var(--muted-foreground)]">
     <h3 class="section-heading font-bold text-[var(--foreground)]">1. Inside Stripe's 4-Part Progressive Coding Rubric (Why LeetCode Habits Backfire)</h3>
-    <p>
+        <p>
       Many strong algorithm competitors unexpectedly fail Stripe, Plaid, Ramp, or Anthropic's practical coding rounds because they carry destructive LeetCode habits straight into a production simulation: cryptic 1-letter variable names (<code class="inline-code">d</code>, <code class="inline-code">res2</code>, <code class="inline-code">mp</code>), skipping helper functions, hardcoding happy-path inputs without writing quick runnable test assertions, or over-engineering a huge generic framework during Part 1 and running out of time before Part 3!
     </p>
-    <p>
+        <p>
       Candidates describe these sessions as graded like a merge into a live developer-infrastructure repository. Stripe publishes no rubric for the round, so treat the format here as reported and confirm it with your recruiter (Figure 56.1 &amp; Table 56.1). Remember the four golden execution rules for progressive 4-part rounds:
     </p>
     <ol class="list-decimal pl-5 space-y-1.5">
@@ -80,7 +80,7 @@
   <section class="space-y-5">
     <h3 class="section-heading font-bold">2. Three Canonical Practical Archetypes: Protocol Parsers, Multi-Hop FX &amp; Table-Driven FSMs</h3>
     <div class="measure space-y-4 text-[var(--muted-foreground)]">
-      <p>
+            <p>
         Nearly all Stripe / developer-infrastructure practical coding problems fall cleanly into three battle-tested patterns (Figures 56.2, 56.3, and 56.4):
       </p>
       <ul class="list-disc pl-5 space-y-2">
@@ -324,9 +324,10 @@ def parse_accept_language(header: str, supported: list[str]) -&gt; list[str]:
     <div class="measure space-y-4 text-[var(--muted-foreground)]">
       <h4 class="font-bold text-[var(--foreground)] text-lg">2.1 Live Test-First Cadence &amp; The Part 4 Scale-Up Follow-Up</h4>
       <p>
-        Notice one subtle complexity detail inside Listing 56.1: iterating through all <code class="inline-code">supported</code> locales inside every incoming header range runs in <code class="inline-code">O(R &times; S)</code> time—completely clean and readable for <code class="inline-code">S = 20</code> locales during Parts 1–3! Then, when a Stripe or Anthropic Staff interviewer asks the classic closing scale probe—<em>"Suppose our CDN supports 500 regional locales and parses 200,000 headers per second; how would you optimize this without hurting readability?"</em>—you deliver two crisp production upgrades on the spot: (1) pre-index <code class="inline-code">supported</code> once at startup into two <code class="inline-code">O(1)</code> lookup maps (<code class="inline-code">exact_map[lo] = canon</code> and <code class="inline-code">prefix_map[primary] = [canon_1, canon_2, ...]</code>), slashing lookup time per header from <code class="inline-code">O(R &times; S)</code> down to <code class="inline-code">O(R log R + K_matches)</code>; and (2) wrap the pure negotiation function behind a small 4,096-entry bounded LRU cache keyed on the normalized raw header string, since a small set of distinct <code class="inline-code">Accept-Language</code> strings accounts for most browser traffic. Measure the hit rate before relying on it, and remember that a response chosen by this header needs <code class="inline-code">Vary: Accept-Language</code> so that shared caches keep the variants apart.
+        Notice one subtle complexity detail inside Listing 56.1: iterating through all <code class="inline-code">supported</code> locales inside every incoming header range runs in <code class="inline-code">O(R &times; S)</code> time—completely clean and readable for <code class="inline-code">S = 20</code> locales during Parts 1–3!</p>
+      <p>Then, when a Stripe or Anthropic Staff interviewer asks the classic closing scale probe—<em>"Suppose our CDN supports 500 regional locales and parses 200,000 headers per second; how would you optimize this without hurting readability?"</em>—you deliver two crisp production upgrades on the spot: (1) pre-index <code class="inline-code">supported</code> once at startup into two <code class="inline-code">O(1)</code> lookup maps (<code class="inline-code">exact_map[lo] = canon</code> and <code class="inline-code">prefix_map[primary] = [canon_1, canon_2, ...]</code>), slashing lookup time per header from <code class="inline-code">O(R &times; S)</code> down to <code class="inline-code">O(R log R + K_matches)</code>; and (2) wrap the pure negotiation function behind a small 4,096-entry bounded LRU cache keyed on the normalized raw header string, since a small set of distinct <code class="inline-code">Accept-Language</code> strings accounts for most browser traffic. Measure the hit rate before relying on it, and remember that a response chosen by this header needs <code class="inline-code">Vary: Accept-Language</code> so that shared caches keep the variants apart.
       </p>
-      <p>
+            <p>
         Finally, always close every progressive part by running a crisp 5-case inline assertion block in your terminal before moving on: (1) exact happy path, (2) prefix fallback preserving server order, (3) ties with equal <code class="inline-code">q</code> preserving caller left-to-right order, (4) <code class="inline-code">q=0</code> explicit exclusion surviving a trailing <code class="inline-code">*</code> wildcard, and (5) messy whitespace, mixed case, and malformed <code class="inline-code">q=nan</code> tokens handled cleanly without throwing unhandled exceptions!
       </p>
     </div>
@@ -350,7 +351,8 @@ def parse_accept_language(header: str, supported: list[str]) -&gt; list[str]:
 
       <h4 class="font-bold text-[var(--foreground)] text-lg">What Changed in Listing 56.1</h4>
         <p>
-          The earlier version of the listing collected every range with weight 0 into a set and dropped any supported tag whose first subtag, or the wildcard, was in it. That made <code class="inline-code">en-US, *;q=0</code> return nothing, although it is the standard way to say English as used in the United States and nothing else. The listing now applies the wildcard rule in general form: among the ranges that match a tag, the most specific one decides whether it is excluded. A named variant survives a ban on its parent, and a ban on a variant leaves the parent's other variants alone. Matching moved into one helper used by both the exclusion check and the main loop, so the two can no longer disagree. Table 56.3 lists five headers worth keeping as assertions, since each one fails a version that looks correct on the happy path.
+          The earlier version of the listing collected every range with weight 0 into a set and dropped any supported tag whose first subtag, or the wildcard, was in it. That made <code class="inline-code">en-US, *;q=0</code> return nothing, although it is the standard way to say English as used in the United States and nothing else. The listing now applies the wildcard rule in general form: among the ranges that match a tag, the most specific one decides whether it is excluded.</p>
+        <p>A named variant survives a ban on its parent, and a ban on a variant leaves the parent's other variants alone. Matching moved into one helper used by both the exclusion check and the main loop, so the two can no longer disagree. Table 56.3 lists five headers worth keeping as assertions, since each one fails a version that looks correct on the happy path.
         </p>
         <p>
           The parser is still more permissive than the grammar, and it is worth saying so before the interviewer does. RFC 9110 writes a weight as 0 or 1 with at most three decimal places. Python's <code class="inline-code">float</code> also accepts <code class="inline-code">1e-1</code> and <code class="inline-code">0.5_5</code>, so the listing treats both as valid weights. Whether to accept them is a policy question with two defensible answers: be lenient with headers from real browsers, or reject what the grammar rejects with a small pattern match. A header also arrives from an untrusted client, so bound it. Cap the number of ranges considered, since the matching loop is ranges times supported locales, and decide whether one malformed entry is skipped, as here, or whether it invalidates the whole header and the server falls back to its default language.
@@ -409,7 +411,8 @@ def parse_accept_language(header: str, supported: list[str]) -&gt; list[str]:
         </p>
 
         <p>
-          Three details decide whether that version is right. First, the weights can be negative: any rate above 1 has a negative <code class="inline-code">-log</code>, so Dijkstra's algorithm does not apply and Bellman-Ford does. The cost is small. A full mesh of 150 currencies has 22,350 directed edges, and 149 rounds over them is about 3.3 million relaxations. Second, arbitrage is a cycle whose rates multiply to more than 1. With USD to EUR at 0.92, EUR to GBP at 0.86 and GBP to USD at 1.27, the round trip is 1.0048, a gain of 0.48% per loop, and the best rate is then unbounded, so the function has to report the cycle. Third, a reverse edge computed as <code class="inline-code">1 / rate</code> makes every pair a cycle with product exactly 1 in arithmetic and slightly more or less in floating point. Compare against a small tolerance, or a rounding error will be reported as arbitrage. Real quotes have separate buy and sell rates, so the reverse rate is a little worse than the reciprocal and that problem does not arise. Ask whether reciprocal edges are allowed.
+          Three details decide whether that version is right. First, the weights can be negative: any rate above 1 has a negative <code class="inline-code">-log</code>, so Dijkstra's algorithm does not apply and Bellman-Ford does. The cost is small. A full mesh of 150 currencies has 22,350 directed edges, and 149 rounds over them is about 3.3 million relaxations. Second, arbitrage is a cycle whose rates multiply to more than 1. With USD to EUR at 0.92, EUR to GBP at 0.86 and GBP to USD at 1.27, the round trip is 1.0048, a gain of 0.48% per loop, and the best rate is then unbounded, so the function has to report the cycle.</p>
+        <p>Third, a reverse edge computed as <code class="inline-code">1 / rate</code> makes every pair a cycle with product exactly 1 in arithmetic and slightly more or less in floating point. Compare against a small tolerance, or a rounding error will be reported as arbitrage. Real quotes have separate buy and sell rates, so the reverse rate is a little worse than the reciprocal and that problem does not arise. Ask whether reciprocal edges are allowed.
         </p>
 
         <p>

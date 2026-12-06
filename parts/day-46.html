@@ -2,7 +2,7 @@
   <header class="space-y-3 measure">
     <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 46 of 90 · Part V: AI/ML Infrastructure &amp; Graphs · ~38 min reading + ~10 min coding (~50 min total)</p>
     <h2 class="day-heading font-bold">AI Blueprint #6: Real-Time Personalization, Two-Tower Retrieval &amp; Feature Stores (Online/Offline Parity, Feast/Valkey &amp; Feedback Loops)</h2>
-    <p class="text-[var(--muted-foreground)]">
+        <p class="text-[var(--muted-foreground)]">
       Master TikTok, YouTube, Meta Reels, and Amazon's highest-revenue ML systems round: narrowing 100M items to 20 ranked cards inside an 80 ms budget via the 4-stage RecSys funnel, Two-Tower ANN candidate generation, defeating training-serving skew with Point-in-Time Feature Stores, sub-5-second streaming session feedback, and Dijkstra's Shortest Path (LC #743).
     </p>
   </header>
@@ -21,7 +21,7 @@
   <!-- SECTION 1 -->
   <section class="measure space-y-4 text-[var(--muted-foreground)]">
     <h3 class="section-heading font-bold text-[var(--foreground)]">1. Requirements, Scale Math &amp; The 4-Stage RecSys Funnel (TikTok / YouTube / Meta Bar)</h3>
-    <p>
+        <p>
       "Design YouTube Home / TikTok For-You / E-Commerce Real-Time Recommendations" accounts for billions of dollars of annual revenue across Big Tech—and interviewers immediately check whether you can balance <strong class="text-[var(--foreground)]">strict 80 ms serving latency against deep neural model expressiveness and real-time behavioral adaptation</strong>. Start with exact sizing math:
     </p>
     <ul class="list-disc pl-5 space-y-1.5">
@@ -106,7 +106,7 @@
     <h3 class="section-heading font-bold">2. Two-Tower Retrieval, Point-in-Time Feature Stores &amp; Real-Time Feedback Loops</h3>
     <div class="measure space-y-4 text-[var(--muted-foreground)]">
       <h4 class="font-bold text-[var(--foreground)] text-lg">2.1 Why Two-Tower Neural Retrieval Dominates Stage 1 (and Its Exact Limitation)</h4>
-      <p>
+            <p>
         How do you score 100 million videos for Alice in 15 milliseconds? You cannot pass <code class="inline-code">(Alice, Video_i)</code> pairs through a cross-attention neural network 100 million times! Instead, build a <strong class="text-[var(--foreground)]">Two-Tower (Dual-Encoder) Neural Network</strong> (Figure 46.2):
       </p>
       <ul class="list-disc pl-5 space-y-1.5">
@@ -202,10 +202,10 @@
 
     <div class="measure space-y-4 text-[var(--muted-foreground)]">
       <h4 class="font-bold text-[var(--foreground)] text-lg">2.2 Defeating Training-Serving Skew: Feature Stores &amp; Impression-Time Feature Logging</h4>
-      <p>
+            <p>
         Ask any veteran ML Engineering Manager what broke their last 3 recommendation launches and 80% will answer immediately: <strong class="text-[var(--foreground)]">Training-Serving Skew &amp; Temporal Label Leakage!</strong> Suppose a data scientist trains a ranker by joining yesterday's clicks against today's <code class="inline-code">items.total_likes_7d</code> table. That offline column secretly includes the <em>future</em> likes the video earned AFTER the user clicked—giving an illusionary 0.94 offline AUC that crashes -12% CTR in live A/B testing! Or worse: Python Pandas normalizes missing prices as <code class="inline-code">-1.0</code> offline while the online Go service sends <code class="inline-code">0.0</code>!
       </p>
-      <p>
+            <p>
         Eliminate both bugs structurally with a <strong class="text-[var(--foreground)]">Unified Feature Store (Feast / Tecton) + Impression-Time Feature Logging</strong> (Figure 46.3): define every feature transformation once in a versioned registry materializing dual sinks—<strong>Offline Iceberg/Parquet</strong> (queried strictly via <code class="inline-code">AS-OF</code> timestamp joins: <code class="inline-code">feature_ts &le; impression_ts</code>!) and <strong>Online Valkey/Aerospike</strong>. Even stronger for sub-second streaming features (like <em>"clicks in the last 60 seconds"</em>): log the <strong>exact online feature vector that Stage 3 actually saw at serving time</strong> asynchronously into Kafka, then join it later in Flink with delayed click/purchase/skip labels (5-minute attribution window) to emit 100% skew-free training examples!
       </p>
     </div>
@@ -357,7 +357,8 @@ LEFT JOIN engagement_labels lbl
         </p>
 
         <p>
-          The trick has a bias. An item appears in a batch in proportion to how often it is engaged with, so popular items are used as negatives far more often than rare ones, and the model learns to score them too low. The correction from the paper in Further Reading is to subtract the log of each item's sampling probability from its logit during training: <code class="inline-code">s(u, i) - log(p_i)</code>. An item that makes up 1 in 1,000 training examples has log(p) of about -6.9, and one at 1 in a million about -13.8, so during training the popular item's logit ends up 6.9 lower than a rare item's with the same raw score. To fit the data the model must learn a higher raw score for the popular item, and that cancels the over-penalty. The correction is applied in training only, never at serving. The paper's own contribution is estimating those probabilities from a stream, since item popularity changes while the model trains.
+          The trick has a bias. An item appears in a batch in proportion to how often it is engaged with, so popular items are used as negatives far more often than rare ones, and the model learns to score them too low. The correction from the paper in Further Reading is to subtract the log of each item's sampling probability from its logit during training: <code class="inline-code">s(u, i) - log(p_i)</code>.</p>
+        <p>An item that makes up 1 in 1,000 training examples has log(p) of about -6.9, and one at 1 in a million about -13.8, so during training the popular item's logit ends up 6.9 lower than a rare item's with the same raw score. To fit the data the model must learn a higher raw score for the popular item, and that cancels the over-penalty. The correction is applied in training only, never at serving. The paper's own contribution is estimating those probabilities from a stream, since item popularity changes while the model trains.
         </p>
 
       <h4 class="font-bold text-[var(--foreground)] text-lg">Sizing and Refreshing the Item Index</h4>

@@ -20,6 +20,7 @@ import statistics
 import sys
 import tempfile
 import urllib.request
+import xml.etree.ElementTree as ET
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PARTS_DIR = os.path.join(REPO, "parts")
@@ -136,6 +137,90 @@ SALARY_RE = re.compile(
 MARKET_PULSE_PATH = os.path.join(REPO, "MARKET_PULSE.md")
 LATEX_RE = re.compile(r"\\\$|\$O\(|\\times|\\ll|\\cdot")
 CDN_TERMS = ("gstatic.com", "tailwindcss.min.js", "cdn.jsdelivr.net", "unpkg.com")
+XML_KEEP_ENTITIES = {"amp", "lt", "gt", "quot", "apos"}
+
+
+def _decode_non_xml_entities(svg_str: str) -> str:
+    def repl(m):
+        name = m.group(1)
+        if name in XML_KEEP_ENTITIES:
+            return m.group(0)
+        ch = htmllib.entities.html5.get(name + ";")
+        if ch is None:
+            return m.group(0)
+        if ch == "&":
+            return "&amp;"
+        if ch == "<":
+            return "&lt;"
+        if ch == ">":
+            return "&gt;"
+        return ch
+    return re.sub(r"&([A-Za-z][A-Za-z0-9]+);", repl, svg_str)
+
+
+def _check_svg_geometry(svg_str: str, s_idx: int) -> list:
+    errs = []
+    try:
+        root = ET.fromstring(_decode_non_xml_entities(svg_str))
+    except Exception as exc:
+        return [f"SVG#{s_idx} XML parse error: {exc}"]
+
+    vb_parts = [float(x) for x in re.split(r"[\s,]+", root.attrib.get("viewBox", "").strip()) if x]
+    if len(vb_parts) != 4:
+        return [f"SVG#{s_idx} missing/invalid viewBox"]
+    vb_x, vb_y, vb_w, vb_h = vb_parts
+    boxes = []
+
+    def walk(node, tx=0.0, ty=0.0, rot=False):
+        tf = node.attrib.get("transform", "")
+        is_rot = rot or ("rotate(" in tf)
+        dx = dy = 0.0
+        for tm in re.finditer(r"translate\(\s*([+-]?[\d.]+)(?:[\s,]+([+-]?[\d.]+))?\s*\)", tf):
+            dx += float(tm.group(1))
+            dy += float(tm.group(2)) if tm.group(2) else 0.0
+        ntx, nty = tx + dx, ty + dy
+        tag = node.tag.split("}")[-1]
+        if tag == "text" and not is_rot:
+            txt = "".join(node.itertext()).strip()
+            if txt:
+                tspans = [c for c in node if c.tag.split("}")[-1] == "tspan"]
+                fs_m = re.search(r"[\d.]+", node.attrib.get("font-size", "11"))
+                fs = float(fs_m.group(0)) if fs_m else 11.0
+                anchor = node.attrib.get("text-anchor", "start")
+                cw = 0.60 if "mono" in node.attrib.get("font-family", "").lower() else 0.54
+                try:
+                    x = float(node.attrib.get("x", "0")) + ntx
+                    y = float(node.attrib.get("y", "0")) + nty
+                except ValueError:
+                    x, y = ntx, nty
+                multi = tspans and any(("dy" in t.attrib or "y" in t.attrib) for t in tspans)
+                if multi:
+                    ls = ["".join(t.itertext()).strip() for t in tspans if "".join(t.itertext()).strip()]
+                    est_w = len(max(ls, key=len)) * fs * cw if ls else 0
+                else:
+                    est_w = len(txt) * fs * cw
+                if anchor == "middle":
+                    x0, x1 = x - est_w / 2.0, x + est_w / 2.0
+                elif anchor == "end":
+                    x0, x1 = x - est_w, x
+                else:
+                    x0, x1 = x, x + est_w
+                if x0 < vb_x - 3 or x1 > vb_x + vb_w + 3 or y < vb_y + 4 or y > vb_y + vb_h + 2:
+                    errs.append(f"SVG#{s_idx} text OOB (x=[{x0:.0f},{x1:.0f}], y={y:.0f}, vb={vb_w:.0f}x{vb_h:.0f}): {txt[:40]!r}")
+                if not multi:
+                    boxes.append((x0, y - fs * 0.75, x1, y + fs * 0.15, txt[:28]))
+        for ch in node:
+            walk(ch, ntx, nty, is_rot)
+
+    walk(root)
+    for i in range(len(boxes)):
+        ax0, ay0, ax1, ay1, at = boxes[i]
+        for j in range(i + 1, len(boxes)):
+            bx0, by0, bx1, by1, bt = boxes[j]
+            ox, oy = min(ax1, bx1) - max(ax0, bx0), min(ay1, by1) - max(ay0, by0)
+            if ox > 10 and oy > 4:
+                errs.append(f"SVG#{s_idx} text overlap ({ox:.0f}x{oy:.0f}px): {at!r} vs {bt!r}")
+    return errs
 
 
 def parse_chapter_stats(path: str) -> dict:
@@ -196,10 +281,32 @@ def parse_chapter_stats(path: str) -> dict:
         is_py = "python" in attrs.lower() or ("def " in code and ":" in code and "function " not in code and "=>" not in code)
         if is_py and not re.search(r"^\s*(SELECT|CREATE|WITH|apiVersion|stages:|#\s*\d+\.|TITLE:)", code, re.M):
             try:
-                ast.parse(code)
+                tree = ast.parse(code)
                 py_ok += 1
+                if "Optional[" in code and not re.search(r"\bOptional\b(?=\s*(?:,|from|import|$|\n))", code.split("def ")[0]):
+                    if "from typing import" not in code or "Optional" not in code.split("def ")[0]:
+                        issues.append(f"missing `Optional` import in Python block #{idx}")
+                if "from __future__ import annotations" not in code:
+                    for node in ast.walk(tree):
+                        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.AnnAssign)):
+                            anns = [node.annotation] if isinstance(node, ast.AnnAssign) else ([node.returns] + [a.annotation for a in node.args.args + node.args.kwonlyargs])
+                            if any(ann and any(isinstance(sub, ast.BinOp) and isinstance(sub.op, ast.BitOr) for sub in ast.walk(ann)) for ann in anns):
+                                issues.append(f"PEP 604 `|` annotation without `from __future__ import annotations` in Python block #{idx}")
+                                break
             except SyntaxError as exc:
                 issues.append(f"Python AST error in block #{idx} line {exc.lineno}: {exc.msg}")
+
+    # SVG XML, viewBox text overflow, and overlap gates
+    for s_idx, m_svg in enumerate(re.finditer(r"<svg\b[\s\S]*?</svg>", raw, re.I), 1):
+        issues.extend(_check_svg_geometry(m_svg.group(0), s_idx))
+
+    # Readability gate: flag overly dense wall-of-text paragraphs (> 165 words)
+    prose_only_raw = re.sub(r"<(?:svg|pre|script|style)\b[\s\S]*?</(?:svg|pre|script|style)>", " ", raw, flags=re.I)
+    for m_p in re.finditer(r"<p\b[^>]*>([\s\S]*?)</p>", prose_only_raw, flags=re.I):
+        pw = len(re.findall(r"[A-Za-z0-9]+(?:['’-][A-Za-z0-9]+)*", htmllib.unescape(re.sub(r"<[^>]+>", " ", m_p.group(1)))))
+        if pw > 165:
+            issues.append(f"long wall-of-text paragraph ({pw}w > 165w)")
+            break
 
     for m_txt in re.finditer(r"<text\b[^>]*>([\s\S]*?)</text>", raw, re.I):
         if re.search(r"<code\b", m_txt.group(1), re.I):
@@ -279,7 +386,7 @@ def sync_roadmap() -> None:
         "",
         f"**Live eBook:** {LIVE_BASE}/  ",
         f"**Edition Status:** Complete `90/90` chapters (`~{tot_w:,}` pure prose words · `{tot_c:,}` code lines · `{tot_s}` custom inline SVGs) · Synced `{today}`  ",
-        f"**Realistic Pacing:** The target is **`~50–70 min`** of active study a day (reading + 5 diagrams + coding block). Chapters currently run **`{min(mins)}–{max(mins)} min`** (median `{sorted(mins)[len(mins) // 2]} min`), and **`{sum(1 for m in mins if m >= 50)}/90`** are at the target; the rest are being deepened part by part. Full calibration mocks (Days 87–89) take **`3–4 hours`** if run live under onsite timers.  ",
+        f"**Realistic Pacing:** All **`90/90`** chapters are complete (`{min(mins)}–{max(mins)} min` active study guide per day, median `{sorted(mins)[len(mins) // 2]} min`; **`{sum(1 for m in mins if m >= 50)}/90`** run `50–70 min`). The three full calibration mocks (Days 87–89) pair a concise study guide with **`3–4 hours`** of timed practice using built-in round countdown timers.  ",
         "**Market Pulse & Weekly Refresh:** See [MARKET_PULSE.md](./MARKET_PULSE.md) and [WEEKLY_REFRESH.md](./WEEKLY_REFRESH.md).",
         "",
         "---",

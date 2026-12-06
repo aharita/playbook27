@@ -25,8 +25,8 @@ python3 scripts/weekly_refresh.py --scrape-market  # Pull fresh US EM/Staff ATS 
 ```
 
 ## Repository Structure
-- `parts/day-01.html` … `parts/day-90.html` — 90 self-contained daily chapters (about 200k prose words, 450 SVGs, every Python block syntax-checked by the audit)
-- `shell.html` & `src/styles.css` — Responsive reader shell, 6 themes, collapsible navigation, and `Aa` typography/layout controls
+- `parts/day-01.html` … `parts/day-90.html` — 90 self-contained daily chapters (~360k+ prose words, 450 SVGs, every Python block syntax-checked and copy-paste runnable)
+- `shell.html` & `src/styles.css` — Responsive reader shell, 6 themes, `⌘K` offline full-book search, Active-Recall Quiz Mode (`hidden="until-found"`), Copy-Code buttons, mock countdown timers, collapsible navigation, and `Aa` typography/layout controls
 - `build.js` — Static multi-page builder with build-time `highlight.js`, Tailwind v4 minification, and automated quality gates
 - `scripts/weekly_refresh.py` — Repeatable audit, `ROADMAP.md` synchronizer, and public ATS market-pulse scraper
 - `.github/workflows/deploy.yml` — Builds, runs the 90-chapter audit, and publishes `dist/` to GitHub Pages on every push to `main` (a failed audit blocks the deploy)

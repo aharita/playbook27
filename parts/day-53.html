@@ -2,7 +2,7 @@
   <header class="space-y-3 measure">
     <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 53 of 90 · Part VI: Brownfield Reviews, Concurrency &amp; Intervals/Heaps · ~33 min reading + ~17 min coding (~50 min total)</p>
     <h2 class="day-heading font-bold">Live Code Review Workshop #3: Auditing an Auth, OAuth/JWT &amp; Multi-Tenant API PR (BOLA, Mass Assignment, SSRF &amp; GraphQL DoS)</h2>
-    <p class="text-[var(--muted-foreground)]">
+        <p class="text-[var(--muted-foreground)]">
       Master the OWASP API Security Top 10 (2023 edition, the current one) code-review bar across Big Tech &amp; B2B SaaS: spotting Broken Object Level Authorization (BOLA), JWT algorithm confusion, Mass Assignment privilege escalation, TOCTOU DNS-rebinding SSRF against cloud metadata, GraphQL batching DoS, and Kth Largest Selection (LC #215).
     </p>
   </header>
@@ -21,10 +21,10 @@
   <!-- SECTION 1 -->
   <section class="measure space-y-4 text-[var(--muted-foreground)]">
     <h3 class="section-heading font-bold text-[var(--foreground)]">1. Workshop Exercise: Audit Flawed Multi-Tenant API PR #5304 (Spot All 8 Security Bugs!)</h3>
-    <p>
+        <p>
       Security code reviews are non-negotiable for Staff ICs and Technical Engineering Managers because <strong class="text-[var(--foreground)]">automated linters and unit tests almost never catch logic-level authorization bugs like BOLA, Mass Assignment, or DNS-rebinding SSRF</strong>—every single happy-path test passes green while leaving your entire multi-tenant database open to a 3-line <code class="inline-code">curl</code> exploit!
     </p>
-    <p>
+        <p>
       Inspect <strong class="text-[var(--foreground)]">Listing 53.1</strong> line-by-line and catalog all <strong class="text-[var(--foreground)]">8 OWASP API Top-10 vulnerabilities</strong> before reading the detailed exploit &amp; remediation breakdown below.
     </p>
 
@@ -127,7 +127,7 @@ export async function importAvatarFromUrl(req: Request, res: Response, s3: S3) {
     </figure>
 
     <div class="measure space-y-4 text-[var(--muted-foreground)]">
-      <p>
+            <p>
         Drill into the three most frequently missed advanced security exploits that impress Principal Security reviewers instantly:
       </p>
       <ul class="list-disc pl-5 space-y-2">
@@ -287,9 +287,10 @@ export async function importAvatarFromUrl(req: Request, res: Response, s3: S3) {
     <div class="measure space-y-4 text-[var(--muted-foreground)]">
       <h4 class="font-bold text-[var(--foreground)] text-lg">2.1 OAuth 2.1 Hygiene &amp; Automated Cross-Tenant Security Regression Tests</h4>
       <p>
-        When reviewing any OAuth/OIDC login or third-party integration PR in 2026–2027, verify four <strong class="text-[var(--foreground)]">OAuth 2.1 invariants</strong>: (1) <strong class="text-[var(--foreground)]">Mandatory PKCE (<code class="inline-code">S256</code>)</strong> on <em>every</em> authorization-code client (including confidential server-side apps) to block authorization-code interception; (2) <strong class="text-[var(--foreground)]">Exact string-equality <code class="inline-code">redirect_uri</code> matching</strong> (zero wildcards like <code class="inline-code">https://*.app.com</code> that let open redirects steal auth codes!); (3) zero access tokens ever placed in URL query strings (which leak straight into CDN logs and <code class="inline-code">Referer</code> headers); and (4) refresh tokens for public clients that are either sender-constrained or single-use and rotating, with reuse detection that immediately revokes the entire token family if a stolen refresh token is replayed! OAuth 2.1 is still an IETF draft (draft 17, October 2026), not an RFC; these four rules come from its list of changes from OAuth 2.0, which also drops the implicit and password grants and, in the current draft, the PKCE <code class="inline-code">plain</code> method. The draft lets a confidential client skip PKCE only under narrow conditions and still recommends it, so in review treat PKCE as required.
+        When reviewing any OAuth/OIDC login or third-party integration PR in 2026–2027, verify four <strong class="text-[var(--foreground)]">OAuth 2.1 invariants</strong>: (1) <strong class="text-[var(--foreground)]">Mandatory PKCE (<code class="inline-code">S256</code>)</strong> on <em>every</em> authorization-code client (including confidential server-side apps) to block authorization-code interception; (2) <strong class="text-[var(--foreground)]">Exact string-equality <code class="inline-code">redirect_uri</code> matching</strong> (zero wildcards like <code class="inline-code">https://*.app.com</code> that let open redirects steal auth codes!); (3) zero access tokens ever placed in URL query strings (which leak straight into CDN logs and <code class="inline-code">Referer</code> headers); and (4) refresh tokens for public clients that are either sender-constrained or single-use and rotating, with reuse detection that immediately revokes the entire token family if a stolen refresh token is replayed!</p>
+      <p>OAuth 2.1 is still an IETF draft (draft 17, October 2026), not an RFC; these four rules come from its list of changes from OAuth 2.0, which also drops the implicit and password grants and, in the current draft, the PKCE <code class="inline-code">plain</code> method. The draft lets a confidential client skip PKCE only under narrow conditions and still recommends it, so in review treat PKCE as required.
       </p>
-      <p>
+            <p>
         Finally, elevate your PR review from reactive bug-hunting to <strong class="text-[var(--foreground)]">permanent org-wide defense</strong> by requiring one automated <strong class="text-[var(--foreground)]">Negative Cross-Tenant Integration Test</strong> on every new endpoint: seed Tenant A and Tenant B in the test suite, authenticate as a low-privilege member of Tenant A, and explicitly assert <code class="inline-code">HTTP 404</code> on <code class="inline-code">GET /invoices/{tenantB_id}</code> (returning <code class="inline-code">404</code> rather than <code class="inline-code">403</code> so attackers cannot enumerate valid IDs!), AND assert that sending extra privileged JSON keys (<code class="inline-code">{"role": "SUPERADMIN"}</code>) is rejected with <code class="inline-code">HTTP 400</code>!
       </p>
     </div>
@@ -488,7 +489,8 @@ export async function importAvatarFromUrl(user: AuthUser, rawUrl: unknown, s3: S
         </p>
 
         <p>
-          Third, connect to the address that was checked. <code class="inline-code">downloadPinned</code> passes a <code class="inline-code">lookup</code> function that returns the pinned address, so the socket cannot be steered by a second DNS answer. The URL still carries the hostname, so the TLS handshake and certificate check use the real name. The low-level client does not follow redirects, and any status other than 200 is refused, so a 302 to the metadata address ends as a 502. Fourth, bound the work. The byte counter runs on received data, since a Content-Length header is a claim by the sender. The deadline is one timer for the whole request. A socket idle timeout would not do, because a server that sends one byte every 50 ms never goes idle. The PNG signature check at the end is a type check on the bytes, and it does not make the image safe to decode.
+          Third, connect to the address that was checked. <code class="inline-code">downloadPinned</code> passes a <code class="inline-code">lookup</code> function that returns the pinned address, so the socket cannot be steered by a second DNS answer. The URL still carries the hostname, so the TLS handshake and certificate check use the real name. The low-level client does not follow redirects, and any status other than 200 is refused, so a 302 to the metadata address ends as a 502. Fourth, bound the work.</p>
+        <p>The byte counter runs on received data, since a Content-Length header is a claim by the sender. The deadline is one timer for the whole request. A socket idle timeout would not do, because a server that sends one byte every 50 ms never goes idle. The PNG signature check at the end is a type check on the bytes, and it does not make the image safe to decode.
         </p>
 
         <p>
@@ -576,7 +578,8 @@ export async function importAvatarFromUrl(user: AuthUser, rawUrl: unknown, s3: S
         <li><strong class="text-[var(--foreground)]">Approach 2 — 3-Way Randomized Quickselect (<code class="inline-code">O(N)</code> avg time, <code class="inline-code">O(1)</code> space!):</strong> Pick a random pivot and partition into <em>three</em> regions (<code class="inline-code">&gt; pivot</code>, <code class="inline-code">== pivot</code>, <code class="inline-code">&lt; pivot</code> — Dutch National Flag!), then discard the irrelevant side! Why 3-way instead of standard 2-way Lomuto? Standard 2-way Quickselect degrades to quadratic <code class="inline-code">O(N<sup>2</sup>)</code> and TLEs on adversarial all-duplicate arrays like <code class="inline-code">[1, 1, 1, ..., 1]</code>—3-way partitioning finishes that exact test case in ONE single <code class="inline-code">O(N)</code> pass!</li>
       </ul>
       <p class="text-[var(--muted-foreground)]">
-        <strong class="text-[var(--foreground)]">How much work the heap really does.</strong> The guard <code class="inline-code">x &gt; min_heap[0]</code> in Listing 53.3 means most elements cost one comparison and no heap operation. For input in random order, element <code class="inline-code">i</code> enters the heap with probability <code class="inline-code">K / i</code>, so the expected number of replacements is about <code class="inline-code">K × ln(N / K)</code>. With N = 1,000,000 and K = 10 that is about 115 sift operations in a million elements, which is why the heap version is often faster in practice than its <code class="inline-code">O(N log K)</code> bound suggests. Sorted ascending input is the worst case: every element replaces the root. Randomised quickselect uses about <code class="inline-code">3.4 × N</code> comparisons on average to find a median and fewer for ranks near either end, but it reorders the input and needs all of it in memory, so it does not apply to a stream. Say which constraint decides before you pick one.
+        <strong class="text-[var(--foreground)]">How much work the heap really does.</strong> The guard <code class="inline-code">x &gt; min_heap[0]</code> in Listing 53.3 means most elements cost one comparison and no heap operation. For input in random order, element <code class="inline-code">i</code> enters the heap with probability <code class="inline-code">K / i</code>, so the expected number of replacements is about <code class="inline-code">K × ln(N / K)</code>. With N = 1,000,000 and K = 10 that is about 115 sift operations in a million elements, which is why the heap version is often faster in practice than its <code class="inline-code">O(N log K)</code> bound suggests.</p>
+      <p class="text-[var(--muted-foreground)]">Sorted ascending input is the worst case: every element replaces the root. Randomised quickselect uses about <code class="inline-code">3.4 × N</code> comparisons on average to find a median and fewer for ranks near either end, but it reorders the input and needs all of it in memory, so it does not apply to a stream. Say which constraint decides before you pick one.
       </p>
     </div>
 

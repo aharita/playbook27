@@ -2,7 +2,7 @@
   <header class="space-y-3 measure">
     <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 43 of 90 · Part V: AI/ML Infrastructure &amp; Graphs · ~32 min reading + ~16 min coding (~50 min total)</p>
     <h2 class="day-heading font-bold">AI Blueprint #3: Durable Multi-Step AI Agent Orchestrator (Temporal State Machines, Firecracker Sandboxes, HITL &amp; Checkpoints)</h2>
-    <p class="text-[var(--muted-foreground)]">
+        <p class="text-[var(--muted-foreground)]">
       Master Anthropic, OpenAI, Cognition, and Stripe's flagship 2026–2027 agentic infrastructure round: turning fragile multi-minute <code class="inline-code">while(true)</code> loops into crash-proof Temporal workflows, isolating untrusted agent-generated code inside 150 ms Firecracker/E2B microVMs with S3 memory-snapshot pause/resume, zero-compute human-in-the-loop approval signals, and Kahn's Topological Sort (LC #207 &amp; LC #210).
     </p>
   </header>
@@ -21,7 +21,7 @@
   <!-- SECTION 1 -->
   <section class="measure space-y-4 text-[var(--muted-foreground)]">
     <h3 class="section-heading font-bold text-[var(--foreground)]">1. Requirements, Reliability Math &amp; Why Toy Agent Frameworks Melt in Production</h3>
-    <p>
+        <p>
       "Design an Autonomous Coding / Data-Ops / Enterprise AI Agent Platform (like Devin, Claude Code Cloud, or Internal Workflow Agents)" is the defining systems architecture interview of 2026–2027. Most candidates sketch a Python <code class="inline-code">while not done: call_llm(); exec_tool()</code> loop inside FastAPI—which shatters immediately under four harsh production realities: (1) <strong class="text-[var(--foreground)]">Kubernetes pods recycle every few hours</strong>, killing mid-flight agents and losing $4.00 of accumulated context; (2) <strong class="text-[var(--foreground)]">compounding multi-step failure probability</strong>—if each tool/LLM call has 98% reliability, a 25-step agent fails <code class="inline-code">1 - 0.98<sup>25</sup> = 40%</code> of the time without durable per-step retries!; (3) <strong class="text-[var(--foreground)]">arbitrary code execution</strong> turns prompt injection into full VPC compromise; and (4) <strong class="text-[var(--foreground)]">non-idempotent retries</strong> duplicate Jira tickets, Slack blasts, or database writes! Anchor your design with crisp sizing targets:
     </p>
     <ul class="list-disc pl-5 space-y-1.5">
@@ -100,10 +100,10 @@
     <h3 class="section-heading font-bold">2. Deterministic Replay, Firecracker Snapshots, Context Hygiene &amp; Guardrails</h3>
     <div class="measure space-y-4 text-[var(--muted-foreground)]">
       <h4 class="font-bold text-[var(--foreground)] text-lg">2.1 Durable Execution Replay vs. Fragile Loops (Zero Duplicate Side-Effects!)</h4>
-      <p>
+            <p>
         Consider what happens when an enterprise agent running Step 7 (editing a GitHub PR after spending 6 minutes analyzing 40 files and running tests) hits an AWS Spot termination or OOM kill (Figure 43.2). With an in-memory loop, all intermediate tool observations vanish and retrying from Step 1 burns another $4.00 in LLM tokens—or worse, executes Step 5 (<em>"Post invoice to Stripe"</em>) a <em>second time</em>!
       </p>
-      <p>
+            <p>
         With <strong class="text-[var(--foreground)]">Temporal Durable Execution</strong>, the agent loop itself is pure deterministic orchestration code, while every non-deterministic I/O call (LLM inference, bash execution, external REST API) runs inside a tracked <strong class="text-[var(--foreground)]">Activity</strong> whose result is persisted to Temporal's append-only Event History. When Worker Pod A dies mid-Step 7, Worker Pod B picks up the workflow, fast-forwards Steps 1–6 directly from the stored history results in ~5 ms (zero duplicate LLM bills, zero duplicate Stripe calls!), and executes strictly Step 7 using a deterministic <strong class="text-[var(--foreground)]">idempotency key</strong> (<code class="inline-code">f"{workflow_id}:step_{step_num}:{tool_call_id}"</code>) so even a mid-network crash inside Step 7 cannot double-mutate external state!
       </p>
     </div>
@@ -189,7 +189,7 @@
 
     <div class="measure space-y-4 text-[var(--muted-foreground)]">
       <h4 class="font-bold text-[var(--foreground)] text-lg">2.2 Firecracker Pause/Resume Checkpointing, Risk-Tiered HITL &amp; Loop Kill-Switches</h4>
-      <p>
+            <p>
         Combine two modern patterns to nail both <strong class="text-[var(--foreground)]">FinOps</strong> and <strong class="text-[var(--foreground)]">Enterprise Security</strong> (Figures 43.3 &amp; 43.4):
       </p>
       <ul class="list-disc pl-5 space-y-2">
@@ -386,7 +386,8 @@ export async function autonomousAgentWorkflow(task: AgentTask): Promise&lt;Agent
 
       <h4 class="font-bold text-[var(--foreground)] text-lg">Timeouts and Retries Are the Reliability Design</h4>
         <p>
-          The listing sets one timeout for every activity, which is fine for a sketch and wrong for production, because an LLM call, a file read and a 20-minute build fail in different ways. Table 43.3 separates the four timeouts. Two points are worth saying aloud. First, a long activity must heartbeat: without it, a worker that dies at minute 2 of a 20-minute build is detected only at minute 20. The heartbeat can carry progress, so the retry resumes from the last recorded point and not from the start. Second, a retry policy needs a list of errors that are not retried. A rate-limit response or a timeout should be retried with backoff. A validation error, a refused permission or a malformed tool call will fail the same way every time, and retrying it four times only delays the moment the agent sees the error and can correct itself.
+          The listing sets one timeout for every activity, which is fine for a sketch and wrong for production, because an LLM call, a file read and a 20-minute build fail in different ways. Table 43.3 separates the four timeouts. Two points are worth saying aloud. First, a long activity must heartbeat: without it, a worker that dies at minute 2 of a 20-minute build is detected only at minute 20. The heartbeat can carry progress, so the retry resumes from the last recorded point and not from the start.</p>
+        <p>Second, a retry policy needs a list of errors that are not retried. A rate-limit response or a timeout should be retried with backoff. A validation error, a refused permission or a malformed tool call will fail the same way every time, and retrying it four times only delays the moment the agent sees the error and can correct itself.
         </p>
 
     </div>
@@ -436,7 +437,8 @@ export async function autonomousAgentWorkflow(task: AgentTask): Promise&lt;Agent
 
       <h4 class="font-bold text-[var(--foreground)] text-lg">What a Memory Snapshot Really Involves</h4>
         <p>
-          Pausing a microVM is quick; moving its memory is not. A 4 GB memory file takes about 3 seconds to upload on a 10 Gbps link and over 30 seconds on 1 Gbps, before compression. Three documented properties of Firecracker snapshots shape the design. Loading maps the memory file and reads pages on demand, which is why a resume is fast, and it means the file must remain available for as long as the resumed VM lives; a host that fetches it lazily from remote storage pays for that on every first touch of a page. Network connectivity is not guaranteed to survive a resume, so the agent's tools must tolerate dropped connections and re-establish them. And two VMs resumed from the same snapshot start with identical state, including random-number state and any identifiers held in memory, so a clone must be reseeded before it generates keys or tokens. Incremental (diff) snapshots exist but are documented as a developer preview, so do not build the cost model on them.
+          Pausing a microVM is quick; moving its memory is not. A 4 GB memory file takes about 3 seconds to upload on a 10 Gbps link and over 30 seconds on 1 Gbps, before compression. Three documented properties of Firecracker snapshots shape the design. Loading maps the memory file and reads pages on demand, which is why a resume is fast, and it means the file must remain available for as long as the resumed VM lives; a host that fetches it lazily from remote storage pays for that on every first touch of a page.</p>
+        <p>Network connectivity is not guaranteed to survive a resume, so the agent's tools must tolerate dropped connections and re-establish them. And two VMs resumed from the same snapshot start with identical state, including random-number state and any identifiers held in memory, so a clone must be reseeded before it generates keys or tokens. Incremental (diff) snapshots exist but are documented as a developer preview, so do not build the cost model on them.
         </p>
 
         <p>

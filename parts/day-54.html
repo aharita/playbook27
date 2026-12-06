@@ -2,7 +2,7 @@
   <header class="space-y-3 measure">
     <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 54 of 90 · Part VI: Brownfield Reviews, Concurrency &amp; Intervals/Heaps · ~35 min reading + ~14 min coding (~50 min total)</p>
     <h2 class="day-heading font-bold">Concurrency Deep Dive #1: Threads, Async Event Loops (Node/Python 3.14t), Goroutines &amp; Backpressure Worker Pools</h2>
-    <p class="text-[var(--muted-foreground)]">
+        <p class="text-[var(--muted-foreground)]">
       Master backend runtime concurrency across Node.js, Python 3.13/3.14 free-threading, Go GMP goroutines, and JVM/Rust: diagnosing event-loop starvation, stopping goroutine &amp; Promise fan-out leaks, building bounded backpressure worker pools, and solving Task Scheduler (LC #621).
     </p>
   </header>
@@ -21,7 +21,7 @@
   <!-- SECTION 1 -->
   <section class="measure space-y-4 text-[var(--muted-foreground)]">
     <h3 class="section-heading font-bold text-[var(--foreground)]">1. Concurrency Models Under the Hood: OS Threads vs. Event Loops vs. M:N Goroutines</h3>
-    <p>
+        <p>
       Staff engineers and Technical Engineering Managers routinely inherit polyglot fleets spanning TypeScript/Node.js APIs, Python AI services, and Go/Rust/Java infrastructure daemons. Choosing the wrong concurrency model—or misapplying a thread-pool mental model inside a cooperative async event loop—causes catastrophic tail-latency spikes at scale. Understand the physical mechanics of all three scheduling models (Figure 54.1 &amp; Table 54.1):
     </p>
     <ul class="list-disc pl-5 space-y-1.5">
@@ -109,7 +109,7 @@
   <section class="space-y-5">
     <h3 class="section-heading font-bold">2. Event-Loop Starvation, Goroutine Leaks &amp; Bounded Backpressure Worker Pools</h3>
     <div class="measure space-y-4 text-[var(--muted-foreground)]">
-      <p>
+            <p>
         Walk through the three most common concurrency incidents you will debug at 3 AM (Figures 54.2, 54.3, and 54.4):
       </p>
       <ol class="list-decimal pl-5 space-y-2">
@@ -345,7 +345,8 @@
     <div class="measure space-y-3 text-[var(--muted-foreground)]">
       <h4 class="font-bold text-[var(--foreground)] text-lg">Why 25% CPU Fails a Health Check: the Arithmetic</h4>
         <p>
-          One 450 ms block does not fail a probe that allows a one-second answer. The restart in Figure 54.2 comes from load on the loop, and queueing theory gives the size of it. Treat the event loop as one server. Suppose the expensive request arrives twice a second and takes 0.45 s. The loop is then busy 90% of the time, which on a four-core pod reads as 22.5% CPU, the dashboard number that looks healthy. For one server with fixed service time, the mean wait in queue is <code class="inline-code">λ × S² ÷ (2 × (1 − ρ))</code>, where λ is the arrival rate, S the service time and ρ their product. Here that is 2 × 0.2025 ÷ 0.2, about 2 seconds. A health check is one more item in that queue, so with a one-second timeout most probes fail, and after three in a row the pod is restarted. Halve the arrival rate and the loop is 45% busy and the mean wait falls to 0.18 s. The same code and the same request look fine at one rate and take the pod down at twice that rate.
+          One 450 ms block does not fail a probe that allows a one-second answer. The restart in Figure 54.2 comes from load on the loop, and queueing theory gives the size of it. Treat the event loop as one server. Suppose the expensive request arrives twice a second and takes 0.45 s. The loop is then busy 90% of the time, which on a four-core pod reads as 22.5% CPU, the dashboard number that looks healthy.</p>
+        <p>For one server with fixed service time, the mean wait in queue is <code class="inline-code">λ × S² ÷ (2 × (1 − ρ))</code>, where λ is the arrival rate, S the service time and ρ their product. Here that is 2 × 0.2025 ÷ 0.2, about 2 seconds. A health check is one more item in that queue, so with a one-second timeout most probes fail, and after three in a row the pod is restarted. Halve the arrival rate and the loop is 45% busy and the mean wait falls to 0.18 s. The same code and the same request look fine at one rate and take the pod down at twice that rate.
         </p>
 
         <p>
@@ -440,7 +441,8 @@
         <strong class="text-[var(--foreground)]">The Frame Math Intuition (Figure 54.5):</strong> The most frequent task(s) with frequency <code class="inline-code">max_f</code> force <code class="inline-code">(max_f - 1)</code> full cooldown frames of width <code class="inline-code">(n + 1)</code>, followed by a final partial tail holding all <code class="inline-code">num_max</code> tasks tied at <code class="inline-code">max_f</code>! Therefore, minimum framed length is <code class="inline-code">(max_f - 1) * (n + 1) + num_max</code>. What if there are tons of distinct low-frequency tasks that overflow all idle slots? Then zero idle slots are needed at all, so the answer is simply <code class="inline-code">max(len(tasks), (max_f - 1) * (n + 1) + num_max)</code>!
       </p>
       <p class="text-[var(--muted-foreground)]">
-        <strong class="text-[var(--foreground)]">Why the frame formula can always be met.</strong> The bound <code class="inline-code">(max_f - 1) * (n + 1) + num_max</code> is forced by the most frequent task alone, so no schedule can beat it. To show it is reachable, lay out <code class="inline-code">max_f - 1</code> rows of width <code class="inline-code">n + 1</code> and a last row of width <code class="inline-code">num_max</code>, put the most frequent tasks down the first columns, then deal the remaining tasks down the columns, most frequent first. No remaining task has more than <code class="inline-code">max_f - 1</code> copies, so its copies fall in different rows, and copies in the same column of neighbouring rows are exactly <code class="inline-code">n + 1</code> slots apart. Dealing in frequency order keeps a task that straddles two columns at least two rows apart, which is also enough. If the tasks run out first, the empty cells are the idle slots. If the cells run out first, widen every row equally: the gap between copies only grows, there are no idle slots, and the answer is <code class="inline-code">len(tasks)</code>.
+        <strong class="text-[var(--foreground)]">Why the frame formula can always be met.</strong> The bound <code class="inline-code">(max_f - 1) * (n + 1) + num_max</code> is forced by the most frequent task alone, so no schedule can beat it. To show it is reachable, lay out <code class="inline-code">max_f - 1</code> rows of width <code class="inline-code">n + 1</code> and a last row of width <code class="inline-code">num_max</code>, put the most frequent tasks down the first columns, then deal the remaining tasks down the columns, most frequent first.</p>
+      <p class="text-[var(--muted-foreground)]">No remaining task has more than <code class="inline-code">max_f - 1</code> copies, so its copies fall in different rows, and copies in the same column of neighbouring rows are exactly <code class="inline-code">n + 1</code> slots apart. Dealing in frequency order keeps a task that straddles two columns at least two rows apart, which is also enough. If the tasks run out first, the empty cells are the idle slots. If the cells run out first, widen every row equally: the gap between copies only grows, there are no idle slots, and the answer is <code class="inline-code">len(tasks)</code>.
       </p>
       <p class="text-[var(--muted-foreground)]">
         <strong class="text-[var(--foreground)]">What the simulation really costs.</strong> The docstring in Listing 54.2 gives the heap version as proportional to total time. The fast-forward line makes it better than that. An idle pass jumps the clock to the next ready time and releases a task, so the pass after it always runs one. The loop therefore makes at most two passes per task, whatever <code class="inline-code">n</code> is. With tasks <code class="inline-code">[A, A]</code> and <code class="inline-code">n = 100,000</code> it makes 3 passes and returns 100,002. In 20,000 random cases the heap and the formula agreed every time and the loop never exceeded 1.8 passes per task. Without the fast-forward the same input needs 100,002 passes, which is the difference between a constant and a timeout.

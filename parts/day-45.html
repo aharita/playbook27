@@ -2,7 +2,7 @@
   <header class="space-y-3 measure">
     <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 45 of 90 · Part V: AI/ML Infrastructure &amp; Graphs · ~34 min reading + ~14 min coding (~50 min total)</p>
     <h2 class="day-heading font-bold">AI Blueprint #5: GPU Training Data Ingestion, Distributed Checkpointing &amp; Cluster Reliability (NVIDIA / Frontier Lab Bar)</h2>
-    <p class="text-[var(--muted-foreground)]">
+        <p class="text-[var(--muted-foreground)]">
       Master NVIDIA, Meta AI, OpenAI, and xAI's flagship supercomputing infrastructure round: surviving hourly hardware faults across 16,000+ GPUs, 4D parallelism placement over NVLink and GPUDirect InfiniBand, zero-stall async PyTorch Distributed Checkpointing (DCP), deterministic starvation-free data loaders, and Disjoint Set Union (LC #684 &amp; LC #323).
     </p>
   </header>
@@ -21,7 +21,7 @@
   <!-- SECTION 1 -->
   <section class="measure space-y-4 text-[var(--muted-foreground)]">
     <h3 class="section-heading font-bold text-[var(--foreground)]">1. Cluster Reliability Math, Failure Economics &amp; Goodput Targets (Meta Llama 3 / MegaScale Bar)</h3>
-    <p>
+        <p>
       In traditional stateless microservices, one crashed node affects 0.05% of traffic and heals invisibly behind a load balancer. In synchronous distributed deep learning, <strong class="text-[var(--foreground)]">all 16,384 GPUs lock-step inside collective <code class="inline-code">AllReduce</code> barriers every ~2 seconds</strong>—meaning <em>one</em> flaky optical transceiver, <em>one</em> HBM3 uncorrectable ECC bit-flip (<code class="inline-code">Xid 48/95</code>), or <em>one</em> thermally throttled straggler GPU stalls the entire $500M supercomputer simultaneously! Quantify the stakes upfront:
     </p>
     <ul class="list-disc pl-5 space-y-1.5">
@@ -102,7 +102,7 @@
     <h3 class="section-heading font-bold">2. 4D Parallelism Physics, Zero-Stall Async Checkpointing &amp; Hunting Silent Data Corruption</h3>
     <div class="measure space-y-4 text-[var(--muted-foreground)]">
       <h4 class="font-bold text-[var(--foreground)] text-lg">2.1 4D Parallelism Placement &amp; GPUDirect RDMA Fabric Engineering</h4>
-      <p>
+            <p>
         Why can't you just wrap a 405B model in simple Data Parallelism? Because neither the model weights nor the 6.5 TB optimizer state fit inside an 80–192 GB GPU! Frontier clusters combine <strong class="text-[var(--foreground)]">4D Parallelism</strong> (Figure 45.2), strictly matching each parallelism axis to the physical interconnect that can sustain its collective communication volume:
       </p>
       <ul class="list-disc pl-5 space-y-1.5">
@@ -191,7 +191,7 @@
 
     <div class="measure space-y-4 text-[var(--muted-foreground)]">
       <h4 class="font-bold text-[var(--foreground)] text-lg">2.2 Zero-Stall Async PyTorch DCP, Peer-RAM Recovery &amp; Silent Data Corruption (SDC)</h4>
-      <p>
+            <p>
         Walk through the exact mechanics that turn a 45-minute disaster into a sub-2-minute self-healing blip (Figures 45.3 &amp; 45.4):
       </p>
       <ul class="list-disc pl-5 space-y-2">
@@ -450,7 +450,8 @@ class AsyncClusterCheckpointer:
 
       <h4 class="font-bold text-[var(--foreground)] text-lg">Stragglers and Silent Corruption</h4>
         <p>
-          A synchronous step finishes when the slowest rank finishes. If one GPU of 16,384 runs 35% slower, every step takes 35% longer and the cluster delivers 1 / 1.35 = 74% of its throughput: one bad GPU wastes the output of about 4,250 good ones. A crash is cheaper than that, because a crash is noticed. So record how long each rank takes to reach each collective, alert when one rank is consistently late, and evict it. The 2-minute swap from Figure 45.4 is repaid after about 8 minutes at full speed, since every minute spent running 26% short loses a quarter of a minute. The same reasoning says not to wait for certainty: evicting a healthy node by mistake costs one 2-minute restart, while tolerating a slow one for an hour costs 16 minutes of the whole cluster's output. Set the eviction threshold with that asymmetry in mind, and send evicted nodes through the burn-in test before they return to the spare pool.
+          A synchronous step finishes when the slowest rank finishes. If one GPU of 16,384 runs 35% slower, every step takes 35% longer and the cluster delivers 1 / 1.35 = 74% of its throughput: one bad GPU wastes the output of about 4,250 good ones. A crash is cheaper than that, because a crash is noticed. So record how long each rank takes to reach each collective, alert when one rank is consistently late, and evict it.</p>
+        <p>The 2-minute swap from Figure 45.4 is repaid after about 8 minutes at full speed, since every minute spent running 26% short loses a quarter of a minute. The same reasoning says not to wait for certainty: evicting a healthy node by mistake costs one 2-minute restart, while tolerating a slow one for an hour costs 16 minutes of the whole cluster's output. Set the eviction threshold with that asymmetry in mind, and send evicted nodes through the burn-in test before they return to the spare pool.
         </p>
 
         <p>

@@ -2,7 +2,7 @@
   <header class="space-y-3 measure">
     <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 41 of 90 · Part V: AI/ML Infrastructure &amp; Graphs · ~33 min reading + ~19 min coding (~50 min total)</p>
     <h2 class="day-heading font-bold">AI Blueprint #1: Enterprise Permissioned Hybrid RAG Platform (Ingestion Chunking, Incremental Indexing, Zanzibar ACL Sync &amp; Citation Grounding)</h2>
-    <p class="text-[var(--muted-foreground)]">
+        <p class="text-[var(--muted-foreground)]">
       Master Anthropic, OpenAI, Google, and Glean's flagship enterprise AI system design round: scaling permission-aware hybrid search across 100M+ corporate documents without leaking confidential HR or M&amp;A chunks, OpenFGA/Zanzibar relationship graphs, sub-second ACL revocation sync, layout-aware parent-child chunking, grounded citation verification, and Grid Graph traversal (LC #200 &amp; LC #695).
     </p>
   </header>
@@ -21,7 +21,7 @@
   <!-- SECTION 1 -->
   <section class="measure space-y-4 text-[var(--muted-foreground)]">
     <h3 class="section-heading font-bold text-[var(--foreground)]">1. Requirements, Scale Math &amp; Why Toy RAG Dies in Enterprise Production</h3>
-    <p>
+        <p>
       "Design an Enterprise AI Search / Knowledge Assistant (like Glean, ChatGPT Enterprise, or Google Workspace Gemini)" has overtaken classic CRUD apps as the single most frequently asked 2026–2027 Staff and Technical EM system design prompt. Toy tutorials embed 200 PDFs into a local Chroma instance and call it a day; real enterprises operate across <strong class="text-[var(--foreground)]">100+ SaaS connectors (Google Drive, Slack, Confluence, Jira, GitHub, Salesforce), nested RBAC/ReBAC folder permissions changing every second, multi-column financial PDFs, and zero tolerance for cross-tenant or cross-department leaks</strong>. Open with crisp sizing numbers:
     </p>
     <ul class="list-disc pl-5 space-y-1.5">
@@ -127,7 +127,7 @@
     <h3 class="section-heading font-bold">2. Fine-Grained Authorization (OpenFGA/Zanzibar), ACL Sync &amp; Grounded Citations</h3>
     <div class="measure space-y-4 text-[var(--muted-foreground)]">
       <h4 class="font-bold text-[var(--foreground)] text-lg">2.1 Solving Enterprise Authorization: Pre-Filtering vs. Post-Filtering vs. Hybrid Zanzibar</h4>
-      <p>
+            <p>
         Authorization is the single hardest part of enterprise RAG—and the exact area where interviewers separate Staff architects from prompt-wrapper hobbyists. Imagine a 5,000-person company where 40 sensitive M&amp;A and executive-comp memos match the query <em>"2027 hiring plan,"</em> while an engineer only holds access to 3 engineering team docs further down the semantic similarity tail. Examine all three authorization architectures cleanly (Figure 41.2):
       </p>
       <ol class="list-decimal pl-5 space-y-2">
@@ -135,7 +135,7 @@
         <li><strong class="text-[var(--foreground)]">Naive Zanzibar <code class="inline-code">ListObjects</code> Pre-Filter (Scale Cliff):</strong> Ask OpenFGA for every <code class="inline-code">doc_id</code> Alice can view, then pass <code class="inline-code">WHERE doc_id IN (...)</code> to the vector store. Works wonderfully when Alice can view 500 docs; collapses completely when an executive can view <strong>4,000,000 docs</strong> (shipping a 64 MB filter list over gRPC on every search kills p99!).</li>
         <li><strong class="text-[var(--foreground)]">2026 Enterprise Gold Standard — Principal-Token Pre-Filtering + Live OpenFGA Post-Verify:</strong> Instead of listing 4 million <em>documents</em>, expand the <strong>user's principal set</strong> (typically just 15–80 IDs: <code class="inline-code">["user:alice", "team:eng", "role:staff", "org:acme#public"]</code>!), while tagging each indexed vector chunk with the compact list of <em>principals</em> allowed to read its document (e.g., <code class="inline-code">acl_allow: ["team:eng", "folder:f_92#viewer"]</code>). The vector/BM25 engine evaluates a tiny 50-element intersection filter <em>during</em> HNSW/DiskANN graph traversal (100% authorized recall in 35 ms!). Then, right before passing the winning Top-8 chunks into the LLM prompt, run one 10 ms live <code class="inline-code">OpenFGA.BatchCheck(user:alice, can_view, top_8_doc_ids)</code>! If the Finance folder was unshared from Alice's team 400 milliseconds ago and the async chunk-ACL patch has not landed yet, or Alice's cached principal list is stale, the live Zanzibar check still blocks the chunk.</li>
       </ol>
-      <p>
+            <p>
         <strong class="text-[var(--foreground)]">Hard Security Rule:</strong> NEVER rely on LLM instructions (<em>"Only quote documents Alice can access"</em>) or agent self-checks for access control—indirect prompt injection hidden inside an untrusted PDF or email will trivially hijack the agent into exfiltrating restricted chunks! Authorization MUST execute in deterministic backend code before context assembly.
       </p>
     </div>
@@ -216,7 +216,7 @@
 
     <div class="measure space-y-4 text-[var(--muted-foreground)]">
       <h4 class="font-bold text-[var(--foreground)] text-lg">2.2 Layout-Aware Parsing, Small-to-Big Chunking &amp; Grounded Citation Verification</h4>
-      <p>
+            <p>
         Most RAG quality failures happen during <strong class="text-[var(--foreground)]">ingestion</strong>, not inside the LLM! Splitting a 40-page SEC 10-K filing blindly every 500 characters slices revenue tables straight in half—leaving row numbers orphaned from their column headers and year labels. Fix retrieval precision structurally across three layers (Figures 41.3 &amp; 41.4):
       </p>
       <ul class="list-disc pl-5 space-y-1.5">
@@ -397,7 +397,8 @@ export async function secureHybridRetrieve(
     <div class="measure space-y-3 text-[var(--muted-foreground)]">
       <h4 class="font-bold text-[var(--foreground)] text-lg">Exactly What Is Stale, and for How Long</h4>
         <p>
-          "Sub-second revocation" is only meaningful if you can say which copy of the permission is being revoked. The design has four copies, listed in Table 41.3, and the live check on the final documents is what bounds three of them. That makes the check's own freshness the thing to get right. OpenFGA documents two consistency modes: the default, which minimises latency and may answer from a cache, so a tuple written a moment ago might not be considered, and a higher-consistency mode that reads current state at a latency cost, with a warning that using it for every request has a significant performance impact. The design uses each where it fits: principal expansion at the start of the query can use the fast mode, because a stale answer there is caught later, and the final check on about eight documents asks for higher consistency, because nothing comes after it.
+          "Sub-second revocation" is only meaningful if you can say which copy of the permission is being revoked. The design has four copies, listed in Table 41.3, and the live check on the final documents is what bounds three of them. That makes the check's own freshness the thing to get right.</p>
+        <p>OpenFGA documents two consistency modes: the default, which minimises latency and may answer from a cache, so a tuple written a moment ago might not be considered, and a higher-consistency mode that reads current state at a latency cost, with a warning that using it for every request has a significant performance impact. The design uses each where it fits: principal expansion at the start of the query can use the fast mode, because a stale answer there is caught later, and the final check on about eight documents asks for higher consistency, because nothing comes after it.
         </p>
 
         <p>
@@ -447,12 +448,14 @@ export async function secureHybridRetrieve(
     <div class="measure space-y-3 text-[var(--muted-foreground)]">
       <h4 class="font-bold text-[var(--foreground)] text-lg">Where Principal Tokens Stop Working</h4>
         <p>
-          Tagging chunks with group tokens is the right default, and it has three limits worth naming before the interviewer finds them. <strong class="text-[var(--foreground)]">Nested groups.</strong> A document is shared with <code class="inline-code">team:eng</code> and Alice belongs to <code class="inline-code">team:eng-platform</code>, a child of it. Either the user's principal list is expanded through the hierarchy at query time, which is the usual choice and the reason the list holds dozens of entries and not three, or each chunk carries every descendant group, which makes one reorganisation rewrite millions of chunks. <strong class="text-[var(--foreground)]">Long share lists.</strong> A document shared with 3,000 named individuals carries 3,000 tokens. Cap the list and replace the overflow with a single synthetic token for that document's ACL, and add the token to the principal list of each of those users. <strong class="text-[var(--foreground)]">Denials.</strong> An any-of filter can express "shared with one of my groups" and cannot express "shared with engineering except contractors". Exclusions are evaluated by the live check, so documents with deny rules are over-fetched and then filtered, and you should say that recall for those documents depends on the over-fetch margin.
+          Tagging chunks with group tokens is the right default, and it has three limits worth naming before the interviewer finds them. <strong class="text-[var(--foreground)]">Nested groups.</strong> A document is shared with <code class="inline-code">team:eng</code> and Alice belongs to <code class="inline-code">team:eng-platform</code>, a child of it. Either the user's principal list is expanded through the hierarchy at query time, which is the usual choice and the reason the list holds dozens of entries and not three, or each chunk carries every descendant group, which makes one reorganisation rewrite millions of chunks.</p>
+        <p><strong class="text-[var(--foreground)]">Long share lists.</strong> A document shared with 3,000 named individuals carries 3,000 tokens. Cap the list and replace the overflow with a single synthetic token for that document's ACL, and add the token to the principal list of each of those users. <strong class="text-[var(--foreground)]">Denials.</strong> An any-of filter can express "shared with one of my groups" and cannot express "shared with engineering except contractors". Exclusions are evaluated by the live check, so documents with deny rules are over-fetched and then filtered, and you should say that recall for those documents depends on the over-fetch margin.
         </p>
 
       <h4 class="font-bold text-[var(--foreground)] text-lg">Filtered Vector Search Is Its Own Problem</h4>
         <p>
-          A graph index such as HNSW finds neighbours by walking edges, and a filter removes nodes from that walk. With a mild filter the walk barely notices. With a strict one, where a user can see 0.1% of the corpus, most neighbours of every node are forbidden, the walk stalls or returns too few results, and recall drops without any error. Engines handle this in three ways, and you should know which one yours uses: filter during traversal while still walking through forbidden nodes to keep the graph connected, switch to an exact scan when the permitted set is small enough (scanning 50,000 permitted vectors exactly is fast and has perfect recall), or build separate indexes per partition. Tenant is the strongest filter of all, so it is applied physically: large tenants get their own index or shard, and small tenants share one with the tenant ID as a mandatory filter. The ACL filter then operates inside a tenant's data, where selectivity is far less extreme.
+          A graph index such as HNSW finds neighbours by walking edges, and a filter removes nodes from that walk. With a mild filter the walk barely notices. With a strict one, where a user can see 0.1% of the corpus, most neighbours of every node are forbidden, the walk stalls or returns too few results, and recall drops without any error.</p>
+        <p>Engines handle this in three ways, and you should know which one yours uses: filter during traversal while still walking through forbidden nodes to keep the graph connected, switch to an exact scan when the permitted set is small enough (scanning 50,000 permitted vectors exactly is fast and has perfect recall), or build separate indexes per partition. Tenant is the strongest filter of all, so it is applied physically: large tenants get their own index or shard, and small tenants share one with the tenant ID as a mandatory filter. The ACL filter then operates inside a tenant's data, where selectivity is far less extreme.
         </p>
 
         <p>
