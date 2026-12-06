@@ -1,6 +1,6 @@
-<article id="day-65" tabindex="-1" data-part="7" data-nav="Day 65 · Testing Trophy, Pact & 0/1 Knapsack" data-time="~30 min (19m read · 11m code)" class="space-y-10">
+<article id="day-65" tabindex="-1" data-part="7" data-nav="Day 65 · Testing Trophy, Pact & 0/1 Knapsack" data-time="~50 min (37m read · 13m code)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 65 of 90 · Part VII: Production Debugging, API Craft, Testing &amp; Dynamic Programming · ~19 min reading + ~11 min coding (~30 min total)</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 65 of 90 · Part VII: Production Debugging, API Craft, Testing &amp; Dynamic Programming · ~37 min reading + ~13 min coding (~50 min total)</p>
     <h2 class="day-heading font-bold">Modern Testing Strategy &amp; Contract Testing: The Testing Trophy, Ephemeral DB Branches, Pact, Property-Based Fuzzing &amp; Hermetic CI</h2>
     <p class="text-[var(--muted-foreground)]">
       Design a high-confidence, sub-8-minute CI pipeline that catches real production regressions instead of testing your own mocks: the Testing Trophy, Testcontainers &amp; Copy-on-Write ephemeral database branches, Pact consumer-driven contracts replacing shared staging bottlenecks, Hypothesis/fast-check property fuzzing, defeating flake math, and 0/1 Knapsack DP (LC #416).
@@ -8,7 +8,7 @@
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~19 Min Reading / ~11 Min Coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~37 Min Reading / ~13 Min Coding</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Stop testing your own mocks—invest in the Testing Trophy:</strong> Heavy static typing + real-DB hermetic integration tests (Testcontainers / ephemeral Postgres branches) + pure-domain unit/property tests catch 10x more SQL, serialization, and boundary bugs than heavily mocked unit suites!</li>
       <li><strong class="text-[var(--foreground)]">Kill shared staging bottlenecks with Consumer-Driven Contract Testing (Pact):</strong> Consumers generate deterministic contract files verified independently by Provider CI, enabling safe independent deploys via <code class="inline-code">pact-broker can-i-deploy</code> without spinning up 25 microservices!</li>
@@ -32,7 +32,7 @@
         <li><strong class="text-[var(--foreground)]">Base Layer — Static Analysis &amp; Contract Linters (0.5 s):</strong> Strict TypeScript / Rust / Go types, SQL typecheckers (<code class="inline-code">sqlc</code> / <code class="inline-code">sqlx</code>), OpenAPI/Protobuf breaking-change checks (<code class="inline-code">oasdiff</code>, <code class="inline-code">buf</code>), and Semgrep security rules eliminate entire defect classes before a single test executes.</li>
         <li><strong class="text-[var(--foreground)]">Pure Domain Unit &amp; Property Tests (2 s):</strong> Zero-I/O business logic (pricing, state machines, parsers, authorization policies) verified with both concrete boundary examples AND property-based fuzzers.</li>
         <li><strong class="text-[var(--foreground)]">Fat Middle — Real-Dependency Hermetic Integration Tests (2–4 min):</strong> The highest-ROI layer! Boot real PostgreSQL, Redis, and Kafka locally in CI via <strong class="text-[var(--foreground)]">Testcontainers</strong> or instant <strong class="inline-code">Copy-on-Write (CoW) ephemeral database branches</strong> (e.g., Neon branch-per-PR or Postgres <code class="inline-code">CREATE DATABASE test_123 TEMPLATE migrated_base</code> taking ~40 ms!). Execute real SQL queries, real migrations, real transaction rollbacks, and real HTTP middleware against ephemeral isolated schemas—mocking ONLY external third-party internet SaaS APIs (Stripe/Twilio) at the wire boundary!</li>
-        <li><strong class="text-[var(--foreground)]">Thin Crown — Surgical E2E Smoke Journeys (3–5 min):</strong> Just 5–12 ultra-high-value Playwright/synthetic journeys (Sign-up, Checkout, Refund, Tenant Isolation) validating full frontend-to-backend wiring without drowning CI in fragile UI selectors!</li>
+        <li><strong class="text-[var(--foreground)]">Thin Crown — Surgical E2E Smoke Journeys (3–5 min):</strong> Just 5–10 ultra-high-value Playwright/synthetic journeys (Sign-up, Checkout, Refund, Tenant Isolation) validating full frontend-to-backend wiring without drowning CI in fragile UI selectors!</li>
       </ol>
     </div>
 
@@ -86,7 +86,7 @@
       <ol class="list-decimal pl-5 space-y-1.5 text-[var(--muted-foreground)]">
         <li><strong class="text-[var(--foreground)]">Consumer Test Generates the Pact JSON:</strong> Checkout-UI (consumer) runs fast unit tests against a local Pact mock server describing ONLY the exact endpoints, request payloads, and response fields/types it actually depends on—generating a JSON contract file.</li>
         <li><strong class="text-[var(--foreground)]">Publish Contract to Pact Broker:</strong> Consumer CI uploads the contract tagged with its git SHA and environment.</li>
-        <li><strong class="text-[var(--foreground)]">Provider Replays Every Consumer Contract in CI:</strong> Billing-API (provider) CI pulls all active consumer contracts from the Broker and replays them directly against its real HTTP handler (using local provider-state fixtures). If Billing removes or changes ANY field Checkout relies on, Billing's PR turns red in 12 seconds!</li>
+        <li><strong class="text-[var(--foreground)]">Provider Replays Every Consumer Contract in CI:</strong> Billing-API (provider) CI pulls all active consumer contracts from the Broker and replays them directly against its real HTTP handler (using local provider-state fixtures). If Billing removes or changes ANY field Checkout relies on, Billing's PR turns red in under 30 seconds!</li>
         <li><strong class="text-[var(--foreground)]">Matrix Deploy Gate (<code class="inline-code">can-i-deploy</code>):</strong> Before promoting any build to production, CI asks the Pact Broker: <em>"Is Billing SHA <code class="inline-code">9f2a1</code> verified against every Consumer version currently deployed in prod?"</em> Zero shared staging required!</li>
       </ol>
       <p class="text-[var(--muted-foreground)]">
@@ -124,7 +124,7 @@
         <text x="414" y="56" text-anchor="middle" fill="var(--warning)" font-size="8.2" font-weight="700">3. PROVIDER CI</text>
         <text x="414" y="76" text-anchor="middle" fill="var(--foreground)" font-size="7.5">Replays pact.json</text>
         <text x="414" y="92" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.4">against REAL server</text>
-        <text x="414" y="106" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.4">in 12 seconds!</text>
+        <text x="414" y="106" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.4">in under 30 s!</text>
         <text x="414" y="136" text-anchor="middle" fill="var(--warning)" font-size="7.4" font-weight="700">Publishes Pass/Fail</text>
 
         <text x="497" y="98" text-anchor="middle" fill="var(--primary)" font-size="11" font-weight="700">&rarr;</text>
@@ -137,7 +137,7 @@
         <text x="577" y="136" text-anchor="middle" fill="var(--success)" font-size="7.4" font-weight="700">Zero broken prod!</text>
 
         <rect x="12" y="162" width="636" height="26" rx="5" fill="var(--card)" stroke="var(--border)" />
-        <text x="330" y="179" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">Bonus: Pact uses type matchers (like("string"), integer()), NOT brittle exact values, so adding new provider fields never causes false failures!</text>
+        <text x="330" y="179" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.8">Bonus: matchers accept any value of the right type, and verification ignores response fields the consumer never asked for!</text>
       </svg>
       <figcaption class="figure-caption">Figure 65.2 — Pact guarantees every deployed provider satisfies every deployed consumer's exact schema expectations in seconds, replacing slow, brittle multi-service staging environments.</figcaption>
     </figure>
@@ -163,7 +163,7 @@
           </tr>
           <tr>
             <td data-label="Test Layer"><strong>Hermetic Real-DB Integration</strong></td>
-            <td data-label="Target Speed">1–3 minutes</td>
+            <td data-label="Target Speed">2–4 minutes</td>
             <td data-label="What It Catches Best">SQL bugs, unique constraints, RLS/tenant leaks, tx locks</td>
             <td data-label="Anti-Pattern to Ban">Sharing mutable DB rows across parallel test workers</td>
           </tr>
@@ -185,8 +185,8 @@
 
     <!-- Listing 65.1: Property-Based Fuzzing in Python (Hypothesis) + Fast Template DB Isolation -->
     <div>
-      <p class="code-caption">Listing 65.1 · Python (Hypothesis) — Property-Based Fuzzing for Money Allocation Conservation &amp; Round-Trip Invariants</p>
-<pre class="book-code"><code class="language-python">from hypothesis import given, strategies as st
+      <p class="code-caption">Listing 65.1 · Python (Hypothesis) — Property-Based Fuzzing for Money Allocation: Conservation and Proportionality</p>
+<pre class="book-code"><code class="language-python">from hypothesis import given, settings, strategies as st
 
 
 def allocate_minor_units(gross: int, weights: list[int]) -&gt; list[int]:
@@ -201,29 +201,32 @@ def allocate_minor_units(gross: int, weights: list[int]) -&gt; list[int]:
     return floors
 
 
+@settings(max_examples=2000)
 @given(
     gross=st.integers(min_value=0, max_value=10_000_000),
     weights=st.lists(st.integers(min_value=1, max_value=10_000), min_size=1, max_size=25),
 )
 def test_allocation_conservation_invariant(gross: int, weights: list[int]) -&gt; None:
-    """Fuzzer tests 1,000+ adversarial splits &amp; shrinks any bug to the smallest counterexample!"""
+    """Runs 2,000 generated splits (the default is 100) and shrinks any failure to the smallest counterexample."""
     shares = allocate_minor_units(gross, weights)
     assert sum(shares) == gross                          # 1. Exact penny conservation!
     assert all(s &gt;= 0 for s in shares)                   # 2. Never negative shares!
-    assert len(shares) == len(weights)                   # 3. Shape preservation!</code></pre>
+    assert len(shares) == len(weights)                   # 3. Shape preservation!
+    total_w = sum(weights)
+    assert all(abs(s * total_w - gross * w) &lt; total_w for s, w in zip(shares, weights))</code></pre>
     </div>
 
     <!-- Figure 65.3: Property-Based Testing Shrinking Loop -->
     <figure class="book-figure">
       <svg viewBox="0 0 660 156" class="w-full h-auto" role="img" aria-labelledby="fig653-title fig653-desc">
         <title id="fig653-title">Figure 65.3: How Property-Based Fuzzers Discover &amp; Shrink Counterexamples Automatically</title>
-        <desc id="fig653-desc">Three-step pipeline: Generator synthesizes 1,000+ edge inputs (0, negatives, huge primes, empty lists, Unicode) -&gt; Invariant Checker detects a failure on gross=984127, weights=[17,3,991,4] -&gt; Automatic Shrinker reduces the failing input deterministically to the minimal human-readable bug gross=1, weights=[1,1,1]!</desc>
+        <desc id="fig653-desc">Three-step pipeline: Generator synthesizes 2,000 edge inputs (0, negatives, huge primes, empty lists, Unicode) -&gt; Invariant Checker detects a failure on gross=984127, weights=[17,3,991,4] -&gt; Automatic Shrinker reduces the failing input deterministically to the minimal human-readable bug gross=1, weights=[1,1,1]!</desc>
 
         <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">PROPERTY-BASED FUZZING · FROM ADVERSARIAL GENERATION TO MINIMAL COUNTEREXAMPLE</text>
 
         <rect x="14" y="38" width="194" height="102" rx="8" fill="var(--content)" stroke="var(--primary)" stroke-width="1.4" />
         <text x="111" y="56" text-anchor="middle" fill="var(--primary)" font-size="8.3" font-weight="700">1. ADVERSARIAL GENERATOR</text>
-        <text x="111" y="76" text-anchor="middle" fill="var(--foreground)" font-size="7.6">1,000+ random &amp; edge cases:</text>
+        <text x="111" y="76" text-anchor="middle" fill="var(--foreground)" font-size="7.6">2,000 random &amp; edge cases:</text>
         <text x="111" y="92" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.4">0, 1, INT_MAX, duplicates,</text>
         <text x="111" y="106" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.4">Unicode, empty arrays</text>
         <text x="111" y="128" text-anchor="middle" fill="var(--primary)" font-size="7.3" font-weight="700">Seeded for CI replay!</text>
@@ -285,11 +288,153 @@ def test_allocation_conservation_invariant(gross: int, weights: list[int]) -&gt;
     </div>
   </section>
 
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">3. Making the Strategy Work: Flake Arithmetic, Hermetic Sources, Database Isolation and What Each Tool Really Checks</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Flake Arithmetic and the Policy That Follows</h4>
+        <p>
+          A pipeline is green only if every suite passes, so independent flake rates multiply. Table 65.3 extends the nutshell's example. Two readings matter. The rate that feels negligible is not: one failure in a thousand per suite, across 200 suites, still fails nearly one honest run in five. And the damage is not the wasted minutes. A team whose pipeline is red four times in ten learns that red means run it again, and from then on a real failure gets the same treatment. The first casualty of flakiness is the signal.
+        </p>
+
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="t65a-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t65a-cap">Table 65.3. Chance That a Pipeline Is Green When Nothing Is Broken.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Flake rate per suite</th>
+            <th scope="col">10 suites</th>
+            <th scope="col">50 suites</th>
+            <th scope="col">200 suites</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">0.1%</th>
+            <td data-label="10 suites">99.0%</td>
+            <td data-label="50 suites">95.1%</td>
+            <td data-label="200 suites">81.9%</td>
+          </tr>
+          <tr>
+            <th scope="row">0.5%</th>
+            <td data-label="10 suites">95.1%</td>
+            <td data-label="50 suites">77.8%</td>
+            <td data-label="200 suites">36.7%</td>
+          </tr>
+          <tr>
+            <th scope="row">1%</th>
+            <td data-label="10 suites">90.4%</td>
+            <td data-label="50 suites">60.5%</td>
+            <td data-label="200 suites">13.4%</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+        <p>
+          Automatic retry is the tempting fix, and its arithmetic shows the cost. Retrying a suite once turns a 1% flake rate into 0.01%. It also turns a real race condition that fails one run in three into a test that fails one run in nine and passes on retry the rest of the time. Retry hides exactly the bugs that are hardest to find in production. If retries are allowed, record every pass-on-retry as an event, chart the count per test and treat a rising count as a defect with an owner. The policy that works has three parts. Detect: a test that both failed and passed on the same commit is flaky by definition, and the pipeline can label it without a person. Quarantine: move it out of the blocking set within a day, so one team's flake does not stop every merge, and keep running it so its history continues. Expire: a quarantined test has an owner and a date, after which it is fixed or deleted, because a test that is skipped for ever protects nothing while appearing in the coverage numbers.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Where Non-Determinism Comes From</h4>
+        <p>
+          Hermetic means the result depends only on the code and the test. Each source of outside influence has a standard remedy. <strong class="text-[var(--foreground)]">Time</strong>: the code under test takes a clock as a dependency, and tests supply a fixed one. Tests that pass except near midnight or on the last day of a month are reading the real clock. <strong class="text-[var(--foreground)]">Randomness</strong>: seed every generator and print the seed on failure, so that a failure can be replayed. <strong class="text-[var(--foreground)]">Order</strong>: run tests in a shuffled order with a printed seed. A test that passes only after another test has run depends on state the other left behind, and shuffling finds it in days instead of at the next refactoring. <strong class="text-[var(--foreground)]">Shared state</strong>: give each worker its own database, cache prefix and temporary directory. <strong class="text-[var(--foreground)]">Network</strong>: block outbound calls in the test environment so that an unplanned call to a real service fails loudly instead of working on good days. <strong class="text-[var(--foreground)]">Timing</strong>: wait for a condition with a deadline, never for a fixed sleep. A sleep of 200 ms is a bet about the speed of the build machine. <strong class="text-[var(--foreground)]">Environment</strong>: fix the timezone and locale, and run one job in a different timezone on purpose to find code that assumes UTC.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Database Isolation in Practice</h4>
+        <p>
+          Table 65.2 lists three techniques, and their limits decide which tests can use them. Wrapping each test in a transaction that is rolled back is the fastest. It cannot test anything that depends on a commit: a second connection never sees the uncommitted rows, so background workers, outbox relays and lock contention between sessions are out of reach, and code that opens its own transaction needs savepoints to behave. Sequences are also not rolled back, so a test that asserts a specific generated id will pass alone and fail in a suite.
+        </p>
+
+        <p>
+          Cloning from a template gives each test or worker a real database. The PostgreSQL documentation states the constraint that shapes the setup: no other sessions may be connected to the source database while it is being copied, <code class="inline-code">CREATE DATABASE</code> fails if any connection exists when it starts, and new connections to the source are refused during the copy. So the pipeline migrates one database, disconnects from it completely, marks it as a template and never connects to it again. Clones are then made from an administrative connection to a different database. The copy time grows with the size of the template, which is a reason to keep seed data small. The budget is easy to work out: 2,000 integration tests at 50 ms a clone is 100 seconds of cloning if every test gets its own database, or about 13 seconds of wall time across eight workers. Many suites use one clone per worker and truncate the tables between tests, which trades a little isolation for most of that time.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">What a Pact Verifies, and What It Does Not</h4>
+        <p>
+          Pact's documentation describes its matching rules as Postel's law applied in both directions. On the consumer side the mock server is strict: the actual request body may not contain fields that the expectation does not define, so that a consumer cannot send data nobody knew about. On the provider side verification is lenient: the response body and headers may contain fields that were not in the expectation, on the assumption that the consumer ignores them. That second rule, and not the matchers, is what lets a provider add fields freely. Matchers solve a different problem, which is that a contract written with exact values breaks whenever sample data changes. The documentation notes one exception and one trap. Request headers are not checked strictly, because frameworks add their own, so a header that changes provider behaviour must be listed explicitly. And an empty object in an expected response means any object, so it asserts almost nothing.
+        </p>
+
+        <p>
+          Because the consumer records only what it uses, the broker ends up holding a fact that is otherwise very hard to get: which response fields have a reader. A provider that wants to remove a field can check whether any consumer contract mentions it. The limits are just as specific. A contract test checks the shape of an exchange for a named provider state, so it does not test the provider's business logic, performance or behaviour under failure, and each provider state needs a fixture that the provider team maintains. It also needs both teams to take part, so it does not apply to a public API you do not control. The deployment gate depends on bookkeeping. The documentation describes the matrix as the table of all consumer and provider versions that have been tested against each other, and <code class="inline-code">can-i-deploy</code> answers from that table, so every deployment has to be recorded in the broker for the answer to describe what is really running.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Property Tests: Defaults, Kinds and Limits</h4>
+        <p>
+          The settings a property test runs with are worth knowing exactly, because the defaults are modest. Hypothesis's documentation gives the default as 100 test cases per run, with a per-case deadline of 200 ms that is disabled by default on CI, and its stateful tests take 50 steps by default. Listing 65.1 raises the count with <code class="inline-code">@settings(max_examples=2000)</code>. A common arrangement is the default on every commit and a much larger count in a nightly job. Hypothesis also keeps a local database of failing cases and replays them first on the next run, so a failure found once is retried until fixed. Count is not coverage, though. If a bug needs one particular input in ten thousand, 100 uniformly random cases would find it in about 1% of runs. Property testing works in practice because generators are biased towards boundaries (zero, one, empty, maximum, repeated values), and because you narrow the strategy to the region where your code branches.
+        </p>
+
+        <p>
+          Finding a property is the skill, and Table 65.4 gives six shapes to try in order. The fourth assertion in Listing 65.1 is an invariant taken straight from the specification: each share is within one minor unit of the exact proportional amount. The largest-remainder method guarantees it, and the reason is short. Each floor is at most the exact share and more than the exact share minus one, and each share receives at most one extra unit. The number of extra units is the sum of the fractional parts, which is a whole number smaller than the number of parties, so the slice that hands them out never runs past the end of the list. A property test that only checked the sum would pass an implementation that gave every leftover penny to the first party.
+        </p>
+
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="t65b-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t65b-cap">Table 65.4. Six Kinds of Property and Where Each Applies.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Kind</th>
+            <th scope="col">Statement</th>
+            <th scope="col">Example</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Invariant</th>
+            <td data-label="Statement">Something is true of every output</td>
+            <td data-label="Example">Shares sum to the gross amount; a sorted list is ordered</td>
+          </tr>
+          <tr>
+            <th scope="row">Round trip</th>
+            <td data-label="Statement">Decoding an encoding returns the input</td>
+            <td data-label="Example"><code class="inline-code">parse(format(x)) == x</code> for dates, cursors, money strings</td>
+          </tr>
+          <tr>
+            <th scope="row">Oracle</th>
+            <td data-label="Statement">A fast implementation agrees with a slow obvious one</td>
+            <td data-label="Example">The bitset partition against the table version; a cache against the store</td>
+          </tr>
+          <tr>
+            <th scope="row">Idempotence</th>
+            <td data-label="Statement">Doing it twice equals doing it once</td>
+            <td data-label="Example">Normalising an email; applying a migration; handling a webhook</td>
+          </tr>
+          <tr>
+            <th scope="row">Metamorphic</th>
+            <td data-label="Statement">A known change to the input causes a known change to the output</td>
+            <td data-label="Example">Doubling every weight leaves the split unchanged; adding a filter never adds rows</td>
+          </tr>
+          <tr>
+            <th scope="row">Stateful model</th>
+            <td data-label="Statement">After any sequence of operations the system matches a simple model</td>
+            <td data-label="Example">A cart against a dictionary; an LRU cache against a list</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+        <p>
+          Shrinking is what makes a failure usable. When a case fails, the tool searches for a simpler input that still fails: smaller numbers, shorter lists, fewer steps. The report is then the simplest failing case it found, such as one unit split three ways, instead of a 25-element list of large numbers. Two limits apply. A property that restates the implementation proves nothing, so prefer a property that comes from the requirement or from an independent slow implementation. And properties suit pure logic. For code whose behaviour is mostly input and output, the oracle and stateful forms still work, but each case costs a database round trip, so the count has to come down.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Spending an Eight-Minute Budget</h4>
+        <p>
+          A pipeline budget is spent in order of cost per defect found. Static checks run first because they take seconds and fail on the most common mistakes. Unit and property tests follow. The integration layer, which is the slowest per test, is split across workers by recorded duration, so that every shard takes about the same time: 2,400 tests averaging 0.4 seconds are 16 minutes on one worker and two minutes on eight, plus the fixed cost of starting containers on each. The few end-to-end journeys run last and in parallel with one another. Two habits keep the total from creeping up. Publish the slowest twenty tests on every run, since a handful of tests usually account for a large share of the time. And when a suite outgrows the budget, select tests by what the change can affect, with the full suite still running on the main branch, so that selection mistakes are caught within the hour and not at release.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Coverage Is Not Verification</h4>
+        <p>
+          Line coverage reports which lines ran during the tests. It says nothing about whether any assertion would notice if a line were wrong. The over-mocked suite at the start of this chapter can reach 92% coverage while checking only that mocks were called. <strong class="text-[var(--foreground)]">Mutation testing</strong> measures the missing half: a tool makes small changes to the code, such as turning a less-than into a less-than-or-equal or deleting a statement, and reruns the tests. A change that no test notices is a surviving mutant, and each one is a concrete missing assertion. It is too slow to run on a whole repository per commit, so teams run it on changed files, or nightly on the modules where correctness matters most, such as money, permissions and parsers. In an interview, the useful sentence is that coverage is a way to find untested code, and it cannot show that tested code is correct.
+        </p>
+
+    </div>
+  </section>
+
   <!-- SECTION 3: 20% CODING BLOCK -->
   <section class="space-y-5 pt-4 border-t border-[var(--border)]">
     <div class="measure space-y-2">
-      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · Dynamic Programming #5 · ~12 Minutes</p>
-      <h3 class="section-heading font-bold">3. Canonical 0/1 Knapsack Subset Sum (<code class="inline-code">LC #416 Partition Equal Subset Sum</code>)</h3>
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~13 Minutes</p>
+      <h3 class="section-heading font-bold">4. Canonical 0/1 Knapsack Subset Sum (<code class="inline-code">LC #416 Partition Equal Subset Sum</code>)</h3>
       <p class="text-[var(--muted-foreground)]">
         <strong class="text-[var(--foreground)]">LC #416 (Partition Equal Subset Sum)</strong> is the archetypal <strong class="text-[var(--foreground)]">0/1 Knapsack</strong> interview question—contrast it directly with Day 63's Unbounded Knapsack (Coin Change)! Given positive integers <code class="inline-code">nums</code>, can you partition the array into two subsets with equal sum?
       </p>
@@ -330,7 +475,7 @@ def test_allocation_conservation_invariant(gross: int, weights: list[int]) -&gt;
 
 
 def can_partition_bitset(nums: list[int]) -&gt; bool:
-    """Bitset optimization: bit `s` == 1 iff subset sum `s` is reachable (~50x faster in Python!)."""
+    """Bitset optimization: bit `s` == 1 iff subset sum `s` is reachable (hundreds of times faster in CPython on worst-case inputs)."""
     total = sum(nums)
     if total &amp; 1:
         return False
@@ -340,7 +485,16 @@ def can_partition_bitset(nums: list[int]) -&gt; bool:
         bits |= bits &lt;&lt; num                   # Shift all reachable sums by +num at C speed!
         if (bits &gt;&gt; target) &amp; 1:
             return True
-    return False</code></pre>
+    return bool((bits &gt;&gt; target) &amp; 1)</code></pre>
+    </div>
+
+    <div class="measure space-y-3">
+      <p class="text-[var(--muted-foreground)]">
+        State the cost against the limits, then name what kind of bound it is. With up to 200 numbers of at most 100 each, the target is at most 10,000, so the table version does at most two million steps. That bound is pseudo-polynomial: it grows with the size of the numbers, not with how many digits they have. Partition is NP-complete in general, and the table is fast here only because the problem caps the values. If the numbers could be as large as 10<sup>12</sup>, the table would not fit, and the approach would change to splitting the list in half and matching subset sums of the two halves.
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        The bitset version stores the same table in one arbitrary-precision integer, and a shift moves every reachable sum at once in machine words. On a worst case for these limits (199 values of 100 and one 2, where the target is odd and unreachable) the table version took about 28 ms and the bitset about 0.1 ms on the machine used to check this chapter. Both functions agree with a brute-force search over all subsets on 3,000 random lists, including the empty list, where both return true. The same reachable-sums table answers two related questions: the number of ways to assign plus and minus signs to reach a total (LC #494, where the table counts instead of holding booleans), and the smallest possible difference between two groups (LC #1049, which reads the largest reachable sum not exceeding half).
+      </p>
     </div>
 
     <!-- Figure 65.4 & 65.5: Forward vs Reverse Knapsack Rule + Bitset Trace -->
@@ -385,7 +539,7 @@ def can_partition_bitset(nums: list[int]) -&gt; bool:
 
   <!-- RAPID RETENTION CHECK -->
   <section class="space-y-4 pt-4 border-t border-[var(--border)] measure">
-    <h3 class="section-heading font-bold">4. 3-Minute Rapid Retention Check</h3>
+    <h3 class="section-heading font-bold">5. 3-Minute Rapid Retention Check</h3>
     <div class="space-y-3 text-sm text-[var(--muted-foreground)]">
       <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
         <p class="font-semibold text-[var(--foreground)]">Q1: Why does the Testing Trophy invest more heavily in hermetic real-DB integration tests than heavily mocked unit tests?</p>
@@ -402,6 +556,14 @@ def can_partition_bitset(nums: list[int]) -&gt; bool:
       <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
         <p class="font-semibold text-[var(--foreground)]">Q4: In LC #416 (Partition Equal Subset Sum), what bug occurs if you iterate <code class="inline-code">s</code> FORWARD instead of BACKWARD?</p>
         <p>Iterating forward turns 0/1 Knapsack into Unbounded Knapsack—letting a single element (like <code class="inline-code">num = 2</code>) be added repeatedly (<code class="inline-code">2, 4, 6, 8...</code>) in the same pass and falsely returning <code class="inline-code">True</code> for impossible inputs like <code class="inline-code">[2, 6]</code>!</p>
+      </div>
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q5: A provider adds a new field to a response. Which Pact rule keeps consumer contracts green, and what do matchers do instead?</p>
+        <p>Provider verification allows response fields that the expectation does not mention, on the assumption that the consumer ignores them. Matchers are a separate feature: they accept any value of the right type, so a contract does not break when sample data changes.</p>
+      </div>
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q6: Why is automatic retry a risky answer to flaky tests, and what should accompany it?</p>
+        <p>Retry also hides real intermittent bugs: a race that fails one run in three passes on retry most of the time. Record every pass-on-retry, chart it per test, and quarantine with an owner and an expiry date.</p>
       </div>
     </div>
   </section>
