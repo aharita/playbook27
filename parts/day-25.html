@@ -1,6 +1,6 @@
-<article id="day-25" tabindex="-1" data-part="3" data-nav="Day 25 · Transactional Outbox &amp; Debezium CDC" data-time="~45 min (18m read · 27m code)" class="space-y-10">
+<article id="day-25" tabindex="-1" data-part="3" data-nav="Day 25 · Transactional Outbox &amp; Debezium CDC" data-time="~55 min (30m read · 27m code)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 25 of 90 · Part III: Transactions, Consensus &amp; Stateful Design · ~18 min reading + ~27 min coding (~45 min total)</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 25 of 90 · Part III: Transactions, Consensus &amp; Stateful Design · ~30 min reading + ~27 min coding (~55 min total)</p>
     <h2 class="day-heading font-bold">Event-Driven Reliability: The Transactional Outbox Pattern, Debezium CDC &amp; Solving Dual-Write Corruption</h2>
     <p class="text-[var(--muted-foreground)]">
       Eliminate the #1 silent data-corruption bug in event-driven microservices: collapse cross-system dual writes into one local PostgreSQL ACID transaction via the Transactional Outbox, choose cleanly between <code class="inline-code">SKIP LOCKED</code> polling and Debezium <code class="inline-code">pgoutput</code> WAL CDC, close the At-Least-Once loop with Consumer Inbox deduplication, and extend yesterday's Trie with recursive wildcard DFS (LC #211).
@@ -8,7 +8,7 @@
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~18 Min Reading / ~27 Min Coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~30 Min Reading / ~27 Min Coding</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Dual writes corrupt state silently in BOTH orderings:</strong> Committing Postgres before Kafka leaks permanent ghost records on a crash; publishing to Kafka before Postgres triggers phantom charges when the database aborts.</li>
       <li><strong class="text-[var(--foreground)]">Transactional Outbox reduces distributed atomicity to ONE local ACID transaction:</strong> Insert the domain row and an <code class="inline-code">outbox_events</code> row in the same Postgres commit so both persist or neither exists.</li>
@@ -528,11 +528,89 @@ export async function handleOrderCreatedIdempotent(
     </div>
   </section>
 
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">4. Outbox Details That Design Reviews Probe: Commit Order, WAL-Only Outboxes, Inbox Retention and Slot Loss</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        The pattern fits on one slide, and most of the follow-up questions are about the edges. Table 25.3 places each fault at the stage where it enters; the subsections explain the ones that are least obvious.
+      </p>
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="tbl-25-pipeline-faults" class="table-wrapper">
+      <table class="book-table">
+        <caption id="tbl-25-pipeline-faults">Table 25.3. Where Duplicates, Gaps and Reordering Enter an Outbox Pipeline, and What Absorbs Each.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Stage</th>
+            <th scope="col">What Can Go Wrong</th>
+            <th scope="col">What Absorbs It</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Polling relay reads the outbox</th>
+            <td data-label="What Can Go Wrong">A row with a lower sequence number commits after the relay has already read past it, so it is skipped</td>
+            <td data-label="What Absorbs It">Read only rows below the oldest in-flight transaction, or move to CDC, which reads in commit order</td>
+          </tr>
+          <tr>
+            <th scope="row">Relay or connector publishes to Kafka</th>
+            <td data-label="What Can Go Wrong">Crash after the broker write but before the offset or LSN is saved, so the event is published twice</td>
+            <td data-label="What Absorbs It">Consumer inbox or version check; Kafka Connect exactly-once source support removes the duplicate inside Kafka only</td>
+          </tr>
+          <tr>
+            <th scope="row">Replication slot falls behind</th>
+            <td data-label="What Can Go Wrong">WAL accumulates on the primary; with a size cap the slot is invalidated instead</td>
+            <td data-label="What Absorbs It">Alert on slot lag, cap the size, and rehearse the re-snapshot that an invalidated slot requires</td>
+          </tr>
+          <tr>
+            <th scope="row">Consumer applies the event</th>
+            <td data-label="What Can Go Wrong">Crash after the business commit but before the offset commit, so Kafka redelivers</td>
+            <td data-label="What Absorbs It">Inbox row written in the same transaction as the business change</td>
+          </tr>
+          <tr>
+            <th scope="row">Events for different aggregates</th>
+            <td data-label="What Can Go Wrong">No ordering between partitions: a payment event can arrive before the order event it refers to</td>
+            <td data-label="What Absorbs It">Design consumers to wait, retry or upsert a placeholder; never assume cross-aggregate order</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">A polling relay can skip events, because sequence order is not commit order</h4>
+      <p>
+        Suppose the relay remembers the highest outbox id it has published and asks for <code class="inline-code">id &gt; last_seen</code>. Transaction A takes id 100 and keeps working. Transaction B takes id 101 and commits. The relay publishes 101 and stores 101 as its position. A then commits id 100, which the relay never reads. Sequences and timestamps are assigned when the row is inserted, not when the transaction commits, so any "greater than the last one I saw" cursor has this hole. A <code class="inline-code">published_at IS NULL</code> scan avoids the lost event but still publishes 101 before 100.
+      </p>
+      <p>
+        Three fixes are in common use. Store the writing transaction's id in the row (<code class="inline-code">pg_current_xact_id()</code>) and have the relay read only rows whose transaction id is below <code class="inline-code">pg_snapshot_xmin(pg_current_snapshot())</code>, which is the oldest transaction still running, so nothing earlier can still appear. Or run one relay per partition key and accept the latency of a short settling delay. Or use log-based CDC, which reads the WAL and therefore sees changes in commit order by construction. This is a correctness reason to prefer CDC, separate from the throughput reason given earlier.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">An outbox without a table</h4>
+      <p>
+        PostgreSQL can write an event straight into the WAL with <code class="inline-code">pg_logical_emit_message(true, 'outbox', payload)</code>. With the first argument <code class="inline-code">true</code> the message is transactional: it is part of the surrounding transaction and disappears if that transaction rolls back, which is exactly the outbox guarantee. Debezium's PostgreSQL connector captures these as message events. Nothing is stored in a table, so there is no bloat, no vacuum work and no partition rotation. The cost is that the WAL is the only copy: you cannot query yesterday's events with SQL or replay them after the WAL has been recycled, so teams that need an audit trail or a replay window keep the table.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">How long the inbox must remember</h4>
+      <p>
+        The inbox only protects you for as long as it remembers an <code class="inline-code">event_id</code>. If rows are deleted after seven days and someone rewinds a consumer group by ten days, or a topic with 14-day retention is replayed, old events are applied a second time. Keep inbox rows for longer than the longest replay you allow, partition the table by day and drop old partitions as with the outbox. Where the business row carries a version, a cheaper guard needs no inbox at all: put the aggregate's version in each event and apply it only when it is greater than the stored version (<code class="inline-code">UPDATE ... SET ..., version = $v WHERE id = $id AND version &lt; $v</code>). That also discards events that arrive out of order.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Capping the slot trades a full disk for a re-snapshot</h4>
+      <p>
+        <code class="inline-code">max_slot_wal_keep_size</code> defaults to <code class="inline-code">-1</code>, which lets a slot retain WAL without limit. Setting a cap protects the primary, but the protection works by invalidating the slot once it falls further behind than the cap: PostgreSQL removes the WAL the connector still needed, and the connector cannot resume. It has to take a new snapshot or be re-seeded, and events written in between are recovered only if the outbox table still holds them. That is the practical argument for an append-only, partitioned outbox with a few days of history. PostgreSQL 18 adds <code class="inline-code">idle_replication_slot_timeout</code> (off by default) to invalidate slots nobody has connected to for a set time, which cleans up slots left behind by decommissioned connectors.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">What exactly-once support does and does not cover</h4>
+      <p>
+        Debezium's own documentation states that it provides at-least-once delivery. Run as a Kafka Connect source connector, it can use Connect's exactly-once source support (KIP-618), which writes records and source offsets in one Kafka transaction so a connector restart does not leave duplicates in the topic. That closes one of the gaps in Table 25.3, not all of them. A consumer that charges a card and then crashes before committing its offset will still see the event again, so the inbox or an idempotency key stays in the design whatever the pipeline promises.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Ordering holds per aggregate and nowhere else</h4>
+      <p>
+        Keying by <code class="inline-code">aggregate_id</code> keeps one order's events in sequence within one partition. It says nothing about two different aggregates, and it stops holding for existing keys when the partition count changes, because the same key then hashes to a different partition. Say this before the interviewer asks: consumers get per-entity order, must tolerate cross-entity reordering, and the topic's partition count is chosen generously up front because raising it later is a migration.
+      </p>
+    </div>
+  </section>
+
   <!-- SECTION 4: 20% CODING BLOCK -->
   <section class="space-y-5 pt-4 border-t border-[var(--border)]">
     <div class="measure space-y-2.5">
       <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~27 Minutes</p>
-      <h3 class="section-heading font-bold">4. Stateful Design #5: Wildcard Trie DFS (<code class="inline-code">Design Add and Search Words Data Structure</code>, LC #211)</h3>
+      <h3 class="section-heading font-bold">5. Stateful Design #5: Wildcard Trie DFS (<code class="inline-code">Design Add and Search Words Data Structure</code>, LC #211)</h3>
       <p class="text-[var(--muted-foreground)]">
         Yesterday you built a classic Trie (<code class="inline-code">Implement Trie</code>, LC #208) for <code class="inline-code">O(L)</code> prefix routing. Today's follow-up (<strong class="text-[var(--foreground)]">LC #211, <code class="inline-code">WordDictionary</code></strong>) mirrors wildcard topic matchers and glob ACL routers: <code class="inline-code">search(word)</code> allows <code class="inline-code">.</code> wildcards matching any single lowercase letter.
       </p>
@@ -689,12 +767,14 @@ class WordDictionary:
 
   <!-- SECTION 5: RAPID RETENTION CHECK -->
   <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
-    <h3 class="section-heading font-bold">5. 3-Minute Rapid Retention Check</h3>
+    <h3 class="section-heading font-bold">6. 3-Minute Rapid Retention Check</h3>
     <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Why does publishing to Kafka first and committing Postgres second fail just as badly as DB-first?</strong> Downstream consumers act on the committed Kafka message immediately (charging cards or shipping items), so if Postgres subsequently aborts on a constraint or deadlock, you get irreversible phantom side effects with no database record.</li>
       <li><strong class="text-[var(--foreground)]">When do you upgrade from <code class="inline-code">SKIP LOCKED</code> polling to Debezium CDC, and what Postgres setting stops weekend WAL disk outages?</strong> Upgrade past ~100–300 events/sec or when sub-50ms latency and strict ordering matter; cap <code class="inline-code">max_slot_wal_keep_size</code> (plus configure Debezium heartbeats) so a stalled replication slot never fills primary disk to 100%.</li>
       <li><strong class="text-[var(--foreground)]">Why does Outbox + Debezium still require a Consumer-Side Inbox table?</strong> Crashes before LSN checkpoints or consumer offset commits guarantee At-Least-Once redelivery; inserting <code class="inline-code">event_id</code> into a local <code class="inline-code">UNIQUE</code> <code class="inline-code">processed_inbox</code> table inside the consumer's ACID transaction safely neutralizes duplicates.</li>
       <li><strong class="text-[var(--foreground)]">In LC #211, why iterate <code class="inline-code">curr.children.values()</code> on <code class="inline-code">.</code> instead of <code class="inline-code">'a'..'z'</code>, and what breaks if you omit <code class="inline-code">curr.is_end</code>?</strong> Iterating <code class="inline-code">values()</code> skips absent subtrees in <code class="inline-code">O(actual_children)</code> time instead of 26 probes per dot, and omitting <code class="inline-code">curr.is_end</code> falsely accepts partial prefixes like <code class="inline-code">"ba"</code> when only <code class="inline-code">"bad"</code> exists.</li>
+      <li><strong class="text-[var(--foreground)]">A polling relay tracks the highest outbox id it has published. How can it lose an event with no crash at all?</strong> Ids are assigned at insert, not at commit. A transaction holding a lower id can commit after the relay has moved past a higher one, and the cursor never goes back. Read only rows older than the oldest in-flight transaction, or use CDC, which follows commit order.</li>
+      <li><strong class="text-[var(--foreground)]">What happens when a lagging slot exceeds <code class="inline-code">max_slot_wal_keep_size</code>?</strong> PostgreSQL removes the WAL and invalidates the slot. The primary's disk is safe, but the connector cannot resume and needs a new snapshot, so keep enough history in the outbox table to refill the gap.</li>
     </ol>
   </section>
 
