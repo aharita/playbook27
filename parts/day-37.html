@@ -1,6 +1,6 @@
-<article id="day-37" tabindex="-1" data-part="4" data-nav="Day 37 · Blueprint #7: Global Notification Fan-Out" data-time="~35 min (22m read · 13m code)" class="space-y-10">
+<article id="day-37" tabindex="-1" data-part="4" data-nav="Day 37 · Blueprint #7: Global Notification Fan-Out" data-time="~50 min (36m read · 14m code)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 37 of 90 · Part IV: Classic Scale Architectures &amp; Trees · ~22 min reading + ~13 min coding (~35 min total)</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 37 of 90 · Part IV: Classic Scale Architectures &amp; Trees · ~36 min reading + ~14 min coding (~50 min total)</p>
     <h2 class="day-heading font-bold">Blueprint #7: Global Notification &amp; Push Fan-Out Platform (Priority Lanes, Provider Rate Limits, Quiet Hours &amp; Deduplication)</h2>
     <p class="text-[var(--muted-foreground)]">
       Master Amazon, Uber, and Meta's classic multi-channel messaging round: isolating sub-2-second OTP alerts from 50M-user marketing blasts via dedicated priority bulkheads, enforcing user preferences, local quiet hours, and fatigue caps, surviving third-party APNs/FCM/SMS outages with multi-vendor failover, and conquering Binary Tree Maximum Path Sum (LC #124).
@@ -8,9 +8,9 @@
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~22 Min Reading / ~13 Min Coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~36 Min Reading / ~14 Min Coding</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
-      <li><strong class="text-[var(--foreground)]">Physically isolate Priority Lanes (P0 vs. P1 vs. P2):</strong> Never route 2FA login codes (<code class="inline-code">P0 &lt; 2s</code>), order receipts (<code class="inline-code">P1 &lt; 30s</code>), and 50M-user promo blasts (<code class="inline-code">P2 best-effort</code>) through the same Kafka topic or worker pool—one marketing campaign will cause head-of-line blocking that locks customers out of logging in!</li>
+      <li><strong class="text-[var(--foreground)]">Physically isolate Priority Lanes (P0 vs. P1 vs. P2):</strong> Never route 2FA login codes (<code class="inline-code">P0 &lt; 2s</code>), order receipts (<code class="inline-code">P1 &lt; 15s</code>), and 50M-user promo blasts (<code class="inline-code">P2 best-effort</code>) through the same Kafka topic or worker pool—one marketing campaign will cause head-of-line blocking that locks customers out of logging in!</li>
       <li><strong class="text-[var(--foreground)]">Deduplication &amp; Fatigue Capping protect brand trust:</strong> Retrying downstream providers guarantees at-least-once delivery—unless you guard every send with a composite <code class="inline-code">idempotency_key</code> in Valkey/DB, enforce sliding per-user fatigue caps (e.g., max 3 promo pushes/day), and defer non-urgent alerts across the recipient's local IANA quiet hours!</li>
       <li><strong class="text-[var(--foreground)]">Third-party providers are slow, rate-limited, and flaky:</strong> APNs, FCM, Twilio, and SES enforce strict per-tenant RPS caps, reject expired device tokens, and experience regional carrier brownouts—requiring per-provider token buckets, automatic invalid-token pruning (<code class="inline-code">410 Unregistered</code>), and multi-vendor SMS/email failover!</li>
       <li><strong class="text-[var(--foreground)]">FinOps &amp; SMS Pumping Defense:</strong> Global SMS costs $0.008–$0.15 per message (10,000&times; pricier than mobile push!); an unprotected OTP endpoint invites automated <em>SMS Toll Fraud / Pumping</em> that burns $500,000 overnight without geo-velocity caps and ASN risk checks!</li>
@@ -123,7 +123,7 @@
         The #1 production outage in notification systems happens when Marketing launches a 30-million-user "Flash Sale Starts Now!" campaign at 10:00 AM, flooding a shared notification queue with 30M messages. While workers chew through marketing emails for the next 22 minutes, every customer trying to log in with a 2FA code waits behind 30M promos—causing a full P0 login outage!
       </p>
       <p>
-        Eliminate head-of-line blocking structurally using <strong class="text-[var(--foreground)]">End-to-End Priority Bulkheads</strong> (Figure 37.2): separate Kafka topics (<code class="inline-code">notif.p0</code>, <code class="inline-code">notif.p1</code>, <code class="inline-code">notif.p2</code>), separate Kubernetes Deployment worker pools with independent Horizontal Pod Autoscalers, AND separate downstream provider credentials or reserved token-bucket quota slices (for example, reserve 20% of your SES/Twilio contractual RPS exclusively for P0/P1 traffic so P2 bulk dispatchers can never exhaust your vendor's rate limit!).
+        Eliminate head-of-line blocking structurally using <strong class="text-[var(--foreground)]">End-to-End Priority Bulkheads</strong> (Figure 37.2): separate Kafka topics (<code class="inline-code">notif.p0</code>, <code class="inline-code">notif.p1</code>, <code class="inline-code">notif.p2</code>), separate Kubernetes Deployment worker pools with independent Horizontal Pod Autoscalers, AND separate downstream provider credentials or reserved token-bucket quota slices (for example, reserve 60% of your SES/Twilio contractual RPS for P0/P1, split 25% and 35%, and cap P2 at 40%, so bulk dispatchers can never exhaust your vendor's rate limit).
       </p>
       <p>
         Equally important: how do you ingest a 30-million-user broadcast without an upstream Marketing service making 30M synchronous HTTP calls? Expose a <strong class="text-[var(--foreground)]">Two-Stage Segment Fan-Out API</strong> (<code class="inline-code">POST /v1/campaigns</code>): Marketing passes a single <code class="inline-code">segment_id</code> + template ID. A dedicated <strong class="text-[var(--foreground)]">Campaign Splitter</strong> pages through the segment snapshot (keyset pagination on <code class="inline-code">user_id &gt; last_id</code> in batches of 10,000, persisted via checkpoint cursor so crashes resume without resending Batch #1!), writing compact recipient batches into <code class="inline-code">notif.p2</code> paced strictly to your configured campaign send-rate budget (e.g., 50,000 sends/sec) so downstream app login servers don't get DDoS'd by 30 million users tapping the push banner in the exact same second!
@@ -134,7 +134,7 @@
     <figure class="book-figure">
       <svg viewBox="0 0 660 198" class="w-full h-auto" role="img" aria-labelledby="fig372-title fig372-desc">
         <title id="fig372-title">Figure 37.2: Head-of-Line Blocking in Shared Queues vs. End-to-End Priority Bulkheads &amp; Reserved Vendor Quotas</title>
-        <desc id="fig372-desc">Left panel (Anti-Pattern): Single shared Kafka queue where 30M Marketing messages trap P0 OTP messages behind a 22-minute backlog, causing a login outage. Right panel (Production Bulkhead): Independent P0, P1, and P2 Kafka topics, isolated worker pools, and reserved per-tier provider token-bucket slices (P0 gets guaranteed 20% reserved quota) keeping P0 OTP latency under 1.2s during massive promo blasts.</desc>
+        <desc id="fig372-desc">Left panel (Anti-Pattern): Single shared Kafka queue where 30M Marketing messages trap P0 OTP messages behind a 22-minute backlog, causing a login outage. Right panel (Production Bulkhead): Independent P0, P1, and P2 Kafka topics, isolated worker pools, and reserved per-tier provider token-bucket slices (P0 gets a guaranteed 25% reserved quota, P1 35%, P2 capped at 40%) keeping P0 OTP latency under 1.2s during massive promo blasts.</desc>
 
         <!-- Left: Anti-Pattern -->
         <rect x="10" y="14" width="302" height="170" rx="8" fill="color-mix(in srgb, var(--error) 8%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
@@ -179,8 +179,8 @@
         Nothing drives users to revoke push permissions or mark your domain as spam faster than receiving the same promo push five times at 3:14 AM! Every worker in the <strong class="text-[var(--foreground)]">Policy &amp; Render Pool</strong> evaluates a deterministic four-gate compliance pipeline before invoking any external provider (Figure 37.3):
       </p>
       <ol class="list-decimal pl-5 space-y-1.5">
-        <li><strong class="text-[var(--foreground)]">Gate 1 — Hard Legal Suppression &amp; Opt-Out Check:</strong> Query the user's cached preferences (<code class="inline-code">prefs:{user_id}</code> in Valkey backed by DynamoDB/Postgres) plus the global <code class="inline-code">email_hard_bounce</code> and <code class="inline-code">sms_STOP_optout</code> suppression tables. Notice the hierarchy: <code class="inline-code">P0</code> security/legal alerts bypass marketing opt-outs, while <code class="inline-code">P2</code> promotional sends fail-closed on any missing preference or global <code class="inline-code">STOP</code> flag to maintain strict TCPA/CAN-SPAM/GDPR compliance!</li>
-        <li><strong class="text-[var(--foreground)]">Gate 2 — Idempotent Delivery Deduplication:</strong> Acquire an atomic <code class="inline-code">SET dedup:{idempotency_key}:{channel} 1 NX EX 86400</code> lock in Valkey (paired with a durable unique constraint in the delivery audit ledger for critical billing/legal alerts). If Kafka rebalances or an upstream microservice retries an event twice, Gate 2 drops the duplicate silently in 1 ms.</li>
+        <li><strong class="text-[var(--foreground)]">Gate 1 — Hard Legal Suppression &amp; Opt-Out Check:</strong> Query the user's cached preferences (<code class="inline-code">prefs:{user_id}</code> in Valkey backed by DynamoDB/Postgres) plus the global <code class="inline-code">email_hard_bounce</code> and <code class="inline-code">sms_STOP_optout</code> suppression tables. Notice the hierarchy: a hard bounce or a <code class="inline-code">STOP</code> reply suppresses that channel at every priority (mailing a dead address damages sender reputation, and a STOP revokes consent), <code class="inline-code">P0</code> security/legal alerts bypass only marketing opt-outs, while <code class="inline-code">P2</code> promotional sends fail-closed on any missing preference or global <code class="inline-code">STOP</code> flag to maintain strict TCPA/CAN-SPAM/GDPR compliance!</li>
+        <li><strong class="text-[var(--foreground)]">Gate 2 — Idempotent Delivery Deduplication:</strong> Claim the send with an atomic <code class="inline-code">SET dedup:{idempotency_key}:{channel} PENDING NX EX 300</code> in Valkey, and overwrite it with <code class="inline-code">DONE</code> for 24 hours only after the provider accepts (paired with a durable unique constraint in the delivery audit ledger for critical billing/legal alerts). If the send fails, delete the claim so the redelivery can try again. A redelivered event that finds <code class="inline-code">DONE</code> is dropped in 1 ms; one that finds <code class="inline-code">PENDING</code> is retried later, because another worker may still fail.</li>
         <li><strong class="text-[var(--foreground)]">Gate 3 — Sliding User Fatigue Cap &amp; Digest Collapsing:</strong> Track sliding-window counters per user per category (<code class="inline-code">fatigue:{uid}:promo:24h &lt; 3</code>). If a popular creator gets 400 comments in 60 seconds, do <em>not</em> fire 400 individual pushes—collapse rapid same-thread events inside a 30-second debounce window into one smart summary push (<em>"Alex and 47 others commented on your post"</em>)!</li>
         <li><strong class="text-[var(--foreground)]">Gate 4 — Local IANA Quiet Hours Deferral:</strong> Resolve the recipient's IANA timezone (e.g., <code class="inline-code">America/Los_Angeles</code>, never static UTC offsets that break on Daylight Saving transitions!). If local time falls inside quiet hours (default 22:00–08:00) and priority is <code class="inline-code">P2</code>, reschedule the message onto a durable delay queue (Day 33's time-bucketed scheduler!) targeting <code class="inline-code">08:00 + random_jitter(0..15m)</code> local time!</li>
       </ol>
@@ -250,7 +250,7 @@
             <th scope="row">iOS Mobile Push</th>
             <td data-label="Provider">Apple APNs (Persistent HTTP/2 + JWT)</td>
             <td data-label="Cost">~$0 (infra compute only)</td>
-            <td data-label="Hygiene">Reuse long-lived HTTP/2 streams; immediately prune tokens returning <code class="inline-code">410 Unregistered</code>!</td>
+            <td data-label="Hygiene">Reuse long-lived HTTP/2 connections (many concurrent streams on each); immediately prune tokens returning <code class="inline-code">410 Unregistered</code>!</td>
           </tr>
           <tr>
             <th scope="row">Android Push</th>
@@ -289,7 +289,7 @@
     <figure class="book-figure">
       <svg viewBox="0 0 660 186" class="w-full h-auto" role="img" aria-labelledby="fig374-title fig374-desc">
         <title id="fig374-title">Figure 37.4: Multi-Vendor Closed-Loop Delivery Health Router &amp; Invalid Token Pruning</title>
-        <desc id="fig374-desc">Left shows Weighted Country Router splitting P0 SMS 90% to Primary Vendor A and 10% warm canary to Backup Vendor B. Middle shows Real-Time Delivery Receipt (DLR) Conversion Tracker detecting when Vendor A drops below 92% delivered in country code DE -&gt; automatically tripping circuit breaker and routing 100% DE traffic to Vendor B. Right shows Push Dispatcher catching HTTP 410 Unregistered from APNs/FCM and asynchronously marking device_token tombstoned in Device Store.</desc>
+        <desc id="fig374-desc">Left shows Weighted Country Router splitting P0 SMS 90% to Primary Vendor A and 10% warm canary to Backup Vendor B. Middle shows Real-Time Delivery Receipt (DLR) Conversion Tracker detecting when Vendor A drops below 92% delivered in country code DE -&gt; automatically tripping circuit breaker and routing 100% DE traffic to Vendor B. Right shows Push Dispatcher catching APNs 410 Unregistered or FCM 404 UNREGISTERED and asynchronously marking device_token tombstoned in Device Store.</desc>
 
         <!-- Multi-Vendor SMS Router -->
         <rect x="10" y="14" width="374" height="158" rx="8" fill="color-mix(in srgb, var(--primary) 8%, var(--card))" stroke="var(--primary)" stroke-width="1.4" />
@@ -387,54 +387,169 @@
   payload: Record&lt;string, string&gt;;
 }
 
+export type NotifyResult = "SENT" | "DEDUPED" | "IN_FLIGHT" | "SUPPRESSED" | "DEFERRED";
+
 export async function processNotification(
   job: NotifyJob,
-  deps: { valkey: ValkeyClient; prefs: PrefsRepo; delayQueue: DelayQueue; smsRouter: SmsRouter }
-): Promise&lt;"SENT" | "DEDUPED" | "SUPPRESSED" | "DEFERRED"&gt; {
-  // 1. Legal suppression &amp; user opt-out (P0 security/OTP overrides promo opt-out)
+  deps: { valkey: ValkeyClient; prefs: PrefsRepo; delayQueue: DelayQueue; smsRouter: SmsRouter; senders: ChannelSenders }
+): Promise&lt;NotifyResult&gt; {
   const pref = await deps.prefs.get(job.userId);
-  if (job.priority === "P2" &amp;&amp; (!pref || !pref.marketingOptIn || pref.globalSuppression)) {
-    return "SUPPRESSED";
-  }
+  if (pref?.globalSuppression) return "SUPPRESSED";
+  if (job.priority === "P2" &amp;&amp; (!pref || !pref.marketingOptIn)) return "SUPPRESSED";
 
-  // 2. Quiet hours deferral for P2 using recipient's IANA timezone + randomized jitter
   if (job.priority === "P2" &amp;&amp; isInsideQuietHours(pref.ianaTimezone, Date.now())) {
     const wakeAtMs = nextLocalMorningMs(pref.ianaTimezone, 8, 0) + Math.floor(Math.random() * 900_000);
     await deps.delayQueue.schedule(job, wakeAtMs);
     return "DEFERRED";
   }
 
-  // 3. Sliding 24h fatigue cap on promotional sends (max 3/day)
-  if (job.priority === "P2") {
-    const count = await deps.valkey.incrWithTtl(`fatigue:${job.userId}:p2:24h`, 86_400);
-    if (count &gt; 3) return "SUPPRESSED";
+  const dedupKey = `dedup:${job.idempotencyKey}:${job.channel}`;
+  const leaseSeconds = job.priority === "P0" ? 15 : 300;
+  const claimed = await deps.valkey.setNxEx(dedupKey, "PENDING", leaseSeconds);
+  if (!claimed) {
+    return (await deps.valkey.get(dedupKey)) === "DONE" ? "DEDUPED" : "IN_FLIGHT";
   }
 
-  // 4. Atomic deduplication gate (prevents duplicate dispatch on Kafka retry/rebalance)
-  const acquired = await deps.valkey.setNxEx(`dedup:${job.idempotencyKey}:${job.channel}`, "1", 86_400);
-  if (!acquired) return "DEDUPED";
-
-  // 5. Rate-limited dispatch with automatic multi-vendor failover on SMS
-  if (job.channel === "sms") {
-    const primary = deps.smsRouter.pickHealthyVendor(job.countryCode);
-    try {
-      await primary.send(job);
-    } catch (err) {
-      deps.smsRouter.recordFailure(primary.id, job.countryCode);
-      const backup = deps.smsRouter.pickBackupVendor(job.countryCode, primary.id);
-      await backup.send(job); // Guaranteed fallback before exhausting P0 budget!
+  const fatigueKey = `fatigue:${job.userId}:p2:24h`;
+  let counted = false;
+  try {
+    if (job.priority === "P2") {
+      counted = true;
+      if ((await deps.valkey.incrWithTtl(fatigueKey, 86_400)) &gt; 3) {
+        await deps.valkey.decr(fatigueKey);
+        await deps.valkey.setEx(dedupKey, "DONE", 86_400);
+        return "SUPPRESSED";
+      }
     }
+
+    if (job.channel === "sms") {
+      const primary = deps.smsRouter.pickHealthyVendor(job.countryCode);
+      try {
+        await primary.send(job);
+      } catch (err) {
+        deps.smsRouter.recordFailure(primary.id, job.countryCode);
+        const backup = deps.smsRouter.pickBackupVendor(job.countryCode, primary.id);
+        await backup.send(job);
+      }
+    } else {
+      await deps.senders[job.channel].send(job);
+    }
+
+    await deps.valkey.setEx(dedupKey, "DONE", 86_400);
+    return "SENT";
+  } catch (err) {
+    if (counted) await deps.valkey.decr(fatigueKey);
+    await deps.valkey.del(dedupKey);
+    throw err;
   }
-  return "SENT";
 }</code></pre>
+    </div>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+        <p>
+          Read Listing 37.1 for its order of operations. Suppression and quiet-hours deferral come first and write nothing, so a deferred job can make its claim when it wakes. The claim is a lease, <code class="inline-code">PENDING</code>, that becomes <code class="inline-code">DONE</code> only after a provider accepts the message; a failure deletes the claim and returns the fatigue count it took, then rethrows so the consumer retries. A dedup key written as final before the send would turn every provider outage into silently dropped notifications: the redelivery would find the key and report a duplicate of a message that was never sent. The lease is short for P0 (15 seconds) because a one-time code that waits five minutes for a dead worker's claim to expire is useless.
+        </p>
+
+  </section>
+
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">3. Delivery Semantics, Provider Behaviour and Running Campaigns</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">What "Delivered" Means at Each Hop</h4>
+        <p>
+          A notification crosses four boundaries, and each one acknowledges something different. The API accepts the request and persists it: the caller's promise is that it will be attempted. The dispatcher hands it to a provider: the provider's <code class="inline-code">200</code> or <code class="inline-code">202</code> means accepted for delivery. The provider hands it to a carrier or a device, which may be off, out of coverage or uninstalled. Finally a person sees it. The platform controls the first two and can only measure the others, so state your guarantee at the right hop: at-least-once handoff to a provider, with duplicates suppressed inside the claim window, and delivery measured, not guaranteed.
+        </p>
+
+        <p>
+          The claim in Listing 37.1 leaves one duplicate window: a worker that dies after the provider accepted and before the claim became final. The redelivery finds the lease expired and sends again. Close it where the provider helps. APNs accepts an <code class="inline-code">apns-collapse-id</code> of up to 64 bytes, and a device that receives two notifications with the same value shows one, so set it from the idempotency key. Many SMS and email APIs accept a client reference that they de-duplicate on. Where nothing helps, the choice is the business's: for a one-time code a rare duplicate is harmless, and for a &quot;your card was charged&quot; message it produces a support ticket, so that class also writes the durable audit row before sending and checks it on retry. Table 37.3 maps each result of the listing to what the Kafka consumer does next.
+        </p>
+
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="t37a-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t37a-cap">Table 37.3. What Each Dispatcher Result Means and What the Consumer Does Next.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Result</th>
+            <th scope="col">Meaning</th>
+            <th scope="col">Consumer Action</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row"><code class="inline-code">SENT</code></th>
+            <td data-label="Meaning">A provider accepted the message and the claim is final</td>
+            <td data-label="Consumer Action">Commit the offset; write the audit row</td>
+          </tr>
+          <tr>
+            <th scope="row"><code class="inline-code">DEDUPED</code></th>
+            <td data-label="Meaning">A final claim already exists for this key and channel</td>
+            <td data-label="Consumer Action">Commit the offset; count it as a duplicate</td>
+          </tr>
+          <tr>
+            <th scope="row"><code class="inline-code">IN_FLIGHT</code></th>
+            <td data-label="Meaning">Another worker holds an unexpired claim and may still fail</td>
+            <td data-label="Consumer Action">Publish to the lane's retry topic with a delay longer than the lease, then commit</td>
+          </tr>
+          <tr>
+            <th scope="row"><code class="inline-code">SUPPRESSED</code></th>
+            <td data-label="Meaning">Opt-out, hard bounce, STOP or fatigue cap</td>
+            <td data-label="Consumer Action">Commit; record the reason so support can answer &quot;why did I not get it&quot;</td>
+          </tr>
+          <tr>
+            <th scope="row"><code class="inline-code">DEFERRED</code></th>
+            <td data-label="Meaning">Quiet hours; the delay queue now owns the job</td>
+            <td data-label="Consumer Action">Commit; the job re-enters the same lane at its wake time</td>
+          </tr>
+          <tr>
+            <th scope="row">Exception</th>
+            <td data-label="Meaning">Every provider failed, or a dependency was unreachable</td>
+            <td data-label="Consumer Action">Retry with backoff inside the message's deadline, then dead-letter</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">A Deadline on Every Message</h4>
+        <p>
+          Retries need an end, and the end depends on the message. A login code is worthless after about a minute, so the job carries <code class="inline-code">expires_at</code> and the dispatcher drops it when it is past, which is better than delivering a code the user has already replaced. The same value goes to the provider: APNs stores a notification it cannot deliver immediately for up to 30 days unless the <code class="inline-code">apns-expiration</code> header says otherwise, and a value of zero means try once and discard. Without it, a phone switched on after a flight shows last night's &quot;your driver has arrived&quot;. Promotional messages go the other way: hours of retries are fine and the deadline is the end of the campaign.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Push Tokens Are a Dataset You Maintain</h4>
+        <p>
+          A device token is an address that goes stale without telling you. FCM's guidance is concrete: a registration that has not connected for over a month is considered stale and its messages are unlikely to be delivered, and on Android a registration inactive for 270 days expires and is removed. So store a <code class="inline-code">last_seen_at</code> per token and refresh it when the app opens, stop sending to tokens unseen for a month or two before the provider rejects them, and delete on the definitive errors: APNs <code class="inline-code">410 Unregistered</code> and FCM <code class="inline-code">UNREGISTERED</code> (HTTP 404). The retryable errors are a different class: FCM's <code class="inline-code">QUOTA_EXCEEDED</code> (429) and <code class="inline-code">UNAVAILABLE</code> (503) call for backoff and never for deletion. A user has several tokens (phone, tablet, a reinstall), so the store is one-to-many and the fan-out multiplies again here: 350M pushes a day is more than 350M provider calls.
+        </p>
+
+        <p>
+          Two payload limits shape the message. An APNs payload is at most 4 KB (4,096 bytes), so the notification carries identifiers and a short rendered string, and the app fetches the rest. And priority is a budget, not a flag: APNs may group and deliver low-priority notifications in bursts, and both platforms throttle an app that marks everything urgent. Reserve high priority for P0 and the P1 messages a person is waiting for.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Email Deliverability Is a Reputation System</h4>
+        <p>
+          Mailbox providers publish the rules. Gmail's sender guidelines ask every sender to authenticate with SPF and DKIM and to publish DMARC, require one-click unsubscribe on marketing mail from anyone sending more than 5,000 messages a day, and tell senders to keep the spam rate reported in Postmaster Tools below 0.10% and never let it reach 0.30%. The design consequences: marketing and transactional mail use separate IP pools and usually separate subdomains, so a bad campaign cannot take login mail down with it. A new IP is warmed up over weeks, with volume raised in steps. Hard bounces go to the suppression list at once, soft bounces are retried a few times and then suppressed, and complaint feedback from the mailbox providers is consumed as an event stream that writes to the same list.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Running a 30-Million-User Campaign</h4>
+        <p>
+          At 50,000 sends a second a 30M campaign takes 10 minutes, and the pacing is chosen for the systems behind the tap, not for the dispatchers. The splitter works from a snapshot of the segment taken at launch, so a user who qualifies halfway through is neither missed nor sent twice, and it records a cursor after every page so that a restart resumes where it stopped. Each message key is <code class="inline-code">campaign_id:user_id</code>, which makes a second launch of the same campaign a no-op at the claim. Two controls are worth naming because they are what an on-call engineer reaches for: a pause flag the splitter checks before each page, and a kill switch the dispatchers check before each send, since by the time someone notices a wrong template millions of messages are already queued. Launch to 1% first, watch errors and unsubscribes for a few minutes, then release the rest.
+        </p>
+
+        <p>
+          Render late. The queued job holds the template ID, its version and the variables, not the final text, and the worker renders just before sending in the recipient's locale, falling back to a default language when a translation is missing. The queue then holds less personal data, a typo can be fixed for the unsent remainder by publishing a new version, and the fatigue and preference checks see current state and not the state at enqueue time.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">What to Measure</h4>
+        <p>
+          Track a funnel per channel, provider and country: accepted by the API, handed to the provider, delivered (receipts for SMS and email, nothing reliable for push), opened or acted on. A falling ratio between two stages locates the fault: a drop from handed-off to delivered in one country is a carrier, and a drop in opens across all providers is the content. Measure each lane's latency from the event's creation time to provider acceptance, not from when a worker picked it up, or queue wait disappears from the number. Alert on consumer lag per lane with thresholds that match the SLO: seconds for P0, minutes for P2. And put spend on the same dashboard, broken down by country and sender, because an SMS pumping attack shows up as cost before it shows up anywhere else.
+        </p>
+
     </div>
   </section>
 
   <!-- SECTION 3: 20% CODING BLOCK -->
   <section class="space-y-5 pt-4 border-t border-[var(--border)]">
     <div class="measure space-y-2">
-      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~13 Minutes</p>
-      <h3 class="section-heading font-bold">3. Trees Mastery #7: Hard Post-Order Split Invariant (<code class="inline-code">Binary Tree Maximum Path Sum</code> LC #124)</h3>
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~14 Minutes</p>
+      <h3 class="section-heading font-bold">4. Trees Mastery #7: Hard Post-Order Split Invariant (<code class="inline-code">Binary Tree Maximum Path Sum</code> LC #124)</h3>
       <p class="text-[var(--muted-foreground)]">
         <strong class="text-[var(--foreground)]">LC #124 (Binary Tree Maximum Path Sum)</strong> is Meta and Google's #1 Hard Binary Tree benchmark—and if you already mastered Day 32's <em>Diameter of Binary Tree (LC #543)</em>, you are 90% of the way there! Both problems obey the exact same <strong class="text-[var(--foreground)]">Two-Quantity Post-Order Split Invariant</strong>:
       </p>
@@ -443,6 +558,9 @@ export async function processNotification(
         <li><strong class="text-[var(--foreground)]">Quantity 2 — Single-Branch Upward Return (uses AT MOST ONE child):</strong> A path continuing upward to <code class="inline-code">node</code>'s parent CANNOT fork into both children—so <code class="inline-code">max_gain(node)</code> returns strictly <code class="inline-code">node.val + max(left_gain, right_gain)</code>!</li>
         <li><strong class="text-[var(--foreground)]">Negative-Branch Pruning &amp; All-Negative Tree Edge Case:</strong> Clamp negative child contributions with <code class="inline-code">max(0, max_gain(child))</code> so you never drag a path sum downward—AND initialize <code class="inline-code">best = float("-inf")</code> (NEVER <code class="inline-code">0</code>!) so a tree containing exclusively negative values like <code class="inline-code">[-3]</code> returns <code class="inline-code">-3</code> instead of <code class="inline-code">0</code>!</li>
       </ul>
+      <p class="text-[var(--muted-foreground)]">
+        Three follow-ups are common. If asked to return the path and not only its sum, have each call also return the best downward path as a list (or a parent-pointer chain) and rebuild the arch at the node where the best value was recorded. If the variant requires the path to run from leaf to leaf, the clamp to zero is no longer allowed, because a branch cannot be cut short. And on depth: the recursion is as deep as the tree, so a long chain needs an explicit stack with a post-order visit, or a raised recursion limit that you mention aloud.
+      </p>
     </div>
 
     <div>
@@ -514,12 +632,14 @@ export async function processNotification(
 
   <!-- SECTION 4: RAPID RETENTION CHECK -->
   <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
-    <h3 class="section-heading font-bold">4. 3-Minute Rapid Retention Check</h3>
+    <h3 class="section-heading font-bold">5. 3-Minute Rapid Retention Check</h3>
     <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Why is a single shared Kafka topic dangerous for a global notification platform?</strong> A 30M-user marketing campaign will trigger head-of-line blocking and exhaust third-party vendor RPS quotas, starving sub-2-second P0 authentication/OTP messages unless you enforce end-to-end priority bulkheads across topics, worker fleets, and reserved provider quotas.</li>
       <li><strong class="text-[var(--foreground)]">Why does monitoring HTTP 202 acceptance from your SMS provider miss major real-world outages?</strong> Aggregators accept requests asynchronously with HTTP 202 even when downstream telecom carriers silently drop SMS; always track actual <em>delivery-receipt (DLR) and OTP verification conversion rates</em> per country to trigger automatic failover to your warm backup vendor!</li>
       <li><strong class="text-[var(--foreground)]">How do you prevent a 08:00 AM thundering herd when releasing quiet-hours deferred notifications?</strong> Store each user's IANA timezone (DST-safe), schedule P2 quiet-hours notifications onto a durable delay queue targeting <code class="inline-code">08:00 + random_jitter(0..15m)</code> local time, and enforce paced send caps.</li>
       <li><strong class="text-[var(--foreground)]">In LC #124, why are the two values computed at every node different?</strong> The global arch candidate can combine <em>both</em> positive subtrees (<code class="inline-code">val + L + R</code>), whereas the value returned to the parent can extend strictly <em>one</em> branch (<code class="inline-code">val + max(L, R)</code>) so the resulting path never forks.</li>
+      <li><strong class="text-[var(--foreground)]">Why must the dedup key be a lease that becomes final only after the provider accepts?</strong> A key written as final before the send turns a provider failure into a lost message: the redelivery finds the key and reports a duplicate. Claim as PENDING with a short expiry, mark DONE after acceptance, and delete the claim on failure so the retry can send.</li>
+      <li><strong class="text-[var(--foreground)]">Which push provider errors delete a device token and which do not?</strong> Delete on APNs 410 Unregistered and FCM UNREGISTERED (404). Back off and retry on FCM 429 QUOTA_EXCEEDED and 503 UNAVAILABLE. Also stop sending to tokens the app has not refreshed for a month or more, since FCM treats those registrations as stale.</li>
     </ol>
   </section>
 
