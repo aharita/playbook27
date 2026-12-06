@@ -1,6 +1,6 @@
-<article id="day-27" tabindex="-1" data-part="3" data-nav="Day 27 · Kafka KRaft, KIP-848 &amp; Backpressure" data-time="~35 min (19m read · 16m code)" class="space-y-10">
+<article id="day-27" tabindex="-1" data-part="3" data-nav="Day 27 · Kafka KRaft, KIP-848 &amp; Backpressure" data-time="~50 min (33m read · 17m code)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 27 of 90 · Part III: Transactions, Consensus &amp; Stateful Design · ~19 min reading + ~16 min coding (~35 min total)</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 27 of 90 · Part III: Transactions, Consensus &amp; Stateful Design · ~33 min reading + ~17 min coding (~50 min total)</p>
     <h2 class="day-heading font-bold">Message Brokers &amp; Stream Processing: Kafka KRaft, KIP-848 Rebalancing, Backpressure &amp; Poison-Pill DLQs</h2>
     <p class="text-[var(--muted-foreground)]">
       Understand modern high-throughput event streaming (updated for Apache Kafka 4.0): log-based brokers vs. traditional work queues, KRaft metadata consensus and KIP-848 zero-pause rebalancing, Uber's non-blocking retry/DLQ topology, reactive backpressure, and K-way heap newsfeed merging.
@@ -8,13 +8,13 @@
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~19 Min Reading / ~16 Min Coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~33 Min Reading / ~17 Min Coding</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Kafka is a distributed commit log, not a pop-and-delete queue:</strong> Events stay immutable for days/weeks while independent consumer groups track their own integer offsets—enabling multi-service fan-out and bug-fix time-travel replay.</li>
       <li><strong class="text-[var(--foreground)]">Kafka 4.0 modernized cluster ops with KRaft + KIP-848:</strong> ZooKeeper is gone (KRaft scales metadata to millions of partitions), and KIP-848 replaces "stop-the-world" rebalance freezes with server-driven incremental partition handoffs.</li>
       <li><strong class="text-[var(--foreground)]">Never retry poison pills inline on the main partition:</strong> One malformed payload blocks every message behind it (Head-of-Line blocking); route failures to non-blocking delayed Retry Topics and a forensic Dead Letter Queue (DLQ).</li>
       <li><strong class="text-[var(--foreground)]">Commit offsets strictly AFTER durable processing + enforce backpressure:</strong> Auto-committing on poll loses data on crash; unbounded async batch fan-out causes OOMs—use <code class="inline-code">pause()</code>/<code class="inline-code">resume()</code> and monitor Consumer Lag in seconds.</li>
-      <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> K-way max-heap merge over per-user timelines (<em>Design Twitter</em>, LC #355) in <code class="inline-code">O(k log k)</code> feed latency.</li>
+      <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> K-way max-heap merge over per-user timelines (<em>Design Twitter</em>, LC #355) in <code class="inline-code">O(F + 10 log F)</code> feed latency.</li>
     </ul>
   </section>
 
@@ -32,7 +32,7 @@
       <li><strong class="text-[var(--foreground)]">Log-Based Brokers (Apache Kafka, Redpanda, AWS Kinesis):</strong> Split each topic into <code class="inline-code">P</code> ordered, immutable append-only disk logs called <strong class="text-[var(--foreground)]">Partitions</strong>. Producers route causally related events (e.g., all events for <code class="inline-code">order_id = 42</code>) to the exact same partition via <code class="inline-code">murmur2(key) % P</code>, guaranteeing strict per-key ordering. Because Kafka writes sequentially to disk and serves consumers straight from the OS Page Cache via Linux <code class="inline-code">sendfile()</code> zero-copy syscalls, a single broker sustains hundreds of MB/sec! Better yet, multiple independent <strong class="text-[var(--foreground)]">Consumer Groups</strong> (Billing, Search, Snowflake Lakehouse) read the exact same log at completely different speeds—and if Billing ships a bug, you fix the code, reset its offset back 6 hours, and replay cleanly!</li>
     </ul>
     <p>
-      <strong class="text-[var(--foreground)]">Crucial Scaling Rule for Partitions:</strong> Within a single Consumer Group, <strong class="text-[var(--foreground)]">at most one consumer instance can own a given partition at a time</strong>. If your topic has 12 partitions and you autoscale to 24 pods during Black Friday, 12 pods sit 100% idle! Over-partition sensibly up front (e.g., 24–64 partitions for medium topics), knowing you can increase partition count later—at the cost of remapping key hashes for new events.
+      <strong class="text-[var(--foreground)]">Crucial Scaling Rule for Partitions:</strong> Within a single Consumer Group, <strong class="text-[var(--foreground)]">at most one consumer instance can own a given partition at a time</strong>. If your topic has 12 partitions and you autoscale to 24 pods during Black Friday, 12 pods sit 100% idle! Over-partition sensibly up front (e.g., 24–64 partitions for medium topics), knowing you can increase partition count later—at the cost of remapping key hashes for new events. Kafka 4.x also offers <strong class="text-[var(--foreground)]">share groups</strong> (KIP-932, "queues for Kafka"), in which several consumers can read the same partition and acknowledge records one by one, so consumers may outnumber partitions; the price is that a share group gives up per-partition ordering.
     </p>
   </section>
 
@@ -135,15 +135,61 @@
     </div>
   </section>
 
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">2. The Produce Path: Replication, <code class="inline-code">acks</code>, Idempotent Producers and Sizing Partitions</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        "Kafka is durable" is true only for a particular combination of settings. A Staff-level answer names them and says what the producer sees when they cannot be met.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Replication and the in-sync replica set</h4>
+      <p>
+        Each partition has one leader and, with a replication factor of 3, two followers that fetch from it. Followers that are caught up form the <strong class="text-[var(--foreground)]">in-sync replica set (ISR)</strong>. A record counts as committed, and becomes readable by consumers, once every ISR member has it; that boundary is the <strong class="text-[var(--foreground)]">high watermark</strong>. Three settings decide what a write survives:
+      </p>
+      <ul class="list-disc pl-5 space-y-1.5">
+        <li><strong class="text-[var(--foreground)]"><code class="inline-code">acks=all</code></strong> (the producer default) makes the leader wait for the whole ISR before acknowledging. With <code class="inline-code">acks=1</code> the leader answers after its own write, and a leader crash before followers fetch loses an acknowledged record.</li>
+        <li><strong class="text-[var(--foreground)]"><code class="inline-code">min.insync.replicas=2</code></strong> on the topic sets the smallest ISR that may accept an <code class="inline-code">acks=all</code> write. Without it the ISR can shrink to the leader alone and <code class="inline-code">acks=all</code> quietly means one copy.</li>
+        <li><strong class="text-[var(--foreground)]">Unclean leader election off.</strong> When every in-sync replica is gone, the partition stays unavailable until one returns, because electing a lagging replica would discard committed records.</li>
+      </ul>
+      <p>
+        With replication factor 3 and <code class="inline-code">min.insync.replicas=2</code>, one broker can fail with no effect. If a second fails, producers receive "not enough replicas" errors and the partition refuses writes while still serving reads. That is the intended behaviour: the topic chooses consistency over availability, and the producing service needs a plan for those minutes (buffer in the outbox table from Day 25, or fail the request).
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Idempotent producers and transactions</h4>
+      <p>
+        A producer that times out and resends may write the record twice. The idempotent producer, on by default in current clients, attaches a producer id and a per-partition sequence number so the broker discards the duplicate and keeps order across retries. This removes duplicates created by producer retries within one producer session and nothing more: an application that calls <code class="inline-code">send()</code> twice for the same business event still produces two records.
+      </p>
+      <p>
+        Kafka transactions go one step further for the read-process-write loop: the output records and the consumer offsets are committed together, so a stream processor that crashes neither loses nor repeats its output. Readers must set <code class="inline-code">isolation.level=read_committed</code> to hide aborted records, and the default is <code class="inline-code">read_uncommitted</code>. The guarantee stops at Kafka's edge. A consumer that writes to PostgreSQL or calls a payment API is outside the transaction and still needs the inbox from Day 25.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Batching, compression and what a full buffer does to your API</h4>
+      <p>
+        The producer does not send one request per record. It groups records per partition into batches, waits up to <code class="inline-code">linger.ms</code> for a batch to fill, compresses the batch as a unit, and sends it. Larger batches raise throughput and compression ratio at the cost of a few milliseconds of latency, which is almost always the right trade for event pipelines. The part that surprises teams is the failure path. When brokers are slow or unreachable, records accumulate in the producer's memory buffer; once it is full, <code class="inline-code">send()</code> blocks for up to <code class="inline-code">max.block.ms</code> and then throws. A request handler that publishes directly to Kafka therefore stalls and fails when Kafka is unhealthy, which couples API availability to the broker. Publishing through the outbox (Day 25) removes that coupling: the request commits locally, and the relay absorbs the broker outage.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Queue or log: four questions that decide it</h4>
+      <ol class="list-decimal pl-5 space-y-1.5">
+        <li><strong class="text-[var(--foreground)]">Does more than one team consume the same events, or will someone need to replay them?</strong> Yes points to a log. A queue deletes on acknowledgement and has one logical consumer.</li>
+        <li><strong class="text-[var(--foreground)]">Do related events have to be processed in order?</strong> A log gives order per key. A standard queue gives none, and a FIFO queue gives it per message group at lower throughput.</li>
+        <li><strong class="text-[var(--foreground)]">Do tasks vary widely in duration, or need individual retries and delays?</strong> That favours a queue: each message is acknowledged on its own, a slow one does not hold back its neighbours, and per-message delay and redelivery are built in. On a log you build those yourself, as this chapter does.</li>
+        <li><strong class="text-[var(--foreground)]">Who will operate it?</strong> A managed queue needs almost no care. A Kafka cluster needs capacity planning, partition management and upgrades, or a managed service with its own cost. For a few hundred jobs per second with one consumer, the queue is the proportionate choice.</li>
+      </ol>
+      <p>
+        Many systems use both: a log as the durable record of what happened, and queues fed from it for the task-shaped work, such as sending an email, where each job stands alone.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Choosing a partition count with arithmetic</h4>
+      <p>
+        Partitions cap consumer parallelism, so size them from the consumer side. Suppose the peak is 20,000 events per second and one consumer handles an event in 2ms, including its database write: one consumer manages about 500 events per second, so the group needs 40 consumers and therefore at least 40 partitions. Add room for growth and for catching up after an outage and choose 64. Then check the skew: if one customer produces 30% of the events and the key is the customer id, one partition carries 6,000 events per second and its single consumer cannot keep up whatever the total count is. The fix is a finer key (customer plus order), which narrows the ordering guarantee to what the business needs.
+      </p>
+    </div>
+  </section>
+
   <!-- SECTION 2 -->
   <section class="measure space-y-4 text-[var(--muted-foreground)]">
-    <h3 class="section-heading font-bold text-[var(--foreground)]">2. Kafka 4.0 Modernization: KRaft Metadata &amp; KIP-848 Zero-Freeze Rebalancing</h3>
+    <h3 class="section-heading font-bold text-[var(--foreground)]">3. Kafka 4.0 Modernization: KRaft Metadata &amp; KIP-848 Zero-Freeze Rebalancing</h3>
     <p>
       If you still cite "ZooKeeper bottlenecks" or "stop-the-world consumer group rebalances" as inevitable Kafka flaws in a 2026–2027 Staff/EM interview, you sound five years out of date. Apache Kafka 4.0 completed two massive architectural upgrades you should know cold:
     </p>
     <ul class="list-disc pl-5 space-y-2">
       <li><strong class="text-[var(--foreground)]">KRaft (Kafka Raft Metadata Mode):</strong> Completely removed external Apache ZooKeeper clusters by embedding Raft consensus directly inside Kafka controller nodes. Metadata propagates via an internal event log, cutting controller failover from tens of seconds to milliseconds and raising cluster limits from ~200,000 partitions into the <strong>millions</strong> while simplifying operations dramatically.</li>
-      <li><strong class="text-[var(--foreground)]">KIP-848 (Next-Gen Server-Side Consumer Rebalance Protocol):</strong> Under Kafka's legacy client-driven rebalance protocol, rolling a single Kubernetes deployment pod forced <em>every consumer in the group</em> to revoke all partitions, stop processing completely, synchronize with a client leader, and wait to re-acquire partitions—creating recurring 10–30 second lag spikes ("rebalance storms") during normal autoscaling! <strong class="text-[var(--foreground)]">KIP-848 moves assignment calculation to the broker's Group Coordinator</strong> and uses monotonic member epochs: when Pod 10 restarts, <em>only the 2 partitions owned by Pod 10</em> smoothly hand off incrementally while Pods 1–9 keep processing at 100% throughput with <strong>zero global stop-the-world pause</strong>!</li>
+      <li><strong class="text-[var(--foreground)]">KIP-848 (Next-Gen Server-Side Consumer Rebalance Protocol):</strong> Under Kafka's legacy client-driven rebalance protocol, rolling a single Kubernetes deployment pod forced <em>every consumer in the group</em> to revoke all partitions, stop processing completely, synchronize with a client leader, and wait to re-acquire partitions—creating recurring 10–30 second lag spikes ("rebalance storms") during normal autoscaling! <strong class="text-[var(--foreground)]">KIP-848 moves assignment calculation to the broker's Group Coordinator</strong> and uses monotonic member epochs: when Pod 10 restarts, <em>only the 2 partitions owned by Pod 10</em> smoothly hand off incrementally while Pods 1–9 keep processing at 100% throughput with <strong>zero global stop-the-world pause</strong>! One operational detail: the consumer setting <code class="inline-code">group.protocol</code> still defaults to <code class="inline-code">classic</code> in current 4.x clients, so a team gets the new protocol only after setting <code class="inline-code">group.protocol=consumer</code>.</li>
     </ul>
   </section>
 
@@ -184,14 +230,14 @@
 
   <!-- SECTION 3 -->
   <section class="space-y-4">
-    <h3 class="section-heading font-bold">3. Defeating Poison Pills &amp; Backpressure: Non-Blocking Retries, DLQs &amp; Safe Offset Commits</h3>
+    <h3 class="section-heading font-bold">4. Defeating Poison Pills &amp; Backpressure: Non-Blocking Retries, DLQs &amp; Safe Offset Commits</h3>
     <div class="measure space-y-3 text-[var(--muted-foreground)]">
       <p>
         In production streaming pipelines, two operational anti-patterns cause 80% of 3 AM pages:
       </p>
       <ol class="list-decimal pl-5 space-y-2">
         <li><strong class="text-[var(--foreground)]">Head-of-Line Poison-Pill Blocking:</strong> Suppose Partition 7 receives a malformed JSON event (or an upstream user account missing a required tax field) at offset 1,000. If your consumer catches the error and retries offset 1,000 in a loop for 30 minutes without advancing, <strong>every single healthy customer event at offsets 1,001 through 500,000 sits completely frozen behind that one bad event!</strong> Solve this with <strong class="text-[var(--foreground)]">Uber's Non-Blocking Retry + DLQ Architecture</strong> (Figure 27.3): classify errors into <em>Non-Retryable</em> (schema/validation bug &rarr; emit straight to <code class="inline-code">orders.dlq</code> with full exception headers and advance offset immediately) vs. <em>Transient</em> (DB timeout &rarr; emit to <code class="inline-code">orders.retry-1m</code> &rarr; <code class="inline-code">orders.retry-15m</code> &rarr; <code class="inline-code">orders.dlq</code> after max attempts), preserving throughput on the main topic!</li>
-        <li><strong class="text-[var(--foreground)]">Auto-Commit Data Loss &amp; Unbounded Async Fan-Out:</strong> Never enable <code class="inline-code">enable.auto.commit = true</code> on mission-critical streams! Auto-commit advances your offset on a background timer even if your pod crashes before finishing the DB write—silently dropping customer data. Equally fatal: spawning <code class="inline-code">Promise.all(batch.map(...))</code> without bounds over a 500-message batch exhausts Postgres connections and blows past <code class="inline-code">max.poll.interval.ms</code> (triggering fake dead-consumer evictions!). Always use <strong class="text-[var(--foreground)]">bounded worker concurrency + <code class="inline-code">consumer.pause()</code> backpressure</strong>, committing offset <code class="inline-code">N + 1</code> strictly <em>after</em> durable sink persistence (or DLQ handoff) completes!</li>
+        <li><strong class="text-[var(--foreground)]">Auto-Commit Data Loss &amp; Unbounded Async Fan-Out:</strong> Never enable <code class="inline-code">enable.auto.commit = true</code> on mission-critical streams! Auto-commit commits whatever the client has already handed to your code (on the next <code class="inline-code">poll()</code> in the Java client, on a background timer in librdkafka-based clients), so any work still in flight when the commit fires, such as an async fan-out or a slow DB write, is lost if the pod then crashes. Equally fatal: spawning <code class="inline-code">Promise.all(batch.map(...))</code> without bounds over a 500-message batch exhausts Postgres connections and blows past <code class="inline-code">max.poll.interval.ms</code> (triggering fake dead-consumer evictions!). Always use <strong class="text-[var(--foreground)]">bounded worker concurrency + <code class="inline-code">consumer.pause()</code> backpressure</strong>, committing offset <code class="inline-code">N + 1</code> strictly <em>after</em> durable sink persistence (or DLQ handoff) completes!</li>
       </ol>
     </div>
 
@@ -314,7 +360,7 @@
           <tr>
             <th scope="row">Lag spikes during normal deploys</th>
             <td data-label="Cause">Legacy eager rebalance pauses all consumers</td>
-            <td data-label="Fix">Upgrade to Kafka 4.0 KIP-848 server-side incremental rebalancing</td>
+            <td data-label="Fix">Use KIP-848 server-side incremental rebalancing (Kafka 4.0+, <code class="inline-code">group.protocol=consumer</code>)</td>
           </tr>
           <tr>
             <th scope="row">Partition stuck on 1 bad event</th>
@@ -323,7 +369,7 @@
           </tr>
           <tr>
             <th scope="row">Missing events after pod OOM kill</th>
-            <td data-label="Cause"><code class="inline-code">enable.auto.commit=true</code> committed offsets mid-flight</td>
+            <td data-label="Cause"><code class="inline-code">enable.auto.commit=true</code> committed offsets for records still being processed</td>
             <td data-label="Fix">Disable auto-commit; commit offset strictly after DB/Inbox ACID commit</td>
           </tr>
           <tr>
@@ -353,13 +399,14 @@ export async function processMessageSafely(
   commitOffset: (nextOffset: string) =&gt; Promise&lt;void&gt;
 ): Promise&lt;void&gt; {
   const retryCount = Number(msg.headers["x-retry-count"] ?? "0");
+  const baseTopic = msg.topic.replace(/\.retry-(1m|15m)$/, "");
   let parsed: unknown;
 
   try {
     parsed = JSON.parse(msg.value.toString("utf8"));
   } catch (parseErr: any) {
     // Non-retryable poison pill: route straight to DLQ and advance offset!
-    await sendToTopic(producer, `${msg.topic}.dlq`, msg, "JSON_PARSE_ERROR", parseErr.message, retryCount);
+    await sendToTopic(producer, `${baseTopic}.dlq`, msg, "JSON_PARSE_ERROR", parseErr.message, retryCount);
     await commitOffset(String(BigInt(msg.offset) + 1n));
     return;
   }
@@ -370,10 +417,10 @@ export async function processMessageSafely(
     const isTransient = err?.retryable === true;
     const targetTopic =
       !isTransient || retryCount &gt;= 2
-        ? `${msg.topic}.dlq`
+        ? `${baseTopic}.dlq`
         : retryCount === 0
-          ? `${msg.topic}.retry-1m`
-          : `${msg.topic}.retry-15m`;
+          ? `${baseTopic}.retry-1m`
+          : `${baseTopic}.retry-15m`;
 
     await sendToTopic(producer, targetTopic, msg, err?.code ?? "HANDLER_ERR", String(err?.message), retryCount + 1);
   }
@@ -384,11 +431,103 @@ export async function processMessageSafely(
     </div>
   </section>
 
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">5. Running Consumers: Lag Arithmetic, Timeouts, Ordered Parallelism and Retry Delays</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Lag is a queue, so reason about it with rates</h4>
+      <p>
+        Consumer lag is the distance between the newest offset and the group's committed offset. It grows whenever events arrive faster than the group processes them and shrinks only by the difference between the two rates. After a two-hour consumer outage at 500 events per second the backlog is 3.6 million events. If the group can process 1,500 per second while 500 per second keep arriving, the backlog drains at 1,000 per second and takes one hour to clear. If the group's capacity were 600 per second, the same backlog would take ten hours. This is the reason to hold consumer capacity well above the average arrival rate, and to alert on lag expressed as time ("the oldest unprocessed event is 4 minutes old"), which stays meaningful when traffic changes, where a raw message count does not.
+      </p>
+      <p>
+        Lag also has a hard deadline. Once the oldest unprocessed event is older than the topic's retention, the broker deletes it and the group cannot read it. Compare maximum tolerable lag with retention when setting both.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">The settings that cause most incidents</h4>
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="tbl-27-consumer-defaults" class="table-wrapper">
+      <table class="book-table">
+        <caption id="tbl-27-consumer-defaults">Table 27.3. Consumer Settings Behind Most Kafka Incidents (Defaults From the Apache Kafka 4.4 Documentation).</caption>
+        <thead>
+          <tr>
+            <th scope="col">Setting</th>
+            <th scope="col">Default</th>
+            <th scope="col">What It Decides</th>
+            <th scope="col">Typical Incident</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row"><code class="inline-code">max.poll.interval.ms</code></th>
+            <td data-label="Default">300000 (5 minutes)</td>
+            <td data-label="What It Decides">Longest gap allowed between two <code class="inline-code">poll()</code> calls before the member is removed from the group</td>
+            <td data-label="Typical Incident">A slow batch exceeds it; partitions move to another pod, which hits the same slow batch</td>
+          </tr>
+          <tr>
+            <th scope="row"><code class="inline-code">max.poll.records</code></th>
+            <td data-label="Default">500</td>
+            <td data-label="What It Decides">Most records returned by one poll</td>
+            <td data-label="Typical Incident">With the 5-minute limit, each record may average at most 600ms</td>
+          </tr>
+          <tr>
+            <th scope="row"><code class="inline-code">session.timeout.ms</code></th>
+            <td data-label="Default">45000</td>
+            <td data-label="What It Decides">How long missing heartbeats are tolerated</td>
+            <td data-label="Typical Incident">A crashed pod keeps its partitions for up to 45 seconds</td>
+          </tr>
+          <tr>
+            <th scope="row"><code class="inline-code">enable.auto.commit</code> / <code class="inline-code">auto.commit.interval.ms</code></th>
+            <td data-label="Default">true / 5000</td>
+            <td data-label="What It Decides">Whether and how often offsets are committed without your code asking</td>
+            <td data-label="Typical Incident">Offsets committed for records still in flight</td>
+          </tr>
+          <tr>
+            <th scope="row"><code class="inline-code">auto.offset.reset</code></th>
+            <td data-label="Default">latest</td>
+            <td data-label="What It Decides">Where to start when the group has no valid committed offset</td>
+            <td data-label="Typical Incident">A new or long-idle group silently skips everything already in the topic</td>
+          </tr>
+          <tr>
+            <th scope="row"><code class="inline-code">isolation.level</code></th>
+            <td data-label="Default">read_uncommitted</td>
+            <td data-label="What It Decides">Whether records from aborted transactions are visible</td>
+            <td data-label="Typical Incident">A consumer acts on output that the producer later aborted</td>
+          </tr>
+          <tr>
+            <th scope="row"><code class="inline-code">group.protocol</code></th>
+            <td data-label="Default">classic</td>
+            <td data-label="What It Decides">Classic client-side rebalancing or the KIP-848 protocol</td>
+            <td data-label="Typical Incident">A team upgrades brokers to 4.x and still sees stop-the-world rebalances</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Two habits remove most of these. Give each pod a stable <code class="inline-code">group.instance.id</code> (static membership), so that a restart within the session timeout rejoins with the same partitions and causes no rebalance. Commit synchronously when partitions are revoked, and expect a few duplicates after every rebalance anyway, because another consumer may resume from an offset older than the work you had finished.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Parallel work inside one partition without losing order</h4>
+      <p>
+        One slow partition cannot be sped up by adding consumers. The usual technique is a pool of workers inside the consumer: hash each record's key to one worker so that records for the same key stay in order while different keys proceed in parallel. Offsets then complete out of order, so the consumer tracks them and commits only the highest offset below which everything is done. Committing offset 1,050 because record 1,049 finished, while 1,042 is still running, loses 1,042 on a crash.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Retry topics, delays and the dead-letter queue as a product</h4>
+      <p>
+        Kafka has no delayed delivery. A "retry in one minute" topic is an ordinary topic whose consumer checks each record's timestamp and pauses the partition until the delay has passed; because every record in that topic has the same delay, the head of the log is always the next one due. Listing 27.1 derives the retry and dead-letter names from the original topic name, so a record that fails again on <code class="inline-code">orders.retry-1m</code> goes to <code class="inline-code">orders.retry-15m</code> and not to a compounded name.
+      </p>
+      <p>
+        A dead-letter topic that nobody reads is deferred data loss. Carry the original topic, partition, offset, error class and attempt count in headers; alert on the rate of dead-lettered records and not only on their existence; and build the redrive tool, which republishes selected records to the original topic after a fix, before the first incident needs it. Because consumers are idempotent, redriving a record that had in fact succeeded is harmless.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Compacted topics</h4>
+      <p>
+        A topic with <code class="inline-code">cleanup.policy=compact</code> keeps at least the latest record for each key and removes older ones in the background; a record with a null value (a tombstone) deletes the key. That turns a topic into a restorable table of current state, which is how Kafka stores consumer offsets and how stream processors rebuild local state after a restart. Use it for "latest value per entity" data such as profiles or prices, and never for events where every occurrence matters.
+      </p>
+    </div>
+  </section>
+
   <!-- SECTION 4: 20% CODING BLOCK -->
   <section class="space-y-5 pt-4 border-t border-[var(--border)]">
     <div class="measure space-y-2">
-      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~16 Minutes</p>
-      <h3 class="section-heading font-bold">4. Stateful Design #7: K-Way Heap Feed Merge (<code class="inline-code">Design Twitter</code>, LC #355)</h3>
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~17 Minutes</p>
+      <h3 class="section-heading font-bold">6. Stateful Design #7: K-Way Heap Feed Merge (<code class="inline-code">Design Twitter</code>, LC #355)</h3>
       <p class="text-[var(--muted-foreground)]">
         <strong class="text-[var(--foreground)]">Design Twitter (LC #355)</strong> bridges coding interviews straight into Part IV's Global Social Feed System Design (Day 32)! Each user stores their own append-only tweet list tagged with a monotonic counter <code class="inline-code">time</code>, plus a hash set of <code class="inline-code">followees</code>.
       </p>
@@ -496,12 +635,14 @@ class Twitter:
 
   <!-- SECTION 5: RAPID RETENTION CHECK -->
   <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
-    <h3 class="section-heading font-bold">5. 3-Minute Rapid Retention Check</h3>
+    <h3 class="section-heading font-bold">7. 3-Minute Rapid Retention Check</h3>
     <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Why does autoscaling a Kafka consumer group from 12 pods to 24 pods deliver zero speedup on a 12-partition topic?</strong> At most one consumer instance within a Consumer Group can read a given partition simultaneously, leaving the extra 12 pods idle until partition count increases.</li>
       <li><strong class="text-[var(--foreground)]">How does Kafka 4.0's KIP-848 eliminate rolling-deploy lag spikes?</strong> The broker's Group Coordinator incrementally reassigns only the departing pod's partitions using member epochs, letting unaffected pods process continuously without a global stop-the-world pause.</li>
-      <li><strong class="text-[var(--foreground)]">Why must you disable <code class="inline-code">enable.auto.commit</code> on financial or CDC consumers?</strong> Periodic background commits can advance the offset before your DB write finishes—permanently losing messages if the pod crashes mid-batch.</li>
+      <li><strong class="text-[var(--foreground)]">Why must you disable <code class="inline-code">enable.auto.commit</code> on financial or CDC consumers?</strong> Auto-commit can commit offsets for records your code has received but not finished writing; if the pod crashes then, those messages are never redelivered. Commit manually after the durable write.</li>
       <li><strong class="text-[var(--foreground)]">In LC #355, why do we push only 1 tweet per followee into the max-heap initially?</strong> Because each user's tweet list is already sorted chronologically, keeping heap size bounded by <code class="inline-code">F</code> followees (instead of all <code class="inline-code">M</code> historical tweets) delivers <code class="inline-code">O(F + 10 log F)</code> feed assembly.</li>
+      <li><strong class="text-[var(--foreground)]">A topic has replication factor 3, <code class="inline-code">min.insync.replicas=2</code> and producers use <code class="inline-code">acks=all</code>. What happens when two brokers are down?</strong> The remaining replica refuses writes with a not-enough-replicas error and keeps serving reads. No acknowledged record is lost; the topic has chosen consistency over availability, so producers must buffer or fail.</li>
+      <li><strong class="text-[var(--foreground)]">A group processes 1,500 events per second, 500 per second arrive, and the backlog is 3.6 million. How long until it is clear?</strong> It drains at the difference, 1,000 per second, so 3,600 seconds: one hour.</li>
     </ol>
   </section>
 
