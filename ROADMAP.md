@@ -1,8 +1,8 @@
 # Playbook27 — Complete 90-Day Curriculum Map
 
 **Live eBook:** https://aharita.github.io/playbook27/  
-**Edition Status:** Complete `90/90` chapters (`~300,141` pure prose words · `6,378` code lines · `450` custom inline SVGs) · Synced `2026-12-05`  
-**Realistic Pacing:** The target is **`~50–70 min`** of active study a day (reading + 5 diagrams + coding block). Chapters currently run **`25–65 min`** (median `50 min`), and **`62/90`** are at the target; the rest are being deepened part by part. Full calibration mocks (Days 87–89) take **`3–4 hours`** if run live under onsite timers.  
+**Edition Status:** Complete `90/90` chapters (`~302,498` pure prose words · `6,378` code lines · `450` custom inline SVGs) · Synced `2026-12-05`  
+**Realistic Pacing:** The target is **`~50–70 min`** of active study a day (reading + 5 diagrams + coding block). Chapters currently run **`25–65 min`** (median `50 min`), and **`63/90`** are at the target; the rest are being deepened part by part. Full calibration mocks (Days 87–89) take **`3–4 hours`** if run live under onsite timers.  
 **Market Pulse & Weekly Refresh:** See [MARKET_PULSE.md](./MARKET_PULSE.md) and [WEEKLY_REFRESH.md](./WEEKLY_REFRESH.md).
 
 ---
@@ -125,7 +125,7 @@
 
 - [x] **[Day 61](https://aharita.github.io/playbook27/day-61.html):** Production Debugging Playbook #1: Diagnosing CPU Spikes & Tail-Latency p99 Regressions (eBPF Flamegraphs, Lock Contention & GC Pauses) — *Coding: LC #70 Climbing Stairs & LC #198 House Robber* `(~55 min (43m read · 10m code))`
 - [x] **[Day 62](https://aharita.github.io/playbook27/day-62.html):** Production Debugging Playbook #2: Hunting Memory Leaks, Heap Bloat & Connection-Pool Starvation (Node / JVM / Postgres / Redis) — *Coding: LC #213 House Robber II & LC #5 Longest Palindromic Substring* `(~55 min (42m read · 15m code))`
-- [x] **[Day 63](https://aharita.github.io/playbook27/day-63.html):** Production Debugging Playbook #3: Distributed Tracing Forensics (N+1 Fan-Out, Retry Storms, Kubernetes DNS Stalls & Clock Drift) — *Coding: LC #322 Coin Change & LC #139 Word Break* `(~30 min (19m read · 11m code))`
+- [x] **[Day 63](https://aharita.github.io/playbook27/day-63.html):** Production Debugging Playbook #3: Distributed Tracing Forensics (N+1 Fan-Out, Retry Storms, Kubernetes DNS Stalls & Clock Drift) — *Coding: LC #322 Coin Change & LC #139 Word Break* `(~50 min (39m read · 13m code))`
 - [x] **[Day 64](https://aharita.github.io/playbook27/day-64.html):** API Design & Backward Compatibility at Scale: REST vs. gRPC vs. GraphQL, Keyset Cursors, Idempotency & Zero-Breakage Versioning — *Coding: LC #300 Longest Increasing Subsequence* `(~25 min (17m read · 8m code))`
 - [x] **[Day 65](https://aharita.github.io/playbook27/day-65.html):** Modern Testing Strategy & Contract Testing: The Testing Trophy, Ephemeral DB Branches, Pact, Property-Based Fuzzing & Hermetic CI — *Coding: LC #416 Partition Equal Subset Sum* `(~30 min (19m read · 11m code))`
 - [x] **[Day 66](https://aharita.github.io/playbook27/day-66.html):** Chaos Engineering & Fault Injection Game Days: Brownout Latency, Dependency Blackholes, AZ Evacuations & Automated Verification — *Coding: LC #62 Unique Paths & LC #1143 Longest Common Subsequence* `(~30 min (19m read · 11m code))`

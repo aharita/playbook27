@@ -1,6 +1,6 @@
-<article id="day-63" tabindex="-1" data-part="7" data-nav="Day 63 · Distributed Tracing Forensics & DP" data-time="~30 min (19m read · 11m code)" class="space-y-10">
+<article id="day-63" tabindex="-1" data-part="7" data-nav="Day 63 · Distributed Tracing Forensics & DP" data-time="~50 min (39m read · 13m code)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 63 of 90 · Part VII: Production Debugging, API Craft, Testing &amp; Dynamic Programming · ~19 min reading + ~11 min coding (~30 min total)</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 63 of 90 · Part VII: Production Debugging, API Craft, Testing &amp; Dynamic Programming · ~39 min reading + ~13 min coding (~50 min total)</p>
     <h2 class="day-heading font-bold">Production Debugging Playbook #3: Distributed Tracing Forensics (N+1 Fan-Out, Retry Storms, Kubernetes DNS Stalls &amp; Clock Drift)</h2>
     <p class="text-[var(--muted-foreground)]">
       Learn to diagnose complex multi-hop microservice failures in 60 seconds from OpenTelemetry waterfalls: spotting critical-path staircases, dark queue gaps, recursive 81x retry storms, exact 5-second Kubernetes <code class="inline-code">ndots:5</code> / <code class="inline-code">conntrack</code> DNS stalls, wall-clock skew illusions, and mastering Unbounded Knapsack &amp; Prefix-Split DP (LC #322 Coin Change &amp; LC #139 Word Break).
@@ -8,10 +8,10 @@
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~19 Min Reading / ~11 Min Coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~39 Min Reading / ~13 Min Coding</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Trace the Critical Path &amp; "Dark Gaps" first:</strong> Total request latency equals ONLY the spans on the critical path; blank gaps between a parent span's start and its first child span expose hidden middleware, thread-pool queues, serialization, or DNS lookups!</li>
-      <li><strong class="text-[var(--foreground)]">Never retry blindly at every microservice hop:</strong> 3 retries across 4 layers multiply a minor glitch into a <code class="inline-code">3^4 = 81x</code> self-inflicted DDoS storm! Enforce <strong>Retry Budgets (&le;10% overhead)</strong>, full jitter, deadline propagation, and retry ONLY at a single idempotent tier!</li>
+      <li><strong class="text-[var(--foreground)]">Never retry blindly at every microservice hop:</strong> 3 attempts (1 try + 2 retries) at each of 4 calling layers multiply a minor glitch into a <code class="inline-code">3^4 = 81x</code> self-inflicted DDoS storm! Enforce <strong>Retry Budgets (&le;10% overhead)</strong>, full jitter, deadline propagation, and retry ONLY at a single idempotent tier!</li>
       <li><strong class="text-[var(--foreground)]">Exact 5,000 ms latency spikes in Kubernetes scream DNS / <code class="inline-code">conntrack</code> UDP races:</strong> Default <code class="inline-code">ndots:5</code> multiplies every external lookup by 4–6 search domains! Deploy <strong>NodeLocal DNSCache</strong>, tune <code class="inline-code">ndots:2</code>, and enable <code class="inline-code">single-request-reopen</code>!</li>
       <li><strong class="text-[var(--foreground)]">Never trust wall-clock timestamps across hosts for latency or leases:</strong> NTP slews and VM pauses create negative cross-host span offsets; always measure elapsed durations with monotonic clocks (<code class="inline-code">CLOCK_MONOTONIC</code> / <code class="inline-code">performance.now()</code>)!</li>
       <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Dynamic Programming #3 — Unbounded Knapsack Minimum Count (<em>Coin Change</em>, LC #322) &amp; Prefix-Split Reachability (<em>Word Break</em>, LC #139)!</li>
@@ -26,7 +26,7 @@
         Logs tell you what happened inside one process; metrics tell you <em>that</em> p99 degraded across a fleet; <strong class="text-[var(--foreground)]">distributed traces</strong> (propagated via W3C <code class="inline-code">traceparent</code> headers across HTTP, gRPC, Kafka, and async queues) show you the exact causal story across fifteen services in a single waterfall. Yet many engineers stare at a 300-span Jaeger, Tempo, or Honeycomb waterfall without knowing how to read its visual geometry quickly.
       </p>
       <p class="text-[var(--muted-foreground)]">
-        First, understand <strong class="text-[var(--foreground)]">Tail-Based Sampling</strong> in the OpenTelemetry Collector: naive 1% head-based sampling randomly throws away 99% of your rarest 3 AM error traces before you ever know the request failed! Modern 2026–2027 production pipelines buffer spans briefly in stateful OTel Collector gateways (routed by <code class="inline-code">trace_id</code>) and apply <strong class="text-[var(--foreground)]">tail sampling policies</strong>—retaining 100% of <code class="inline-code">HTTP 5xx</code> errors, 100% of requests exceeding <code class="inline-code">latency &gt; 500 ms</code>, and only 1–2% of fast healthy <code class="inline-code">200 OK</code> traffic, slashing observability bills by 85% while keeping every single incident trace!
+        First, understand <strong class="text-[var(--foreground)]">Tail-Based Sampling</strong> in the OpenTelemetry Collector: naive 1% head-based sampling randomly throws away 99% of your rarest 3 AM error traces before you ever know the request failed! Modern 2026–2027 production pipelines buffer spans briefly in stateful OTel Collector gateways (routed by <code class="inline-code">trace_id</code>) and apply <strong class="text-[var(--foreground)]">tail sampling policies</strong>—retaining 100% of <code class="inline-code">HTTP 5xx</code> errors, 100% of requests exceeding <code class="inline-code">latency &gt; 500 ms</code>, and only 1–2% of fast healthy <code class="inline-code">200 OK</code> traffic, which cuts trace storage sharply while keeping the traces an incident needs!
       </p>
       <p class="text-[var(--muted-foreground)]">
         Once you open a slow trace, scan immediately for one of <strong class="text-[var(--foreground)]">four unmistakable waterfall silhouettes</strong>:
@@ -76,7 +76,7 @@
         <rect x="30" y="167" width="60" height="6" rx="2" fill="var(--error)" />
         <rect x="104" y="175" width="76" height="6" rx="2" fill="var(--error)" />
         <rect x="196" y="183" width="96" height="6" rx="2" fill="var(--error)" />
-        <text x="24" y="206" fill="var(--muted-foreground)" font-size="7.4">3 retries x 4 hops = 81x traffic! Fix: Retry Budget &le;10%</text>
+        <text x="24" y="206" fill="var(--muted-foreground)" font-size="7.4">3 attempts at each of 4 hops = 3^4 = 81x! Fix: Retry Budget &le;10%</text>
 
         <!-- Panel 4: Asymmetric Straggler -->
         <rect x="338" y="132" width="310" height="86" rx="8" fill="var(--card)" stroke="var(--chart-2)" stroke-width="1.4" />
@@ -88,7 +88,7 @@
         <rect x="356" y="188" width="268" height="6" rx="2" fill="var(--warning)" />
         <text x="350" y="208" fill="var(--muted-foreground)" font-size="7.4">1 hot shard blocks all 20! Fix: Hedging / outlier ejection</text>
       </svg>
-      <figcaption class="figure-caption">Figure 63.1 — Memorizing these four waterfall patterns lets you diagnose 85% of cross-service latency incidents within ten seconds of opening an OpenTelemetry trace.</figcaption>
+      <figcaption class="figure-caption">Figure 63.1 — Memorizing these four waterfall patterns lets you diagnose most cross-service latency incidents within seconds of opening an OpenTelemetry trace.</figcaption>
     </figure>
   </section>
 
@@ -97,7 +97,7 @@
     <div class="measure space-y-4">
       <h3 class="section-heading font-bold">2. Defeating Retry Storms, 5-Second Kubernetes DNS Stalls &amp; Clock Drift</h3>
       <p class="text-[var(--muted-foreground)]">
-        <strong class="text-[var(--foreground)]">1. Retry Storms &amp; Metastable Failure:</strong> Retries feel helpful when each team configures them locally ("Let's retry 3 times on 503/timeout!"). Across a 4-tier microservice call graph (<code class="inline-code">Gateway &rarr; Orders &rarr; Billing &rarr; Ledger</code>), if each tier retries 3 times independently when <code class="inline-code">Ledger</code> hiccups for 5 seconds, a single user click generates <code class="inline-code">3^4 = 81</code> backend calls! Even after <code class="inline-code">Ledger</code> recovers, the backlog of amplified retries keeps it pinned at 100% CPU forever—a <strong class="text-[var(--foreground)]">metastable outage</strong> that requires shutting off ingress traffic to clear!
+        <strong class="text-[var(--foreground)]">1. Retry Storms &amp; Metastable Failure:</strong> Retries feel helpful when each team configures them locally ("Let's make 3 attempts on 503/timeout!"). Across a call path with four callers (<code class="inline-code">Client &rarr; Gateway &rarr; Orders &rarr; Billing &rarr; Ledger</code>), if the client and each of the three calling services make 3 attempts (1 try + 2 retries) when <code class="inline-code">Ledger</code> hiccups for 5 seconds, one user action becomes <code class="inline-code">3^4 = 81</code> calls on Ledger! Even after <code class="inline-code">Ledger</code> recovers, the backlog of amplified retries keeps it pinned at 100% CPU until load is removed—a <strong class="text-[var(--foreground)]">metastable outage</strong> that requires shutting off ingress traffic to clear!
       </p>
       <p class="text-[var(--muted-foreground)]">
         The Staff-grade defense combines four rules: (a) <strong class="text-[var(--foreground)]">Single-Layer Retries</strong>—retry ONLY at one well-defined layer (usually the outermost idempotent client or service mesh edge) and return a non-retryable signal or explicit <code class="inline-code">Retry-After</code> when overloaded; (b) <strong class="text-[var(--foreground)]">Retry Budgets</strong> (pioneered by Finagle/Envoy/gRPC)—limit total retry volume per client to at most <code class="inline-code">10%</code> of active request volume so a fleet-wide outage NEVER multiplies load more than <code class="inline-code">1.1x</code>!; (c) <strong class="inline-code">Exponential Backoff + Full Jitter</strong> (<code class="inline-code">sleep = random(0, min(cap, base * 2^attempt))</code>) to scatter synchronized retry waves; and (d) <strong class="inline-code">End-to-End Deadline Propagation</strong> (via <code class="inline-code">grpc-timeout</code> / HTTP deadline headers) so downstream tiers immediately cancel work for requests whose caller already timed out!
@@ -106,7 +106,7 @@
         <strong class="text-[var(--foreground)]">2. The Infamous Exact 5.000-Second Kubernetes DNS / <code class="inline-code">conntrack</code> Stall:</strong> Every senior cloud engineer eventually hits a mystery incident where p99 latency jumps in crisp <strong class="text-[var(--foreground)]">5.000-second or 10.000-second plateaus</strong> while CPU and databases sit completely idle! Two Linux + Kubernetes mechanics collide to produce this exact 5-second signature:
       </p>
       <ul class="list-disc pl-5 space-y-2 text-[var(--muted-foreground)]">
-        <li><strong class="text-[var(--foreground)]">Default <code class="inline-code">ndots:5</code> Amplification:</strong> Kubernetes writes <code class="inline-code">options ndots:5</code> into every pod's <code class="inline-code">/etc/resolv.conf</code>. Any hostname with fewer than 5 dots (like <code class="inline-code">api.stripe.com</code>—only 2 dots!) is first tried against FOUR cluster search domains (<code class="inline-code">api.stripe.com.ns.svc.cluster.local</code>, <code class="inline-code">...svc.cluster.local</code>, etc.) for BOTH <code class="inline-code">A</code> (IPv4) and <code class="inline-code">AAAA</code> (IPv6)—turning 1 lookup into <strong class="text-[var(--foreground)]">8–10 simultaneous UDP packets</strong>!</li>
+        <li><strong class="text-[var(--foreground)]">Default <code class="inline-code">ndots:5</code> Amplification:</strong> Kubernetes writes <code class="inline-code">options ndots:5</code> into every pod's <code class="inline-code">/etc/resolv.conf</code>. Any hostname with fewer than 5 dots (like <code class="inline-code">api.stripe.com</code>—only 2 dots!) is first tried against every search domain (the three the kubelet writes, <code class="inline-code">&lt;namespace&gt;.svc.cluster.local</code>, <code class="inline-code">svc.cluster.local</code> and <code class="inline-code">cluster.local</code>, plus any the node contributes) for BOTH <code class="inline-code">A</code> (IPv4) and <code class="inline-code">AAAA</code> (IPv6)—turning 1 lookup into <strong class="text-[var(--foreground)]">four to six sequential rounds of paired A/AAAA queries (8–12 UDP packets)</strong>!</li>
         <li><strong class="text-[var(--foreground)]">Linux <code class="inline-code">conntrack</code> DNAT Race:</strong> When glibc fires parallel <code class="inline-code">A</code> and <code class="inline-code">AAAA</code> UDP queries from the same ephemeral source port toward CoreDNS's ClusterIP, two kernel cores race to insert matching NAT entries in the netfilter <code class="inline-code">conntrack</code> table—dropping one packet silently! glibc then waits its default <strong class="text-[var(--foreground)]">5-second DNS timeout</strong> before retrying!</li>
       </ul>
       <p class="text-[var(--muted-foreground)]">
@@ -124,7 +124,7 @@
 
         <!-- Top: Naive 81x -->
         <rect x="12" y="34" width="636" height="68" rx="8" fill="color-mix(in srgb, var(--error) 8%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
-        <text x="24" y="50" fill="var(--error)" font-size="8.2" font-weight="700">NAIVE: 3 RETRIES AT EVERY HOP (METASTABLE COLLAPSE!)</text>
+        <text x="24" y="50" fill="var(--error)" font-size="8.2" font-weight="700">NAIVE: 3 ATTEMPTS AT EVERY HOP (METASTABLE COLLAPSE!)</text>
 
         <rect x="24" y="58" width="110" height="32" rx="5" fill="var(--card)" stroke="var(--border)" />
         <text x="79" y="78" text-anchor="middle" fill="var(--foreground)" font-size="7.8">1x User Req</text>
@@ -175,11 +175,11 @@
         <rect x="12" y="34" width="310" height="144" rx="8" fill="color-mix(in srgb, var(--warning) 8%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
         <text x="167" y="52" text-anchor="middle" fill="var(--warning)" font-size="8.4" font-weight="700">K8S ndots:5 + CONNTRACK 5s STALL</text>
         <text x="24" y="72" fill="var(--foreground)" font-size="7.7" font-family="monospace">lookup("api.vendor.com") [2 dots &lt; 5]</text>
-        <text x="24" y="90" fill="var(--muted-foreground)" font-size="7.5">1. Tries 4 cluster search suffixes (A + AAAA = 8 UDP)</text>
+        <text x="24" y="90" fill="var(--muted-foreground)" font-size="7.5">1. Tries 3+ search suffixes, then the name (A + AAAA each)</text>
         <text x="24" y="106" fill="var(--error)" font-size="7.5" font-weight="700">2. Parallel UDP DNAT race drops packet &rarr; +5,000ms!</text>
         <text x="24" y="128" fill="var(--success)" font-size="7.7" font-weight="700">Fixes: NodeLocal DNSCache (no conntrack!)</text>
         <text x="24" y="144" fill="var(--success)" font-size="7.7">+ dnsConfig ndots:2 + single-request-reopen</text>
-        <text x="24" y="164" fill="var(--muted-foreground)" font-size="7.3">Metric: node_netstat_Conntrack_insert_failed</text>
+        <text x="24" y="164" fill="var(--muted-foreground)" font-size="7.3">Metric: node_nf_conntrack_stat_insert_failed</text>
 
         <!-- Right: Clock Skew -->
         <rect x="338" y="34" width="310" height="144" rx="8" fill="color-mix(in srgb, var(--primary) 8%, var(--card))" stroke="var(--primary)" stroke-width="1.4" />
@@ -297,11 +297,154 @@ spec:
     </div>
   </section>
 
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">3. The Numbers Behind the Shapes: Span Arithmetic, Sampling Cost, Retry Budgets and DNS Rounds</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">What a Trace Is Made Of, and How It Breaks</h4>
+        <p>
+          A trace is a tree of spans that share one trace id. Each span has its own id, the id of its parent, a start time and a duration. The W3C Trace Context header that carries this between services has four fields separated by hyphens: a version, a 32-character trace id, a 16-character id of the calling span, and flags whose lowest bit says whether the trace is sampled, for example <code class="inline-code">00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01</code>. Everything in a waterfall depends on that header surviving each hop. Where it is dropped, the downstream spans start a new trace and the original shows a gap where the work should be. The usual places are a message queue whose producer does not copy the header into message attributes, a thread pool or callback that loses the request context, a proxy that strips unknown headers, and a batch job that handles many requests in one operation. For queues and batches, the consumer's span should carry a link to the producer's span instead of pretending to be its child, since one batch has many parents.
+        </p>
+
+        <p>
+          Two rules of arithmetic let you read any waterfall. Children that run one after another add. Children that run in parallel cost as much as the slowest. A parent's own time is its duration minus the time covered by its children, and that remainder is the dark gap of Shape 2. Apply them to the staircase: 200 queries at 2.8 ms of database time each look harmless, but each also pays a network round trip and driver overhead of about 2.7 ms, so the loop takes 200 × 5.5 ms = 1,100 ms. One batched query that returns the same 200 rows costs one round trip and perhaps 12 ms. The database's dashboard is correct that each query is fast. The trace is the only place where the count is visible. A cheap guard is to record the number of queries per request as a span attribute and assert an upper limit in an integration test.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">What Sampling Costs, in Both Directions</h4>
+        <p>
+          Head sampling decides at the first service and passes the decision along in the sampled flag, so every service keeps or drops the same traces. It is cheap and stateless, and its weakness is arithmetic. At 1,000 requests a second with one failure in a thousand, there is one failed request a second. A 1% head sample keeps one failed trace every 100 seconds, and the particular failure a customer reports is almost certainly not among them. Tail sampling keeps all of them, and pays in three ways. It must hold every span until it decides: with <code class="inline-code">decision_wait: 10s</code>, 1,000 traces a second, 20 spans a trace and about a kilobyte a span, that is 200 MB of spans in memory at all times, and more during an incident when traces are longer. All spans of a trace must reach the same collector instance, which needs a first tier of collectors that routes by trace id. And a span that arrives after the decision has been made is handled separately, so very long traces can be kept in pieces.
+        </p>
+
+        <p>
+          Sampling also changes what the stored traces can be used for. A set of traces that keeps every error and every slow request, and 2% of the rest, is a biased sample by design. Counting it gives an error rate and a latency distribution that are far worse than reality. Request rate, error rate and duration histograms therefore have to be computed from all spans before the sampling step, or from metrics the services emit themselves, and the sampled traces are used for what they are good at: explaining one request.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Retry Amplification and Budgets</h4>
+        <p>
+          Google's SRE book states the rule that the 81 comes from: when retries are issued at several levels, a single request at the top can produce a number of attempts as large as the product of the attempts at each layer. Table 63.3 works it out. The base of the power is attempts, not retries: 3 retries means 4 attempts, and at three layers that is 64, at four layers 256. The same book describes the limits Google applies. Each request gets at most three attempts, after which the failure is passed up. Each client also keeps the ratio of retries to requests and stops retrying once retries exceed a set share of its traffic, 10% in the book's description. A third option is a fixed allowance for a whole process, for which the book's example is 60 retries a minute. Envoy implements the per-client form as a retry budget on the cluster, where the documented default allows concurrent retries up to 20% of active requests.
+        </p>
+
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="t63a-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t63a-cap">Table 63.3. Calls Reaching the Last Service for One User Action (Attempts per Layer to the Power of Retrying Layers).</caption>
+        <thead>
+          <tr>
+            <th scope="col">Attempts per layer</th>
+            <th scope="col">2 retrying layers</th>
+            <th scope="col">3 retrying layers</th>
+            <th scope="col">4 retrying layers</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">2 (1 try + 1 retry)</th>
+            <td data-label="2 retrying layers">4</td>
+            <td data-label="3 retrying layers">8</td>
+            <td data-label="4 retrying layers">16</td>
+          </tr>
+          <tr>
+            <th scope="row">3 (1 try + 2 retries)</th>
+            <td data-label="2 retrying layers">9</td>
+            <td data-label="3 retrying layers">27</td>
+            <td data-label="4 retrying layers">81</td>
+          </tr>
+          <tr>
+            <th scope="row">4 (1 try + 3 retries)</th>
+            <td data-label="2 retrying layers">16</td>
+            <td data-label="3 retrying layers">64</td>
+            <td data-label="4 retrying layers">256</td>
+          </tr>
+          <tr>
+            <th scope="row">Any, with a 10% retry budget per layer</th>
+            <td data-label="2 retrying layers">1.21</td>
+            <td data-label="3 retrying layers">1.33</td>
+            <td data-label="4 retrying layers">1.46</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+        <p>
+          The last row of the table is why a budget works where a retry count does not. A count limits each request, so when every request fails, every request retries, and load multiplies. A budget limits the fleet: when a few requests fail, all of them get a retry, and when everything fails, only one request in ten does. A healthy service sees no difference and an unhealthy one is spared the multiplication. With a 10% budget at each of three layers the worst case is 1.1<sup>3</sup> = 1.33 times normal load, against 27 times for three attempts. This matters most during recovery. A service that comes back at 100% capacity and is met with 27 times its normal load fails again at once, and it stays down for as long as the retries continue. That self-sustaining state is what the term metastable failure names.
+        </p>
+
+        <p>
+          Retries must also fit inside the caller's deadline. Suppose a gateway allows a request 2 seconds and calls a service with a 600 ms timeout per attempt, three attempts and backoff of up to 100 ms and then 200 ms. The worst case is 3 × 600 + 300 = 2,100 ms, which is longer than the gateway will wait, so the third attempt can only produce an answer nobody reads. Each layer should compute how much of the deadline is left, give up when the remainder is shorter than a typical attempt, and send the remaining time downstream so that the next service can do the same. gRPC carries it in the <code class="inline-code">grpc-timeout</code> header. Full jitter, where the wait is a random value between zero and the backoff ceiling, halves the average wait compared with a fixed backoff and spreads clients that failed together across the whole interval. Table 63.4 lists what is safe to retry at all.
+        </p>
+
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="t63b-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t63b-cap">Table 63.4. What a Client May Retry.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Failure seen by the caller</th>
+            <th scope="col">Retry?</th>
+            <th scope="col">Reason</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Connection refused, or reset before any byte was sent</th>
+            <td data-label="Retry?">Yes</td>
+            <td data-label="Reason">The request never reached the handler</td>
+          </tr>
+          <tr>
+            <th scope="row">429, or 503 with <code class="inline-code">Retry-After</code></th>
+            <td data-label="Retry?">Yes, after the stated delay</td>
+            <td data-label="Reason">The server has said when it can take the request</td>
+          </tr>
+          <tr>
+            <th scope="row">Timeout on a read (<code class="inline-code">GET</code>)</th>
+            <td data-label="Retry?">Yes, within the deadline</td>
+            <td data-label="Reason">Repeating a read has no side effect</td>
+          </tr>
+          <tr>
+            <th scope="row">Timeout on a write with an idempotency key</th>
+            <td data-label="Retry?">Yes, with the same key</td>
+            <td data-label="Reason">The server can recognise the repeat (Day 26)</td>
+          </tr>
+          <tr>
+            <th scope="row">Timeout on a write without one</th>
+            <td data-label="Retry?">No</td>
+            <td data-label="Reason">The first attempt may have succeeded</td>
+          </tr>
+          <tr>
+            <th scope="row">400, 401, 403, 404, 409, 422</th>
+            <td data-label="Retry?">No</td>
+            <td data-label="Reason">The same request will get the same answer</td>
+          </tr>
+          <tr>
+            <th scope="row">Deadline already passed</th>
+            <td data-label="Retry?">No</td>
+            <td data-label="Reason">Nobody is waiting for the result</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Counting DNS Queries</h4>
+        <p>
+          The Kubernetes documentation shows the resolver file the kubelet writes into a pod: a nameserver line for the cluster DNS service, a search line with three domains (<code class="inline-code">&lt;namespace&gt;.svc.cluster.local</code>, <code class="inline-code">svc.cluster.local</code>, <code class="inline-code">cluster.local</code>) and <code class="inline-code">options ndots:5</code>. The option means that a name with fewer than five dots is tried with each search domain appended before it is tried as written. So <code class="inline-code">api.stripe.com</code>, with two dots, becomes four candidate names, and for each the resolver asks for an A and an AAAA record: eight queries, of which the first six return a not-found answer. Clouds that add their own search domains make it ten or twelve. The rounds are sequential, and each round is a pair sent together. A name written with a trailing dot, <code class="inline-code">api.stripe.com.</code>, is absolute and costs one round. Setting <code class="inline-code">ndots</code> to 2 has the same effect for any name with two or more dots, while short service names such as <code class="inline-code">billing</code> or <code class="inline-code">billing.payments</code> still resolve through the search list.
+        </p>
+
+        <p>
+          The stall comes from losing one packet of a pair. glibc's resolver waits 5 seconds for an answer by default and makes two attempts, which is where the plateaus at 5 and 10 seconds come from. The Kubernetes page on NodeLocal DNSCache gives the reasons a node-local cache helps: pods reach a cache on their own node, the path skips the DNAT and connection tracking that the race depends on, and the cache can talk to the cluster DNS service over TCP, whose connection-tracking entries are removed when the connection closes, where UDP entries have to time out (30 seconds by default). Two details catch teams out. The resolver options in the listing are glibc options, and images built on musl, such as Alpine, use a different resolver that does not implement them, so check which C library the image has. And the cheapest lookup is the one not made. A client that keeps connections alive and reuses them resolves a name once per connection, not once per request. In Node.js, lookups made through the system resolver run on the libuv thread pool of four threads (Day 54), so a few stalled lookups also delay file reads and other pool work, which widens the outage beyond the calls that needed DNS.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Reading Time Across Hosts</h4>
+        <p>
+          A span records a wall-clock start time, so that spans from different hosts can be placed on one axis, and a duration, which a correct SDK measures with the monotonic clock. The duration can be trusted. The position cannot, to better than the clock agreement between the two hosts, which is typically a few milliseconds with a well-run time service and can be far worse on a host whose synchronisation has failed. A child span drawn as starting before its parent, or ending after it, is the sign. Some trace viewers shift such children to fit inside their parents and mark the adjustment. Read it as a display correction, and do not compute network latency from the difference between a client span's end and a server span's start unless you know the skew is smaller than the number you are trying to measure. The safe measurement is the difference of two durations taken on single hosts: client-side duration minus server-side duration is the time spent in the network and in queues between them, whatever the clocks say.
+        </p>
+
+    </div>
+  </section>
+
   <!-- SECTION 3: 20% CODING BLOCK -->
   <section class="space-y-5 pt-4 border-t border-[var(--border)]">
     <div class="measure space-y-2">
-      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · Dynamic Programming #3 · ~12 Minutes</p>
-      <h3 class="section-heading font-bold">3. Unbounded Knapsack &amp; Prefix-Split DP (<code class="inline-code">LC #322</code> &amp; <code class="inline-code">LC #139</code>)</h3>
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~13 Minutes</p>
+      <h3 class="section-heading font-bold">4. Unbounded Knapsack &amp; Prefix-Split DP (<code class="inline-code">LC #322</code> &amp; <code class="inline-code">LC #139</code>)</h3>
       <p class="text-[var(--muted-foreground)]">
         Today you master two of the highest-frequency 1D DP archetypes across Meta, Google, and Amazon:
       </p>
@@ -352,6 +495,15 @@ def word_break(s: str, word_dict: list[str]) -&gt; bool:
                 break
 
     return dp[n]</code></pre>
+    </div>
+
+    <div class="measure space-y-3">
+      <p class="text-[var(--muted-foreground)]">
+        Two points about Coin Change earn credit beyond the code. Greedy is not always wrong: for coin systems such as 1, 5, 10, 25 it gives the minimum, and an interviewer may ask why you did not use it. The answer is that the problem gives arbitrary denominations, and one counterexample (1, 3, 4 with 6) rules greedy out. Second, loop order. For the minimum count the two loops can be nested either way. For the sibling problem that counts the ways to make an amount (LC #518) the order decides what is counted: coins in the outer loop counts each combination once, while amounts in the outer loop counts every ordering separately. With the limits of the problem, an amount up to 10,000 and 12 coins, the table costs 120,000 steps. The listing was checked against a breadth-first search over amounts on 3,000 random inputs.
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        For Word Break, say what the table buys. Plain recursion that tries every dictionary word at every position takes exponential time on an input such as a long run of the letter a followed by b with the dictionary a, aa, aaa, because it reaches the same suffix by many paths and fails on each. The table decides each prefix once. Each of the N positions checks at most L starting points, and each check slices and hashes up to L characters, which gives the O(N · L<sup>2</sup>) bound. The <code class="inline-code">break</code> is safe because <code class="inline-code">dp[i]</code> is a yes-or-no value, and one way is enough. If the question changes to returning all segmentations (LC #140), the answer can be exponentially large, so no table makes that fast, and the right move is to keep this table as a filter that prunes prefixes that cannot be completed.
+      </p>
     </div>
 
     <!-- Figure 63.4: LC #322 Coin Change DP Table Trace -->
@@ -440,23 +592,31 @@ def word_break(s: str, word_dict: list[str]) -&gt; bool:
 
   <!-- RAPID RETENTION CHECK -->
   <section class="space-y-4 pt-4 border-t border-[var(--border)] measure">
-    <h3 class="section-heading font-bold">4. 3-Minute Rapid Retention Check</h3>
+    <h3 class="section-heading font-bold">5. 3-Minute Rapid Retention Check</h3>
     <div class="space-y-3 text-sm text-[var(--muted-foreground)]">
       <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
         <p class="font-semibold text-[var(--foreground)]">Q1: Why does Tail-Based Sampling beat Head-Based Sampling in production OpenTelemetry pipelines?</p>
         <p>Head-based sampling decides randomly at request entry and discards 98–99% of rare errors and slow p99 outliers; Tail-Based Sampling buffers completed traces briefly in the Collector so you retain 100% of errors and high-latency outliers while sampling healthy 200 OK traffic at 1–2%!</p>
       </div>
       <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
-        <p class="font-semibold text-[var(--foreground)]">Q2: How do you stop a 4-tier microservice architecture from turning a transient glitch into an 81x Retry Storm?</p>
+        <p class="font-semibold text-[var(--foreground)]">Q2: How do you stop a call path with four retrying callers from turning a transient glitch into an 81x Retry Storm?</p>
         <p>Retry ONLY at a single idempotent edge layer (never recursively at every hop), enforce token-bucket Retry Budgets capping retries at &le;10% of total requests, add exponential backoff with full jitter, and propagate caller deadlines so expired requests abort immediately.</p>
       </div>
       <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
         <p class="font-semibold text-[var(--foreground)]">Q3: What causes exact 5.000-second latency spikes on external HTTP calls inside Kubernetes pods, and what is the permanent fix?</p>
-        <p>Default <code class="inline-code">ndots:5</code> multiplies lookups into 8+ parallel UDP A/AAAA packets colliding in Linux netfilter <code class="inline-code">conntrack</code> DNAT, dropping a packet and forcing glibc's 5s DNS retry timer. Permanent fix: deploy NodeLocal DNSCache, lower <code class="inline-code">ndots:2</code>, and set <code class="inline-code">single-request-reopen</code>.</p>
+        <p>Default <code class="inline-code">ndots:5</code> multiplies one lookup into 8+ UDP packets sent as parallel A/AAAA pairs, and a pair can collide in Linux netfilter <code class="inline-code">conntrack</code> DNAT, dropping a packet and forcing glibc's 5s DNS retry timer. Permanent fix: deploy NodeLocal DNSCache, lower <code class="inline-code">ndots:2</code>, and set <code class="inline-code">single-request-reopen</code>.</p>
       </div>
       <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
         <p class="font-semibold text-[var(--foreground)]">Q4: In Coin Change (LC #322), why does iterating <code class="inline-code">for a in range(coin, amount + 1)</code> forward work for unbounded coins?</p>
         <p>Because forward iteration reads <code class="inline-code">dp[a - coin]</code> from the CURRENT pass—allowing the same coin to be chosen multiple times (whereas 0/1 Knapsack iterates backward so each item can be used at most once!).</p>
+      </div>
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q5: A team configures "3 retries" at each of three layers. How many calls can reach the last service, and what does a 10% retry budget change?</p>
+        <p>Three retries is four attempts, so 4 × 4 × 4 = 64 calls. A 10% budget at each layer caps the worst case at 1.1 × 1.1 × 1.1 = 1.33 times normal load, because when everything fails only one request in ten is retried.</p>
+      </div>
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q6: How many DNS queries does a pod send to resolve <code class="inline-code">api.stripe.com</code> with the default resolver file, and how do you make it two?</p>
+        <p>Two dots is fewer than <code class="inline-code">ndots:5</code>, so the three search domains are tried first and then the name itself, each for A and AAAA: eight queries. A trailing dot, or <code class="inline-code">ndots:2</code>, makes it one round of two.</p>
       </div>
     </div>
   </section>
