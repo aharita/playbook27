@@ -1,14 +1,14 @@
-<article id="day-52" tabindex="-1" data-part="6" data-nav="Day 52 · PR Audit #2: Payment Webhook & Outbox" data-time="~30 min (18m read · 12m code)" class="space-y-10">
+<article id="day-52" tabindex="-1" data-part="6" data-nav="Day 52 · PR Audit #2: Payment Webhook & Outbox" data-time="~50 min (35m read · 13m code)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 52 of 90 · Part VI: Brownfield Reviews, Concurrency &amp; Intervals/Heaps · ~18 min reading + ~12 min coding (~30 min total)</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 52 of 90 · Part VI: Brownfield Reviews, Concurrency &amp; Intervals/Heaps · ~35 min reading + ~13 min coding (~50 min total)</p>
     <h2 class="day-heading font-bold">Live Code Review Workshop #2: Auditing a Payment Webhook, Ledger &amp; Outbox PR (Replay Attacks, Rounding &amp; Non-Atomic Writes)</h2>
     <p class="text-[var(--muted-foreground)]">
-      Master Stripe, Square, and fintech Staff/EM code reviews: catching nine catastrophic payment defects hidden inside a 45-line webhook handler (timing-attack HMAC <code class="inline-code">===</code>, parsed-body signature bugs, missing replay windows, IEEE 754 float-penny drift, dual-write DB/Kafka corruption, and out-of-order state regressions) plus Interval Scheduling (LC #253 &amp; LC #435).
+      Master Stripe, Square, and fintech Staff/EM code reviews: catching nine catastrophic payment defects hidden inside a 34-line webhook handler (timing-attack HMAC <code class="inline-code">===</code>, parsed-body signature bugs, missing replay windows, IEEE 754 float-penny drift, dual-write DB/Kafka corruption, and out-of-order state regressions) plus Interval Scheduling (LC #253 &amp; LC #435).
     </p>
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~18 Min Reading / ~12 Min Coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~35 Min Reading / ~13 Min Coding</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Verify webhook HMACs over raw unparsed bytes using constant-time equality:</strong> Computing HMAC over <code class="inline-code">JSON.stringify(req.body)</code> fails silently on whitespace/key-order differences, comparing with <code class="inline-code">===</code> leaks signature bytes via timing side-channels (use <code class="inline-code">crypto.timingSafeEqual</code>!), and omitting a 300-second timestamp check allows infinite webhook replay attacks!</li>
       <li><strong class="text-[var(--foreground)]">Never process money with JavaScript <code class="inline-code">Number</code> floats:</strong> Expressions like <code class="inline-code">amount * 0.029</code> suffer IEEE 754 binary rounding drift and create unbalanced multi-leg journal entries; parse strictly integer minor units (<code class="inline-code">BigInt</code>) and assign the remainder leg deterministically (<code class="inline-code">merchant = gross - fee</code>)!</li>
@@ -25,7 +25,7 @@
       Payment webhook handlers sit at the single most treacherous boundary in backend engineering: untrusted public internet HTTP traffic triggering irreversible financial credits, merchant payouts, and downstream fulfillment! Unlike an internal microservice bug that merely throws HTTP 500, a flawed webhook handler lets attackers <strong class="text-[var(--foreground)]">forge fake <code class="inline-code">payment.succeeded</code> events, double-credit wallets on retries, leak pennies across thousands of split invoices, or silently drop paid orders during Kafka hiccups</strong>.
     </p>
     <p>
-      Read <strong class="text-[var(--foreground)]">Listing 52.1</strong> carefully using yesterday's 4-Pass Severity Funnel (Security &rarr; Atomicity/Idempotency &rarr; Money Math &rarr; Operational Reliability) and identify all nine production defects before inspecting our line-by-line audit!
+      Read <strong class="text-[var(--foreground)]">Listing 52.1</strong> carefully using a payments-specific variant of yesterday's severity-first funnel (Security &rarr; Atomicity/Idempotency &rarr; Money Math &rarr; Operational Reliability) and identify all nine production defects before inspecting our line-by-line audit!
     </p>
 
     <!-- Listing 52.1: Flawed Payment Webhook PR -->
@@ -59,7 +59,7 @@ export async function handlePaymentWebhook(req: Request, res: Response, db: Db, 
       [merchantNet, data.merchant_id]);
     await db.execute("INSERT INTO processed_webhooks (id) VALUES ($1)", [event_id]);
 
-    // BUG 7 &amp; 8: Dual-write outside transaction + slow sync email risks Stripe 5s timeout -&gt; infinite retry!
+    // BUG 7 &amp; 8: Dual-write outside transaction + slow sync email: the provider times out, its retry is deduped by the row above, so a failed publish or receipt is never re-sent!
     await kafka.publish("orders.paid", { orderId: data.order_id, merchantNet });
     await sendReceiptPdfEmail(data.customer_email, data.order_id);
   }
@@ -110,17 +110,17 @@ export async function handlePaymentWebhook(req: Request, res: Response, db: Db, 
         <text x="576" y="115" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.7">Eliminates parallel</text>
         <text x="576" y="129" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.7">double-credit race!</text>
       </svg>
-      <figcaption><strong>Figure 52.1.</strong> Note the dual secret-rotation detail for Staff reviews: always accept an <em>array</em> of active webhook secrets (<code class="inline-code">[currentSecret, previousSecret]</code>) during 24-hour key rotations so zero legitimate webhooks fail with HTTP 401 mid-rotation!</figcaption>
+      <figcaption><strong>Figure 52.1.</strong> Note the dual secret-rotation detail for Staff reviews: always accept an <em>array</em> of active webhook secrets (<code class="inline-code">[currentSecret, previousSecret]</code>) during key rotations (Stripe lets the previous secret stay valid for up to 7 days when you roll it) so zero legitimate webhooks fail with HTTP 401 mid-rotation!</figcaption>
     </figure>
 
     <div class="measure space-y-4 text-[var(--muted-foreground)]">
       <p>
-        Let's unpack the four deeper systemic traps in PR #5109 that turn minor code bugs into six-figure financial discrepancies:
+        Let's unpack the three deeper systemic traps in PR #5109 that turn minor code bugs into six-figure financial discrepancies:
       </p>
       <ul class="list-disc pl-5 space-y-2">
-        <li><strong class="text-[var(--foreground)]">Trap A — Check-Then-Act Race &amp; Non-Atomic Dual Writes (Figures 52.1 &amp; 52.3):</strong> In Listing 52.1, Stripe retries an event 40 ms after a load-balancer hiccup, delivering two identical HTTP POST requests to two API pods at the exact same millisecond. Both execute <code class="inline-code">SELECT 1 FROM processed_webhooks</code>, both see zero rows, and <strong>both credit the merchant's wallet twice!</strong> Worse still, the four SQL/Kafka statements run outside a single transaction: if the pod crashes between <code class="inline-code">UPDATE wallets</code> and <code class="inline-code">INSERT processed_webhooks</code>, the next Stripe retry credits the wallet a <em>third</em> time; and if <code class="inline-code">kafka.publish()</code> fails after SQL commits, the warehouse never ships a paid order! Fix all three atomically inside ONE <code class="inline-code">BEGIN ... COMMIT</code> transaction: <code class="inline-code">INSERT INTO webhook_inbox(event_id) ON CONFLICT DO NOTHING RETURNING event_id</code> (if 0 rows returned, rollback &amp; return HTTP 200!), post balanced immutable double-entry ledger lines, and insert the <code class="inline-code">orders.paid</code> row into <code class="inline-code">outbox_events</code> (Day 25)—returning HTTP 200 in <strong>&lt; 25 ms</strong> while async workers send emails and publish Kafka safely!</li>
+        <li><strong class="text-[var(--foreground)]">Trap A — Check-Then-Act Race &amp; Non-Atomic Dual Writes (Figures 52.1 &amp; 52.3):</strong> In Listing 52.1, the same event is delivered twice within milliseconds (Stripe documents that an endpoint can receive an event more than once), and the two HTTP POST requests land on two API pods. Both execute <code class="inline-code">SELECT 1 FROM processed_webhooks</code>, both see zero rows, and <strong>both credit the merchant's wallet twice!</strong> Worse still, the four SQL/Kafka statements run outside a single transaction: if the pod crashes between <code class="inline-code">UPDATE wallets</code> and <code class="inline-code">INSERT processed_webhooks</code>, the next Stripe retry credits the wallet a <em>third</em> time; and if <code class="inline-code">kafka.publish()</code> fails after SQL commits, the warehouse never ships a paid order! Fix all three atomically inside ONE <code class="inline-code">BEGIN ... COMMIT</code> transaction: <code class="inline-code">INSERT INTO webhook_inbox(event_id) ON CONFLICT DO NOTHING RETURNING event_id</code> (if 0 rows returned, rollback &amp; return HTTP 200!), post balanced immutable double-entry ledger lines, and insert the <code class="inline-code">orders.paid</code> row into <code class="inline-code">outbox_events</code> (Day 25)—returning HTTP 200 in <strong>&lt; 25 ms</strong> while async workers send emails and publish Kafka safely!</li>
         <li><strong class="text-[var(--foreground)]">Trap B — Floating-Point Drift &amp; Zero-Sum Penny Leakage (Figure 52.2):</strong> In IEEE 754 binary64 floating point, <code class="inline-code">19.99 * 100</code> evaluates to <code class="inline-code">1998.9999999999998</code>, and splitting a $10.00 order three ways (<code class="inline-code">3.33 + 3.33 + 3.33 = 9.99</code>) silently destroys 1 penny on every single order—creating a $100,000 reconciliation break across 10M orders! Store and transmit ALL amounts strictly as integer minor units (<code class="inline-code">amount_minor: bigint</code>, e.g., <code class="inline-code">1000n</code> cents—respecting zero-decimal currencies like JPY <code class="inline-code">¥1000</code> and three-decimal currencies like KWD!), compute fee/tax legs via explicit integer basis-point arithmetic (<code class="inline-code">(gross * 290n + 5000n) / 10000n</code>), and compute the final leg strictly as <code class="inline-code">merchant = gross - fee - tax</code> so <code class="inline-code">SUM(Dr) === SUM(Cr)</code> holds mathematically to the exact minor unit!</li>
-        <li><strong class="text-[var(--foreground)]">Trap C — Out-of-Order Webhook Regressions &amp; Poison-Pill Retry Storms (Figure 52.4):</strong> Never blindly execute <code class="inline-code">UPDATE orders SET status = 'PAID' WHERE id = $1</code>! Payment providers guarantee at-least-once delivery—NOT strict ordering. If <code class="inline-code">charge.refunded</code> arrives at 12:00:01 and a delayed retry of <code class="inline-code">payment_intent.succeeded</code> arrives at 12:00:04, an unguarded <code class="inline-code">UPDATE</code> flips a refunded order back to <code class="inline-code">'PAID'</code> and ships free merchandise! Always guard state transitions explicitly: <code class="inline-code">WHERE id = $1 AND status IN ('PENDING', 'AUTHORIZED')</code>! Equally vital: distinguish transient errors (DB connection drop &rarr; return <code class="inline-code">503</code> so Stripe retries!) from permanent payload bugs (unknown currency / malformed schema &rarr; persist to a Webhook DLQ table + alert on-call + return <code class="inline-code">200</code> so Stripe doesn't disable your entire webhook endpoint after 72 hours of consecutive 5xx failures!).</li>
+        <li><strong class="text-[var(--foreground)]">Trap C — Out-of-Order Webhook Regressions &amp; Poison-Pill Retry Storms (Figure 52.4):</strong> Never blindly execute <code class="inline-code">UPDATE orders SET status = 'PAID' WHERE id = $1</code>! Payment providers guarantee at-least-once delivery—NOT strict ordering. If <code class="inline-code">charge.refunded</code> arrives at 12:00:01 and a delayed retry of <code class="inline-code">payment_intent.succeeded</code> arrives at 12:00:04, an unguarded <code class="inline-code">UPDATE</code> flips a refunded order back to <code class="inline-code">'PAID'</code> and ships free merchandise! Always guard state transitions explicitly: <code class="inline-code">WHERE id = $1 AND status IN ('PENDING', 'AUTHORIZED')</code>! Equally vital: distinguish transient errors (DB connection drop &rarr; return <code class="inline-code">503</code> so Stripe retries!) from permanent payload bugs (unknown currency / malformed schema &rarr; persist to a Webhook DLQ table + alert on-call + return <code class="inline-code">200</code> so a run of failures does not get the endpoint disabled: Stripe retries each event with backoff for up to three days in live mode!).</li>
       </ul>
     </div>
 
@@ -153,10 +153,10 @@ export async function handlePaymentWebhook(req: Request, res: Response, db: Db, 
     <figure class="book-figure">
       <svg viewBox="0 0 660 180" class="w-full h-auto" role="img" aria-labelledby="fig523-title fig523-desc">
         <title id="fig523-title">Figure 52.3: Non-Atomic Dual-Write Crash Windows vs. Single-Transaction Inbox + Ledger + Outbox</title>
-        <desc id="fig523-desc">Top strip shows Flawed PR #5109 executing 5 separate I/O calls with crash traps between each: crash after UPDATE wallets -&gt; double credit on retry; crash before kafka.publish -&gt; paid order never ships; sync email exceeds 5s -&gt; Stripe retries infinitely! Bottom strip shows Hardened Single ACID Transaction: Inbox INSERT ON CONFLICT + Monotonic Order Guard + Balanced Double-Entry Journal + Outbox INSERT all commit atomically in 15ms -&gt; HTTP 200 -&gt; Async CDC Relay emits Kafka &amp; Email safely!</desc>
+        <desc id="fig523-desc">Top strip shows Flawed PR #5109 executing 6 separate I/O calls with crash traps between each: crash after UPDATE wallets -&gt; double credit on retry; crash before kafka.publish -&gt; paid order never ships; sync email exceeds the provider's timeout -&gt; the delivery fails, the retry is deduped, and the receipt is lost! Bottom strip shows Hardened Single ACID Transaction: Inbox INSERT ON CONFLICT + Monotonic Order Guard + Balanced Double-Entry Journal + Outbox INSERT all commit atomically in 15ms -&gt; HTTP 200 -&gt; Async CDC Relay emits Kafka &amp; Email safely!</desc>
 
         <rect x="10" y="14" width="640" height="68" rx="8" fill="color-mix(in srgb, var(--error) 8%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
-        <text x="24" y="33" fill="var(--error)" font-size="9" font-weight="700">1. FLAWED PR #5109 · 5 UNGUARDED I/O HOPS (DOUBLE CREDITS, LOST ORDERS &amp; 5s TIMEOUTS!)</text>
+        <text x="24" y="33" fill="var(--error)" font-size="9" font-weight="700">1. FLAWED PR #5109 · 6 UNGUARDED I/O HOPS (DOUBLE CREDITS, LOST ORDERS &amp; TIMEOUTS!)</text>
         <text x="24" y="54" fill="var(--foreground)" font-size="8" font-family="monospace">[SELECT] &rarr; [UPD orders] &rarr; <tspan fill="var(--error)" font-weight="700">[UPD wallets] &times;CRASH</tspan> &rarr; [INS dedup] &rarr; <tspan fill="var(--error)" font-weight="700">[Kafka] &times;FAIL</tspan> &rarr; [Sync PDF 4s]</text>
         <text x="24" y="71" fill="var(--muted-foreground)" font-size="7.7">Any pod restart or timeout leaves wallets, orders, dedup log, and Kafka permanently inconsistent!</text>
 
@@ -168,7 +168,7 @@ export async function handlePaymentWebhook(req: Request, res: Response, db: Db, 
         <rect x="458" y="124" width="178" height="32" rx="5" fill="var(--content)" stroke="var(--success)" />
         <text x="547" y="144" text-anchor="middle" fill="var(--success)" font-size="8" font-weight="700">HTTP 200 (Async CDC &rarr; Kafka/Email)</text>
       </svg>
-      <figcaption><strong>Figure 52.3.</strong> Keeping the synchronous webhook HTTP path strictly to one fast ACID Postgres transaction guarantees &lt; 25 ms p99 responses, zero Stripe 5-second timeouts, and exact atomic consistency across all downstream consumers!</figcaption>
+      <figcaption><strong>Figure 52.3.</strong> Keeping the synchronous webhook HTTP path strictly to one fast ACID Postgres transaction guarantees &lt; 25 ms p99 responses, no provider delivery timeouts, and exact atomic consistency across all downstream consumers!</figcaption>
     </figure>
 
     <!-- Figure 52.4: Monotonic Order State Machine & Out-of-Order Rejection -->
@@ -234,7 +234,7 @@ export async function handlePaymentWebhook(req: Request, res: Response, db: Db, 
           <tr>
             <th scope="row">#7, #8, #9 · <strong class="text-[var(--warning)]">P1 Ops</strong></th>
             <td data-label="Flaw">Post-commit Kafka + sync PDF email + raw 500 on poison JSON</td>
-            <td data-label="Impact">Dropped orders, 5s Stripe timeout retry loops, disabled endpoint!</td>
+            <td data-label="Impact">Dropped orders, provider timeouts whose retries are deduped so the side effects are lost, disabled endpoint!</td>
             <td data-label="Fix">Transactional Outbox + async workers + DLQ + calibrated HTTP status</td>
           </tr>
         </tbody>
@@ -278,11 +278,198 @@ export async function handlePaymentWebhook(req: Request, res: Response, db: Db, 
     </div>
   </section>
 
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">3. The Hardened Handler, the Provider's Contract, and the Checks Around It</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">The Delivery Contract, as Stripe Documents It</h4>
+        <p>
+          Review a webhook handler against what the sender promises, and Stripe's documentation states four things that shape the design. Events are not guaranteed to arrive in the order they were generated. An endpoint may receive the same event more than once, and Stripe's advice is to record processed event IDs and skip repeats. In live mode a failed delivery is retried with exponential backoff for up to three days. And the endpoint should return a 2xx quickly, before any complex logic that might time out. So a correct handler is idempotent, tolerant of reordering, fast, and able to say no in a way that means retry later.
+        </p>
+
+        <p>
+          That contract also corrects a common misreading of Listing 52.1. The slow email call does not cause an endless retry loop. The dedup row is inserted before the Kafka publish and the email, so when the request times out and the provider retries, the handler answers that the event was already processed. The retry is absorbed, and whatever had not finished (the publish, the receipt) is never attempted again. A lost side effect is quieter than a loop and worse, because nothing alerts.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">What the Signature Proves and What It Does Not</h4>
+        <p>
+          Stripe signs the timestamp and the raw request body together and sends both the timestamp and the signature in one header. Three consequences follow. The check must run over the bytes as received, since parsing and re-serialising JSON can change whitespace or key order and break a valid signature; Stripe's documentation says any manipulation of the raw body causes verification to fail. The timestamp cannot be altered without invalidating the signature, so rejecting old timestamps is sound, and Stripe's libraries default to a five-minute tolerance. And the comparison must take the same time whether the first byte or the last differs, or response timing leaks how much of a forged signature was right.
+        </p>
+
+        <p>
+          A valid signature proves the request came from someone holding the secret and was created recently. It does not prove the request is new. Inside the five-minute window a captured request replays perfectly, which is why the event ID check is a second, separate defence and not a duplicate of the first. Rotation is the last detail: when a secret is rolled, the old one can be kept valid for a period, so verification accepts a list of secrets and succeeds if any one matches.
+        </p>
+
+    </div>
+    <div>
+      <p class="code-caption">Listing 52.2 · src/billing/webhook-handler.ts after review — Raw-Byte Signature Check, Integer Fees, One Transaction for Inbox, Ledger and Outbox (TypeScript)</p>
+<pre class="book-code"><code class="language-typescript">import crypto from "node:crypto";
+
+const TOLERANCE_SECONDS = 300;
+const FEE_BASIS_POINTS = 290n;
+
+export function verifySignature(rawBody: Buffer, header: string, secrets: string[], nowSeconds: number): boolean {
+  const fields = new Map(header.split(",").map((pair) =&gt; pair.split("=", 2) as [string, string]));
+  const timestamp = Number(fields.get("t"));
+  const provided = Buffer.from(fields.get("v1") ?? "", "hex");
+  if (!Number.isFinite(timestamp) || Math.abs(nowSeconds - timestamp) &gt; TOLERANCE_SECONDS) return false;
+  return secrets.some((secret) =&gt; {
+    const expected = crypto.createHmac("sha256", secret).update(`${timestamp}.`).update(rawBody).digest();
+    return expected.length === provided.length &amp;&amp; crypto.timingSafeEqual(expected, provided);
+  });
+}
+
+export function splitFee(grossMinor: bigint): { fee: bigint; merchantNet: bigint } {
+  const fee = (grossMinor * FEE_BASIS_POINTS + 5_000n) / 10_000n;
+  return { fee, merchantNet: grossMinor - fee };
+}
+
+export async function handlePaymentWebhook(req: RawRequest, res: Response, db: Db, secrets: string[]) {
+  const header = req.headers["stripe-signature"] ?? "";
+  if (!verifySignature(req.rawBody, header, secrets, Math.floor(Date.now() / 1000))) {
+    return res.status(401).send("Invalid signature");
+  }
+
+  let event: PaymentEvent;
+  try {
+    event = parsePaymentEvent(req.rawBody);
+  } catch (err) {
+    await db.execute("INSERT INTO webhook_dlq (raw_body, reason) VALUES ($1, $2)", [req.rawBody, String(err)]);
+    return res.status(200).send("Quarantined");
+  }
+
+  try {
+    await db.transaction(async (tx) =&gt; {
+      const firstDelivery = await tx.queryOne(
+        "INSERT INTO webhook_inbox (event_id) VALUES ($1) ON CONFLICT DO NOTHING RETURNING event_id",
+        [event.id]
+      );
+      if (!firstDelivery) return;
+
+      const advanced = await tx.queryOne(
+        "UPDATE orders SET status = 'PAID' WHERE id = $1 AND status IN ('PENDING', 'AUTHORIZED') RETURNING id",
+        [event.orderId]
+      );
+      if (!advanced) return;
+
+      const { fee, merchantNet } = splitFee(event.amountMinor);
+      await tx.execute(
+        "INSERT INTO ledger_entries (event_id, account, amount_minor) VALUES ($1, 'customer_funds', $2), ($1, $3, $4), ($1, 'platform_fees', $5)",
+        [event.id, -event.amountMinor, `merchant:${event.merchantId}`, merchantNet, fee]
+      );
+      await tx.execute("INSERT INTO outbox_events (topic, payload) VALUES ('orders.paid', $1)", [
+        JSON.stringify({ orderId: event.orderId, merchantNetMinor: merchantNet.toString() }),
+      ]);
+    });
+  } catch {
+    return res.status(503).send("Retry later");
+  }
+  return res.status(200).send("OK");
+}</code></pre>
+    </div>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Reading the Hardened Handler</h4>
+        <p>
+          The handler does four things in order, and each one maps to a row of Table 52.1. It verifies the signature over the raw bytes against every active secret, and answers 401 if none match or the timestamp is outside the tolerance. It parses the body into a typed event, and a body that is signed but unusable goes to a quarantine table with a 200, so the provider stops retrying something that will never parse while a person is alerted. It then runs one transaction. The last step is the reply, and by then the transaction has either committed or rolled back.
+        </p>
+
+        <p>
+          Inside the transaction the first statement inserts the event ID and asks the database whether the row is new. That single statement replaces the check-then-act pair: two deliveries cannot both insert, so one of them sees no row returned and exits. The second statement moves the order to PAID only from a state that allows it, and reports whether it did. A late success event for an order that was already refunded changes nothing; its ID stays recorded so the next retry is cheap. Only when both succeed are the ledger rows and the outbox row written, and all of it commits together. A test with two simultaneous deliveries of one event, signed with the old and the new secret, produces exactly three ledger rows and one outbox row.
+        </p>
+
+        <p>
+          If the transaction throws, the handler answers 503 and nothing was written, so the provider's retry is safe. That is the difference between the two kinds of failure in Table 52.2: a database outage should be retried, and a body that cannot be parsed should not.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Fees in Integers, With One Leg Derived</h4>
+        <p>
+          Money is held as an integer count of the smallest unit, and a percentage is applied in integers too. A 2.9% fee is 290 basis points, and <code class="inline-code">(gross × 290 + 5,000) / 10,000</code> in integer division rounds to the nearest unit. For 1,999 cents that is (579,710 + 5,000) / 10,000 = 58 cents. The merchant's share is not computed with its own rounding; it is what remains, 1,999 - 58 = 1,941. Computing two legs independently is how a cent appears or disappears, and deriving the last leg by subtraction makes the entries sum to zero by construction: minus 1,999 from customer funds, plus 1,941 to the merchant, plus 58 to fees.
+        </p>
+
+        <p>
+          Two policy questions sit behind the arithmetic and belong in the review. Which rounding rule applies (half up here; some contracts require half to even) and who receives the remainder when an amount is split several ways. Write both down, because finance will ask. Also, not every currency has two decimal places: the yen has none and some currencies have three, so the amount is stored with its currency and the minor-unit exponent comes from a table, never from an assumed 100.
+        </p>
+
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="t52a-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t52a-cap">Table 52.3. Where the Flawed Handler Can Stop, and What the Provider's Retry Then Does.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Process Stops After</th>
+            <th scope="col">State Left Behind</th>
+            <th scope="col">What the Retry Does</th>
+            <th scope="col">Result</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row"><code class="inline-code">UPDATE orders</code></th>
+            <td data-label="State Left Behind">Order PAID, merchant not credited</td>
+            <td data-label="What the Retry Does">Passes the dedup check and runs everything again</td>
+            <td data-label="Result">Correct by luck</td>
+          </tr>
+          <tr>
+            <th scope="row"><code class="inline-code">UPDATE wallets</code></th>
+            <td data-label="State Left Behind">Merchant credited, event not recorded</td>
+            <td data-label="What the Retry Does">Passes the dedup check and credits again</td>
+            <td data-label="Result">Double credit</td>
+          </tr>
+          <tr>
+            <th scope="row"><code class="inline-code">INSERT processed_webhooks</code></th>
+            <td data-label="State Left Behind">Money correct, nothing published</td>
+            <td data-label="What the Retry Does">Stopped by the dedup check with a 200</td>
+            <td data-label="Result">Order never ships</td>
+          </tr>
+          <tr>
+            <th scope="row"><code class="inline-code">kafka.publish</code></th>
+            <td data-label="State Left Behind">Published, no receipt sent</td>
+            <td data-label="What the Retry Does">Stopped by the dedup check with a 200</td>
+            <td data-label="Result">Customer never gets a receipt</td>
+          </tr>
+          <tr>
+            <th scope="row">Anywhere in the hardened handler</th>
+            <td data-label="State Left Behind">Nothing, the transaction rolled back</td>
+            <td data-label="What the Retry Does">Runs the whole transaction again</td>
+            <td data-label="Result">Correct every time</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+        <p>
+          Table 52.3 is the argument for the single transaction, laid out so it can be said aloud in a review. Four different stopping points in the flawed handler give four different outcomes, one of them correct only by accident. In the hardened handler there is one outcome, because there is one commit.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">What the Outbox Worker Now Owes</h4>
+        <p>
+          Moving the publish and the email out of the request does not make them optional; it moves the obligation to a worker. The worker reads unsent outbox rows, publishes each, and marks it sent. It can crash between publishing and marking, so it delivers at least once, and every consumer must tolerate a repeat by keying on the event ID. If consumers need a customer's events in order, the worker publishes with the order ID as the partition key and sends rows in sequence. The receipt email is one more consumer, and it uses an idempotency key of its own so that a redelivered event does not send a second receipt. Monitor the age of the oldest unsent row: that one number tells you whether paid orders are reaching the warehouse.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Reconciliation Is the Backstop</h4>
+        <p>
+          A handler can be correct and still miss money. If the endpoint is unreachable for longer than the provider's retry window, those events are never delivered. So a scheduled job compares the provider's record of payments with the ledger, for every day, and raises any payment with no matching entries and any entry with no matching payment. Two cheap invariants run with it: every event's ledger rows sum to zero, and each merchant's balance equals the sum of its entries. Reconciliation finds the bugs that tests did not think of, and a payments review that does not ask where it runs is incomplete.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">How to Land the Review</h4>
+        <p>
+          Nine defects in a payments PR is a lot to hand someone, and the order you present them in decides whether the author leaves with a plan. Lead with the one that moves money wrongly today, the double credit, and show the two-request interleaving so it is not a matter of opinion. Group the rest by fix, because several comments collapse into one change: the single transaction removes the dedup race, the crash windows and the lost publish together, and the raw-byte verification removes three signature findings at once. That turns nine comments into four pieces of work.
+        </p>
+        <p>
+          Then say what must not ship and what can follow. Signature checks, the transaction and integer money are blockers. The quarantine table and the status-code contract can be a second PR within the week, provided the first one fails closed. If you manage the team, take one more step and ask why this reached review in this state: a payments service should have a shared, tested verification helper and a money type, so that nobody writes either by hand again.
+        </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Tests to Ask For Before Approving</h4>
+        <p>
+          Name the tests in the review, since they are what keep the fixes in place. Deliver the same event twice concurrently and assert a single set of ledger rows. Deliver a refund and then a late success and assert the order stays refunded. Alter one byte of the body and assert a 401. Sign with the previous secret and assert a 200. Make the database fail and assert a 503 with nothing written, then a clean result on the retry. And for the fee function, a property test over random amounts asserting that the fee and the remainder always add up to the gross.
+        </p>
+
+    </div>
+  </section>
+
   <!-- SECTION 3: 20% CODING BLOCK -->
   <section class="space-y-5 pt-4 border-t border-[var(--border)]">
     <div class="measure space-y-2">
-      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~12 Minutes</p>
-      <h3 class="section-heading font-bold">3. Intervals Mastery #2: Peak Concurrency &amp; End-Time Greedy (<code class="inline-code">Meeting Rooms II</code> LC #253 &amp; <code class="inline-code">Non-Overlapping Intervals</code> LC #435)</h3>
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~13 Minutes</p>
+      <h3 class="section-heading font-bold">4. Intervals Mastery #2: Peak Concurrency &amp; End-Time Greedy (<code class="inline-code">Meeting Rooms II</code> LC #253 &amp; <code class="inline-code">Non-Overlapping Intervals</code> LC #435)</h3>
       <p class="text-[var(--muted-foreground)]">
         These two interval scheduling classics test two completely different sorting keys—mix them up and your solution silently fails edge cases!
       </p>
@@ -290,10 +477,13 @@ export async function handlePaymentWebhook(req: Request, res: Response, db: Db, 
         <li><strong class="text-[var(--foreground)]">LC #253 (Meeting Rooms II — Peak Concurrent Overlap):</strong> Sort meetings by <strong class="text-[var(--foreground)]">START time</strong> and maintain a <strong class="text-[var(--foreground)]">Min-Heap of active room END times</strong>! When a new meeting <code class="inline-code">[start, end]</code> arrives, peek at the earliest-finishing room <code class="inline-code">heap[0]</code>: if <code class="inline-code">heap[0] &lt;= start</code>, that room just freed up—pop and reuse it! Then push <code class="inline-code">end</code>. Because you pop at most once per push, <code class="inline-code">len(heap)</code> at the end (or max heap size) equals the exact minimum number of rooms!</li>
         <li><strong class="text-[var(--foreground)]">LC #435 (Non-Overlapping Intervals — Minimum Removals):</strong> Sort strictly by <strong class="text-[var(--foreground)]">END time</strong>! Why? Intuitively, keeping the interval that finishes <em>earliest</em> leaves the maximum open timeline to fit future intervals! Sweep left-to-right tracking <code class="inline-code">prev_end</code>: if <code class="inline-code">start &lt; prev_end</code> (strictly overlapping—touching endpoints <code class="inline-code">[1, 2]</code> and <code class="inline-code">[2, 3]</code> do NOT overlap!), increment <code class="inline-code">removals += 1</code> and keep the earlier <code class="inline-code">prev_end</code>; otherwise advance <code class="inline-code">prev_end = end</code>!</li>
       </ul>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">An alternative and a proof.</strong> Meeting Rooms II can be solved without a heap: sort the start times and the end times separately and walk both lists, adding a room at each start and releasing one whenever the next end is not after it. The peak count is the answer, in O(n log n) time. For the removal problem, the reason sorting by end time works is an exchange argument: take any best schedule and replace its first meeting with the one that ends earliest overall. Nothing else can now conflict that did not before, so the schedule is still valid and no smaller. Repeating the swap turns any best schedule into the greedy one.
+      </p>
     </div>
 
     <div>
-      <p class="code-caption">Listing 52.2 · Python — LC #253 Meeting Rooms II (Start-Sort + Min-Heap) &amp; LC #435 Non-Overlapping Intervals (End-Sort Greedy)</p>
+      <p class="code-caption">Listing 52.3 · Python — LC #253 Meeting Rooms II (Start-Sort + Min-Heap) &amp; LC #435 Non-Overlapping Intervals (End-Sort Greedy)</p>
 <pre class="book-code"><code class="language-python">import heapq
 
 
@@ -381,12 +571,14 @@ def erase_overlap_intervals(intervals: list[list[int]]) -&gt; int:
 
   <!-- SECTION 4: RAPID RETENTION CHECK -->
   <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
-    <h3 class="section-heading font-bold">4. 3-Minute Rapid Retention Check</h3>
+    <h3 class="section-heading font-bold">5. 3-Minute Rapid Retention Check</h3>
     <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">What three cryptographic checks are mandatory before parsing any inbound payment webhook?</strong> Compute HMAC-SHA256 over the <em>raw unparsed request byte Buffer</em>, reject timestamps older than 300 seconds (blocking replay attacks), and compare digests using constant-time <code class="inline-code">crypto.timingSafeEqual()</code>!</li>
       <li><strong class="text-[var(--foreground)]">Why does <code class="inline-code">SELECT 1 FROM processed_webhooks</code> fail to prevent double-crediting a merchant?</strong> Two concurrent webhook retries arriving milliseconds apart both observe 0 rows and both credit the wallet; replace it with an atomic <code class="inline-code">INSERT ... ON CONFLICT DO NOTHING</code> inside the exact same ACID transaction as the double-entry journal and Outbox insert!</li>
-      <li><strong class="text-[var(--foreground)]">How should a webhook handler respond when a validly signed event has a permanent schema bug vs. a temporary database outage?</strong> Return <code class="inline-code">503</code> on transient DB failures so Stripe retries with backoff; on permanent schema bugs, quarantine to a DLQ + page on-call and return <code class="inline-code">200 OK</code> so 72 hours of 500s don't auto-disable your webhook endpoint!</li>
+      <li><strong class="text-[var(--foreground)]">How should a webhook handler respond when a validly signed event has a permanent schema bug vs. a temporary database outage?</strong> Return <code class="inline-code">503</code> on transient DB failures so Stripe retries with backoff; on permanent schema bugs, quarantine to a DLQ + page on-call and return <code class="inline-code">200 OK</code> so days of 500s don't get your webhook endpoint disabled!</li>
       <li><strong class="text-[var(--foreground)]">Why must LC #435 (Non-Overlapping Intervals) sort by END time while LC #253 (Meeting Rooms II) sorts by START time?</strong> Sorting by end time leaves maximum open runway to fit the most non-overlapping meetings (minimizing removals); sorting by start time lets a min-heap track active rooms chronologically to find exact peak overlap!</li>
+      <li><strong class="text-[var(--foreground)]">In Listing 52.1 the email call makes the request time out. What actually happens on the provider's retry?</strong> The dedup row was inserted before the publish and the email, so the retry is answered as already processed. There is no retry loop: the unfinished side effects are simply never attempted again, which is why they belong in an outbox written in the same transaction.</li>
+      <li><strong class="text-[var(--foreground)]">A webhook carries a valid signature and a timestamp 60 seconds old. Is it safe to process?</strong> Not on that evidence alone. The signature shows it came from a holder of the secret and is recent, but a captured request replays cleanly inside the tolerance window. The unique insert of the event ID is what makes a second copy a no-op.</li>
     </ol>
   </section>
 
