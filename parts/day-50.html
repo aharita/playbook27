@@ -1,6 +1,6 @@
-<article id="day-50" tabindex="-1" data-part="5" data-nav="Day 50 · Part V Synthesis: AI Infra & Graph Map" data-time="~25 min (17m read · 8m code)" class="space-y-10">
+<article id="day-50" tabindex="-1" data-part="5" data-nav="Day 50 · Part V Synthesis: AI Infra & Graph Map" data-time="~50 min (38m read · 10m code)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 50 of 90 · Part V Synthesis: Modern AI/ML Infrastructure &amp; Graphs · ~17 min reading + ~8 min coding (~25 min total)</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 50 of 90 · Part V Synthesis: Modern AI/ML Infrastructure &amp; Graphs · ~38 min reading + ~10 min coding (~50 min total)</p>
     <h2 class="day-heading font-bold">Part V Synthesis: AI Infrastructure Unit Economics, Latency Budgets &amp; Complete Graph Algorithm Cheat Sheet</h2>
     <p class="text-[var(--muted-foreground)]">
       Synthesize all nine 2026–2027 AI/ML architecture blueprints (Days 41–49) into an executive P&amp;L unit-economics playbook, exact latency-budget ceilings across RAG/Voice/RecSys/Serving, buy-vs.-self-host breakeven math, a unified 10-day Graph decision tree, and Minimax Dijkstra (LC #778).
@@ -8,7 +8,7 @@
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~17 Min Reading / ~8 Min Coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~38 Min Reading / ~10 Min Coding</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">AI infrastructure is ultimately a gross-margin &amp; latency-budget discipline:</strong> Naive frontier wrappers bleed 40–70% of SaaS revenue to token bills; stacking <strong class="text-[var(--foreground)]">Prefix Caching + 3-Tier Model Routing + Teacher-to-8B Distillation + FP8 P/D Goodput</strong> collapses per-task AI COGS by 10–40&times; while slashing p99 TTFT!</li>
       <li><strong class="text-[var(--foreground)]">Never trust an LLM for deterministic security, money, or durability invariants:</strong> Enforce Zanzibar/OpenFGA ACLs outside RAG prompts (Day 41), Two-Phase micro-dollar quotas inside Valkey (Day 42), Temporal durable retries + Firecracker KVM isolation outside agents (Day 43), and Fail-Closed VPC PII tokenization before external API egress (Day 47)!</li>
@@ -29,8 +29,8 @@
     </p>
     <ol class="list-decimal pl-5 space-y-1.5">
       <li><strong class="text-[var(--foreground)]">Lever 1 — Prefix-Sticky Prompt Caching (Day 3 &amp; Day 42):</strong> Freeze static system prompts, JSON schemas, and few-shot exemplars at byte 0 and route sticky by prefix hash &rarr; slashes input prompt costs <strong>75–90%</strong> with zero model change!</li>
-      <li><strong class="text-[var(--foreground)]">Lever 2 — 3-Tier Confidence Routing (Day 6 &amp; Day 42):</strong> Route 75% of routine triage/summarization/extraction queries to fast $0.15/1M Flash/Mini/Haiku tiers, reserving $3–$15/1M Frontier reasoning models strictly for the complex 25% &rarr; cuts blended bill <strong>~60%</strong>!</li>
-      <li><strong class="text-[var(--foreground)]">Lever 3 — Exact &amp; Opt-In Semantic Caching + Context Compaction (Day 42 &amp; Day 43):</strong> Serve repeated queries in 2 ms at $0 and summarize multi-turn agent tool logs past 60% window capacity so prompt size stops growing quadratically (<code class="inline-code">O(turns<sup>2</sup>)</code> tokens!).</li>
+      <li><strong class="text-[var(--foreground)]">Lever 2 — 3-Tier Confidence Routing (Day 6 &amp; Day 42):</strong> Route 75% of routine triage/summarization/extraction queries to fast small-model tiers (illustratively $0.15/1M), reserving Frontier reasoning models (illustratively $3–$15/1M) strictly for the complex 25% &rarr; cuts blended bill <strong>~60%</strong>!</li>
+      <li><strong class="text-[var(--foreground)]">Lever 3 — Exact &amp; Opt-In Semantic Caching + Context Compaction (Day 42 &amp; Day 43):</strong> Serve repeated queries in 2 ms at $0 and summarize multi-turn agent tool logs past 60% window capacity so cumulative input tokens stop growing quadratically (<code class="inline-code">O(turns<sup>2</sup>)</code> billed tokens, because every turn re-sends the whole history!).</li>
       <li><strong class="text-[var(--foreground)]">Lever 4 — Teacher-to-8B Student Distillation (Day 49):</strong> Harvest 50,000 verified Frontier traces on high-volume (&gt; 1M/day) narrow tasks and distill a dedicated FP8 8B–14B Student &rarr; drops unit cost <strong>15–40&times;</strong>!</li>
       <li><strong class="text-[var(--foreground)]">Lever 5 — Serving Goodput Optimization (Day 44):</strong> On self-hosted GPUs, stack PagedAttention + RadixAttention + FP8/NVFP4 quantization + Prefill-Decode Disaggregation + Idle MicroVM S3 Pause (Day 43) to extract <strong>3–5&times; higher goodput per H200/B200 dollar!</strong></li>
     </ol>
@@ -140,7 +140,7 @@
         Before locking in your latency budgets and Buy-vs.-Self-Host table, rehearse crisp 30-second oral answers to the <strong class="text-[var(--foreground)]">six sharpest Staff/EM AI Systems follow-up probes</strong> currently asked across Meta, Google, Anthropic, OpenAI, and NVIDIA loops:
       </p>
       <ol class="list-decimal pl-5 space-y-2">
-        <li><strong class="text-[var(--foreground)]">"Your enterprise RAG chatbot just quoted an HR termination memo to an intern who was removed from the HR group 10 seconds ago. What broke?"</strong> You relied solely on asynchronous vector metadata CDC without a live post-retrieval verification gate. Fix it with Defense-in-Depth: use principal-token pre-filtering inside DiskANN/BM25 for 100% authorized recall, then run a 10 ms live OpenFGA/Zanzibar <code class="inline-code">BatchCheck</code> on the winning Top-8 document IDs before a single token enters the LLM prompt.</li>
+        <li><strong class="text-[var(--foreground)]">"Your enterprise RAG chatbot just quoted an HR termination memo to an intern who was removed from the HR group 10 seconds ago. What broke?"</strong> You relied solely on permissions copied into the search index, which lag the source of truth, without a live post-retrieval verification gate. Fix it with Defense-in-Depth: use principal-token pre-filtering inside DiskANN/BM25 for 100% authorized recall, then run a 10 ms live OpenFGA/Zanzibar <code class="inline-code">BatchCheck</code> on the winning Top-8 document IDs before a single token enters the LLM prompt.</li>
         <li><strong class="text-[var(--foreground)]">"Our self-hosted vLLM cluster hits 35% average GPU compute utilization, yet p99 inter-token latency spikes to 400 ms every time RAG traffic rises. Why?"</strong> Colocated long-context Prefills are Head-of-Line blocking memory-bandwidth-bound Decode batches—and simultaneous long generations are triggering KV-cache HBM preemptions. Enable Chunked Prefill immediately as a 1-day tactical band-aid, then migrate to Prefill-Decode Disaggregation over NIXL RDMA with admission control capping Decode HBM at 85%.</li>
         <li><strong class="text-[var(--foreground)]">"Our CFO says AI features are dragging SaaS gross margins from 82% down to 58%. What is your 90-day engineering plan?"</strong> Instrument exact micro-dollar COGS per resolved task inside the LLM Gateway in Week 1; freeze static prompt prefixes with sticky routing in Week 2 (-45% input spend); route 75% of routine triage to Flash/Mini tiers in Month 1 (-55% blended spend); and distill the single highest-volume workflow (&gt; 1M calls/day) into a fine-tuned 8B FP8 Student in Month 3 (-90% unit cost on that lane).</li>
         <li><strong class="text-[var(--foreground)]">"How do you safely upgrade an autonomous coding agent from Model A to Model B without breaking production workflows or triggering duplicate billing?"</strong> Replay 1,000 failure-harvested Golden CI tasks first, then run Model B on 10% live Dark Shadow traffic strictly backed by read-only recorded tool stubs (zero live mutations!), grade pairwise outputs with a position-swapped calibrated judge (<code class="inline-code">&kappa; &ge; 0.85</code>), and promote via sticky org-level A/B cohorts guarded by CUPED and SRM checks.</li>
@@ -237,6 +237,9 @@
         "annual_self_hosted_usd": round(annual_self_host, 0),
         "annual_net_savings_usd": round(annual_api - annual_self_host, 0),
     }</code></pre>
+      <p class="text-[var(--muted-foreground)]">
+        Run the listing on Day 49's example to see what each input does. With 3,000,000 calls a day, 1,200 input and 300 output tokens, no caching, 12 GPUs at $3 an hour and $400,000 of yearly engineering, it returns $8,869,500 for the API and $715,360 for self-hosting. Set the cache hit ratio to 0.6 and the API figure falls only to $6,740,820, a 24% cut, because 300 output tokens at $15 per million cost more than 1,200 input tokens at $3: output dominates this workload and caching does not touch it. The prices are hard-coded and illustrative. Replace them with your contract's before quoting a result.
+      </p>
     </div>
 
     <!-- Figure 50.4: Complete 10-Day Graph Algorithm Selection Flowchart -->
@@ -327,7 +330,7 @@
           </tr>
           <tr>
             <th scope="row">Union-Find / Prim's</th>
-            <td data-label="Complexity"><code class="inline-code">O(E &alpha;(V))</code> / <code class="inline-code">O(V<sup>2</sup>)</code></td>
+            <td data-label="Complexity">Union-Find: <code class="inline-code">O(E &alpha;(V))</code> / <code class="inline-code">O(V)</code>; dense Prim's: <code class="inline-code">O(V<sup>2</sup>)</code> / <code class="inline-code">O(V)</code></td>
             <td data-label="Precondition">Undirected components / MST wiring</td>
             <td data-label="Trap">Sorting <code class="inline-code">O(N<sup>2</sup>)</code> complete edges instead of dense Prim's</td>
           </tr>
@@ -336,16 +339,149 @@
     </div>
   </section>
 
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">3. Recomputing the Economics, and Composing Blueprints Under One Budget</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">The Waterfall, Recomputed From Prices</h4>
+        <p>
+          Figure 50.2 gives the shape of the cost reduction. An interviewer will ask you to produce the numbers, so here is one task priced step by step at illustrative rates of $3 per million input tokens, $15 per million output tokens and cached input at a tenth of the input price. A support task takes 4 model turns, each with 6,000 input tokens and 400 output tokens. A turn costs 6,000 × $3 + 400 × $15 per million, which is $0.018 + $0.006 = $0.024, and the task costs $0.096.
+        </p>
+
+        <p>
+          Apply caching first. If 5,000 of the 6,000 input tokens are a stable prefix, the input cost per turn becomes 1,000 × $3 + 5,000 × $0.30 per million = $0.0045, the turn costs $0.0105, and the task $0.042: a 56% cut with no change to the model. Now look at what is left. Output was a quarter of the turn's cost before caching and is 57% of it after. The next lever should therefore act on output or on the price tier, not on input again.
+        </p>
+
+        <p>
+          Routing does that. Send three turns in four to a small model at a twentieth of the price and keep the frontier model for the hard quarter. The average turn costs 0.25 × $0.0105 + 0.75 × $0.000525 = about $0.0030, and the task about $0.012, an eighth of where it started. Two lessons come out of the arithmetic. The levers multiply and overlap, so percentages quoted for each one alone cannot be added. And the largest remaining term moves after every step, so measure cost per resolved task again before choosing the next one. Routing has a quality cost too: a task the small model gets wrong and repeats is not cheaper, which is why the unit is the resolved task and not the token.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Why Long Agent Runs Cost Quadratically</h4>
+        <p>
+          An agent that adds 2,000 tokens of tool output per step and re-sends its history each time has a prompt that grows linearly: 80,000 tokens at step 40. The bill does not grow linearly. Step 1 sends 2,000 tokens, step 2 sends 4,000, and the total over 40 steps is 2,000 × (40 × 41 / 2) = 1,640,000 input tokens, about $4.92 at $3 per million. Doubling the run to 80 steps quadruples it to about $19.
+        </p>
+
+        <p>
+          Prompt caching softens this and does not change its shape. If every re-sent token is a cache read at a tenth of the price, the 40-step run costs roughly $0.49 plus the cache writes, and the 80-step run still costs four times that. Compaction changes the shape: once the history passes a threshold, replace older tool output with a summary, so each step sends a bounded prompt and the total becomes linear in the number of steps. The price is a cache miss on the rewritten prefix and the risk of summarising away a detail the agent needs later, so keep the raw outputs in storage and let the agent fetch them again.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Self-Hosted Cost per Token Is a Utilisation Question</h4>
+        <p>
+          Day 44 derived about 2,200 output tokens a second from one H200 serving a 70B model at batch 64. That is 7.9 million tokens an hour. At an illustrative $3 per GPU-hour the cost is about $0.38 per million output tokens, if the GPU is fully used all day. Real traffic has a daily cycle. At 30% average utilisation the same hardware costs about $1.26 per million, and at 10% about $3.80. The API price per token is the same at any volume; the self-hosted price is set by how full the machines are.
+        </p>
+
+        <p>
+          That is why Table 50.1's tiers are about the shape of traffic as much as its size. Steady, predictable load suits owned or reserved capacity. Spiky load suits pay-per-use, or a hybrid in which owned capacity carries the baseline and bursts spill to an API. Add Day 49's fixed cost of people, and compare like with like: a self-hosted 70B model is not a frontier model, so the comparison only holds for tasks where an evaluation suite shows the smaller model is good enough.
+        </p>
+        <p>
+          A hybrid makes the point concrete. Suppose the overnight trough is 40% of the daytime peak. Size owned capacity for the trough, and it runs close to full around the clock: at 90% utilisation the cost is about $0.42 per million output tokens. Everything above the trough goes to an API at the list price. The owned machines are never idle, the API absorbs the peak and any surprise, and the two parts can be re-balanced each quarter as the baseline grows. The routing rule lives in Day 42's gateway, which already knows each request's model, tenant and budget, and it needs one extra input: how full the owned pool is right now. Check one thing before promising this design, which is that both paths serve a model the evaluation suite accepts for the task, or the peak-hour users get a different product from the overnight ones. Report the blended cost per resolved task for the two paths together, since that is the figure finance will hold you to.
+        </p>
+
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="t50a-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t50a-cap">Table 50.3. One Number to Derive and One Invariant to State for Each Part V Blueprint.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Day and Blueprint</th>
+            <th scope="col">The Number to Derive</th>
+            <th scope="col">The Invariant to State</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">41 · Permissioned RAG</th>
+            <td data-label="The Number to Derive">1.2 s budget with a live check on the final 8 documents</td>
+            <td data-label="The Invariant to State">Authorisation is checked live after retrieval, and the system abstains when everything is filtered out</td>
+          </tr>
+          <tr>
+            <th scope="row">42 · LLM gateway</th>
+            <td data-label="The Number to Derive">5,000 requests/s × 12 s per stream = 60,000 open streams</td>
+            <td data-label="The Invariant to State">Reserve the maximum cost before the call, settle the real cost after, and forward the clamped token limit upstream</td>
+          </tr>
+          <tr>
+            <th scope="row">43 · Durable agents</th>
+            <td data-label="The Number to Derive">History limit of 51,200 events or 50 MB per workflow</td>
+            <td data-label="The Invariant to State">Side effects run in idempotent activities, and an approval is bound to a hash of the exact action</td>
+          </tr>
+          <tr>
+            <th scope="row">44 · Inference serving</th>
+            <td data-label="The Number to Derive">Step time = (weights + batch × context × KV bytes) / bandwidth: 29 ms at batch 64</td>
+            <td data-label="The Invariant to State">Memory caps the batch before bandwidth does, and both ceilings scale with context length</td>
+          </tr>
+          <tr>
+            <th scope="row">45 · Training reliability</th>
+            <td data-label="The Number to Derive">Time lost = failures × (recovery + interval / 2): 74 min a day at 7.8 failures</td>
+            <td data-label="The Invariant to State">Fast checkpoints and automated recovery only reach 95% together</td>
+          </tr>
+          <tr>
+            <th scope="row">46 · Recommendations</th>
+            <td data-label="The Number to Derive">79 of 80 ms; 16 GB/s of item features at the rankers</td>
+            <td data-label="The Invariant to State">Training features are the values available at serving time, and towers and index are versioned together</td>
+          </tr>
+          <tr>
+            <th scope="row">47 · Guardrails</th>
+            <td data-label="The Number to Derive">32% precision at a 1% false-positive rate and 0.5% attacks</td>
+            <td data-label="The Invariant to State">Redaction fails closed before any egress, and false positives are measured in shadow before blocking</td>
+          </tr>
+          <tr>
+            <th scope="row">48 · Real-time voice</th>
+            <td data-label="The Number to Derive">480 ms = 35 + 120 + 180 + 115 + 30</td>
+            <td data-label="The Invariant to State">History is truncated to audio that was played, not audio that was generated</td>
+          </tr>
+          <tr>
+            <th scope="row">49 · Evaluation and distillation</th>
+            <td data-label="The Number to Derive">Kappa of 0.68 from 90% raw agreement; break-even near 240,000 calls a day</td>
+            <td data-label="The Invariant to State">Compare versions on the same cases, and do not read metrics under a sample-ratio mismatch</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+        <p>
+          Table 50.3 is the short form of Part V. For each blueprint, practise producing the number from its inputs in under a minute and saying the invariant in one sentence. The numbers show you can size a system. The invariants show you know which part must never be left to a model's judgement.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Composing Blueprints: A Voice Support Agent, Worked</h4>
+        <p>
+          Take the composed prompt from the nutshell: a voice agent that answers account questions and can issue refunds. Start with the tightest budget, because it constrains everything else. Voice allows 480 ms from the end of the caller's speech to the first audio. Day 41's retrieval pipeline needs up to 1.2 seconds, so it cannot sit inside the turn. There are three ways out, used together. Answer from the conversation so far when no lookup is needed. Start the lookup early, on a stable partial transcript, since reading is safe to do speculatively. And when a lookup is still running at the end of the turn, speak a short acknowledgment that lasts about as long as the lookup takes.
+        </p>
+
+        <p>
+          Next, the trust boundaries. The caller must be identified before any account data is read, and Day 41's rule applies to tool results as well as documents: check that this caller may see this record at the moment it is fetched. Speech contains card numbers and addresses, so Day 47's redaction runs on the transcript before it reaches an external model, inside its 8 ms budget. Voice adds a twist that text does not have. The reply must be spoken with real values, so placeholders are restored before synthesis, and if the speech engine is an outside vendor, the real values go to that vendor. Either synthesis runs inside the boundary, or that vendor is covered by the same data terms as the rest of the system.
+        </p>
+
+        <p>
+          Then the money path. A refund is a write with an external effect, so it follows Day 43: the model proposes, a durable workflow executes, and the action needs approval. In a voice product the approver is the caller, and the confirmation is spoken: the agent reads back the amount and the card's last four digits and waits for a yes. The approval is bound to that exact action, so a changed amount needs a new confirmation, and the payment call carries an idempotency key. If the call drops after the yes, the workflow still completes the refund once, and the next contact can report it.
+        </p>
+
+        <p>
+          Finally, state and failure. Conversation history and workflow state live outside the media server, so a reconnect resumes the same conversation. Each dependency gets a stated posture: if retrieval is down, the agent says it cannot look that up and offers a transfer; if the model is slow, the acknowledgment covers it; if redaction is down, nothing is sent out and the call is transferred to a person. On cost, a turn every 10 seconds with 3,000 input tokens (2,500 of them cached) and 100 output tokens is about $0.0038 a turn at the illustrative prices, roughly 2.3 cents a minute for the model, before speech recognition and synthesis.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Four Questions That Place Any AI Design</h4>
+        <p>
+          The same four questions organised that answer, and they work on any prompt in this part. What is the latency class: a human waiting on a voice turn, a feed, a chat reply, or a background job? That sets which components may be in the request path. Where is the trust boundary: what data may leave, who may see what, and which checks are deterministic code and not a model's judgement? What is the money path: which actions spend, refund or bill, and what makes each one happen exactly once? Where is the durable state: what must survive a crash, a deploy or a dropped connection? Answer the four in order and the choice of blueprints follows, along with the numbers from Table 50.3 that you will be asked to defend.
+        </p>
+
+    </div>
+  </section>
+
   <!-- SECTION 3: 20% CODING BLOCK -->
   <section class="space-y-5 pt-4 border-t border-[var(--border)]">
     <div class="measure space-y-2">
-      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~8 Minutes</p>
-      <h3 class="section-heading font-bold">3. Graph Mastery #10: Minimax Bottleneck Path (<code class="inline-code">Swim in Rising Water</code> LC #778 — Modified Dijkstra)</h3>
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~10 Minutes</p>
+      <h3 class="section-heading font-bold">4. Graph Mastery #10: Minimax Bottleneck Path (<code class="inline-code">Swim in Rising Water</code> LC #778 — Modified Dijkstra)</h3>
       <p class="text-[var(--muted-foreground)]">
         We cap off our 10-day Graph Mastery sprint with one of Google's favorite Hard graph twists: <strong class="text-[var(--foreground)]">Swim in Rising Water (LC #778)</strong>! You stand at <code class="inline-code">(0, 0)</code> on an <code class="inline-code">N &times; N</code> elevation grid where water rises to elevation <code class="inline-code">t</code> at time <code class="inline-code">t</code>; you want the minimum <code class="inline-code">t</code> permitting a 4-directional path to <code class="inline-code">(N - 1, N - 1)</code>—meaning you want to <strong>minimize the maximum elevation along any path</strong> (the classic <strong class="text-[var(--foreground)]">Minimax Bottleneck Path</strong>)!
       </p>
       <p class="text-[var(--muted-foreground)]">
         Recognize why Modified Dijkstra solves this effortlessly in 14 lines: because <code class="inline-code">max(curr_time, grid[nr][nc])</code> is strictly monotonically non-decreasing as you expand, the <em>very first time</em> the Min-Heap pops target cell <code class="inline-code">(N - 1, N - 1)</code>, its popped bottleneck elevation is mathematically guaranteed to be optimal! Time: <code class="inline-code">O(N<sup>2</sup> log N)</code>, Space: <code class="inline-code">O(N<sup>2</sup>)</code>!
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">Why Dijkstra still applies.</strong> Dijkstra does not need addition. It needs a path cost that never decreases when the path is extended, and a way to compare costs. Sum of non-negative weights has that property, and so does the maximum along the path, since the maximum of a longer path is at least the maximum of its prefix. The same template therefore solves widest-path and most-reliable-path problems with one line changed, and it fails for the same reason as before when extending a path can lower its cost.
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">Two other solutions worth naming.</strong> Binary search on the answer: for a candidate time t, a BFS checks whether the corner is reachable using only cells at or below t, and since reachability only improves as t rises, searching t costs O(N² log N) in total. Union-Find: visit the cells in increasing elevation, join each to its already-visited neighbours, and stop when the two corners are in the same set, also O(N² log N) because of the sort. Naming all three and choosing one shows you recognised the problem as a bottleneck path, not as a grid puzzle.
       </p>
     </div>
 
@@ -415,12 +551,14 @@ def swim_in_water(grid: list[list[int]]) -&gt; int:
 
   <!-- SECTION 4: RAPID RETENTION CHECK -->
   <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
-    <h3 class="section-heading font-bold">4. 3-Minute Rapid Retention Check</h3>
+    <h3 class="section-heading font-bold">5. 3-Minute Rapid Retention Check</h3>
     <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">What five levers turn an unprofitable frontier-API wrapper into an 80% gross-margin AI product?</strong> Prefix-sticky KV caching, 3-tier confidence routing, exact/semantic caching + context compaction, Teacher-to-8B Student distillation on &gt; 1M/day tasks, and FP8 + P/D disaggregated serving goodput!</li>
       <li><strong class="text-[var(--foreground)]">When should an engineering organization stay on Frontier APIs vs. self-hosting GPUs?</strong> Stay on APIs below ~$30K/month spend or fast-changing experimental workflows; self-host vLLM/SGLang FP8 once steady volume exceeds ~$150K/month (amortizing GPU SRE cost) or strict data-sovereignty/distilled-model needs dictate private weights.</li>
       <li><strong class="text-[var(--foreground)]">How do you quickly distinguish when to use BFS, Kahn's, Dijkstra, Bellman-Ford, or Union-Find in a coding round?</strong> Unweighted shortest &rarr; BFS; directed DAG ordering/cycles &rarr; Kahn's; non-negative weighted or minimax &rarr; Dijkstra; K-stop bounded or negative edges &rarr; Bellman-Ford; dynamic undirected connectivity &rarr; Union-Find!</li>
       <li><strong class="text-[var(--foreground)]">In LC #778 (Swim in Rising Water), why is marking <code class="inline-code">visited</code> on heap push safe even though standard Dijkstra usually waits until pop?</strong> Because the popped parent <code class="inline-code">t</code> is guaranteed minimal across all remaining frontiers, so <code class="inline-code">max(t, grid[nr][nc])</code> computed on the very first discovery of <code class="inline-code">(nr, nc)</code> can never be beaten by any later path!</li>
+      <li><strong class="text-[var(--foreground)]">A task takes 4 turns of 6,000 input and 400 output tokens at $3 and $15 per million. What does caching 5,000 of the input tokens at a tenth of the price save, and what should the next lever target?</strong> The task falls from $0.096 to $0.042, a 56% cut. After caching, output is 57% of each turn's cost, so the next lever should reduce output or move turns to a cheaper tier, not cut input again.</li>
+      <li><strong class="text-[var(--foreground)]">Why does a 40-step agent run cost far more than 40 times one step?</strong> Each step re-sends the whole history, so with 2,000 new tokens a step the total input is 2,000 × 40 × 41 / 2 = 1.64 million tokens. Caching discounts that total and keeps it quadratic; compaction bounds the prompt and makes the total linear.</li>
     </ol>
   </section>
 

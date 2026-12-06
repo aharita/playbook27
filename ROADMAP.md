@@ -1,8 +1,8 @@
 # Playbook27 — Complete 90-Day Curriculum Map
 
 **Live eBook:** https://aharita.github.io/playbook27/  
-**Edition Status:** Complete `90/90` chapters (`~273,174` pure prose words · `6,134` code lines · `450` custom inline SVGs) · Synced `2026-12-05`  
-**Realistic Pacing:** The target is **`~50–70 min`** of active study a day (reading + 5 diagrams + coding block). Chapters currently run **`25–65 min`** (median `50 min`), and **`49/90`** are at the target; the rest are being deepened part by part. Full calibration mocks (Days 87–89) take **`3–4 hours`** if run live under onsite timers.  
+**Edition Status:** Complete `90/90` chapters (`~275,496` pure prose words · `6,134` code lines · `450` custom inline SVGs) · Synced `2026-12-05`  
+**Realistic Pacing:** The target is **`~50–70 min`** of active study a day (reading + 5 diagrams + coding block). Chapters currently run **`25–65 min`** (median `50 min`), and **`50/90`** are at the target; the rest are being deepened part by part. Full calibration mocks (Days 87–89) take **`3–4 hours`** if run live under onsite timers.  
 **Market Pulse & Weekly Refresh:** See [MARKET_PULSE.md](./MARKET_PULSE.md) and [WEEKLY_REFRESH.md](./WEEKLY_REFRESH.md).
 
 ---
@@ -102,7 +102,7 @@
 - [x] **[Day 47](https://aharita.github.io/playbook27/day-47.html):** AI Blueprint #7: Enterprise Guardrails, PII Redaction Proxy & Real-Time Content Safety Pipeline (Shadow Classifiers & Latency Budgets) — *Coding: LC #787 Cheapest Flights Within K Stops (Bellman-Ford / Bounded BFS)* `(~50 min (38m read · 10m code))`
 - [x] **[Day 48](https://aharita.github.io/playbook27/day-48.html):** AI Blueprint #8: Multimodal Voice & Video Real-Time AI Streaming (WebRTC, VAD Turn-Taking, Speculative Tool Calls & Sub-500ms E2E) — *Coding: LC #1584 Min Cost to Connect All Points (Prim/Kruskal MST)* `(~50 min (35m read · 16m code))`
 - [x] **[Day 49](https://aharita.github.io/playbook27/day-49.html):** AI Blueprint #9: Continuous Model Evaluation, A/B Experimentation, Shadow Traffic & Fine-Tuning/Distillation ROI Pipeline — *Coding: LC #127 Word Ladder & LC #269 Alien Dictionary* `(~50 min (32m read · 18m code))`
-- [x] **[Day 50](https://aharita.github.io/playbook27/day-50.html):** Part V Synthesis: AI Infrastructure Unit Economics, Latency Budgets & Complete Graph Algorithm Cheat Sheet — *Coding: LC #778 Swim in Rising Water (Dijkstra / Binary Search)* `(~25 min (17m read · 8m code))`
+- [x] **[Day 50](https://aharita.github.io/playbook27/day-50.html):** Part V Synthesis: AI Infrastructure Unit Economics, Latency Budgets & Complete Graph Algorithm Cheat Sheet — *Coding: LC #778 Swim in Rising Water (Dijkstra / Binary Search)* `(~50 min (38m read · 10m code))`
 
 ---
 
