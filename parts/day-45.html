@@ -1,6 +1,6 @@
-<article id="day-45" tabindex="-1" data-part="5" data-nav="Day 45 · AI #5: GPU Training & Checkpointing" data-time="~30 min (17m read · 13m code)" class="space-y-10">
+<article id="day-45" tabindex="-1" data-part="5" data-nav="Day 45 · AI #5: GPU Training & Checkpointing" data-time="~50 min (34m read · 14m code)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 45 of 90 · Part V: AI/ML Infrastructure &amp; Graphs · ~17 min reading + ~13 min coding (~30 min total)</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 45 of 90 · Part V: AI/ML Infrastructure &amp; Graphs · ~34 min reading + ~14 min coding (~50 min total)</p>
     <h2 class="day-heading font-bold">AI Blueprint #5: GPU Training Data Ingestion, Distributed Checkpointing &amp; Cluster Reliability (NVIDIA / Frontier Lab Bar)</h2>
     <p class="text-[var(--muted-foreground)]">
       Master NVIDIA, Meta AI, OpenAI, and xAI's flagship supercomputing infrastructure round: surviving hourly hardware faults across 16,000+ GPUs, 4D parallelism placement over NVLink and GPUDirect InfiniBand, zero-stall async PyTorch Distributed Checkpointing (DCP), deterministic starvation-free data loaders, and Disjoint Set Union (LC #684 &amp; LC #323).
@@ -8,9 +8,9 @@
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~17 Min Reading / ~13 Min Coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~34 Min Reading / ~14 Min Coding</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
-      <li><strong class="text-[var(--foreground)]">At 16,000+ GPUs, hardware failure is a routine hourly event:</strong> With a 3-year per-node MTTF across 2,048 8-GPU nodes, something fails every ~3–6 hours; at ~$50,000/hour cluster burn, <strong class="text-[var(--foreground)]">Effective Training Time Ratio (ETTR &gt; 95%)</strong> and rapid automated recovery matter more than theoretical peak FLOPS!</li>
+      <li><strong class="text-[var(--foreground)]">At 16,000+ GPUs, hardware failure is a routine hourly event:</strong> With a per-node mean time to failure of about 9 months across 2,048 8-GPU nodes, something fails every ~3 hours (Meta reported one unexpected interruption every 3.1 hours on Llama 3); at ~$50,000/hour cluster burn, <strong class="text-[var(--foreground)]">Effective Training Time Ratio (ETTR &gt; 95%)</strong> and rapid automated recovery matter more than theoretical peak FLOPS!</li>
       <li><strong class="text-[var(--foreground)]">Align 4D Parallelism strictly to interconnect physics:</strong> Keep chatty <strong class="text-[var(--foreground)]">Tensor Parallelism (TP)</strong> strictly inside the 900–1,800 GB/s intra-node NVLink domain; place <strong class="text-[var(--foreground)]">FSDP/ZeRO, Pipeline (PP), and Context Parallelism (CP)</strong> across 400–800 Gbps InfiniBand / RoCEv2 GPUDirect RDMA fabrics!</li>
       <li><strong class="text-[var(--foreground)]">Async Decentralized Checkpointing (PyTorch DCP) eliminates 20-minute training stalls:</strong> Never gather a 1 TB optimizer state onto Rank 0! Snapshot each rank's local shard into Host CPU RAM in &lt; 1 second, resume GPU gradient math immediately, and stream shards asynchronously to S3/Lustre—or recover in 15 seconds directly from healthy peers' RAM!</li>
       <li><strong class="text-[var(--foreground)]">Deterministic sharded data ingestion keeps GPUs &gt; 99% fed and loss curves reproducible:</strong> Pack trillions of tokens into sequential binary shards (WebDataset / MosaicML MDS) prefetched onto local NVMe, checkpointing exact <code class="inline-code">(epoch, shard_id, sample_offset)</code> per worker so crashes never replay duplicate batches!</li>
@@ -25,8 +25,8 @@
       In traditional stateless microservices, one crashed node affects 0.05% of traffic and heals invisibly behind a load balancer. In synchronous distributed deep learning, <strong class="text-[var(--foreground)]">all 16,384 GPUs lock-step inside collective <code class="inline-code">AllReduce</code> barriers every ~2 seconds</strong>—meaning <em>one</em> flaky optical transceiver, <em>one</em> HBM3 uncorrectable ECC bit-flip (<code class="inline-code">Xid 48/95</code>), or <em>one</em> thermally throttled straggler GPU stalls the entire $500M supercomputer simultaneously! Quantify the stakes upfront:
     </p>
     <ul class="list-disc pl-5 space-y-1.5">
-      <li><strong class="text-[var(--foreground)]">Cluster Burn &amp; ETTR Math:</strong> A 16,384-GPU H100/B200 training run burns roughly <strong>$45,000–$65,000 per hour (~$1.2M/day)</strong>! Suppose hardware interrupts strike 4 times/day (as Meta publicly documented during Llama 3 405B training: 419 unexpected interrupts over 54 days—roughly one every 3.1 hours!). If each interrupt takes 45 minutes of human paging, node diagnosis, and reloading a 2-hour-old checkpoint, you lose 11 hours/day—collapsing <strong class="text-[var(--foreground)]">Effective Training Time Ratio (ETTR) to 54%</strong> and wasting <strong>$15M+ per training run</strong>! Automating fault isolation, hot-spare replacement, and 15-minute async checkpointing pushes ETTR above <strong>95%</strong>!</li>
-      <li><strong class="text-[var(--foreground)]">Checkpoint Size &amp; Storage Bandwidth Math:</strong> Training a <strong>405B-parameter model</strong> with AdamW mixed-precision stores 16 bytes per parameter across BF16 weights (2B), FP32 master weights (4B), FP32 first/second optimizer moments (8B), and gradients (2B) &rarr; <strong>~6.5 TB per full checkpoint!</strong> Saving 6.5 TB every 15 minutes demands <strong>&gt; 200 GB/sec aggregate parallel write throughput</strong> to Lustre/GPFS/S3 Express—impossible from a single Rank 0 node, trivial when 2,048 nodes stream 3.2 GB each in parallel in ~2 seconds!</li>
+      <li><strong class="text-[var(--foreground)]">Cluster Burn &amp; ETTR Math:</strong> A 16,384-GPU H100/B200 training run burns roughly <strong>$45,000–$65,000 per hour (~$1.2M/day)</strong>! Suppose hardware interrupts strike 4 times/day (Meta's Llama 3 405B run was worse: 466 interruptions in a 54-day snapshot, 419 of them unexpected, about 8 a day or one every 3.1 hours, and Meta still reported over 90% effective training time). If each interrupt takes 45 minutes of human paging, node diagnosis and reloading, and throws away up to 2 hours of work since the last checkpoint, you lose 11 hours/day—collapsing <strong class="text-[var(--foreground)]">Effective Training Time Ratio (ETTR) to 54%</strong> and wasting <strong>$15M+ per training run</strong>! Automating fault isolation, hot-spare replacement, and 15-minute async checkpointing pushes ETTR above <strong>95%</strong>!</li>
+      <li><strong class="text-[var(--foreground)]">Checkpoint Size &amp; Storage Bandwidth Math:</strong> Training a <strong>405B-parameter model</strong> with AdamW mixed-precision holds 16 bytes per parameter in GPU memory: BF16 weights (2B), gradients (2B), FP32 master weights (4B) and FP32 first/second AdamW moments (8B) &rarr; <strong>~6.5 TB of training state!</strong> A checkpoint needs only the 12 bytes of master weights and moments, about 4.9 TB; this chapter sizes storage for the round 6.5 TB as an upper bound. Saving 6.5 TB every 15 minutes needs at least ~7 GB/sec sustained, and <strong>~200 GB/sec aggregate parallel write throughput</strong> to Lustre/GPFS/S3 Express if each checkpoint must be durable within about 30 seconds—impossible from a single Rank 0 node, routine when 2,048 nodes each stream their 3.2 GB at ~100 MB/s in parallel!</li>
       <li><strong class="text-[var(--foreground)]">Data Ingestion Bandwidth Math:</strong> Feeding 16,384 GPUs processing 16M tokens/step every 2 seconds consumes 8M tokens/sec (~32 MB/s for pure text, easily scaling to <strong>40–100 GB/sec for multimodal video/image-text training</strong>!). Fetching millions of tiny 50 KB JPEGs individually off S3 hits S3 request-rate caps and starves GPUs; packing data into sequential 64–256 MB shards (<code class="inline-code">WebDataset</code> / <code class="inline-code">MosaicML MDS</code>) + multi-worker NVMe prefetch saturates every GPU cleanly!</li>
     </ul>
   </section>
@@ -192,10 +192,10 @@
     <div class="measure space-y-4 text-[var(--muted-foreground)]">
       <h4 class="font-bold text-[var(--foreground)] text-lg">2.2 Zero-Stall Async PyTorch DCP, Peer-RAM Recovery &amp; Silent Data Corruption (SDC)</h4>
       <p>
-        Walk through the exact mechanics that turn a 45-minute disaster into a 90-second self-healing blip (Figures 45.3 &amp; 45.4):
+        Walk through the exact mechanics that turn a 45-minute disaster into a sub-2-minute self-healing blip (Figures 45.3 &amp; 45.4):
       </p>
       <ul class="list-disc pl-5 space-y-2">
-        <li><strong class="text-[var(--foreground)]">Two-Stage Asynchronous Checkpointing (PyTorch DCP — Figure 45.3):</strong> Saving synchronously to S3 freezes 16,384 GPUs for 5–20 minutes. With PyTorch DCP's <code class="inline-code">async_save()</code>, every rank first pins and copies its local ~3.2 GB sharded model + optimizer tensors across PCIe Gen5 into <strong>Host CPU DRAM in &lt; 0.8 seconds</strong>, then immediately unlocks the GPU to begin training Step <code class="inline-code">N + 1</code>! Meanwhile, a background CPU thread pool streams the pinned CPU buffer asynchronously to Lustre/S3 in parallel—and commits an atomic metadata manifest (<code class="inline-code">.metadata</code>) ONLY after all 2,048 nodes confirm durability! Even faster: when just 1 replica node dies in an FSDP/HSDP run, an identical weight replica ALREADY lives in the RAM of healthy peer nodes—allowing <strong class="text-[var(--foreground)]">In-Memory Peer Recovery</strong> (ByteDance MegaScale / NVIDIA Resiliency Ext) to copy weights straight over 400 Gbps RDMA in <strong>&lt; 15 seconds</strong> without reading S3 at all!</li>
+        <li><strong class="text-[var(--foreground)]">Two-Stage Asynchronous Checkpointing (PyTorch DCP — Figure 45.3):</strong> Saving synchronously to S3 freezes 16,384 GPUs for 5–20 minutes. With PyTorch DCP's <code class="inline-code">async_save()</code>, every rank first pins and copies its local ~0.4 GB shard (~3.2 GB per 8-GPU node) of model + optimizer tensors across PCIe Gen5 into <strong>Host CPU DRAM in &lt; 0.8 seconds</strong>, then immediately unlocks the GPU to begin training Step <code class="inline-code">N + 1</code>! Meanwhile, a background CPU thread pool streams the pinned CPU buffer asynchronously to Lustre/S3 in parallel—and commits an atomic metadata manifest (<code class="inline-code">.metadata</code>) ONLY after all 2,048 nodes confirm durability! Even faster: when just 1 node dies in an HSDP run, where every shard is replicated across data-parallel groups, an identical copy ALREADY lives in the RAM of healthy peer nodes—allowing <strong class="text-[var(--foreground)]">In-Memory Peer Recovery</strong> (the approach of the Gemini research system; ByteDance's MegaScale instead stages checkpoints in host memory and uploads them to HDFS in the background) to copy weights straight over 400 Gbps RDMA in <strong>&lt; 15 seconds</strong> without reading S3 at all!</li>
         <li><strong class="text-[var(--foreground)]">NCCL Flight Recorders, Straggler Isolation &amp; Silent Data Corruption (Figure 45.4):</strong> What if GPU #7,412 doesn't crash cleanly—it either slows down 3&times; due to thermal throttling (dragging all 16,384 GPUs down 3&times;!) OR suffers <strong class="text-[var(--foreground)]">Silent Data Corruption (SDC)</strong> where a defective ALU silently outputs wrong FP16/BF16 bits without raising an ECC error, poisoning your training loss curve with mysterious <code class="inline-code">NaN</code> spikes? Enable PyTorch's lightweight in-memory <strong class="text-[var(--foreground)]">NCCL Flight Recorder</strong> (dumps exact pending collective ring traces on timeout so you pinpoint the single hung rank in 3 seconds instead of grepping 2,048 logs!), run per-step p99 barrier-arrival straggler alarms, and automatically pull suspect nodes offline to run a 30-second deterministic matrix-multiply checksum test before either clearing or RMA-ing the GPU!</li>
       </ul>
     </div>
@@ -204,7 +204,7 @@
     <figure class="book-figure">
       <svg viewBox="0 0 660 186" class="w-full h-auto" role="img" aria-labelledby="fig453-title fig453-desc">
         <title id="fig453-title">Figure 45.3: Synchronous Checkpoint Stalls vs. Two-Stage Asynchronous PyTorch DCP &amp; Peer-RAM Recovery</title>
-        <desc id="fig453-desc">Top strip (Naive Sync Checkpoint): Every 1,000 steps, all 16K GPUs freeze idle for 12 minutes waiting for slow object-storage writes (burning $10K/checkpoint in idle GPU cost!). Bottom strip (Async PyTorch DCP): GPU copies 3.2GB local shard to Host RAM in 0.8s and IMMEDIATELY resumes Step N+1 while CPU threads stream to S3 asynchronously (near-0% GPU overhead!), plus 15s peer-to-peer RDMA recovery on single-node crash.</desc>
+        <desc id="fig453-desc">Top strip (Naive Sync Checkpoint): Every 1,000 steps, all 16K GPUs freeze idle for 12 minutes waiting for slow object-storage writes (burning $10K/checkpoint in idle GPU cost!). Bottom strip (Async PyTorch DCP): each node copies its 3.2GB of shards to Host RAM in 0.8s and IMMEDIATELY resumes Step N+1 while CPU threads stream to S3 asynchronously (near-0% GPU overhead!), plus 15s peer-to-peer RDMA recovery on single-node crash.</desc>
 
         <rect x="10" y="14" width="640" height="72" rx="8" fill="color-mix(in srgb, var(--error) 8%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
         <text x="24" y="33" fill="var(--error)" font-size="9.2" font-weight="700">1. NAIVE SYNC CHECKPOINT · ALL 16K GPUS FREEZE IDLE DURING S3 I/O!</text>
@@ -216,7 +216,7 @@
         <text x="24" y="117" fill="var(--success)" font-size="9.2" font-weight="700">2. ASYNC PYTORCH DCP · &lt;1s GPU COPY + OVERLAPPED BACKGROUND CPU FLUSH*</text>
         <rect x="24" y="128" width="136" height="22" rx="3" fill="var(--primary)" /><text x="92" y="143" text-anchor="middle" fill="var(--card)" font-size="8" font-weight="700">GPU: Steps 1..1000</text>
         <rect x="162" y="128" width="32" height="22" rx="3" fill="var(--warning)" /><text x="178" y="143" text-anchor="middle" fill="var(--card)" font-size="7.2" font-weight="700">0.8s</text>
-        <rect x="196" y="128" width="438" height="22" rx="3" fill="var(--success)" /><text x="415" y="143" text-anchor="middle" fill="var(--card)" font-size="8" font-weight="700">GPU IMMEDIATELY RESUMES STEPS 1001..2000 (99.9% MFU!)</text>
+        <rect x="196" y="128" width="438" height="22" rx="3" fill="var(--success)" /><text x="415" y="143" text-anchor="middle" fill="var(--card)" font-size="8" font-weight="700">GPU IMMEDIATELY RESUMES STEPS 1001..2000 (&lt;0.1% OVERHEAD!)</text>
 
         <rect x="196" y="153" width="268" height="15" rx="3" fill="color-mix(in srgb, var(--chart-2) 20%, var(--card))" stroke="var(--chart-2)" />
         <text x="330" y="164" text-anchor="middle" fill="var(--chart-2)" font-size="7.6" font-weight="700">Background CPU Threads &rarr; Parallel S3 / Lustre Flush</text>
@@ -328,25 +328,151 @@ class AsyncClusterCheckpointer:
             checkpoint_id=f"{self.root}/step_{step:08d}",
         )
 
-    def load_latest(self, checkpoint_id: str, model, optimizer) -&gt; dict:
+    def load_latest(self, checkpoint_id: str, model, optimizer) -&gt; tuple[int, dict]:
         model_sd, optim_sd = get_state_dict(model, optimizer)
-        payload = {"model": model_sd, "optimizer": optim_sd, "data_cursor": {}, "step": 0}
+        cursor_template = dict.fromkeys(("epoch", "shard_id", "sample_idx"), 0)
+        payload = {"model": model_sd, "optimizer": optim_sd, "data_cursor": cursor_template, "step": 0}
         dcp.load(state_dict=payload, checkpoint_id=checkpoint_id)
         set_state_dict(model, optimizer, model_state_dict=payload["model"], optim_state_dict=payload["optimizer"])
-        return payload["data_cursor"]</code></pre>
+        return payload["step"], payload["data_cursor"]</code></pre>
+      <p class="text-[var(--muted-foreground)]">
+        <code class="inline-code">dcp.load</code> fills the dictionary it is given in place and reads only the keys that dictionary already contains, which is why <code class="inline-code">load_latest</code> passes a cursor template with its three keys instead of an empty dictionary: an empty one would ask for nothing and the loader would restart from the first sample. The function returns the step with the cursor so the learning-rate schedule resumes at the right point. PyTorch marks <code class="inline-code">async_save</code> as experimental, so pin the version you tested and run a save-then-load test in CI.
+      </p>
+    </div>
+  </section>
+
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">3. Checkpoint Intervals, Exact Resume and Stragglers, Worked Through</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Why the Cluster Fails Every Few Hours</h4>
+        <p>
+          If failures are independent and one node fails on average every <code class="inline-code">M</code> hours, a cluster of <code class="inline-code">N</code> nodes sees a failure every <code class="inline-code">M / N</code> hours. That division is the whole reason scale changes the problem. A node that runs nine months between faults (about 6,350 hours) is a reliable machine; 2,048 of them fail every 3.1 hours. The chance that a 54-day run of that cluster sees no failure at all is e to the power of minus 418, which is zero for any practical purpose. So the design question is never how to avoid failure. It is how little each failure costs.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">What One Failure Costs</h4>
+        <p>
+          A failure costs two things: the time to get the job running again, and the work done since the last checkpoint, which is thrown away. A failure arrives at a random point in the checkpoint interval, so on average half an interval is lost. The time lost per day is therefore <code class="inline-code">failures × (recovery + interval / 2)</code>. Table 45.3 applies that to Meta's observed rate of 7.8 unexpected interruptions a day.
+        </p>
+
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="t45a-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t45a-cap">Table 45.3. Effective Training Time at 7.8 Failures a Day (Meta's Observed Rate) for Five Recovery Designs.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Design</th>
+            <th scope="col">Recovery Time</th>
+            <th scope="col">Checkpoint Interval</th>
+            <th scope="col">Average Work Lost</th>
+            <th scope="col">Lost per Day</th>
+            <th scope="col">ETTR</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Manual recovery, rare checkpoints</th>
+            <td data-label="Recovery Time">45 min</td>
+            <td data-label="Checkpoint Interval">2 h</td>
+            <td data-label="Average Work Lost">60 min</td>
+            <td data-label="Lost per Day">13.7 h</td>
+            <td data-label="ETTR">43%</td>
+          </tr>
+          <tr>
+            <th scope="row">Manual recovery, frequent checkpoints</th>
+            <td data-label="Recovery Time">45 min</td>
+            <td data-label="Checkpoint Interval">15 min</td>
+            <td data-label="Average Work Lost">7.5 min</td>
+            <td data-label="Lost per Day">6.8 h</td>
+            <td data-label="ETTR">72%</td>
+          </tr>
+          <tr>
+            <th scope="row">Automated recovery, rare checkpoints</th>
+            <td data-label="Recovery Time">2 min</td>
+            <td data-label="Checkpoint Interval">2 h</td>
+            <td data-label="Average Work Lost">60 min</td>
+            <td data-label="Lost per Day">8.1 h</td>
+            <td data-label="ETTR">66%</td>
+          </tr>
+          <tr>
+            <th scope="row">Automated recovery, frequent checkpoints</th>
+            <td data-label="Recovery Time">2 min</td>
+            <td data-label="Checkpoint Interval">15 min</td>
+            <td data-label="Average Work Lost">7.5 min</td>
+            <td data-label="Lost per Day">74 min</td>
+            <td data-label="ETTR">95%</td>
+          </tr>
+          <tr>
+            <th scope="row">Automated recovery, 5-minute checkpoints</th>
+            <td data-label="Recovery Time">2 min</td>
+            <td data-label="Checkpoint Interval">5 min</td>
+            <td data-label="Average Work Lost">2.5 min</td>
+            <td data-label="Lost per Day">35 min</td>
+            <td data-label="ETTR">98%</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+        <p>
+          The middle rows are the lesson. Frequent checkpoints with manual recovery still lose almost 7 hours a day, because 45 minutes of human response dominates. Automated recovery with two-hour checkpoints loses 8 hours, because the discarded work dominates. Only the two together reach 95%, which is why the chapter treats async checkpointing and the self-healing loop as one design. The table leaves out the cost of taking a checkpoint, and that is the next calculation.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">How Often to Checkpoint</h4>
+        <p>
+          Checkpointing more often loses less work per failure and spends more time checkpointing. The classic result, due to Young and refined by Daly, puts the best interval at about <code class="inline-code">sqrt(2 × C × MTBF)</code>, where <code class="inline-code">C</code> is the time training is stalled by one checkpoint. With a synchronous checkpoint that freezes the GPUs for 12 minutes and a failure every 3.1 hours (11,160 seconds), the best interval is sqrt(2 × 720 × 11,160) = about 4,000 seconds, 67 minutes. At that optimum the job still loses about 18% of its time to checkpoint stalls and another 18% to discarded work. No interval fixes a 12-minute stall.
+        </p>
+
+        <p>
+          With the two-stage design the stall is the 0.8-second copy to host memory, and the formula gives sqrt(2 × 0.8 × 11,160) = about 134 seconds. Nobody checkpoints every two minutes, because a different limit now applies: the background upload must finish before the next one starts, and storage is not free. Writing 4.9 TB at 200 GB/s takes about 25 seconds, so a 5-minute interval is feasible and a 15-minute one is comfortable. This is the argument to make aloud: once the stall is under a second, the interval is set by storage throughput and retention cost, not by the GPUs.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">What a Checkpoint Must Contain to Resume Exactly</h4>
+        <p>
+          A resumed run should produce the same loss curve as one that never failed. That needs more than weights. Save the FP32 master weights; the optimizer's first and second moments, without which AdamW restarts its averages and the loss jumps; the step count and learning-rate schedule position; the gradient-scaler state if one is used; the random-number generator states; and the data cursor of every loader. Gradients are not saved, since they are recomputed each step, and the BF16 working copy is derived from the master weights. That is the 12 bytes per parameter from Section 1.
+        </p>
+
+        <p>
+          The checkpoint must also be atomic. Thousands of ranks write their own files, and a crash halfway leaves a directory that looks like a checkpoint and is not one. The rule is the same as for any multi-file commit: write the data files first, then write the metadata file last, and treat a directory without its metadata as garbage. Keep at least the two most recent complete checkpoints, and delete an older one only after the newer one has been read back or checksummed, because a corrupt latest checkpoint with nothing behind it ends the run.
+        </p>
+
+        <p>
+          PyTorch's Distributed Checkpoint is built for this layout. Its documentation says it saves and loads from multiple ranks in parallel and handles load-time resharding, so a checkpoint saved in one cluster topology can be loaded into another. That property matters in recovery: if the hot-spare pool is empty and the job must restart on fewer nodes, the checkpoint is still usable.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">A Data Cursor That Never Repeats a Batch</h4>
+        <p>
+          Replaying or skipping data after a restart is a quiet bug: nothing crashes, and the model sees some samples twice and others never. The fix is to make the data order a pure function of a seed. Shuffle the list of shards with a seed derived from the epoch, assign shards to ranks by position in that list, and shuffle within a shard with a seed derived from the epoch and the shard ID. Then the triple (epoch, shard, sample index) identifies exactly where each rank is, and the same triple after a restart reproduces the same next batch. A shuffle buffer that mixes samples across shards breaks this unless its contents can be rebuilt from the cursor, so either checkpoint at shard boundaries or record the buffer's seed and fill position.
+        </p>
+
+        <p>
+          Throughput is rarely the issue for text: 8 million tokens a second is about 32 MB/s. It is the issue for images and video, where small-file reads from object storage cost a request each. Packing samples into shards of 64 to 256 MB turns millions of requests into sequential reads, and a local NVMe cache absorbs storage hiccups. Measure the time each rank waits for its next batch; if that is more than a few percent of step time, the GPUs are being starved by the loader.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Stragglers and Silent Corruption</h4>
+        <p>
+          A synchronous step finishes when the slowest rank finishes. If one GPU of 16,384 runs 35% slower, every step takes 35% longer and the cluster delivers 1 / 1.35 = 74% of its throughput: one bad GPU wastes the output of about 4,250 good ones. A crash is cheaper than that, because a crash is noticed. So record how long each rank takes to reach each collective, alert when one rank is consistently late, and evict it. The 2-minute swap from Figure 45.4 is repaid after about 8 minutes at full speed, since every minute spent running 26% short loses a quarter of a minute. The same reasoning says not to wait for certainty: evicting a healthy node by mistake costs one 2-minute restart, while tolerating a slow one for an hour costs 16 minutes of the whole cluster's output. Set the eviction threshold with that asymmetry in mind, and send evicted nodes through the burn-in test before they return to the spare pool.
+        </p>
+
+        <p>
+          Silent data corruption is harder because nothing reports it. The usual signals are indirect: a loss or gradient-norm spike with no hardware error, or a NaN that appears on one rank first. Recovery is a search. Roll back to the last checkpoint taken before the spike, rerun with a subset of nodes swapped out, and bisect until the spike follows one machine. Prevention is cheaper: run a known computation with a known answer on every node before it joins the job and periodically on hot spares, and keep enough checkpoints that a corruption found an hour late can still be rolled back past.
+        </p>
+
     </div>
   </section>
 
   <!-- SECTION 3: 20% CODING BLOCK -->
   <section class="space-y-5 pt-4 border-t border-[var(--border)]">
     <div class="measure space-y-2">
-      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~13 Minutes</p>
-      <h3 class="section-heading font-bold">3. Graph Mastery #5: Disjoint Set Union / Union-Find (<code class="inline-code">Redundant Connection</code> LC #684 &amp; <code class="inline-code">Connected Components</code> LC #323)</h3>
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~14 Minutes</p>
+      <h3 class="section-heading font-bold">4. Graph Mastery #5: Disjoint Set Union / Union-Find (<code class="inline-code">Redundant Connection</code> LC #684 &amp; <code class="inline-code">Connected Components</code> LC #323)</h3>
       <p class="text-[var(--muted-foreground)]">
         Whenever an undirected graph problem asks about <strong class="text-[var(--foreground)]">dynamic connectivity, cycle detection on edge insertion, or counting connected components</strong> (such as verifying which InfiniBand cluster fabrics stay connected as links arrive!), <strong class="text-[var(--foreground)]">Disjoint Set Union (Union-Find)</strong> beats repeated DFS/BFS hands-down with near-constant <code class="inline-code">O(&alpha;(V))</code> time per operation!
       </p>
       <p class="text-[var(--muted-foreground)]">
-        Always write BOTH mandatory optimizations cleanly so worst-case chains never degrade to <code class="inline-code">O(V)</code>: (1) <strong class="text-[var(--foreground)]">Path Compression</strong> inside <code class="inline-code">find(x)</code> (repointing visited nodes straight to the root—iterative path halving <code class="inline-code">parent[x] = parent[parent[x]]</code> avoids recursion overhead!); and (2) <strong class="text-[var(--foreground)]">Union by Size/Rank</strong> (attaching the smaller tree under the larger root). In <strong class="text-[var(--foreground)]">LC #684 (Redundant Connection)</strong>, iterate edges in order: the <em>very first</em> edge <code class="inline-code">[u, v]</code> where <code class="inline-code">union(u, v)</code> returns <code class="inline-code">False</code> (already in the same component!) is the exact cycle-closing edge! In <strong class="text-[var(--foreground)]">LC #323 (Connected Components)</strong>, initialize <code class="inline-code">components = n</code> and decrement by 1 on every successful <code class="inline-code">union(u, v)</code>!
+        Always write BOTH mandatory optimizations cleanly so worst-case chains never degrade to <code class="inline-code">O(V)</code>: (1) <strong class="text-[var(--foreground)]">Path Compression</strong> inside <code class="inline-code">find(x)</code> (we use iterative path halving, <code class="inline-code">parent[x] = parent[parent[x]]</code>, which re-points every other node on the path to its grandparent and has the same amortized bound as full compression without recursion!); and (2) <strong class="text-[var(--foreground)]">Union by Size/Rank</strong> (attaching the smaller tree under the larger root). In <strong class="text-[var(--foreground)]">LC #684 (Redundant Connection)</strong>, iterate edges in order: the <em>very first</em> edge <code class="inline-code">[u, v]</code> where <code class="inline-code">union(u, v)</code> returns <code class="inline-code">False</code> (already in the same component!) is the exact cycle-closing edge! In <strong class="text-[var(--foreground)]">LC #323 (Connected Components)</strong>, initialize <code class="inline-code">components = n</code> and decrement by 1 on every successful <code class="inline-code">union(u, v)</code>!
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">What each optimization buys.</strong> Union by size alone keeps every tree at most log2(n) deep, because a node's depth grows only when its tree is merged into one at least as large, which doubles the size. Path halving alone also gives logarithmic amortized time. Together they give the inverse-Ackermann bound, which is below 5 for any input that fits in memory. Two details cause most wrong answers: LC #684 numbers nodes from 1, so the structure needs <code class="inline-code">n + 1</code> slots, and <code class="inline-code">union</code> must compare roots, not the nodes it was given. State the cost as O(E α(V)) time and O(V) space.
       </p>
     </div>
 
@@ -398,7 +524,7 @@ def count_components(n: int, edges: list[list[int]]) -&gt; int:
     <figure class="book-figure">
       <svg viewBox="0 0 660 192" class="w-full h-auto" role="img" aria-labelledby="fig455-title fig455-desc">
         <title id="fig455-title">Figure 45.5: Disjoint Set Union (LC #684 &amp; LC #323) — Union by Size, Path Compression &amp; Cycle Detection</title>
-        <desc id="fig455-desc">Left panel traces LC #684 edges [1,2], [1,3], [2,3]: first two unions attach 2 and 3 under Root 1 (size 3); third edge [2,3] checks find(2)==1 == find(3)==1 -&gt; returns False -&gt; [2,3] is the exact redundant cycle edge! Right panel shows Path Compression flattening a deep chain 4-&gt;3-&gt;2-&gt;1 directly onto Root 1 so subsequent lookups run in O(1).</desc>
+        <desc id="fig455-desc">Left panel traces LC #684 edges [1,2], [1,3], [2,3]: first two unions attach 2 and 3 under Root 1 (size 3); third edge [2,3] checks find(2)==1 == find(3)==1 -&gt; returns False -&gt; [2,3] is the exact redundant cycle edge! Right panel shows path halving on a deep chain 4-&gt;3-&gt;2-&gt;1: after find(4), node 4 points to its grandparent 2, so the tree is 1 with child 2, and 2 with children 3 and 4. Repeated finds keep shortening paths until lookups are near O(1).</desc>
 
         <!-- Left: LC #684 Trace -->
         <rect x="10" y="12" width="310" height="168" rx="8" fill="var(--content)" stroke="var(--border)" />
@@ -433,18 +559,17 @@ def count_components(n: int, edges: list[list[int]]) -&gt; int:
 
         <text x="454" y="114" text-anchor="middle" fill="var(--success)" font-size="13" font-weight="700">&rarr;</text>
 
-        <!-- Flattened star -->
-        <text x="556" y="52" text-anchor="middle" fill="var(--success)" font-size="8" font-weight="700">After find(4)</text>
-        <line x1="556" y1="74" x2="508" y2="128" stroke="var(--success)" stroke-width="1.8" />
-        <line x1="556" y1="74" x2="556" y2="128" stroke="var(--success)" stroke-width="1.8" />
-        <line x1="556" y1="74" x2="604" y2="128" stroke="var(--success)" stroke-width="1.8" />
+        <text x="556" y="52" text-anchor="middle" fill="var(--success)" font-size="9" font-weight="700">After find(4): path halving</text>
+        <line x1="556" y1="72" x2="556" y2="104" stroke="var(--success)" stroke-width="1.8" />
+        <line x1="556" y1="104" x2="524" y2="138" stroke="var(--success)" stroke-width="1.8" />
+        <line x1="556" y1="104" x2="588" y2="138" stroke="var(--success)" stroke-width="1.8" />
         <g font-family="monospace" text-anchor="middle" font-size="9.5" font-weight="700">
-          <circle cx="556" cy="74" r="12" fill="color-mix(in srgb, var(--success) 22%, var(--card))" stroke="var(--success)" stroke-width="1.8" /><text x="556" y="78" fill="var(--success)">1</text>
-          <circle cx="508" cy="128" r="11" fill="var(--card)" stroke="var(--success)" /><text x="508" y="131" fill="var(--foreground)">2</text>
-          <circle cx="556" cy="128" r="11" fill="var(--card)" stroke="var(--success)" /><text x="556" y="131" fill="var(--foreground)">3</text>
-          <circle cx="604" cy="128" r="11" fill="var(--card)" stroke="var(--success)" /><text x="604" y="131" fill="var(--foreground)">4</text>
+          <circle cx="556" cy="72" r="12" fill="color-mix(in srgb, var(--success) 22%, var(--card))" stroke="var(--success)" stroke-width="1.8" /><text x="556" y="76" fill="var(--success)">1</text>
+          <circle cx="556" cy="104" r="11" fill="var(--card)" stroke="var(--success)" /><text x="556" y="107" fill="var(--foreground)">2</text>
+          <circle cx="524" cy="138" r="11" fill="var(--card)" stroke="var(--success)" /><text x="524" y="141" fill="var(--foreground)">3</text>
+          <circle cx="588" cy="138" r="11" fill="var(--card)" stroke="var(--success)" /><text x="588" y="141" fill="var(--foreground)">4</text>
         </g>
-        <text x="556" y="164" text-anchor="middle" fill="var(--success)" font-size="8" font-weight="700">Height &le; 2 &rArr; O(&alpha;(V)) &asymp; O(1)!</text>
+        <text x="556" y="168" text-anchor="middle" fill="var(--success)" font-size="9" font-weight="700">4 now points to 2: depth 3 &rarr; 2</text>
       </svg>
       <figcaption><strong>Figure 45.5.</strong> Memorize this exact 22-line <code class="inline-code">UnionFind</code> class—you will reuse it straight out of the box for Kruskal's Minimum Spanning Tree (Day 48), Accounts Merge, and dynamic network-connectivity probes!</figcaption>
     </figure>
@@ -452,12 +577,14 @@ def count_components(n: int, edges: list[list[int]]) -&gt; int:
 
   <!-- SECTION 4: RAPID RETENTION CHECK -->
   <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
-    <h3 class="section-heading font-bold">4. 3-Minute Rapid Retention Check</h3>
+    <h3 class="section-heading font-bold">5. 3-Minute Rapid Retention Check</h3>
     <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Why must Tensor Parallelism (TP) stay strictly inside an intra-node NVLink domain while FSDP/PP span InfiniBand?</strong> TP runs two blocking <code class="inline-code">AllReduce</code> barriers inside every Transformer layer requiring 900–1,800 GB/s NVLink; FSDP overlaps <code class="inline-code">AllGather</code> behind compute and PP sends small boundary tensors that fit cleanly over 400–800 Gbps GPUDirect RDMA!</li>
       <li><strong class="text-[var(--foreground)]">How does Asynchronous PyTorch Distributed Checkpointing (DCP) cut checkpoint stalls from 15 minutes to &lt; 1 second?</strong> Every rank copies its local sharded tensor slice across PCIe into pinned Host CPU RAM in &lt; 1s, resumes GPU training immediately, and flushes to S3/Lustre in parallel background CPU threads!</li>
       <li><strong class="text-[var(--foreground)]">What is Silent Data Corruption (SDC), and how do frontier labs catch it?</strong> A defective GPU ALU silently returns bit-corrupted matrix math without raising a hardware ECC error, poisoning training loss; labs catch it via deterministic GEMM checksums, loss-spike bisection, and pre-flight validation on Hot Spares.</li>
       <li><strong class="text-[var(--foreground)]">Why does Union-Find require BOTH path compression and union-by-size/rank?</strong> Combining both guarantees amortized <code class="inline-code">O(&alpha;(V))</code> inverse-Ackermann complexity (&le; 4 hops for all atoms in the universe!) rather than degenerating to <code class="inline-code">O(V)</code> skewed chains.</li>
+      <li><strong class="text-[var(--foreground)]">A cluster fails 7.8 times a day. Recovery takes 2 minutes and checkpoints are 15 minutes apart. What is the effective training time, and what would manual recovery do to it?</strong> Each failure costs 2 minutes plus half an interval, 9.5 minutes, so 74 minutes a day are lost and about 95% of the time is useful. With 45-minute manual recovery each failure costs 52.5 minutes, 6.8 hours a day, and the ratio falls to 72% even with the same checkpoints.</li>
+      <li><strong class="text-[var(--foreground)]">Why does a 12-minute synchronous checkpoint make a good interval impossible?</strong> The best interval is about sqrt(2 × stall × MTBF), 67 minutes for a 12-minute stall and a 3.1-hour MTBF, and at that optimum roughly 18% of time goes to stalls and 18% to discarded work. Cutting the stall to under a second moves the limit to storage throughput.</li>
     </ol>
   </section>
 
