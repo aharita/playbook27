@@ -1,6 +1,6 @@
-<article id="day-67" tabindex="-1" data-part="7" data-nav="Day 67 · Supply-Chain Security, SOC 2 & Edit Dist" data-time="~30 min (20m read · 10m code)" class="space-y-10">
+<article id="day-67" tabindex="-1" data-part="7" data-nav="Day 67 · Supply-Chain Security, SOC 2 & Edit Dist" data-time="~50 min (37m read · 12m code)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 67 of 90 · Part VII: Production Debugging, API Craft, Testing &amp; Dynamic Programming · ~20 min reading + ~10 min coding (~30 min total)</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 67 of 90 · Part VII: Production Debugging, API Craft, Testing &amp; Dynamic Programming · ~37 min reading + ~12 min coding (~50 min total)</p>
     <h2 class="day-heading font-bold">Supply-Chain Security, SBOMs, Zero-Trust CI/CD &amp; SOC 2 / ISO Automation Without Slowing Engineering Velocity</h2>
     <p class="text-[var(--muted-foreground)]">
       Learn how high-velocity 2026–2027 engineering orgs harden software delivery against SolarWinds/xz-style supply-chain attacks AND breeze through SOC 2 Type II / ISO 27001 audits with ZERO slow Change Advisory Boards: SLSA v1.2 Source &amp; Build tracks, keyless Sigstore/Cosign OIDC signing, CycloneDX SBOM + VEX triage, SHA-pinned CI actions, and 2D Edit Distance DP (LC #72).
@@ -8,7 +8,7 @@
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~20 Min Reading / ~10 Min Coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~37 Min Reading / ~12 Min Coding</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Eliminate long-lived CI secrets completely with OIDC Federation:</strong> Never store static cloud keys in CI! Ephemeral OIDC tokens mint 15-minute scoped credentials and power keyless <strong>Sigstore / Cosign</strong> artifact signing logged immutably to Rekor!</li>
       <li><strong class="text-[var(--foreground)]">Enforce SLSA v1.2 end-to-end (Source Track + Build Track):</strong> Pin third-party GitHub Actions to immutable 40-char commit SHAs, enforce branch protection &amp; signed peer reviews, build on ephemeral runners, and admit ONLY <code class="inline-code">@sha256</code> signed digests into Kubernetes via Kyverno/OPA!</li>
@@ -26,7 +26,7 @@
         Over the past five years, attackers discovered that breaching a hardened production firewall is far harder than compromising an upstream npm/PyPI package, hijacking a mutable GitHub Action tag, or stealing a static AWS deploy key sitting in a CI pipeline! High-profile supply-chain attacks (from SolarWinds and Codecov to <code class="inline-code">xz-utils</code> and compromised third-party CI actions) shifted enterprise security permanently toward <strong class="text-[var(--foreground)]">cryptographic end-to-end artifact provenance</strong>.
       </p>
       <p class="text-[var(--muted-foreground)]">
-        The industry framework unifying this defense is <strong class="text-[var(--foreground)]">SLSA (Supply-chain Levels for Software Artifacts) v1.2</strong>, which enforces verifiable trust across BOTH the <strong class="text-[var(--foreground)]">Source Track</strong> (ratified in v1.2 to close unreviewed-commit and git-history-rewrite loopholes via protected branches, mandatory two-party review, and signed provenance) and the <strong class="text-[var(--foreground)]">Build Track</strong> (builds run exclusively on ephemeral, isolated CI runners that emit tamper-evident provenance metadata linking every deployed container digest back to its exact git commit and workflow script!).
+        The industry framework unifying this defense is <strong class="text-[var(--foreground)]">SLSA (Supply-chain Levels for Software Artifacts) v1.2</strong>, which enforces verifiable trust across BOTH the <strong class="text-[var(--foreground)]">Source Track</strong> (reintroduced in v1.2, with four levels: version control, continuous history with source provenance, continuously enforced technical controls, and two-party review at the top level) and the <strong class="text-[var(--foreground)]">Build Track</strong> (builds run exclusively on ephemeral, isolated CI runners that emit tamper-evident provenance metadata linking every deployed container digest back to its exact git commit and workflow script!).
       </p>
       <p class="text-[var(--muted-foreground)]">
         Crucially, modern <strong class="text-[var(--foreground)]">Sigstore + Cosign</strong> eliminates the classic operational nightmare of rotating long-lived signing private keys:
@@ -42,14 +42,14 @@
     <figure class="book-figure">
       <svg viewBox="0 0 660 206" class="w-full h-auto" role="img" aria-labelledby="fig671-title fig671-desc">
         <title id="fig671-title">Figure 67.1: Zero-Trust SLSA v1.2 Software Supply-Chain Pipeline (Source to Admission Gate)</title>
-        <desc id="fig671-desc">Four-stage supply-chain verification pipeline: 1 SLSA v1.2 Source Track (2-party PR review + SHA-pinned CI actions + frozen lockfile), 2 Ephemeral CI Build generating CycloneDX SBOM + SLSA Provenance via short-lived OIDC, 3 Keyless Cosign signing logged to Rekor, and 4 Kubernetes Kyverno Admission Gate admitting ONLY verified @sha256 digests.</desc>
+        <desc id="fig671-desc">Four-stage supply-chain verification pipeline: 1 Source and dependencies (protected branch and two-party review from the SLSA v1.2 Source Track, plus SHA-pinned CI actions and a frozen lockfile), 2 Ephemeral CI Build generating CycloneDX SBOM + SLSA Provenance via short-lived OIDC, 3 Keyless Cosign signing logged to Rekor, and 4 Kubernetes Kyverno Admission Gate admitting ONLY verified @sha256 digests.</desc>
 
         <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">SLSA v1.2 + SIGSTORE PIPELINE · ZERO STATIC SECRETS FROM GIT COMMIT TO PRODUCTION POD</text>
 
         <rect x="10" y="38" width="148" height="114" rx="8" fill="var(--content)" stroke="var(--primary)" stroke-width="1.4" />
-        <text x="84" y="56" text-anchor="middle" fill="var(--primary)" font-size="8.2" font-weight="700">1. SOURCE TRACK</text>
+        <text x="84" y="56" text-anchor="middle" fill="var(--primary)" font-size="8.2" font-weight="700">1. SOURCE &amp; DEPS</text>
         <text x="84" y="75" text-anchor="middle" fill="var(--foreground)" font-size="7.5">Protected main branch</text>
-        <text x="84" y="90" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.3">Mandatory peer review</text>
+        <text x="84" y="90" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.3">Two-party review (L4)</text>
         <text x="84" y="105" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.3">SHA-pinned CI Actions</text>
         <text x="84" y="136" text-anchor="middle" fill="var(--primary)" font-size="7.3" font-weight="700">--frozen-lockfile!</text>
 
@@ -95,17 +95,17 @@
         <strong class="text-[var(--foreground)]">1. Turning SBOMs From Compliance Paperwork Into Incident Superpowers:</strong> Driven by enterprise vendor questionnaires and regulations like the EU Cyber Resilience Act, generating a <strong class="text-[var(--foreground)]">CycloneDX (Ecma-424) Software Bill of Materials (SBOM)</strong> during every CI build (using tools like <code class="inline-code">syft</code> or <code class="inline-code">cdxgen</code>) is now table stakes. The true operational payoff hits the morning the next Log4Shell-scale zero-day drops: instead of twenty engineers frantically grepping 140 repositories for two days, you query your centralized SBOM index in <strong class="text-[var(--foreground)]">3 seconds</strong> to list every exact production service running the affected transitive library!
       </p>
       <p class="text-[var(--muted-foreground)]">
-        Equally vital for Engineering Managers: prevent <strong class="text-[var(--foreground)]">CVE scanner fatigue</strong>! Pointing a naive container scanner at a Node/Python/Debian base image dumps 450 alerts on your team—90% of which sit in unused OS binaries or unreachable dev-only test helpers. Solve this permanently with two moves: (a) run minimal <strong class="text-[var(--foreground)]">distroless / Chainguard / Alpine</strong> base images with zero shells or curl binaries (cutting OS CVEs by 95% immediately!), and (b) adopt <strong class="text-[var(--foreground)]">VEX (Vulnerability Exploitability eXchange)</strong> + reachability analysis so CI fails ONLY on <em>reachable</em> Critical/High CVEs with available fixes while automatically suppressing documented non-affected findings!
+        Equally vital for Engineering Managers: prevent <strong class="text-[var(--foreground)]">CVE scanner fatigue</strong>! Pointing a naive container scanner at a Node/Python/Debian base image dumps 480 alerts on your team—90% of which sit in unused OS binaries or unreachable dev-only test helpers. Solve this permanently with two moves: (a) run minimal, shell-less <strong class="text-[var(--foreground)]">distroless or Chainguard</strong> base images (Alpine is small but still ships a BusyBox shell, <code class="inline-code">wget</code> and <code class="inline-code">apk</code>), which in this chapter's example removes 93% of the OS findings, and (b) adopt <strong class="text-[var(--foreground)]">VEX (Vulnerability Exploitability eXchange)</strong> + reachability analysis so CI fails ONLY on <em>reachable</em> Critical/High CVEs with available fixes while automatically suppressing documented non-affected findings!
       </p>
       <p class="text-[var(--muted-foreground)]">
-        <strong class="text-[var(--foreground)]">2. SOC 2 Type II &amp; ISO 27001 Without Slowing Down Delivery:</strong> Nothing destroys engineering morale faster than an archaic "Change Advisory Board (CAB)" meeting every Thursday or two weeks of manual screenshot-taking before a SOC 2 audit! Every modern Big Tech and elite SaaS auditor explicitly accepts <strong class="text-[var(--foreground)]">Automated Compliance-as-Code</strong>—because DORA research proves automated continuous controls produce HIGHER reliability and stronger auditability than human review boards! Map all five core SOC 2 / ISO 27001 engineering controls directly into automated platform workflows:
+        <strong class="text-[var(--foreground)]">2. SOC 2 Type II &amp; ISO 27001 Without Slowing Down Delivery:</strong> Nothing destroys engineering morale faster than an archaic "Change Advisory Board (CAB)" meeting every Thursday or two weeks of manual screenshot-taking before a SOC 2 audit! Auditors accept <strong class="text-[var(--foreground)]">Automated Compliance-as-Code</strong>, and the DORA research found that external change approval boards slow delivery without lowering change failure rates. Map all five core SOC 2 / ISO 27001 engineering controls directly into automated platform workflows:
       </p>
       <ul class="list-disc pl-5 space-y-1.5 text-[var(--muted-foreground)]">
         <li><strong class="text-[var(--foreground)]">Change Management (CC8.1):</strong> Enforce Git branch protection (no direct push to <code class="inline-code">main</code>, 1+ independent CODEOWNER approval, green CI checks, automated PR-to-ticket linkage) so every deploy generates immutable audit evidence automatically!</li>
         <li><strong class="text-[var(--foreground)]">Least-Privilege &amp; Zero Standing Prod Access (CC6.1–6.3):</strong> Nobody holds permanent <code class="inline-code">root</code> or prod DB write credentials! Engineers request 2-hour <strong class="text-[var(--foreground)]">Just-In-Time (JIT)</strong> break-glass access via Slack/Teleport/IAM Identity Center with peer approval, automatic session recording, and automatic expiration!</li>
         <li><strong class="text-[var(--foreground)]">Infrastructure-as-Code &amp; Drift Detection:</strong> All IAM roles, VPC security groups, and KMS policies live in Terraform/OpenTofu reviewed via PR—blocking manual cloud console edits via SCP/alerts!</li>
         <li><strong class="text-[var(--foreground)]">Automated Secrets Scanning &amp; Rotation:</strong> Pre-commit + CI push protection (GitHub Secret Scanning / Gitleaks / TruffleHog) blocks hardcoded credentials before commit; dynamic short-lived secrets live in Vault/AWS Secrets Manager.</li>
-        <li><strong class="text-[var(--foreground)]">Continuous Evidence Collection (Vanta / Drata / Custom API):</strong> Pull GitHub, AWS/GCP, Okta/IdP, and MDM compliance checks daily via read-only APIs—reducing audit prep from 160 engineering hours per year to ~4 hours!</li>
+        <li><strong class="text-[var(--foreground)]">Continuous Evidence Collection (Vanta / Drata / Custom API):</strong> Pull GitHub, AWS/GCP, Okta/IdP, and MDM compliance checks daily via read-only APIs—which removes most of the manual evidence gathering before an audit!</li>
       </ul>
     </div>
 
@@ -143,7 +143,7 @@
           </tr>
           <tr>
             <td data-label="Attack Vector"><strong>Bloated Base Image CVEs</strong></td>
-            <td data-label="How Breaches Happen">500 OS vulnerabilities flood security queue &amp; widen attacker shell toolkit</td>
+            <td data-label="How Breaches Happen">480 OS vulnerabilities flood security queue &amp; widen attacker shell toolkit</td>
             <td data-label="Zero-Friction Defense">Distroless / minimal base images + CycloneDX SBOM + VEX reachability</td>
           </tr>
         </tbody>
@@ -166,22 +166,33 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-latest
+    env:
+      IMAGE: ghcr.io/org/billing
     steps:
       # Always pin third-party actions to immutable 40-char commit SHAs (never mutable @v4!)
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
 
-      - name: Build &amp; push immutable image digest (distroless base)
+      - name: Build, push and resolve the immutable digest (distroless base)
         id: build
         run: |
-          docker build -t ghcr.io/org/billing:${GITHUB_SHA} .
-          DIGEST=$(docker push -q ghcr.io/org/billing:${GITHUB_SHA})
-          echo "digest=ghcr.io/org/billing@${DIGEST}" &gt;&gt; "$GITHUB_OUTPUT"
+          docker build -t "$IMAGE:$GITHUB_SHA" .
+          docker push "$IMAGE:$GITHUB_SHA"
+          echo "ref=$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE:$GITHUB_SHA")" &gt;&gt; "$GITHUB_OUTPUT"
 
       - name: Generate CycloneDX SBOM &amp; Keyless Cosign Attestation
+        env:
+          REF: ${{ steps.build.outputs.ref }}
         run: |
-          syft "${{ steps.build.outputs.digest }}" -o cyclonedx-json=sbom.cdx.json
-          cosign sign --yes "${{ steps.build.outputs.digest }}"
-          cosign attest --yes --predicate sbom.cdx.json --type cyclonedx "${{ steps.build.outputs.digest }}"</code></pre>
+          syft "$REF" -o cyclonedx-json=sbom.cdx.json
+          cosign sign --yes "$REF"
+          cosign attest --yes --predicate sbom.cdx.json --type cyclonedx "$REF"</code></pre>
     </div>
 
     <!-- Figure 67.2: Automated SOC 2 / ISO Compliance-as-Code vs Manual CAB -->
@@ -243,11 +254,158 @@ jobs:
     </div>
   </section>
 
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">3. What Each Control Actually Proves: Levels, Digests, Identities, VEX Statements and Audit Evidence</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">SLSA Levels, as Published</h4>
+        <p>
+          SLSA is easier to use precisely than loosely, because its levels are short. Table 67.3 lists them from the current approved specification, version 1.2. The specification's own note gives the history. The first version had a single track with levels 1 to 4. Version 1.0 removed the source requirements to concentrate on the build, and version 1.2 reintroduced them as a separate Source Track. So a claim has two parts, such as Build L3 and Source L2, and two-party review is the top of the source ladder and not an entry requirement. Most organisations that say they follow SLSA mean Build L2 or L3.
+        </p>
+
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="t67a-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t67a-cap">Table 67.3. SLSA v1.2 Levels as Published on slsa.dev.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Level</th>
+            <th scope="col">Name in the specification</th>
+            <th scope="col">What a consumer can rely on</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Build L1</th>
+            <td data-label="Name in the specification">Provenance exists</td>
+            <td data-label="What a consumer can rely on">A record of how the package was built; guards against mistakes</td>
+          </tr>
+          <tr>
+            <th scope="row">Build L2</th>
+            <td data-label="Name in the specification">Hosted build platform</td>
+            <td data-label="What a consumer can rely on">Signed provenance generated by the platform; guards against tampering after the build</td>
+          </tr>
+          <tr>
+            <th scope="row">Build L3</th>
+            <td data-label="Name in the specification">Hardened builds</td>
+            <td data-label="What a consumer can rely on">A hardened build platform; guards against tampering during the build</td>
+          </tr>
+          <tr>
+            <th scope="row">Source L1</th>
+            <td data-label="Name in the specification">Version controlled</td>
+            <td data-label="What a consumer can rely on">The source lives in a version control system</td>
+          </tr>
+          <tr>
+            <th scope="row">Source L2</th>
+            <td data-label="Name in the specification">History and provenance</td>
+            <td data-label="What a consumer can rely on">Branch history is continuous and the system issues source provenance</td>
+          </tr>
+          <tr>
+            <th scope="row">Source L3</th>
+            <td data-label="Name in the specification">Continuous technical controls</td>
+            <td data-label="What a consumer can rely on">The organisation's declared controls are enforced on every change</td>
+          </tr>
+          <tr>
+            <th scope="row">Source L4</th>
+            <td data-label="Name in the specification">Two-party review</td>
+            <td data-label="What a consumer can rely on">Changes are reviewed by a second trusted person</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+        <p>
+          The object that carries a level is a <strong class="text-[var(--foreground)]">provenance attestation</strong>: a signed statement whose subject is an artifact digest and whose body names the builder, the build definition, the source revision and the inputs. It answers one question, which is where this artifact came from. It does not say the code is free of vulnerabilities or that the dependencies are trustworthy. An attacker who merges malicious code through the normal process gets valid provenance for it. What provenance removes is the other route, where an artifact is built somewhere else or altered after the build and then presented as the output of the pipeline. That is the route used in the best-known build-system compromises, which is why it is worth closing even though it is not the whole problem.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Tags, Digests and Signing What You Built</h4>
+        <p>
+          A tag such as <code class="inline-code">billing:1.4.2</code> is a name that the registry maps to an image, and whoever can push to the repository can change the mapping. A digest such as <code class="inline-code">billing@sha256:9b81…</code> is the SHA-256 of the image manifest, so it identifies content, and a different image cannot have it. A signature has to be over a digest. Signing a tag would attest to whatever the tag points at when someone later verifies it. Listing 67.1 therefore pushes by tag and then asks Docker for the repository digest of the image it just pushed. The earlier version of this listing captured the output of <code class="inline-code">docker push -q</code>, but Docker's reference documents that flag only as suppressing verbose output, and what it prints is not a bare digest. Building, resolving and signing in one job matters as well: if the digest were looked up from the registry by tag in a later job, another push could land in between, and the pipeline would sign an image it did not build.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">What a Keyless Signature Proves, and How Verification Must Be Written</h4>
+        <p>
+          Sigstore's documentation describes keyless signing as associating identities, rather than keys, with a signature. Fulcio issues a short-lived certificate that binds a one-time key to an OpenID Connect identity, and the signing event is recorded in Rekor, a transparency log. The certificate has usually expired by the time anyone verifies the signature. Verification still works because the log entry shows that the signature was made while the certificate was valid.
+        </p>
+
+        <p>
+          The consequence that teams miss is on the verifying side. Anyone with an account at a supported identity provider can obtain a certificate and sign any image. A policy that accepts any valid Sigstore signature therefore accepts an attacker's signature. Verification must name who is allowed to sign: the certificate identity and the issuer. For a GitHub Actions build the identity is the workflow, in the form of the repository, the workflow file and the ref, and the issuer is GitHub's token service. An admission policy that requires that exact workflow on the main branch means that only an image built by the reviewed workflow from the protected branch can run. One operational caution: the public transparency log is public, so repository and workflow names become visible in it, which is why some companies run private instances for internal software.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Three Workflow Details That Decide Whether the Hardening Holds</h4>
+        <p>
+          <strong class="text-[var(--foreground)]">The OIDC token is only as narrow as the trust policy that accepts it.</strong> <code class="inline-code">id-token: write</code> lets a job request a token describing itself. The cloud role that accepts it must check the subject claim against one repository and one branch or environment. A trust policy that checks only that the token comes from GitHub lets any repository on GitHub assume the role. <strong class="text-[var(--foreground)]">Expressions are pasted into scripts before the shell runs.</strong> A step that writes an expression containing a pull request title or a branch name directly inside <code class="inline-code">run:</code> executes whatever that text contains, because the substitution happens first. Listing 67.1 passes the value through <code class="inline-code">env:</code> and refers to it as a shell variable, so it is always treated as data. <strong class="text-[var(--foreground)]">A pin covers one layer.</strong> Pinning an action to a commit fixes that action's code. It does not fix what the action downloads when it runs, such as an installer script or a container image fetched by tag. Read what a third-party action fetches before trusting the pin.
+        </p>
+
+        <p>
+          The case for pinning is an incident, not a theory. In March 2025 the version tags of a widely used GitHub Action for listing changed files were repointed to a malicious commit that printed CI secrets into build logs, and workflows that referred to the action by tag ran it on their next build, while workflows pinned to an earlier commit were unaffected. The trade is maintenance: a pinned action no longer updates itself, so pair pinning with an update bot that proposes each new commit as a reviewable pull request, and keep the version in a trailing comment as the listing does, so that reviewers can see what the hash corresponds to.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">SBOM and VEX: An Inventory and a Set of Statements</h4>
+        <p>
+          An SBOM is an inventory. For each component it records a name, a version, usually a package URL that identifies it across ecosystems, hashes, and the dependency relationships. On its own it says nothing about vulnerabilities, and its value is that it can be joined against vulnerability data at any later time without rebuilding or rescanning. That is what makes the morning of a new critical disclosure a query and not a search. Two things decide whether the query can be trusted. The SBOM must describe what was shipped, so it is generated from the built image and attached to its digest, as the listing does, and not from the source tree, where the lockfile may differ from what the build resolved. And it must be stored where it can be queried across all services, since an SBOM that exists only as a build artefact of each repository answers nothing in aggregate.
+        </p>
+
+        <p>
+          VEX adds statements about specific vulnerabilities in a specific product. Table 67.4 lists the four statuses the formats share. The funnel in Figure 67.3 is these statements applied in sequence: 480 findings on a full base image, 32 after moving to a minimal base (a 93% reduction), 6 that are reachable from the application's code, and 2 that are both reachable and serious. From 480 to 6 is a reduction of 98.75%. The risk moves with the noise. A <code class="inline-code">not_affected</code> statement suppresses a finding for everyone downstream, so a wrong one hides a real vulnerability more effectively than an ignored alert ever did. Treat statements as reviewed changes: stored in the repository, justified, owned, and expiring, so that a later code change that makes the vulnerable function reachable gets looked at again.
+        </p>
+
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="t67b-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t67b-cap">Table 67.4. The Four VEX Statuses and What Each Commits You To.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Status</th>
+            <th scope="col">Meaning</th>
+            <th scope="col">What must accompany it</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row"><code class="inline-code">not_affected</code></th>
+            <td data-label="Meaning">The component is present but the vulnerability cannot be exploited in this product</td>
+            <td data-label="What must accompany it">A justification, such as the vulnerable code is not present or not in the execution path, with an owner and a review date</td>
+          </tr>
+          <tr>
+            <th scope="row"><code class="inline-code">affected</code></th>
+            <td data-label="Meaning">The vulnerability applies</td>
+            <td data-label="What must accompany it">An action: upgrade, mitigate or accept, with a deadline from the SLA</td>
+          </tr>
+          <tr>
+            <th scope="row"><code class="inline-code">fixed</code></th>
+            <td data-label="Meaning">This version contains the fix</td>
+            <td data-label="What must accompany it">The version or digest in which it was fixed</td>
+          </tr>
+          <tr>
+            <th scope="row"><code class="inline-code">under_investigation</code></th>
+            <td data-label="Meaning">Not yet known</td>
+            <td data-label="What must accompany it">A date by which it will be resolved to one of the other three</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+        <p>
+          For ordering what remains, severity alone is a poor guide, because most vulnerabilities rated critical are never exploited. Three signals are commonly combined: the severity score, which describes how bad exploitation would be; an exploit prediction score, which estimates how likely exploitation is in the near term; and membership of a known-exploited list, which records that it is already happening. A reachable finding on a known-exploited list is the one that justifies interrupting planned work. A critical-severity finding in a library function the service never calls can wait for the next routine upgrade.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">What an Auditor Tests</h4>
+        <p>
+          The two audit terms in this chapter mean different things. SOC 2 is an attestation report issued by an audit firm against a set of criteria, of which the security criteria are always in scope. A Type I report covers whether controls were suitably designed at a point in time. A Type II report covers whether they operated effectively over a period, commonly six to twelve months, and it is the one customers ask for. ISO 27001 is a certification of a management system for information security, with a catalogue of controls the organisation selects from and justifies. Neither prescribes a change advisory board. Both ask you to state your control, for example that every production change is reviewed by someone other than its author and passes automated checks, and then to show that it operated.
+        </p>
+
+        <p>
+          Showing that it operated is where automation wins. For a Type II period the auditor asks for the population, meaning every production change in the window, and tests a sample of it, or all of it where the evidence is machine-readable. A branch rule that cannot be bypassed makes the population and the evidence the same data. The findings that appear in reports are exceptions: the emergency fix pushed directly at 3 AM, the administrator who merged their own pull request, the contractor whose access outlived the contract. Design for them in advance. An emergency path that allows a direct change but opens a ticket automatically and requires review within a working day is a control. An undocumented bypass is an exception. The same thinking applies to pull requests opened by automation or coding agents: the control is that a person who did not write the change approves it, so a bot may be the author but may not be the only approver.
+        </p>
+
+    </div>
+  </section>
+
   <!-- SECTION 3: 20% CODING BLOCK -->
   <section class="space-y-5 pt-4 border-t border-[var(--border)]">
     <div class="measure space-y-2">
-      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · 2D Dynamic Programming #2 · ~12 Minutes</p>
-      <h3 class="section-heading font-bold">3. Canonical String Transformation DP (<code class="inline-code">LC #72 Edit Distance</code>)</h3>
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~12 Minutes</p>
+      <h3 class="section-heading font-bold">4. Canonical String Transformation DP (<code class="inline-code">LC #72 Edit Distance</code>)</h3>
       <p class="text-[var(--muted-foreground)]">
         <strong class="text-[var(--foreground)]">LC #72 (Edit Distance / Levenshtein Distance)</strong> builds directly on Day 66's LCS two-sequence matrix and is one of the top-five classic 2D DP problems in Big Tech interviews! Given two strings <code class="inline-code">word1</code> and <code class="inline-code">word2</code>, compute the minimum number of single-character operations—<strong class="text-[var(--foreground)]">Insert, Delete, or Replace</strong>—to transform <code class="inline-code">word1</code> into <code class="inline-code">word2</code>.
       </p>
@@ -296,10 +454,19 @@ jobs:
     return prev[n]</code></pre>
     </div>
 
+    <div class="measure space-y-3">
+      <p class="text-[var(--muted-foreground)]">
+        The recurrence is justified by looking at how an optimal sequence of edits treats the last characters. Either the last character of <code class="inline-code">word1</code> is deleted, or the last character of <code class="inline-code">word2</code> is inserted, or the two last characters are aligned with each other, at no cost if they are equal and at the cost of one replacement otherwise. Those three cases are the three neighbours. When the characters match, taking the diagonal for free is never worse than the other two, which is why the code does not take a minimum in that branch. With both strings at most 500 characters the table has 250,000 cells. The listing was checked against a breadth-first search over single edits on 2,000 random pairs.
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        Know the neighbours of this problem. If only insertions and deletions are allowed, the answer is the two lengths added together minus twice the longest common subsequence of Day 66. If swapping two adjacent characters counts as one edit, a fourth case reads the cell two rows and two columns back. And when the question is only whether two strings are within a small distance k, as in spelling correction, only the cells within k of the diagonal can matter, which cuts the work from the product of the lengths to k times the shorter length.
+      </p>
+    </div>
+
     <!-- Figure 67.3, 67.4 & 67.5: Visual 3-Neighbor Cell Mapping + Full Trace Matrix + SBOM/VEX Funnel -->
     <figure class="book-figure">
       <svg viewBox="0 0 660 156" class="w-full h-auto" role="img" aria-labelledby="fig673-title fig673-desc">
-        <title id="fig673-title">Figure 67.3: CycloneDX SBOM + VEX Reachability Funnel Cutting Security Alert Noise by 96%</title>
+        <title id="fig673-title">Figure 67.3: CycloneDX SBOM + VEX Reachability Funnel Cutting Security Alert Noise by 99%</title>
         <desc id="fig673-desc">Horizontal funnel showing 480 raw CVE alerts on a legacy Debian image dropping to 32 alerts on a distroless image, down to 6 reachable CVEs via VEX analysis, down to 2 genuine P0/P1 vulnerabilities patched within 24h SLA.</desc>
 
         <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">SBOM + VEX NOISE FUNNEL · HOW TO PATCH REAL ZERO-DAYS WITHOUT CVE FATIGUE</text>
@@ -394,7 +561,7 @@ jobs:
 
   <!-- RAPID RETENTION CHECK -->
   <section class="space-y-4 pt-4 border-t border-[var(--border)] measure">
-    <h3 class="section-heading font-bold">4. 3-Minute Rapid Retention Check</h3>
+    <h3 class="section-heading font-bold">5. 3-Minute Rapid Retention Check</h3>
     <div class="space-y-3 text-sm text-[var(--muted-foreground)]">
       <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
         <p class="font-semibold text-[var(--foreground)]">Q1: How does Sigstore / Cosign sign production container images WITHOUT storing a long-lived private signing key in CI?</p>
@@ -402,7 +569,7 @@ jobs:
       </div>
       <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
         <p class="font-semibold text-[var(--foreground)]">Q2: What did SLSA v1.2 add beyond SLSA v1.0, and why must third-party GitHub Actions be pinned to commit SHAs?</p>
-        <p>SLSA v1.2 added a formal Source Track (requiring branch protection, mandatory peer review, and immutable commit history) alongside the Build Track. Pinning GitHub Actions to 40-character commit SHAs prevents attackers from silently re-pointing a mutable <code class="inline-code">@v3</code> tag to malicious secret-stealing code!</p>
+        <p>SLSA v1.2 reintroduced a Source Track (L1 version controlled, L2 history and provenance, L3 continuous technical controls, L4 two-party review) alongside the Build Track. Pinning GitHub Actions to 40-character commit SHAs prevents attackers from silently re-pointing a mutable <code class="inline-code">@v3</code> tag to malicious secret-stealing code!</p>
       </div>
       <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
         <p class="font-semibold text-[var(--foreground)]">Q3: How can a team pass SOC 2 Type II / ISO 27001 audits cleanly while shipping 20 production deploys a day with zero CAB meetings?</p>
@@ -411,6 +578,14 @@ jobs:
       <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
         <p class="font-semibold text-[var(--foreground)]">Q4: What is the critical base-case difference between LCS (LC #1143) and Edit Distance (LC #72)?</p>
         <p>In LCS, borders <code class="inline-code">dp[i][0]</code> and <code class="inline-code">dp[0][j]</code> are <code class="inline-code">0</code> (empty string shares 0 chars). In Edit Distance, <code class="inline-code">dp[i][0] = i</code> and <code class="inline-code">dp[0][j] = j</code> because converting an <code class="inline-code">i</code>-character string to/from <code class="inline-code">""</code> requires <code class="inline-code">i</code> deletions or insertions!</p>
+      </div>
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q5: An admission policy accepts any image with a valid Sigstore signature. Why is that not a control, and what must it check?</p>
+        <p>Anyone can obtain a short-lived certificate and sign an image, so a valid signature alone proves nothing about origin. The policy must require a specific certificate identity (the repository, workflow file and ref) and the expected issuer.</p>
+      </div>
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q6: What is the difference between a SOC 2 Type I and Type II report, and what does the auditor ask for in Type II?</p>
+        <p>Type I covers the design of controls at a point in time. Type II covers whether they operated over a period. The auditor asks for the full population of changes in that period and tests a sample, so exceptions such as an unreviewed emergency push are what show up.</p>
       </div>
     </div>
   </section>
