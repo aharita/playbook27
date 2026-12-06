@@ -1,8 +1,8 @@
 # Playbook27 — Complete 90-Day Curriculum Map
 
 **Live eBook:** https://aharita.github.io/playbook27/  
-**Edition Status:** Complete `90/90` chapters (`~319,403` pure prose words · `6,500` code lines · `450` custom inline SVGs) · Synced `2026-12-05`  
-**Realistic Pacing:** The target is **`~50–70 min`** of active study a day (reading + 5 diagrams + coding block). Chapters currently run **`25–65 min`** (median `50 min`), and **`70/90`** are at the target; the rest are being deepened part by part. Full calibration mocks (Days 87–89) take **`3–4 hours`** if run live under onsite timers.  
+**Edition Status:** Complete `90/90` chapters (`~321,739` pure prose words · `6,500` code lines · `450` custom inline SVGs) · Synced `2026-12-05`  
+**Realistic Pacing:** The target is **`~50–70 min`** of active study a day (reading + 5 diagrams + coding block). Chapters currently run **`25–65 min`** (median `50 min`), and **`71/90`** are at the target; the rest are being deepened part by part. Full calibration mocks (Days 87–89) take **`3–4 hours`** if run live under onsite timers.  
 **Market Pulse & Weekly Refresh:** See [MARKET_PULSE.md](./MARKET_PULSE.md) and [WEEKLY_REFRESH.md](./WEEKLY_REFRESH.md).
 
 ---
@@ -138,7 +138,7 @@
 
 ## Part VIII · Flattened Org Leadership, ROI, Talent Density & Staff Alignment (Days 71–80)
 
-- [x] **[Day 71](https://aharita.github.io/playbook27/day-71.html):** Operating Effectively at 12–15+ Direct Reports: Managing Through Tech Leads, Tiered 1:1s, Skip-Level Pulses & Async Cadences — *Coding: LC #46 Permutations & LC #78 Subsets* `(~25 min (16m read · 9m code))`
+- [x] **[Day 71](https://aharita.github.io/playbook27/day-71.html):** Operating Effectively at 12–15+ Direct Reports: Managing Through Tech Leads, Tiered 1:1s, Skip-Level Pulses & Async Cadences — *Coding: LC #46 Permutations & LC #78 Subsets* `(~50 min (37m read · 13m code))`
 - [x] **[Day 72](https://aharita.github.io/playbook27/day-72.html):** Measuring Engineering Performance Without "Tokenmaxxing": DX Core 4 × DORA 5 Dashboards & Executive QBRs — *Coding: LC #39 Combination Sum* `(~25 min (17m read · 8m code))`
 - [x] **[Day 73](https://aharita.github.io/playbook27/day-73.html):** Business P&L, Headcount ROI & Annual Planning: 60 / 20 / 20 Capacity Allocation, Focus Factors & Securing Engineering Headcount — *Coding: LC #79 Word Search* `(~25 min (17m read · 8m code))`
 - [x] **[Day 74](https://aharita.github.io/playbook27/day-74.html):** Eliminating Hero-Engineer Silos & Bus-Factor=1 Risk: Succession Pairing, On-Call Rotation Equity & Architectural Ownership Maps — *Coding: LC #131 Palindrome Partitioning* `(~25 min (17m read · 8m code))`
