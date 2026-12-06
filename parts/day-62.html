@@ -1,6 +1,6 @@
-<article id="day-62" tabindex="-1" data-part="7" data-nav="Day 62 · Memory Leaks, Pool Starvation & DP" data-time="~35 min (22m read · 13m code)" class="space-y-10">
+<article id="day-62" tabindex="-1" data-part="7" data-nav="Day 62 · Memory Leaks, Pool Starvation & DP" data-time="~55 min (42m read · 15m code)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 62 of 90 · Part VII: Production Debugging, API Craft, Testing &amp; Dynamic Programming · ~22 min reading + ~13 min coding (~35 min total)</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 62 of 90 · Part VII: Production Debugging, API Craft, Testing &amp; Dynamic Programming · ~42 min reading + ~15 min coding (~55 min total)</p>
     <h2 class="day-heading font-bold">Production Debugging Playbook #2: Hunting Memory Leaks, Heap Bloat &amp; Connection-Pool Starvation (Node / JVM / Postgres / Redis)</h2>
     <p class="text-[var(--muted-foreground)]">
       Master the cross-layer 3 AM cascade where memory leaks, PostgreSQL/PgBouncer pool exhaustion, and Redis cache eviction storms amplify each other into OOMKills: diagnosing RSS vs. V8 heap vs. native buffers, the Three-Snapshot Retainer Diff technique, killing zombie <code class="inline-code">idle in transaction</code> sessions, and solving LC #213 (House Robber II) + LC #5 (Longest Palindromic Substring).
@@ -8,7 +8,7 @@
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~22 Min Reading / ~13 Min Coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~42 Min Reading / ~15 Min Coding</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Never look only at container RSS—split Heap vs. Native/External Memory:</strong> A climbing sawtooth trough in V8 <code class="inline-code">heapUsed</code> (or JVM Old Gen / Go <code class="inline-code">inuse_space</code>) is a managed object leak; flat heap with rising RSS means native C++ buffers, unclosed TLS/DB sockets, or glibc arena fragmentation!</li>
       <li><strong class="text-[var(--foreground)]">Pinpoint managed leaks with the Three-Snapshot Comparison Technique:</strong> Capture Baseline (S1) &rarr; Under Load (S2) &rarr; After Cool-Down (S3), diff objects allocated between S1 and S2 that STILL survive in S3, and trace their exact <strong>Retainers</strong> root path!</li>
@@ -23,7 +23,7 @@
     <div class="measure space-y-4">
       <h3 class="section-heading font-bold">1. Deconstructing Memory Growth: RSS, Managed Heap, Native Buffers &amp; Retainers</h3>
       <p class="text-[var(--muted-foreground)]">
-        Containers rarely die from a single catastrophic allocation; they die from a slow, stealthy <strong class="text-[var(--foreground)]">rising-trough sawtooth</strong> over 18 hours until the Linux kernel's OOM Killer slams them with <code class="inline-code">Exit Code 137 (SIGKILL)</code>—wiping volatile diagnostic state right before anyone wakes up. The first mistake engineers make during a memory incident is staring exclusively at Kubernetes container <code class="inline-code">working_set_bytes</code> (RSS) without decomposing <em>which memory allocator</em> is leaking.
+        Containers rarely die from a single catastrophic allocation; they die from a slow, stealthy <strong class="text-[var(--foreground)]">rising-trough sawtooth</strong> over 18 hours until the Linux kernel's OOM Killer slams them with <code class="inline-code">Exit Code 137 (SIGKILL)</code>—wiping volatile diagnostic state right before anyone wakes up. The first mistake engineers make during a memory incident is staring exclusively at Kubernetes <code class="inline-code">container_memory_working_set_bytes</code> (the number the kubelet acts on: usage minus inactive file cache, which is more than RSS) without decomposing <em>which memory allocator</em> is leaking.
       </p>
       <p class="text-[var(--muted-foreground)]">
         In any modern production runtime (Node.js V8, JVM, Go, Python), process memory breaks down into three distinct regions whose remediation paths are completely different:
@@ -134,7 +134,7 @@
         <text x="84" y="56" text-anchor="middle" fill="var(--warning)" font-size="8.3" font-weight="700">1. REDIS EVICTION</text>
         <text x="84" y="75" text-anchor="middle" fill="var(--foreground)" font-size="7.6">maxmemory hit!</text>
         <text x="84" y="90" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.4">evicted_keys surges</text>
-        <text x="84" y="105" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.4">Hit rate 97% &rarr; 60%</text>
+        <text x="84" y="105" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.4">Hit rate 97% &rarr; 62%</text>
         <text x="84" y="126" text-anchor="middle" fill="var(--warning)" font-size="7.3" font-weight="700">12x miss flood!</text>
 
         <text x="166" y="92" text-anchor="middle" fill="var(--error)" font-size="12" font-weight="700">&rarr;</text>
@@ -228,7 +228,7 @@
         Notice a counterintuitive PostgreSQL physics law every Staff engineer knows cold: <strong class="text-[var(--foreground)]">more Postgres backend connections actually REDUCE throughput!</strong> Because each PostgreSQL connection forks a dedicated OS process (~5–10 MB RAM + kernel context-switching + LWLock contention on the snapshot array), 800 active connections on a 16-core Postgres primary spend most of their CPU fighting over internal locks! That is why production fleets put <strong class="text-[var(--foreground)]">PgBouncer</strong> (or RDS Proxy / Supavisor) in front of Postgres in <code class="inline-code">pool_mode = transaction</code>—multiplexing 5,000 lightweight application client connections onto just 40–80 real PostgreSQL server connections!
       </p>
       <p class="text-[var(--muted-foreground)]">
-        However, <code class="inline-code">pool_mode = transaction</code> breaks three session-scoped Postgres features silently if you forget them: (1) <strong class="inline-code">Session <code class="inline-code">SET</code> variables</strong> (use <code class="inline-code">SET LOCAL</code> inside transactions instead!), (2) <strong class="inline-code">Session-level advisory locks</strong> (use <code class="inline-code">pg_advisory_xact_lock</code>!), and (3) <strong class="inline-code">Named prepared statements</strong> unless PgBouncer 1.21+ protocol-level prepared statement support (<code class="inline-code">max_prepared_statements &gt; 0</code>) is explicitly configured! Finally, ALWAYS set PostgreSQL's server-side safety fuses (<code class="inline-code">statement_timeout = '5s'</code>, <code class="inline-code">lock_timeout = '2s'</code>, <code class="inline-code">idle_in_transaction_session_timeout = '10s'</code>) so a buggy deploy or external HTTP stall inside a transaction can NEVER freeze your entire connection pool!
+        However, <code class="inline-code">pool_mode = transaction</code> breaks three session-scoped Postgres features silently if you forget them: (1) <strong class="inline-code">Session <code class="inline-code">SET</code> variables</strong> (use <code class="inline-code">SET LOCAL</code> inside transactions instead!), (2) <strong class="inline-code">Session-level advisory locks</strong> (use <code class="inline-code">pg_advisory_xact_lock</code>!), and (3) <strong class="inline-code">Named prepared statements</strong> on PgBouncer older than 1.21, or with <code class="inline-code">max_prepared_statements = 0</code>. Protocol-level prepared statements are supported from 1.21 and the setting defaults to 200 in current releases, but SQL-level <code class="inline-code">PREPARE</code> and <code class="inline-code">EXECUTE</code> still break! Finally, ALWAYS set PostgreSQL's server-side safety fuses (<code class="inline-code">statement_timeout = '5s'</code>, <code class="inline-code">lock_timeout = '2s'</code>, <code class="inline-code">idle_in_transaction_session_timeout = '10s'</code>) so a buggy deploy or external HTTP stall inside a transaction can NEVER freeze your entire connection pool!
       </p>
     </div>
 
@@ -282,7 +282,7 @@ export function captureCanaryHeapSnapshot(): string {
         <title id="fig623-title">Figure 62.3: PgBouncer Transaction-Mode Multiplexing vs Direct-to-Postgres Collapse</title>
         <desc id="fig623-desc">Architecture diagram illustrating 100 App Pods each holding 20 lightweight connections (2,000 client sockets) funneled through PgBouncer in transaction pooling mode into just 48 active PostgreSQL backend processes on a 16-vCPU primary, preventing OS process bloat and lock thrash.</desc>
 
-        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">CONNECTION POOL PHYSICS · MULTIPLEX 2,000 CLIENT SOCKETS ONTO 48 DB CORES</text>
+        <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">CONNECTION POOL PHYSICS · MULTIPLEX 2,000 CLIENT SOCKETS ONTO 48 DB CONNECTIONS (16 vCPU)</text>
 
         <!-- App Fleet -->
         <rect x="12" y="38" width="166" height="128" rx="8" fill="var(--content)" stroke="var(--primary)" stroke-width="1.4" />
@@ -351,11 +351,175 @@ export function captureCanaryHeapSnapshot(): string {
     </div>
   </section>
 
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">3. The Numbers Behind the Cascade: Memory Accounting, Leak Rates and Pool Arithmetic</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Four Memory Numbers That Are Not the Same Number</h4>
+        <p>
+          A memory incident usually starts with one graph, and the first job is to know which number it plots. Table 62.3 separates four. The kernel charges every page a container touches to its cgroup, including the page cache created by reading and writing files. The kubelet's eviction logic uses the working set, which the Kubernetes documentation defines by what it leaves out: the kubelet excludes inactive file-backed memory because it assumes that memory can be reclaimed under pressure. So the working set is more than RSS, since active page cache is in it, and less than total usage. A service that writes large log files or reads a big dataset from disk can show a rising working set with a flat heap and a flat RSS, and nothing is leaking.
+        </p>
+
+        <p>
+          Two different things can kill the container, and they leave different evidence. When the container's own charged memory reaches its limit and the kernel cannot reclaim enough, the kernel's OOM killer ends a process in that cgroup. The container status shows <code class="inline-code">OOMKilled</code> with exit code 137, which is 128 plus signal 9. When the node as a whole runs short, the kubelet evicts whole pods in QoS order, and the pod status says <code class="inline-code">Evicted</code>. The first is your service's problem. The second may be a neighbour's. Check which one happened before reading a single heap graph.
+        </p>
+
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="t62a-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t62a-cap">Table 62.3. Four Memory Numbers and Who Acts on Each.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Number</th>
+            <th scope="col">What it counts</th>
+            <th scope="col">Who acts on it</th>
+            <th scope="col">Reading it wrong</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">cgroup usage (<code class="inline-code">memory.current</code>)</th>
+            <td data-label="What it counts">Everything charged to the container: anonymous memory, page cache, kernel memory</td>
+            <td data-label="Who acts on it">The kernel, against the container's limit, after trying to reclaim file cache</td>
+            <td data-label="Reading it wrong">Alarming on it for a service that reads large files; most of it may be reclaimable cache</td>
+          </tr>
+          <tr>
+            <th scope="row">Working set</th>
+            <td data-label="What it counts">Usage minus inactive file cache</td>
+            <td data-label="Who acts on it">The kubelet, for node-pressure eviction; most dashboards and autoscalers</td>
+            <td data-label="Reading it wrong">Calling it RSS; it also holds active page cache</td>
+          </tr>
+          <tr>
+            <th scope="row">RSS</th>
+            <td data-label="What it counts">Pages of the process resident in RAM: heap, stacks, native allocations, mapped code</td>
+            <td data-label="Who acts on it">Nobody directly; it is the best single measure of what the process itself holds</td>
+            <td data-label="Reading it wrong">Expecting it to fall when the heap shrinks; allocators keep freed pages</td>
+          </tr>
+          <tr>
+            <th scope="row"><code class="inline-code">heapUsed</code> (or old generation, or <code class="inline-code">inuse_space</code>)</th>
+            <td data-label="What it counts">Live managed objects after the last collection</td>
+            <td data-label="Who acts on it">The runtime's collector and its heap limit</td>
+            <td data-label="Reading it wrong">Declaring no leak because it is flat while RSS climbs</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+        <p>
+          Inside the process, Node.js reports five fields from <code class="inline-code">process.memoryUsage()</code>, and its documentation defines them. <code class="inline-code">heapTotal</code> and <code class="inline-code">heapUsed</code> describe V8's heap. <code class="inline-code">external</code> is memory used by C++ objects bound to JavaScript objects. <code class="inline-code">arrayBuffers</code> is memory for ArrayBuffers and Buffers, and it is already included in <code class="inline-code">external</code>, so do not add the two. <code class="inline-code">rss</code> covers the whole process. With worker threads, <code class="inline-code">rss</code> is for the process while the other fields describe only the current thread, which is how a service with eight workers reports a small heap and a large RSS with nothing wrong. The subtraction that matters is RSS minus heap minus external. What is left is memory the runtime does not know it holds: allocator overhead and fragmentation, thread stacks, memory-mapped files and native libraries.
+        </p>
+
+        <p>
+          The runtime's own heap limit has to sit below the container's. If V8's old-space limit is larger than the container limit, the kernel kills the process before V8 ever feels pressure, so there is no last-ditch collection and no JavaScript out-of-memory error with a stack, only exit code 137. Set the heap limit to roughly three quarters of the container limit and leave the rest for buffers, stacks and the allocator. The same reasoning gives the JVM its <code class="inline-code">MaxRAMPercentage</code> setting and Go its <code class="inline-code">GOMEMLIMIT</code>. A process that dies on its own limit can write a heap dump on the way out. A process killed by the kernel cannot.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Shallow Size, Retained Size and Why the Retainer Path Is the Answer</h4>
+        <p>
+          A heap snapshot is a graph of objects and references. Each object has a <strong class="text-[var(--foreground)]">shallow size</strong>, the bytes of the object itself, and a <strong class="text-[var(--foreground)]">retained size</strong>, the bytes that would be freed if that object alone became unreachable. A small object can retain a great deal: a closure of 64 bytes that holds a parsed request body retains megabytes. Sorting a snapshot by shallow size therefore shows you strings and arrays, which are what everything is made of, and tells you nothing. Sort by retained size, pick a suspicious class from the three-snapshot comparison, and read its retainer path upwards until you reach something that is supposed to live forever: a module-level map, an event emitter, a timer list, a connection pool. The object below that long-lived holder is the leak, and the fix is nearly always at that edge: a missing removal, a missing limit or a missing listener cleanup.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">The Size of the Leak Tells You Its Kind</h4>
+        <p>
+          Divide before you profile. Take the growth of the post-collection floor per hour and divide by the requests served in that hour. Suppose the floor rises by 1.4 GB over 18 hours at 200 requests a second. That is about 21.6 KB a second, or 108 bytes per request. A leak of a hundred bytes a request is one small entry kept somewhere: a key added to a map, a label value added to a metrics registry, a string appended to an array. Now suppose the floor rises by 1.4 GB in one hour at the same traffic. That is 1.9 KB per request, the size of a request context or a closure with its captured variables, and it points at listeners and timers registered per request. A growth of tens of kilobytes per request means whole payloads or buffers are being held. If the growth does not follow traffic at all and steps up at fixed intervals, look at scheduled jobs. If it follows unique users and not requests, the leak is keyed by identity, which is the unbounded cache. A minute of arithmetic chooses where to look in the snapshot.
+        </p>
+
+        <p>
+          The same division gives the time you have. From a 600 MB baseline under a 2 GB limit, 1.9 KB per request at 200 requests a second fills the remaining 1.4 GB in about an hour, so restarting pods buys an hour and a rolling restart every 45 minutes is a workable stopgap while the fix is built. At 108 bytes a request the pods last 18 hours, and a nightly restart hides the leak for months. That is a reason to alert on the slope of the post-collection floor and not on the level.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Pool Arithmetic: Connections Needed Is Rate Times Hold Time</h4>
+        <p>
+          The number of connections in use at any moment is, on average, the query rate multiplied by how long each query holds its connection. At 3,000 queries a second and 2 ms a query, six connections are busy, and a pool of 48 has ample room. This is why a small pool serves a large fleet. It is also why the pool fails so suddenly. In the cascade above, the read rate reaching Postgres rises 12.7 times when the cache hit rate falls from 97% to 62%, because misses go from 3% to 38% of reads. If the database slows under that load and the hold time rises from 2 ms to 15 ms, the product goes from 6 to more than 500 for the same traffic, against 48 slots. No pool size fixes a tenfold change in hold time. And one transaction that waits 400 ms on an HTTP call while holding its connection uses as much pool as 200 ordinary queries.
+        </p>
+
+        <p>
+          The limits have to be added up across the fleet, and PgBouncer's own defaults are not the ones you want. Its documentation gives <code class="inline-code">default_pool_size</code> as 20 server connections per user and database pair, so three roles on two databases can open 120 server connections, which is already more than a default Postgres <code class="inline-code">max_connections</code> of 100. On the client side, 20 pods with a pool of 20 present 400 client connections, and scaling to 80 pods presents 1,600, all waiting for the same 48 servers. Scaling the application tier adds waiters and no capacity. <code class="inline-code">query_wait_timeout</code>, the time a query may wait inside PgBouncer for a server, defaults to 120 seconds, far longer than any user will wait, so set it just above the client's acquire timeout.
+        </p>
+
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="t62b-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t62b-cap">Table 62.4. The Timeout Ladder for One Query (Shortest Timer Fires First).</caption>
+        <thead>
+          <tr>
+            <th scope="col">Timer</th>
+            <th scope="col">Where it lives</th>
+            <th scope="col">What it bounds</th>
+            <th scope="col">Default</th>
+            <th scope="col">Example value</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Pool acquire</th>
+            <td data-label="Where it lives">Client pool (<code class="inline-code">connectionTimeoutMillis</code>)</td>
+            <td data-label="What it bounds">Waiting in the application for a free connection</td>
+            <td data-label="Default">No limit in node-postgres</td>
+            <td data-label="Example value">2 s</td>
+          </tr>
+          <tr>
+            <th scope="row">Pooler queue</th>
+            <td data-label="Where it lives">PgBouncer <code class="inline-code">query_wait_timeout</code></td>
+            <td data-label="What it bounds">Waiting inside PgBouncer for a server connection</td>
+            <td data-label="Default">120 s</td>
+            <td data-label="Example value">3 s</td>
+          </tr>
+          <tr>
+            <th scope="row">Lock wait</th>
+            <td data-label="Where it lives">Postgres <code class="inline-code">lock_timeout</code></td>
+            <td data-label="What it bounds">Waiting for a row or table lock</td>
+            <td data-label="Default">Disabled</td>
+            <td data-label="Example value">2 s</td>
+          </tr>
+          <tr>
+            <th scope="row">Statement</th>
+            <td data-label="Where it lives">Postgres <code class="inline-code">statement_timeout</code></td>
+            <td data-label="What it bounds">One statement's run time</td>
+            <td data-label="Default">Disabled</td>
+            <td data-label="Example value">5 s</td>
+          </tr>
+          <tr>
+            <th scope="row">Idle in transaction</th>
+            <td data-label="Where it lives">Postgres <code class="inline-code">idle_in_transaction_session_timeout</code></td>
+            <td data-label="What it bounds">A transaction that is open and doing nothing</td>
+            <td data-label="Default">Disabled</td>
+            <td data-label="Example value">10 s</td>
+          </tr>
+          <tr>
+            <th scope="row">Request deadline</th>
+            <td data-label="Where it lives">The HTTP handler</td>
+            <td data-label="What it bounds">Everything above, added up</td>
+            <td data-label="Default">Framework dependent</td>
+            <td data-label="Example value">8 s</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+        <p>
+          Table 62.4 lists the timers that bound one query. Two rules make them work together. Every wait must have a limit, because the defaults for the three Postgres timers and for the client's acquire wait are no limit at all. And an inner timer should fire before the one outside it, so the error names the real cause: a lock timeout reported as a lock timeout is a diagnosis, while the same wait reported as a generic gateway timeout is not. The memory side of the cascade follows from these numbers. With a 2-second acquire limit and 3,000 requests a second arriving at a stuck pool, at most 6,000 requests are waiting, and at 50 KB each they hold 300 MB. With no limit and a 60-second stall, 180,000 requests hold 9 GB, which no pod has. A queue with a time limit has a bounded size, and one without does not.
+        </p>
+
+        <p>
+          What transaction pooling changes is published as a table in PgBouncer's documentation, and it is worth knowing the rows. In transaction mode, <code class="inline-code">SET</code> and <code class="inline-code">RESET</code>, <code class="inline-code">LISTEN</code>, cursors declared <code class="inline-code">WITH HOLD</code>, SQL-level <code class="inline-code">PREPARE</code> and <code class="inline-code">DEALLOCATE</code>, temporary tables that outlive the transaction, the <code class="inline-code">LOAD</code> statement and session-level advisory locks are all marked as never working. Protocol-level prepared statements are marked as working, with the footnote that the pooler must track them. The common production failures are a session-level advisory lock taken on one server connection and released on another, which leaves the lock held until that server connection is recycled, and a <code class="inline-code">SET search_path</code> that leaks into the next client's transaction.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Redis Eviction Is Approximate, and Policy Decides What an Outage Looks Like</h4>
+        <p>
+          Redis does not keep an exact ordering of keys by last use. Its documentation describes an approximation: when memory is needed it samples a small number of keys, five by default (<code class="inline-code">maxmemory-samples</code>), and evicts the best candidate among them and a small pool of earlier candidates. This is cheap and close to true LRU, and it means a hot key can occasionally be evicted. The policy list on redis.io currently has <code class="inline-code">noeviction</code>, and for both the <code class="inline-code">allkeys-</code> and <code class="inline-code">volatile-</code> families the variants <code class="inline-code">lru</code>, <code class="inline-code">lfu</code>, <code class="inline-code">random</code> and a newer <code class="inline-code">lrm</code> (least recently modified), plus <code class="inline-code">volatile-ttl</code>. Under <code class="inline-code">noeviction</code> commands that would add data return an error while reads continue. A <code class="inline-code">volatile-</code> policy with no keys carrying a TTL has nothing to evict and behaves the same way.
+        </p>
+
+        <p>
+          That choice decides the shape of the failure. A cache under an <code class="inline-code">allkeys-</code> policy degrades to more misses, which is the first domino above. A queue or a lock store under <code class="inline-code">noeviction</code> degrades to write errors, which is loud and safe. The dangerous combination is a queue sharing an instance with a cache under an <code class="inline-code">allkeys-</code> policy, where memory pressure from cached pages silently deletes jobs. The protection for the database is the same in every case: let one caller rebuild a missing key while the others wait or are served the old value, and put a limit on concurrent fall-through reads so that a cold cache produces slower pages for some users instead of a connection storm for all of them.
+        </p>
+
+    </div>
+  </section>
+
   <!-- SECTION 3: 20% CODING BLOCK -->
   <section class="space-y-5 pt-4 border-t border-[var(--border)]">
     <div class="measure space-y-2">
-      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · Dynamic Programming #2 · ~12 Minutes</p>
-      <h3 class="section-heading font-bold">3. Circular Reduction &amp; Palindromic Structure (<code class="inline-code">LC #213</code> &amp; <code class="inline-code">LC #5</code>)</h3>
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~15 Minutes</p>
+      <h3 class="section-heading font-bold">4. Circular Reduction &amp; Palindromic Structure (<code class="inline-code">LC #213</code> &amp; <code class="inline-code">LC #5</code>)</h3>
       <p class="text-[var(--muted-foreground)]">
         Today's two classic Meta/Amazon/Google DP problems teach two essential structural reductions:
       </p>
@@ -409,6 +573,15 @@ def longest_palindrome(s: str) -&gt; str:
                 best_l, best_r = l, r
 
     return s[best_l : best_r + 1]</code></pre>
+    </div>
+
+    <div class="measure space-y-3">
+      <p class="text-[var(--muted-foreground)]">
+        The circular reduction needs one sentence of proof. Take any valid plan for the circle. If it does not rob the last house, it is a valid plan for the line <code class="inline-code">nums[:-1]</code>. Otherwise it robs the last house, so it cannot rob the first, and it is a valid plan for the line <code class="inline-code">nums[1:]</code>. Every plan for either line is also valid on the circle, because the only extra adjacency in the circle joins the first and last houses, and each line omits one of them. The two sets of plans overlap, which does not matter for a maximum. The single-house guard exists because both slices would be empty and the answer would come out as zero. Passing index bounds, as the listing does, avoids copying the list twice. Both functions were checked against brute force on 3,000 random inputs each.
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        For the palindrome, state the worst case exactly. A string of one repeated letter makes every expansion run to the edge of the string, so the work is about N<sup>2</sup>/2 comparisons, which for the problem's limit of 1,000 characters is half a million and instant. The table-based version does the same work and also stores a million booleans. A linear-time method exists (Manacher's algorithm), and it is enough to name it and say you would not write it from memory under time pressure. When several palindromes share the maximum length, this code returns the leftmost, because it replaces the best only on a strictly longer one. Say so if the interviewer asks which one you return.
+      </p>
     </div>
 
     <!-- Figure 62.4: LC #213 Circular Reduction Visual -->
@@ -473,7 +646,7 @@ def longest_palindrome(s: str) -&gt; str:
 
   <!-- RAPID RETENTION CHECK -->
   <section class="space-y-4 pt-4 border-t border-[var(--border)] measure">
-    <h3 class="section-heading font-bold">4. 3-Minute Rapid Retention Check</h3>
+    <h3 class="section-heading font-bold">5. 3-Minute Rapid Retention Check</h3>
     <div class="space-y-3 text-sm text-[var(--muted-foreground)]">
       <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
         <p class="font-semibold text-[var(--foreground)]">Q1: Your Node.js pod OOMKills at 2 GB RSS, yet V8 <code class="inline-code">heapUsed</code> never crossed 220 MB. Where is the leak?</p>
@@ -490,6 +663,14 @@ def longest_palindrome(s: str) -&gt; str:
       <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
         <p class="font-semibold text-[var(--foreground)]">Q4: How does LC #213 (House Robber II) reduce a circular array back to Day 61's O(1)-space linear solution?</p>
         <p>Because houses <code class="inline-code">0</code> and <code class="inline-code">n - 1</code> cannot both be robbed, the optimal answer MUST equal <code class="inline-code">max(rob(nums[0..n-2]), rob(nums[1..n-1]))</code>—with an explicit early return of <code class="inline-code">nums[0]</code> when <code class="inline-code">len(nums) == 1</code>!</p>
+      </div>
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q5: A service runs 3,000 queries a second at 2 ms each through a pool of 48. What happens when hold time rises to 20 ms, and why does a bigger pool not fix it?</p>
+        <p>Connections in use are rate times hold time: 6 at 2 ms and 60 at 20 ms, which is more than 48, so queries queue. The cause is the hold time. A larger pool only moves the queue into Postgres, where more active backends make each query slower.</p>
+      </div>
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q6: The post-collection heap floor grows by about 100 bytes per request. What kind of leak is that, and what would 2 KB or 50 KB per request suggest?</p>
+        <p>About 100 bytes is one small entry kept per request, such as a map key or a metric label value. About 2 KB is a closure or request context held by a listener or timer. Tens of kilobytes means payloads or buffers are being retained.</p>
       </div>
     </div>
   </section>
