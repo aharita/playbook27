@@ -1,18 +1,18 @@
-<article id="day-69" tabindex="-1" data-part="7" data-nav="Day 69 · Linked Lists & Pointer Hygiene Sprint" data-time="~30 min (16m read · 14m code)" class="space-y-10">
+<article id="day-69" tabindex="-1" data-part="7" data-nav="Day 69 · Linked Lists & Pointer Hygiene Sprint" data-time="~50 min (35m read · 15m code)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 69 of 90 · Part VII: Production Debugging, API Craft, Testing &amp; Dynamic Programming · ~16 min reading + ~14 min coding (~30 min total)</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 69 of 90 · Part VII: Production Debugging, API Craft, Testing &amp; Dynamic Programming · ~35 min reading + ~15 min coding (~50 min total)</p>
     <h2 class="day-heading font-bold">Linked Lists &amp; Pointer Hygiene Sprint: Systems Invariants, Sentinel Nodes, Floyd Cycle Math &amp; Zero-Bug In-Place Rewiring</h2>
     <p class="text-[var(--muted-foreground)]">
-      Eliminate null-dereference crashes, infinite cycles, and lost sublists forever! Master the systems engineering behind intrusive linked lists (Linux kernel, Redis/LRU eviction chains, slab freelists), the 4 Pointer Hygiene Laws, Floyd's Tortoise-and-Hare mathematical proof, and all four canonical Meta/Amazon/Google Linked List rounds (LC #206, #141, #143 Reorder List &amp; #138 Copy Random List).
+      Eliminate null-dereference crashes, infinite cycles, and lost sublists forever! Master the systems engineering behind intrusive linked lists (Linux kernel lists, Memcached LRU chains, slab freelists), the 4 Pointer Hygiene Laws, Floyd's Tortoise-and-Hare mathematical proof, and all four canonical Meta/Amazon/Google Linked List rounds (LC #206, #141, #143 Reorder List &amp; #138 Copy Random List).
     </p>
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~16 Min Reading / ~14 Min Coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~35 Min Reading / ~15 Min Coding</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
-      <li><strong class="text-[var(--foreground)]">Always reach for a Dummy Sentinel Node when the head can change:</strong> Prepending <code class="inline-code">dummy = ListNode(0, head)</code> turns deleting, inserting, or partitioning the head node into the exact same uniform pointer code as any middle node—erasing 90% of edge-case bugs!</li>
-      <li><strong class="text-[var(--foreground)]">Obey the Save-Before-Rewire Law &amp; the Clean-Sever Law:</strong> Always save <code class="inline-code">nxt = curr.next</code> BEFORE overwriting <code class="inline-code">curr.next</code>, and ALWAYS set <code class="inline-code">slow.next = None</code> when splitting a list in half (forgetting that single line creates a silent infinite cycle during merge)!</li>
-      <li><strong class="text-[var(--foreground)]">Why Linked Lists still matter in real 2026–2027 systems:</strong> While arrays beat linked lists on L1 cache locality for scans, <strong>intrusive doubly-linked lists</strong> power O(1) eviction in LRU/LFU caches (Redis, Memcached, Envoy), OS scheduler runqueues, and memory-allocator slab freelists!</li>
+      <li><strong class="text-[var(--foreground)]">Always reach for a Dummy Sentinel Node when the head can change:</strong> Prepending <code class="inline-code">dummy = ListNode(0, head)</code> turns deleting, inserting, or partitioning the head node into the exact same uniform pointer code as any middle node—removing most edge-case bugs!</li>
+      <li><strong class="text-[var(--foreground)]">Obey the Save-Before-Rewire Law &amp; the Clean-Sever Law:</strong> Always save <code class="inline-code">nxt = curr.next</code> BEFORE overwriting <code class="inline-code">curr.next</code>, and ALWAYS set <code class="inline-code">slow.next = None</code> when splitting a list in half (forgetting that single line leaves a cycle in the result, so the next traversal never ends)!</li>
+      <li><strong class="text-[var(--foreground)]">Why Linked Lists still matter in real 2026–2027 systems:</strong> While arrays beat linked lists on L1 cache locality for scans, <strong>intrusive doubly-linked lists</strong> power O(1) eviction in exact-LRU caches (Memcached's per-slab-class lists; Redis deliberately samples instead, to save the pointers), kernel wait queues, and memory-allocator slab freelists!</li>
       <li><strong class="text-[var(--foreground)]">Compose Reorder List (LC #143) out of 3 Lego bricks:</strong> (1) Find middle via Fast/Slow, (2) Sever &amp; Reverse second half in-place, (3) Zip-merge alternating pointers—strict <code class="inline-code">O(N)</code> time and <code class="inline-code">O(1)</code> space!</li>
       <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Full 4-Problem Pointer Hygiene Sprint — <code class="inline-code">LC #206</code> (Reverse), <code class="inline-code">LC #141</code> (Cycle), <code class="inline-code">LC #143</code> (Reorder List), and <code class="inline-code">LC #138</code> (Copy Random List in BOTH O(N) map &amp; O(1) interleave)!</li>
     </ul>
@@ -26,7 +26,7 @@
         Many backend engineers dismiss linked list interview problems as outdated trivia because contiguous arrays (<code class="inline-code">std::vector</code>, Python <code class="inline-code">list</code>, Go slices) crush pointer-chasing lists by 10x–50x on modern CPUs due to spatial L1/L2 cache locality and hardware prefetchers. That observation is 100% true for sequential scans—and 100% wrong for <strong class="text-[var(--foreground)]">O(1) arbitrary mid-structure removal and splice operations</strong>!
       </p>
       <p class="text-[var(--muted-foreground)]">
-        Inside real production infrastructure—Redis's eviction queue, PostgreSQL's shared buffer clock/LRU chains, Linux kernel <code class="inline-code">struct list_head</code> task runqueues, Envoy connection pools, and lock-free memory allocator freelists—<strong class="text-[var(--foreground)]">intrusive doubly-linked lists</strong> remain irreplaceable! Why "intrusive"? Because embedding <code class="inline-code">prev</code> and <code class="inline-code">next</code> pointers directly inside the cached entry struct requires <strong class="text-[var(--foreground)]">zero extra heap allocation</strong> on insertion and unlinks an evicted node in <strong class="text-[var(--foreground)]">two pointer writes (<code class="inline-code">O(1)</code>)</strong> without shifting a million array elements!
+        Inside real production infrastructure—Memcached's per-slab-class LRU lists, the Linux kernel's <code class="inline-code">struct list_head</code> used for wait queues and many other internal lists, connection pools, and memory allocator freelists—<strong class="text-[var(--foreground)]">intrusive doubly-linked lists</strong> remain irreplaceable! Why "intrusive"? Because embedding <code class="inline-code">prev</code> and <code class="inline-code">next</code> pointers directly inside the cached entry struct requires <strong class="text-[var(--foreground)]">zero extra heap allocation</strong> on insertion and unlinks an evicted node in <strong class="text-[var(--foreground)]">two pointer writes (<code class="inline-code">O(1)</code>)</strong> without shifting a million array elements!
       </p>
       <p class="text-[var(--muted-foreground)]">
         In Big Tech coding interviews (especially Meta's 35-minute split rounds where pointer bugs eat 12 precious minutes!), interviewers use linked lists as a surgical test of <strong class="text-[var(--foreground)]">pointer-mutation discipline and edge-case rigor</strong>. Adopting the <strong class="text-[var(--foreground)]">Four Laws of Pointer Hygiene</strong> guarantees zero-bug execution on the very first run:
@@ -34,7 +34,7 @@
       <ol class="list-decimal pl-5 space-y-2 text-[var(--muted-foreground)]">
         <li><strong class="text-[var(--foreground)]">Law 1 — Guard Empty &amp; Single-Node Lists Upfront:</strong> Immediately trace your loop condition mentally on three boundary inputs: <code class="inline-code">None</code> (0 nodes), <code class="inline-code">[1]</code> (1 node), and <code class="inline-code">[1 &rarr; 2]</code> (2 nodes)!</li>
         <li><strong class="text-[var(--foreground)]">Law 2 — Use a Dummy Sentinel Whenever <code class="inline-code">head</code> Might Change:</strong> Creating <code class="inline-code">dummy = ListNode(0, head)</code> eliminates every fragile <code class="inline-code">if prev is None: head = ...</code> branch cleanly.</li>
-        <li><strong class="text-[var(--foreground)]">Law 3 — Save Before Overwrite, Sever Before Rewire:</strong> Before mutating <code class="inline-code">curr.next = prev</code>, ALWAYS bind <code class="inline-code">nxt = curr.next</code> first. Whenever you split a list into two halves (for Merge Sort or LC #143 Reorder List), explicitly sever the first half's tail (<code class="inline-code">slow.next = None</code>)—otherwise two nodes point back at each other and hang your test runner in an infinite loop!</li>
+        <li><strong class="text-[var(--foreground)]">Law 3 — Save Before Overwrite, Sever Before Rewire:</strong> Before mutating <code class="inline-code">curr.next = prev</code>, ALWAYS bind <code class="inline-code">nxt = curr.next</code> first. Whenever you split a list into two halves (for Merge Sort or LC #143 Reorder List), explicitly sever the first half's tail (<code class="inline-code">slow.next = None</code>)—otherwise the result ends in a cycle and the next traversal hangs your test runner!</li>
         <li><strong class="text-[var(--foreground)]">Law 4 — Lock the Exact Fast/Slow Midpoint Variant:</strong>
           <br />&bull; Starting <code class="inline-code">slow = fast = head</code> with <code class="inline-code">while fast and fast.next:</code> stops <code class="inline-code">slow</code> at the <strong class="text-[var(--foreground)]">SECOND middle</strong> on even length (<code class="inline-code">[1,2,3,4] &rarr; 3</code>)—ideal for cycle detection!
           <br />&bull; Starting <code class="inline-code">slow, fast = head, head.next</code> (or looping <code class="inline-code">while fast.next and fast.next.next:</code>) stops <code class="inline-code">slow</code> at the <strong class="text-[var(--foreground)]">FIRST middle</strong> (<code class="inline-code">[1,2,3,4] &rarr; 2</code>)—ideal for splitting cleanly into <code class="inline-code">[1,2]</code> and <code class="inline-code">[3,4]</code> via <code class="inline-code">second = slow.next; slow.next = None</code>!</li>
@@ -109,7 +109,7 @@
             <td data-label="Operation / Property"><strong>Splice / Move Sublist</strong></td>
             <td data-label="Contiguous Array / Slice">O(N) copy + realloc</td>
             <td data-label="Intrusive Doubly-Linked List"><strong>Strict O(1) constant re-link</strong></td>
-            <td data-label="Real-World System Choice">Linux kernel runqueues, slab freelists, timer wheels</td>
+            <td data-label="Real-World System Choice">Linux kernel lists, slab freelists, timer wheels</td>
           </tr>
         </tbody>
       </table>
@@ -237,7 +237,7 @@
             <td data-label="Problem"><strong>LC #143 Reorder List</strong></td>
             <td data-label="Core Pattern">Split Mid + Reverse 2nd + Zip Merge</td>
             <td data-label="Time / Space">O(N) / O(1)</td>
-            <td data-label="Fatal Bug to Avoid">Omitting <code class="inline-code">slow.next = None</code> causes infinite cycle during zip!</td>
+            <td data-label="Fatal Bug to Avoid">Omitting <code class="inline-code">slow.next = None</code> leaves a cycle in the result (the next traversal never ends)!</td>
           </tr>
           <tr>
             <td data-label="Problem"><strong>LC #138 Copy Random</strong></td>
@@ -250,11 +250,146 @@
     </div>
   </section>
 
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">3. Where Lists Are Really Used, What They Cost and How to Prove Pointer Code Correct</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Which Systems Use a List, and Which Chose Not To</h4>
+        <p>
+          It is worth being exact about the examples, because interviewers who work on these systems will be. The Linux kernel's own documentation for its doubly-linked list says that linked lists are ubiquitous in the kernel and, in the same paragraph, that they are rarely the best data structure where a simple array would do, because of poor data locality. Memcached is the standard example of an exact LRU kept as a list: its documentation describes one doubly-linked list per slab class, with items pulled from the bottom to be reclaimed or evicted, and a newer design that splits each list into HOT, WARM and COLD segments maintained by a background thread, so that an item read once does not push out items read often.
+        </p>
+
+        <p>
+          Two systems often named beside it made the opposite choice. Redis does not keep its keys in an eviction list. It stores a small access clock in each object and, when memory is needed, samples a few keys and evicts the best candidate (Day 62). PostgreSQL chooses a buffer to recycle with what its source documentation calls a simple clock-sweep algorithm: each buffer header has a usage counter that is incremented when the buffer is pinned, and a clock hand, which is an index into the buffer array, moves circularly and decrements counters until it finds one at zero. Neither is a list, and the reasons are the two costs of an exact LRU list. Space: two pointers per entry are 16 bytes, which for 100 million small keys is 1.6 GB spent on ordering. Contention: in an exact LRU every read moves a node to the front, so every read is a write to a shared structure and needs the lock (Day 55). Sampling and clock-sweep make a read touch only the entry it reads.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">What Intrusive Means, in Memory</h4>
+        <p>
+          A non-intrusive list allocates a separate node that points at the element, so an insertion costs an allocation and a traversal follows two pointers per element. An intrusive list puts the link fields inside the element itself. Insertion and removal allocate nothing, which matters in code that must not fail or sleep, such as an interrupt handler or an allocator's own bookkeeping. One object can also sit on several lists at once by embedding several link fields, for example a cache entry that is on a hash chain and on an LRU list. The price is that code holding a pointer to the link field has to recover the enclosing object, which the kernel does by subtracting the field's offset from the pointer, and that the element's type now knows which lists it can belong to.
+        </p>
+
+        <p>
+          The locality cost can be estimated. A sequential pass over an array of a million 8-byte values reads 8 MB in order, and the hardware prefetcher keeps the data arriving ahead of the loop, so the pass takes on the order of a millisecond. A pass over a million list nodes scattered through the heap can miss the cache on every step, and at roughly 100 nanoseconds a miss that is 100 ms. The factor shrinks when nodes were allocated together and happen to be adjacent, which is why measured gaps of 10 to 50 times are more typical than 100. In Python the comparison is different again. A <code class="inline-code">list</code> is already an array of pointers to objects, and a hand-written linked list adds an object of several dozen bytes per node, so linked lists in Python are for interviews and for the standard library's <code class="inline-code">deque</code> and <code class="inline-code">OrderedDict</code>, not for performance.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">The Composition Behind an LRU Cache</h4>
+        <p>
+          The reason to know lists in a systems interview is the structure in Table 69.3, which is LC #146 and also the design of many in-process caches. The hash map answers which node holds a key. The list answers which node is the oldest. Neither can do the other's job in constant time. Two sentinel nodes, one at each end, remove every special case: the list is never empty, the node to evict is always the one before the tail sentinel, and unlinking is the same two writes wherever the node sits. A hit is the expensive operation, at six pointer writes plus the lock, and that is the cost the segmented and sampled designs above are built to avoid. If asked for this in Python in production code, say that <code class="inline-code">OrderedDict</code> with <code class="inline-code">move_to_end</code> and <code class="inline-code">popitem(last=False)</code> is the same structure already written and tested.
+        </p>
+
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="t69a-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t69a-cap">Table 69.3. An LRU Cache as a Hash Map Plus a Doubly-Linked List With Two Sentinels.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Operation</th>
+            <th scope="col">Steps</th>
+            <th scope="col">Pointer writes</th>
+            <th scope="col">Why the list must be doubly linked</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Read a key (hit)</th>
+            <td data-label="Steps">Look up the node in the map; unlink it; insert it after the head sentinel</td>
+            <td data-label="Pointer writes">6</td>
+            <td data-label="Why the list must be doubly linked">Unlinking needs the previous node, which a singly-linked node cannot reach</td>
+          </tr>
+          <tr>
+            <th scope="row">Insert a new key</th>
+            <td data-label="Steps">Create the node; insert after the head sentinel; add to the map</td>
+            <td data-label="Pointer writes">4</td>
+            <td data-label="Why the list must be doubly linked">Not needed for this step alone</td>
+          </tr>
+          <tr>
+            <th scope="row">Evict</th>
+            <td data-label="Steps">Take the node before the tail sentinel; unlink it; delete its key from the map</td>
+            <td data-label="Pointer writes">2</td>
+            <td data-label="Why the list must be doubly linked">The victim's predecessor must be rewired</td>
+          </tr>
+          <tr>
+            <th scope="row">Delete a key</th>
+            <td data-label="Steps">Look up; unlink; delete from the map</td>
+            <td data-label="Pointer writes">2</td>
+            <td data-label="Why the list must be doubly linked">Same as a hit</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Proving a Pointer Loop With an Invariant</h4>
+        <p>
+          Tracing examples finds bugs. An invariant shows there are none. For the reversal in Listing 69.1 the invariant is one sentence that is true before every iteration: <code class="inline-code">prev</code> is the head of the already-reversed prefix, <code class="inline-code">curr</code> is the head of the untouched suffix, and every node of the original list is in exactly one of the two. It holds at the start, with an empty prefix. One iteration moves the first node of the suffix to the front of the prefix, so it still holds. When <code class="inline-code">curr</code> is <code class="inline-code">None</code> the suffix is empty, so the prefix is the whole list reversed, and <code class="inline-code">prev</code> is its head. The saved <code class="inline-code">nxt</code> is what makes the third clause true: without it the rest of the suffix would be unreachable after the arrow is flipped. Say the invariant aloud in an interview before the loop. It takes ten seconds, and it is the difference between code that happens to pass the examples and code you can defend.
+        </p>
+
+        <p>
+          The recursive reversal is shorter to write and has a cost worth stating. It uses one stack frame per node, and CPython's default recursion limit is 1,000 frames, so it fails on a list of a few thousand nodes that the loop handles without difficulty. The same applies to any recursive list algorithm in a language without tail-call elimination.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Floyd's Argument With Numbers</h4>
+        <p>
+          Take a stem of length a = 3 leading into a cycle of circumference C = 5. After three steps the slow pointer is at the cycle entry and the fast pointer has moved six, so it is three nodes into the cycle. Measured in the direction of travel, the fast pointer is then two nodes behind the slow one, since 5 − 3 = 2. Each further step moves fast by two and slow by one, so that gap closes by exactly one: after two more steps they are on the same node, two nodes past the entry. So b = 2, and the identity a = kC − b gives 3 = 5 − 2 with k = 1. Start one pointer at the head and leave the other at the meeting point, move both one step at a time, and after three steps both are at the entry. The bound follows from the same picture. Once the slow pointer has entered the cycle, the gap is less than C and shrinks by one a step, so the pointers meet within C more steps, and the whole search takes at most a + C steps. A fast pointer that moved three at a time would close the gap by two a step and could jump over the slow pointer when the gap is odd, which is why the classic version uses a difference of exactly one.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">What the Missing Sever Really Does</h4>
+        <p>
+          The claim that forgetting <code class="inline-code">slow.next = None</code> causes an infinite loop is true, and the mechanism is worth getting right because it tells you where the hang appears. The zip loop itself always finishes, because it is driven by the second half, which the reversal ended with <code class="inline-code">None</code>. What it leaves behind is a damaged list. Running the listing with the line removed gives, for 1 to 5, the order 1, 5, 2, 4, 3 and then 3 pointing back to 4, a two-node cycle. For 1 to 4 it gives 1, 4, 2, 3 and then 3 pointing at itself. Odd lengths end in a two-node loop and even lengths in a self-loop. The hang happens later, in whatever walks the list next, which in a test is usually the helper that converts the list to an array for comparison. Table 69.4 collects this and the other common symptoms.
+        </p>
+
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="t69b-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t69b-cap">Table 69.4. Reading a Pointer Bug From Its Symptom.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Symptom</th>
+            <th scope="col">Usual cause</th>
+            <th scope="col">First check</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">The program hangs, or a test times out</th>
+            <td data-label="Usual cause">A cycle: a split without a sever, or a tail whose <code class="inline-code">next</code> was never cleared</td>
+            <td data-label="First check">Run the cycle check on the output before traversing it</td>
+          </tr>
+          <tr>
+            <th scope="row">The output is shorter than the input</th>
+            <td data-label="Usual cause">A <code class="inline-code">next</code> pointer was overwritten before it was saved</td>
+            <td data-label="First check">Count nodes before and after</td>
+          </tr>
+          <tr>
+            <th scope="row">A null dereference on the last step</th>
+            <td data-label="Usual cause">The loop condition does not guard the pointer that is advanced twice</td>
+            <td data-label="First check">Trace lengths 0, 1 and 2 by hand</td>
+          </tr>
+          <tr>
+            <th scope="row">The right values, but the caller's list is changed</th>
+            <td data-label="Usual cause">A helper rewired the input and did not restore it</td>
+            <td data-label="First check">Compare the original's order after the call</td>
+          </tr>
+          <tr>
+            <th scope="row">The copy shares nodes with the original</th>
+            <td data-label="Usual cause">A pointer was copied instead of being remapped to the clone</td>
+            <td data-label="First check">Assert that no node object appears in both lists</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">A Test Harness That Makes These Bugs Cheap</h4>
+        <p>
+          Three small helpers turn pointer problems into ordinary ones. A builder makes a list from a Python list. A converter turns a list back into a Python list and takes a step limit, so that a cycle produces a failed assertion instead of a hang. And a comparison against an obvious array implementation supplies the expected answer for any input: reversing is a slice, reordering is taking alternately from the two ends, and a deep copy must have the same values and the same random-pointer positions while sharing no node with the original. With those in place, run every function on lengths zero to seven. Almost every list bug shows up at length 0, 1, 2 or 3, and the difference between odd and even lengths catches the midpoint mistakes. In languages without a garbage collector there is a fourth check, ownership: removing a node must free it exactly once, and a reversal must free nothing, so run the tests under a leak detector.
+        </p>
+
+    </div>
+  </section>
+
   <!-- SECTION 3: 20% CODING BLOCK -->
   <section class="space-y-5 pt-4 border-t border-[var(--border)]">
     <div class="measure space-y-2">
-      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · 4-Problem Pointer Hygiene Sprint · ~12 Minutes</p>
-      <h3 class="section-heading font-bold">3. Complete O(1)-Space Python Suite (<code class="inline-code">LC #206</code>, <code class="inline-code">#141</code>, <code class="inline-code">#143</code> &amp; <code class="inline-code">#138</code>)</h3>
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~15 Minutes</p>
+      <h3 class="section-heading font-bold">4. Complete O(1)-Space Python Suite (<code class="inline-code">LC #206</code>, <code class="inline-code">#141</code>, <code class="inline-code">#143</code> &amp; <code class="inline-code">#138</code>)</h3>
       <p class="text-[var(--muted-foreground)]">
         Notice how clean, idiomatic, and composable all four solutions become once you lock in the exact pointer invariants! Drill writing all four from memory in under 15 minutes total so pointer manipulation becomes effortless muscle memory.
       </p>
@@ -351,6 +486,15 @@ def copy_random_list(head: Optional[ListNode]) -&gt; Optional[ListNode]:
     return dummy.next</code></pre>
     </div>
 
+    <div class="measure space-y-3">
+      <p class="text-[var(--muted-foreground)]">
+        All four functions were run with the harness described above on every length from 0 to 9, and the copy on 2,000 random lists with random pointers that include self-references and <code class="inline-code">None</code>. The checks were that reversal equals a slice, that the cycle test agrees with a visited-set version on lists with and without a cycle at every entry position, that reordering equals taking alternately from the two ends, and that the copy has the same values and random-pointer positions, shares no node with the original, and leaves the original's order and random pointers unchanged.
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        Write the hash-map copy first in an interview. It is two passes: create a clone for every node and store it in a dictionary keyed by the original node, then set each clone's <code class="inline-code">next</code> and <code class="inline-code">random</code> by looking up the originals' targets, with <code class="inline-code">None</code> mapping to <code class="inline-code">None</code>. It is linear, hard to get wrong, and does not modify the input. Offer the interleaving version as the constant-space refinement and name its cost: for the duration of the call the input list is altered, so it is unsafe if another thread can read the list at the same time.
+      </p>
+    </div>
+
     <!-- Figure 69.4 & 69.5: In-Place Reversal Step Diagram + Reorder List 3-Brick Flow -->
     <figure class="book-figure">
       <svg viewBox="0 0 660 152" class="w-full h-auto" role="img" aria-labelledby="fig694-title fig694-desc">
@@ -419,15 +563,15 @@ def copy_random_list(head: Optional[ListNode]) -&gt; Optional[ListNode]:
 
   <!-- RAPID RETENTION CHECK -->
   <section class="space-y-4 pt-4 border-t border-[var(--border)] measure">
-    <h3 class="section-heading font-bold">4. 3-Minute Rapid Retention Check</h3>
+    <h3 class="section-heading font-bold">5. 3-Minute Rapid Retention Check</h3>
     <div class="space-y-3 text-sm text-[var(--muted-foreground)]">
       <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
         <p class="font-semibold text-[var(--foreground)]">Q1: Where do linked lists STILL beat contiguous arrays in real high-scale production systems?</p>
-        <p>Intrusive doubly-linked lists win whenever you need O(1) arbitrary mid-structure unlinking or splicing with zero extra heap allocation—powering LRU/LFU eviction queues (Redis, Memcached), OS scheduler runqueues, connection pools, and slab allocator freelists.</p>
+        <p>Intrusive doubly-linked lists win whenever you need O(1) arbitrary mid-structure unlinking or splicing with zero extra heap allocation—powering exact-LRU eviction lists (Memcached), kernel wait queues, connection pools, and slab allocator freelists.</p>
       </div>
       <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
         <p class="font-semibold text-[var(--foreground)]">Q2: In LC #143 (Reorder List), why does forgetting <code class="inline-code">slow.next = None</code> break the merge?</p>
-        <p>Without severing <code class="inline-code">slow.next = None</code>, the tail of the first half still points into the now-reversed tail of the second half—creating a two-node cycle when the zip loop rewires <code class="inline-code">second.next = tmp1</code>!</p>
+        <p>Without severing <code class="inline-code">slow.next = None</code>, the tail of the first half still points at the old head of the second half, which the reversal turned into its tail. The zip then leaves a cycle at the end of the list (a two-node loop for odd lengths, a node pointing at itself for even lengths), and any later traversal never ends!</p>
       </div>
       <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
         <p class="font-semibold text-[var(--foreground)]">Q3: In Floyd's cycle algorithm, why can <code class="inline-code">fast</code> (+2) NEVER skip past <code class="inline-code">slow</code> (+1) inside a cycle without landing on it?</p>
@@ -436,6 +580,14 @@ def copy_random_list(head: Optional[ListNode]) -&gt; Optional[ListNode]:
       <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
         <p class="font-semibold text-[var(--foreground)]">Q4: How does LC #138 (Copy Random List) eliminate the O(N) hash map in O(1) auxiliary space?</p>
         <p>Pass 1 weaves each clone directly after its original (<code class="inline-code">A &rarr; A' &rarr; B &rarr; B'</code>) so <code class="inline-code">orig.next</code> acts as an implicit O(1) lookup table; Pass 2 sets <code class="inline-code">orig.next.random = orig.random.next</code>; Pass 3 unweaves and cleanly restores the original list!</p>
+      </div>
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q5: Why do Redis and PostgreSQL avoid an exact LRU list, and what do they use?</p>
+        <p>An exact list costs two pointers per entry and turns every read into a write on a shared structure. Redis keeps a small clock per object and evicts by sampling. PostgreSQL uses clock-sweep: a usage counter per buffer and a hand that moves around the buffer array.</p>
+      </div>
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q6: State the loop invariant for iterative list reversal.</p>
+        <p>Before every iteration, <code class="inline-code">prev</code> heads the reversed prefix, <code class="inline-code">curr</code> heads the untouched suffix, and every original node is in exactly one of them. When <code class="inline-code">curr</code> is <code class="inline-code">None</code>, <code class="inline-code">prev</code> is the head of the whole list reversed.</p>
       </div>
     </div>
   </section>

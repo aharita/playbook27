@@ -1,8 +1,8 @@
 # Playbook27 — Complete 90-Day Curriculum Map
 
 **Live eBook:** https://aharita.github.io/playbook27/  
-**Edition Status:** Complete `90/90` chapters (`~313,809` pure prose words · `6,500` code lines · `450` custom inline SVGs) · Synced `2026-12-05`  
-**Realistic Pacing:** The target is **`~50–70 min`** of active study a day (reading + 5 diagrams + coding block). Chapters currently run **`25–65 min`** (median `50 min`), and **`68/90`** are at the target; the rest are being deepened part by part. Full calibration mocks (Days 87–89) take **`3–4 hours`** if run live under onsite timers.  
+**Edition Status:** Complete `90/90` chapters (`~315,982` pure prose words · `6,500` code lines · `450` custom inline SVGs) · Synced `2026-12-05`  
+**Realistic Pacing:** The target is **`~50–70 min`** of active study a day (reading + 5 diagrams + coding block). Chapters currently run **`25–65 min`** (median `50 min`), and **`69/90`** are at the target; the rest are being deepened part by part. Full calibration mocks (Days 87–89) take **`3–4 hours`** if run live under onsite timers.  
 **Market Pulse & Weekly Refresh:** See [MARKET_PULSE.md](./MARKET_PULSE.md) and [WEEKLY_REFRESH.md](./WEEKLY_REFRESH.md).
 
 ---
@@ -131,7 +131,7 @@
 - [x] **[Day 66](https://aharita.github.io/playbook27/day-66.html):** Chaos Engineering & Fault Injection Game Days: Brownout Latency, Dependency Blackholes, AZ Evacuations & Automated Verification — *Coding: LC #62 Unique Paths & LC #1143 Longest Common Subsequence* `(~50 min (36m read · 13m code))`
 - [x] **[Day 67](https://aharita.github.io/playbook27/day-67.html):** Supply-Chain Security, SBOMs, Zero-Trust CI/CD & SOC 2 / ISO Automation Without Slowing Engineering Velocity — *Coding: LC #72 Edit Distance* `(~50 min (37m read · 12m code))`
 - [x] **[Day 68](https://aharita.github.io/playbook27/day-68.html):** High-Performance Frontend & Offline PWA Architecture: Core Web Vitals (INP/LCP), SQLite WASM + OPFS, Optimistic UI & Conflict UX — *Coding: LC #309 Best Time to Buy and Sell Stock With Cooldown* `(~50 min (36m read · 13m code))`
-- [x] **[Day 69](https://aharita.github.io/playbook27/day-69.html):** Linked Lists & Pointer Hygiene Sprint: Systems Invariants, Sentinel Nodes, Floyd Cycle Math & Zero-Bug In-Place Rewiring — *Coding: LC #206, #141, #143 Reorder List & #138 Copy Random List* `(~30 min (16m read · 14m code))`
+- [x] **[Day 69](https://aharita.github.io/playbook27/day-69.html):** Linked Lists & Pointer Hygiene Sprint: Systems Invariants, Sentinel Nodes, Floyd Cycle Math & Zero-Bug In-Place Rewiring — *Coding: LC #206, #141, #143 Reorder List & #138 Copy Random List* `(~50 min (35m read · 15m code))`
 - [x] **[Day 70](https://aharita.github.io/playbook27/day-70.html):** Part VII Synthesis: The 3 AM War-Room Triage Tree & Complete 1D / 2D / Interval Dynamic Programming Cheat Sheet — *Coding: LC #312 Burst Balloons / Interval DP* `(~25 min (17m read · 8m code))`
 
 ---
