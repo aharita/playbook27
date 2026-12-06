@@ -1,6 +1,6 @@
-<article id="day-61" tabindex="-1" data-part="7" data-nav="Day 61 · CPU Spikes, Flamegraphs & 1D DP" data-time="~30 min (22m read · 8m code)" class="space-y-10">
+<article id="day-61" tabindex="-1" data-part="7" data-nav="Day 61 · CPU Spikes, Flamegraphs & 1D DP" data-time="~55 min (43m read · 10m code)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 61 of 90 · Part VII: Production Debugging, API Craft, Testing &amp; Dynamic Programming · ~22 min reading + ~8 min coding (~30 min total)</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 61 of 90 · Part VII: Production Debugging, API Craft, Testing &amp; Dynamic Programming · ~43 min reading + ~10 min coding (~55 min total)</p>
     <h2 class="day-heading font-bold">Production Debugging Playbook #1: Diagnosing CPU Spikes &amp; Tail-Latency p99 Regressions (eBPF Flamegraphs, Lock Contention &amp; GC Pauses)</h2>
     <p class="text-[var(--muted-foreground)]">
       Learn the 3 AM SRE methodology for isolating sudden CPU saturation and silent p99 tail-latency cliffs: Brendan Gregg's USE method, always-on OpenTelemetry/eBPF continuous profiling (Parca &amp; Grafana Pyroscope), reading on-CPU vs off-CPU differential flamegraphs, untangling futex lock contention and Stop-The-World GC pauses, and launching Dynamic Programming mastery (LC #70 &amp; LC #198).
@@ -8,10 +8,10 @@
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~22 Min Reading / ~8 Min Coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~43 Min Reading / ~10 Min Coding</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Never guess during a p99 spike—separate On-CPU saturation from Off-CPU waiting first:</strong> High p99 with 95% CPU means hot loops, catastrophic regexes, serialization, or GC thrash; high p99 with 18% CPU means lock contention, thread-pool queueing, CFS CPU throttling, or downstream I/O stalls!</li>
-      <li><strong class="text-[var(--foreground)]">Always-on eBPF continuous profiling is the 4th OpenTelemetry pillar:</strong> At ~100 Hz kernel sampling (&lt;1% CPU overhead), eBPF profilers (Parca, Grafana Pyroscope, OTel eBPF Profiler) link slow distributed trace spans directly to exact hot stack frames across Go, Node, Python, JVM, and Rust!</li>
+      <li><strong class="text-[var(--foreground)]">Always-on eBPF continuous profiling is OpenTelemetry's fourth signal (Alpha in 2026):</strong> At ~100 Hz kernel sampling (about 1% CPU overhead), eBPF profilers (Parca, Grafana Pyroscope, OTel eBPF Profiler) record hot stack frames across Go, Node, Python, JVM, and Rust, and can link them to trace spans where the tracing library shares its context!</li>
       <li><strong class="text-[var(--foreground)]">Read Flamegraphs horizontally, not vertically:</strong> Stack depth (Y-axis) merely shows call nesting; plateau width (X-axis) shows actual sample consumption! Use <strong>differential flamegraphs</strong> (baseline vs degraded window) to make regressions glow red in 10 seconds!</li>
       <li><strong class="text-[var(--foreground)]">Watch Kubernetes CFS Throttling &amp; Allocation-Driven GC Pauses:</strong> Low host CPU can still suffer 200ms pauses if container <code class="inline-code">cpu.limits</code> exhausts its 100ms CFS quota, or if high temporary allocation rate forces stop-the-world GC sweeps!</li>
       <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Dynamic Programming Mastery #1 — State Transition &amp; Rolling-Variable Space Compression (<em>Climbing Stairs</em> LC #70 &amp; <em>House Robber</em> LC #198) in <code class="inline-code">O(N)</code> time / <code class="inline-code">O(1)</code> space!</li>
@@ -33,7 +33,7 @@
         <li><strong class="text-[var(--foreground)]">Off-CPU Latency Cliff (CPU Utilization &lt; 35%, yet p99 = 1.4 s!):</strong> Threads are asleep or stalled! An ordinary CPU profiler will look completely boring because sleeping threads do not appear in on-CPU stack samples! Classic culprits: <strong class="text-[var(--foreground)]">Mutex/Futex lock contention</strong> (a global lock serializing 64 worker threads), <strong class="text-[var(--foreground)]">Kubernetes CFS CPU throttling</strong> (a pod with <code class="inline-code">limits.cpu: 1000m</code> bursting across 4 threads burns its entire 100 ms kernel quota in 25 ms, then gets forcibly frozen by Linux for the remaining 75 ms!), OS scheduler runqueue starvation (noisy-neighbor host overcommit), or synchronous DNS/DB waits!</li>
       </ul>
       <p class="text-[var(--muted-foreground)]">
-        Notice why Kubernetes <strong class="text-[var(--foreground)]">CFS (Completely Fair Scheduler) CPU throttling</strong> fools so many teams: aggregate pod CPU utilization graphs averaged over 1 minute might read only 45%, yet p99 spikes by 100–300 ms every period! Always check <code class="inline-code">container_cpu_cfs_throttled_periods_total / container_cpu_cfs_periods_total</code> in the first two minutes. For latency-critical multi-threaded services in 2026–2027, production SRE best practice is setting accurate <code class="inline-code">requests.cpu</code> (for scheduling guarantee) and either sizing <code class="inline-code">limits.cpu</code> generously above burst thread count or omitting <code class="inline-code">limits.cpu</code> altogether on guaranteed QoS pools while protecting hosts via proper node bin-packing!
+        Notice why Kubernetes <strong class="text-[var(--foreground)]">CFS (Completely Fair Scheduler) CPU throttling</strong> fools so many teams: aggregate pod CPU utilization graphs averaged over 1 minute might read only 45%, yet p99 spikes by 100–300 ms every period! Always check <code class="inline-code">container_cpu_cfs_throttled_periods_total / container_cpu_cfs_periods_total</code> in the first two minutes. For latency-critical multi-threaded services in 2026–2027, production SRE best practice is setting accurate <code class="inline-code">requests.cpu</code> (for scheduling guarantee) and either sizing <code class="inline-code">limits.cpu</code> generously above burst thread count or omitting <code class="inline-code">limits.cpu</code> altogether (the pod then runs in the Burstable QoS class, so keep its memory request equal to its memory limit) while protecting hosts via accurate requests and proper node bin-packing!
       </p>
     </div>
 
@@ -87,10 +87,10 @@
     <div class="measure space-y-4">
       <h4 class="subsection-heading font-semibold">1.1 Continuous eBPF Profiling &amp; OpenTelemetry Profiles (The 4th Signal)</h4>
       <p class="text-[var(--muted-foreground)]">
-        Historically, profiling production services meant SSH-ing into a dying host during an incident and attaching an invasive debugger or ad-hoc <code class="inline-code">pprof</code> capture—often after the spike had already vanished or after the profiler itself tipped the box over. In 2025–2026 cloud-native stacks, <strong class="text-[var(--foreground)]">always-on eBPF continuous profiling</strong> (standardized under the <strong class="text-[var(--foreground)]">OpenTelemetry Profiles signal</strong> and backed by <strong class="text-[var(--foreground)]">Parca</strong> or <strong class="text-[var(--foreground)]">Grafana Pyroscope</strong>) solved this permanently.
+        Historically, profiling production services meant SSH-ing into a dying host during an incident and attaching an invasive debugger or ad-hoc <code class="inline-code">pprof</code> capture—often after the spike had already vanished or after the profiler itself tipped the box over. In 2025–2026 cloud-native stacks, <strong class="text-[var(--foreground)]">always-on eBPF continuous profiling</strong> (being standardized as the <strong class="text-[var(--foreground)]">OpenTelemetry Profiles signal</strong>, which opentelemetry.io still marked Alpha in December 2026, and backed by <strong class="text-[var(--foreground)]">Parca</strong> or <strong class="text-[var(--foreground)]">Grafana Pyroscope</strong>) removed most of that problem: the profile of the bad minute already exists when the page fires.
       </p>
       <p class="text-[var(--muted-foreground)]">
-        An eBPF daemon runs safely inside the Linux kernel as a Kubernetes DaemonSet, sampling stack traces across every running process at ~19–100 Hz while maintaining strict production guardrails (<strong class="text-[var(--foreground)]">&lt;1% host CPU overhead and ~250 MB memory</strong>), requiring zero code changes or container restarts. Better still, the OTLP Profiles specification binds sampled stack traces to active <code class="inline-code">span_id</code> and <code class="inline-code">trace_id</code> context! When a single <code class="inline-code">POST /checkout</code> span takes 1,400 ms instead of 80 ms, you click directly from the slow trace span into the exact sub-second flamegraph of what that thread was executing—whether native C/Rust, Go, Node.js V8, JVM, or Python frames!
+        A profiling agent runs on every node as a Kubernetes DaemonSet and loads small eBPF programs into the Linux kernel, which the kernel's verifier checks before they run. They sample stack traces across every running process at ~19–100 Hz while maintaining strict production guardrails (<strong class="text-[var(--foreground)]">&lt;1% host CPU overhead and ~250 MB memory</strong>), requiring zero code changes or container restarts for the profiles themselves. The OTLP Profiles data model also lets each sample carry an optional <code class="inline-code">trace_id</code> and <code class="inline-code">span_id</code>, which a profiler can fill in only where the application's tracing library shares its active span, so support varies by language. Where it works, when a single <code class="inline-code">POST /checkout</code> span takes 1,400 ms instead of 80 ms, you can go from the slow trace span to the flamegraph of what that thread was executing—whether native C/Rust, Go, Node.js V8, JVM, or Python frames!
       </p>
     </div>
 
@@ -98,7 +98,7 @@
     <figure class="book-figure">
       <svg viewBox="0 0 660 220" class="w-full h-auto" role="img" aria-labelledby="fig612-title fig612-desc">
         <title id="fig612-title">Figure 61.2: Reading a Differential Flamegraph — Width Equals CPU Time, Red Equals Regression</title>
-        <desc id="fig612-desc">Visual flamegraph stacked bottom-to-top from main() to handleCheckout() to leaf functions. Normal unchanged functions appear neutral/cool, while a wide plateau at regex.MatchString() + runtime.mallocgc() glows red/orange indicating +64% CPU regression between baseline deploy v41 and degraded deploy v42.</desc>
+        <desc id="fig612-desc">Visual flamegraph stacked bottom-to-top from main() to handleCheckout() to leaf functions. Normal unchanged functions appear neutral/cool, while a wide plateau at regexp.backtrack() + runtime.gcAssistAlloc() glows red/orange indicating +64% CPU regression between baseline deploy v41 and degraded deploy v42.</desc>
 
         <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">DIFFERENTIAL FLAMEGRAPH (v42 vs v41) · X-AXIS = % SAMPLES (NOT TIME!)</text>
 
@@ -119,7 +119,7 @@
         <text x="283" y="60" text-anchor="middle" fill="var(--foreground)" font-size="7.8" font-family="monospace" font-weight="700">regexp.backtrack() (+46% REGRESSION!)</text>
 
         <rect x="430" y="46" width="144" height="22" rx="3" fill="color-mix(in srgb, var(--warning) 40%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
-        <text x="502" y="60" text-anchor="middle" fill="var(--foreground)" font-size="7.5" font-family="monospace" font-weight="700">gcBgMarkWorker (+18%)</text>
+        <text x="502" y="60" text-anchor="middle" fill="var(--foreground)" font-size="7.5" font-family="monospace" font-weight="700">gcAssistAlloc (+18%)</text>
 
         <!-- Level 3 (y=72) -->
         <rect x="24" y="72" width="112" height="22" rx="3" fill="color-mix(in srgb, var(--primary) 18%, var(--card))" stroke="var(--primary)" />
@@ -129,7 +129,7 @@
         <text x="283" y="86" text-anchor="middle" fill="var(--foreground)" font-size="7.5" font-family="monospace">validatePromoCode() [NEW IN v42!]</text>
 
         <rect x="430" y="72" width="206" height="22" rx="3" fill="color-mix(in srgb, var(--warning) 24%, var(--card))" stroke="var(--warning)" />
-        <text x="533" y="86" text-anchor="middle" fill="var(--foreground)" font-size="7.5" font-family="monospace">runtime.mallocgc &rarr; json.Marshal</text>
+        <text x="533" y="86" text-anchor="middle" fill="var(--foreground)" font-size="7.5" font-family="monospace">json.Marshal &rarr; runtime.mallocgc</text>
 
         <!-- Level 2 (y=98) -->
         <rect x="24" y="98" width="612" height="22" rx="3" fill="color-mix(in srgb, var(--primary) 14%, var(--card))" stroke="var(--primary)" />
@@ -158,7 +158,7 @@
         Two of the trickiest p99 killers in multi-core production runtimes are <strong class="text-[var(--foreground)]">lock contention convoys</strong> and <strong class="text-[var(--foreground)]">garbage collection (GC) pause cliffs</strong>. Both share an insidious property: they remain completely invisible at low staging concurrency and suddenly blow up nonlinearly once production traffic crosses a critical QPS threshold!
       </p>
       <p class="text-[var(--muted-foreground)]">
-        <strong class="text-[var(--foreground)]">1. Lock Contention &amp; False Sharing:</strong> Imagine a global in-memory LRU cache or feature-flag map protected by a single <code class="inline-code">sync.Mutex</code> or Java <code class="inline-code">synchronized</code> block across 32 CPU cores. By Amdahl's Law, if even 5% of request work runs inside that single critical section, throughput plateaus around 14 cores and p99 wait queues explode vertically! Worse, <strong class="text-[var(--foreground)]">false sharing</strong> occurs even with lock-free atomic counters when two hot counters updated by different cores sit on the same 64-byte CPU cache line, forcing continuous L1/L2 cache-coherence invalidation pings across cores! Fixes: (a) capture a <strong class="text-[var(--foreground)]">Mutex/Block profile</strong> (<code class="inline-code">runtime.SetMutexProfileFraction</code> in Go, JFR <code class="inline-code">JavaMonitorBlocked</code> in JVM, or eBPF <code class="inline-code">futex</code> wait tracing), (b) shard maps into 64–256 lock stripes (or use lock-free read-mostly atomic pointers / RCU snapshots), (c) NEVER perform network I/O, logging, or heavy allocations while holding a mutex, and (d) pad hot atomic counters to 64-byte cache-line boundaries.
+        <strong class="text-[var(--foreground)]">1. Lock Contention &amp; False Sharing:</strong> Imagine a global in-memory LRU cache or feature-flag map protected by a single <code class="inline-code">sync.Mutex</code> or Java <code class="inline-code">synchronized</code> block across 32 CPU cores. By Amdahl's Law, if even 5% of request work runs inside that single critical section, 32 cores deliver only about 12.5 cores' worth of throughput (1 / (0.05 + 0.95/32)), no core count can ever exceed 20x, and p99 wait queues explode vertically! Worse, <strong class="text-[var(--foreground)]">false sharing</strong> occurs even with lock-free atomic counters when two hot counters updated by different cores sit on the same 64-byte CPU cache line, forcing continuous L1/L2 cache-coherence invalidation pings across cores! Fixes: (a) capture a <strong class="text-[var(--foreground)]">Mutex/Block profile</strong> (<code class="inline-code">runtime.SetMutexProfileFraction</code> in Go, JFR <code class="inline-code">jdk.JavaMonitorEnter</code> in the JVM (shown as "Java Monitor Blocked" in JDK Mission Control), or eBPF <code class="inline-code">futex</code> wait tracing), (b) shard maps into 64–256 lock stripes (or use lock-free read-mostly atomic pointers / RCU snapshots), (c) NEVER perform network I/O, logging, or heavy allocations while holding a mutex, and (d) pad hot atomic counters to 64-byte cache-line boundaries.
       </p>
       <p class="text-[var(--muted-foreground)]">
         <strong class="text-[var(--foreground)]">2. Allocation Rate &amp; Garbage Collection Pauses:</strong> Every managed runtime (Go, JVM, Node.js V8, .NET, Python) suffers p99 spikes when <strong class="text-[var(--foreground)]">allocation rate (MB/sec)</strong> overwhelms the garbage collector! Even though Go's concurrent tri-color mark-sweep collector keeps Stop-The-World (STW) pauses under 1 ms, high allocation churn triggers <strong class="text-[var(--foreground)]">GC Mark Assist</strong>—stealing up to 25–50% of mutator goroutine CPU mid-request to help scan the heap! On the JVM, an undersized Young Generation promotes short-lived request DTOs prematurely into Old Gen ("premature promotion"), triggering 400 ms Full GC / G1 Evacuation failures. In Node.js V8, allocating large intermediate buffers inside tight loops triggers Major Mark-Sweep-Compact cycles blocking the single event loop for 80–250 ms!
@@ -187,8 +187,8 @@
           <tr>
             <td data-label="Runtime"><strong>JVM (Java 21+)</strong></td>
             <td data-label="CPU / Allocation Profiler">async-profiler (<code class="inline-code">-e cpu,alloc,lock</code>) / JFR</td>
-            <td data-label="Lock / Stall Signal">JFR <code class="inline-code">JavaMonitorBlocked</code>, Virtual Thread pinning (<code class="inline-code">jdk.VirtualThreadPinned</code>)</td>
-            <td data-label="Primary GC / p99 Lever">Generational ZGC (<code class="inline-code">-XX:+UseZGC -XX:+ZGenerational</code>) for sub-ms pauses; right-size heap</td>
+            <td data-label="Lock / Stall Signal">JFR <code class="inline-code">jdk.JavaMonitorEnter</code>, Virtual Thread pinning (<code class="inline-code">jdk.VirtualThreadPinned</code>)</td>
+            <td data-label="Primary GC / p99 Lever">Generational ZGC (<code class="inline-code">-XX:+UseZGC</code>; add <code class="inline-code">-XX:+ZGenerational</code> only on JDK 21–22, since generational is the default from JDK 23 and the only mode from JDK 24) for sub-ms pauses; right-size heap</td>
           </tr>
           <tr>
             <td data-label="Runtime"><strong>Node.js (V8)</strong></td>
@@ -341,11 +341,168 @@ go tool pprof -http=:8082 -diff_base=v41_cpu.pb.gz v42_cpu.pb.gz</code></pre>
     </figure>
   </section>
 
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">3. The Numbers Behind the Triage: Percentiles, Quotas, Samples and Collector Pacing</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Why p99 Moves While p50 Stays Still</h4>
+        <p>
+          The page that opens this chapter has p50 at 36 ms and p99 at 1,420 ms. That shape is information. If every request had become slower, the median would have moved too, which points at a slower dependency or a uniformly heavier code path. A median that holds while the tail explodes means most requests are untouched and a minority is hit by something that happens only some of the time: a pause, a queue, a throttled period, a retry, one slow shard. So the first question is what distinguishes the slow one percent. Group the slow requests by pod, node, availability zone, tenant, endpoint and payload size before opening any profiler. Slow requests concentrated on two pods of forty is a host or noisy-neighbour problem. Slow requests spread evenly, in bursts 100 ms apart, is a quota. Slow requests that all carry a large cart is an algorithm.
+        </p>
+
+        <p>
+          Three rules keep percentile reading honest. First, <strong class="text-[var(--foreground)]">percentiles cannot be averaged</strong>: the mean of forty per-pod p99 values is not the fleet's p99, and a dashboard that averages them hides the two bad pods. Export histograms and compute the percentile over the merged buckets. Second, a percentile needs enough samples: p99 over a ten-second window on an endpoint with 30 requests a second is decided by three requests, so a single slow one moves the line. Third, measure where the user waits. A latency recorded inside the handler starts after the request has been accepted, parsed and queued, so time spent waiting for a worker is invisible to it. This is how a service reports a healthy p99 while its load balancer reports a terrible one. A load generator that waits for each reply before sending the next request makes the same mistake in testing (it is called coordinated omission): when the server stalls, the generator stops sending, so the stall is recorded once instead of once for every request that should have arrived during it.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Throttling Arithmetic, and What the Kernel Reports</h4>
+        <p>
+          A CPU limit is a budget of CPU time per period, and the default period is 100 ms. <code class="inline-code">limits.cpu: 1000m</code> means 100 ms of CPU time in each 100 ms of wall time, summed across every thread in the container. One busy thread can never exhaust it. Four busy threads spend it in 25 ms, and the kernel then stops all of them until the next period starts. Table 61.3 shows why raising the limit in proportion to the thread count does not help: 2000m with eight busy threads freezes for exactly as long as 1000m with four. What matters is the ratio of limit to the number of threads that can be runnable at once, and garbage collector workers, runtime threads and helper pools all count. A Go binary that reads the node's 64 cores and starts 64 scheduler threads under a 2-CPU limit is the classic case, which is why runtimes now read the cgroup limit (Go does from 1.25) or need <code class="inline-code">GOMAXPROCS</code> set to match.
+        </p>
+
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="t61a-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t61a-cap">Table 61.3. CFS Quota Arithmetic for One 100 ms Period.</caption>
+        <thead>
+          <tr>
+            <th scope="col">CPU limit</th>
+            <th scope="col">Quota per period</th>
+            <th scope="col">Busy threads</th>
+            <th scope="col">Quota gone after</th>
+            <th scope="col">Frozen until next period</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">1000m</th>
+            <td data-label="Quota per period">100 ms of CPU time</td>
+            <td data-label="Busy threads">1</td>
+            <td data-label="Quota gone after">never (100 ms of wall time)</td>
+            <td data-label="Frozen until next period">0 ms</td>
+          </tr>
+          <tr>
+            <th scope="row">1000m</th>
+            <td data-label="Quota per period">100 ms</td>
+            <td data-label="Busy threads">4</td>
+            <td data-label="Quota gone after">25 ms</td>
+            <td data-label="Frozen until next period">75 ms</td>
+          </tr>
+          <tr>
+            <th scope="row">2000m</th>
+            <td data-label="Quota per period">200 ms</td>
+            <td data-label="Busy threads">8</td>
+            <td data-label="Quota gone after">25 ms</td>
+            <td data-label="Frozen until next period">75 ms</td>
+          </tr>
+          <tr>
+            <th scope="row">4000m</th>
+            <td data-label="Quota per period">400 ms</td>
+            <td data-label="Busy threads">8</td>
+            <td data-label="Quota gone after">50 ms</td>
+            <td data-label="Frozen until next period">50 ms</td>
+          </tr>
+          <tr>
+            <th scope="row">500m</th>
+            <td data-label="Quota per period">50 ms</td>
+            <td data-label="Busy threads">2</td>
+            <td data-label="Quota gone after">25 ms</td>
+            <td data-label="Frozen until next period">75 ms</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+        <p>
+          The kernel documents what it counts. Under cgroup v2, <code class="inline-code">cpu.max</code> holds the quota and the period, and <code class="inline-code">cpu.stat</code> reports <code class="inline-code">nr_periods</code>, <code class="inline-code">nr_throttled</code> and <code class="inline-code">throttled_usec</code>, plus <code class="inline-code">nr_bursts</code> and <code class="inline-code">burst_usec</code> where bursting is configured. Read the pair that tells you the cost: <code class="inline-code">nr_throttled / nr_periods</code> says how often, and <code class="inline-code">throttled_usec</code> divided by the same interval's <code class="inline-code">nr_throttled</code> says how long each freeze lasted. A service throttled in 30% of periods for 2 ms each time has a small problem. One throttled in 8% of periods for 70 ms has a p99 problem. The Kubernetes documentation states the asymmetry behind all of this: a CPU limit is enforced by throttling and is a hard limit, while a memory limit is enforced by an out-of-memory kill. CPU is compressible, so exceeding it costs time. Memory is not, so exceeding it costs the process.
+        </p>
+
+        <p>
+          The QoS class follows from the manifest and cannot be chosen separately. A pod is <strong class="text-[var(--foreground)]">Guaranteed</strong> only when every container sets both CPU and memory limits equal to its requests. Remove the CPU limit and the pod is <strong class="text-[var(--foreground)]">Burstable</strong>, and with no requests or limits at all it is <strong class="text-[var(--foreground)]">BestEffort</strong>. Under node pressure the kubelet evicts BestEffort pods first, then Burstable, then Guaranteed. So dropping the CPU limit to stop throttling is a trade: no artificial freezes, but a lower eviction class and a neighbour that can borrow your idle CPU and be slow to give it back. The request still protects you, because it sets the cgroup's weight, and under contention CPU is shared in proportion to weights. Teams that pin cores with the static CPU manager policy need the Guaranteed class and whole-number CPU values, and they keep the limit.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">What a Sampling Profiler Can and Cannot See</h4>
+        <p>
+          A sampling profiler interrupts each CPU at a fixed rate and records the stack that was running. At 100 samples a second, a 30-second profile of a service using eight cores holds about 24,000 samples. A function that takes 1% of CPU appears in about 240 of them, and the statistical noise on a count of 240 is about its square root, 15, or 6%. That is precise enough. A function at 0.05% appears in 12 samples with noise near 30%, so two profiles can disagree about it by a wide margin without anything having changed. A differential flamegraph inherits both errors. Trust a red frame that is wide. Treat a red sliver as a question, and answer it with a longer window or a second pair of profiles.
+        </p>
+
+        <p>
+          Rates such as 19, 49 or 99 samples a second are chosen on purpose. Many programs do periodic work on round intervals (a timer every 10 ms, a metrics flush every second). A profiler sampling at exactly 100 Hz can fall into step with them and either always or never catch that work. A slightly odd rate drifts across such cycles. The second limit is unwinding. To record a stack, the profiler must walk from the current frame to its callers. That is cheap when code is compiled with frame pointers and harder without them, where the profiler needs unwind tables. A flamegraph whose towers are one or two frames tall, or that has a large frame labelled unknown, is showing an unwinding or symbol problem, not a flat program. Interpreted and JIT-compiled runtimes need runtime-specific support to turn machine frames into the function names you wrote.
+        </p>
+
+        <p>
+          Off-CPU time needs a different instrument. A timer interrupt only sees threads that are running, so a thread asleep on a lock contributes nothing to a CPU profile. Off-CPU profilers hook the scheduler instead: they record the stack and a timestamp when a thread is switched out, and the elapsed time when it runs again. The width of a frame then means time blocked. Two cautions apply. Scheduler events are far more frequent than timer ticks on a busy host, so the overhead is higher and these profiles are usually taken on demand for a short window. And most blocked time is harmless: an idle worker waiting for work is off-CPU by design. Filter to the threads serving requests, or read the block and mutex profiles your runtime already provides, which count only contended waits.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Collector Pacing in Numbers</h4>
+        <p>
+          A tracing collector's cost is driven by two quantities you can read from metrics: the live heap and the allocation rate. Go's pacer starts a cycle when the heap has grown by <code class="inline-code">GOGC</code> percent over the live heap left by the previous cycle. With the default of 100 and 2 GB live, the next cycle starts near 4 GB, so there are 2 GB of headroom. At an allocation rate of 500 MB a second that is one cycle every four seconds. Double the allocation rate and the cycles come every two seconds. Double <code class="inline-code">GOGC</code> to 200 and they return to every four, at the price of a 6 GB peak. The cost of each cycle is roughly proportional to the live heap, because marking visits live objects, so the same allocation rate is more expensive in a service that holds a large in-memory cache.
+        </p>
+
+        <p>
+          The Go team's GC guide lists where the latency comes from, and only one item is a stop-the-world pause: brief pauses at phase transitions, scheduling delays because the collector takes 25% of CPU during the mark phase, user goroutines assisting the collector when allocation is fast, extra work on pointer writes during marking, and goroutines suspended briefly so their roots can be scanned. For a tail-latency investigation the second and third matter most. A service sized to run at 80% CPU has no spare quarter to give, so during every mark phase requests queue. And the goroutine that allocates fastest pays the assist, which is usually the one handling the largest request. This is why reducing allocation helps twice: fewer cycles, and less assist inside each. <code class="inline-code">GOMEMLIMIT</code> is a soft limit that makes the collector work harder as the heap approaches it. Set it below the container's memory limit with room for non-heap memory, and watch for the failure it can cause: a live heap close to the limit makes the collector run almost continuously.
+        </p>
+
+        <p>
+          The JVM's generational collectors make a different trade. Young collections are cheap when most objects die young, so the damage comes from objects that survive long enough to be promoted: a request that holds its buffers across a slow downstream call turns short-lived garbage into old-generation garbage. The measurement is the same in every runtime. Record allocation rate, live heap after collection, collection frequency and the pause or assist time, and put them on one dashboard beside p99. A regression in any of them after a deploy is a lead before any flamegraph is opened.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Fan-Out, and the Order of Work at 3 AM</h4>
+        <p>
+          Figure 61.4's arithmetic generalises. If each backend call is slow with probability p and a request makes n of them in parallel, the request is slow with probability 1 − (1 − p)<sup>n</sup>. Table 61.4 evaluates it. At a fan-out of 100, a backend that is slow once in a thousand calls gives nearly one user request in ten a slow call. This is the argument of Dean and Barroso's paper: at scale the tail of a leaf service becomes the median of the page built from it. The remedies they describe act on the caller, because the leaf cannot be made perfect. A hedged request sends a second copy to another replica once the first has been outstanding longer than, say, the p95 latency, and takes whichever answers first. By construction at most about 5% of calls are duplicated, so the added load is bounded, and a stall on one replica no longer decides the request. Hedging is safe only for idempotent calls, and it needs a budget so that a real overload does not double itself.
+        </p>
+
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="t61b-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t61b-cap">Table 61.4. Share of User Requests That Meet at Least One Slow Backend Call.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Backend calls per request</th>
+            <th scope="col">Each call slow 1% of the time</th>
+            <th scope="col">Each call slow 0.1% of the time</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">1</th>
+            <td data-label="Each call slow 1% of the time">1.0%</td>
+            <td data-label="Each call slow 0.1% of the time">0.1%</td>
+          </tr>
+          <tr>
+            <th scope="row">10</th>
+            <td data-label="Each call slow 1% of the time">9.6%</td>
+            <td data-label="Each call slow 0.1% of the time">1.0%</td>
+          </tr>
+          <tr>
+            <th scope="row">20</th>
+            <td data-label="Each call slow 1% of the time">18.2%</td>
+            <td data-label="Each call slow 0.1% of the time">2.0%</td>
+          </tr>
+          <tr>
+            <th scope="row">50</th>
+            <td data-label="Each call slow 1% of the time">39.5%</td>
+            <td data-label="Each call slow 0.1% of the time">4.9%</td>
+          </tr>
+          <tr>
+            <th scope="row">100</th>
+            <td data-label="Each call slow 1% of the time">63.4%</td>
+            <td data-label="Each call slow 0.1% of the time">9.5%</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+        <p>
+          During the incident itself, diagnosis comes second. The order is: stop the harm, keep the evidence, then explain. If a deploy or a flag change lines up with the start of the regression, roll it back before you understand it, since a rollback is cheap and reversible and the profiles from the bad window are already stored by the continuous profiler. Where there is no continuous profiler, take the evidence before the restart destroys it: a 30-second CPU profile, a goroutine or thread dump, the heap profile and a copy of <code class="inline-code">cpu.stat</code> from one affected pod, and remove that pod from the load balancer instead of deleting it. A restarted fleet that recovers teaches you nothing, and the same page fires next week. Afterwards, write the finding as a chain a reader can check: the signal that fired, the split (on-CPU or off-CPU), the measurement that confirmed the cause, the change that introduced it, and the guard that will catch it earlier next time, such as an alert on the throttled-period ratio or an allocation-rate budget in the load test.
+        </p>
+
+    </div>
+  </section>
+
   <!-- SECTION 3: 20% CODING BLOCK -->
   <section class="space-y-5 pt-4 border-t border-[var(--border)]">
     <div class="measure space-y-2">
-      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · Part VII Dynamic Programming Track · ~12 Minutes</p>
-      <h3 class="section-heading font-bold">3. Dynamic Programming #1: The 4-Step State Framework (<code class="inline-code">LC #70</code> &amp; <code class="inline-code">LC #198</code>)</h3>
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~10 Minutes</p>
+      <h3 class="section-heading font-bold">4. Dynamic Programming #1: The 4-Step State Framework (<code class="inline-code">LC #70</code> &amp; <code class="inline-code">LC #198</code>)</h3>
       <p class="text-[var(--muted-foreground)]">
         Welcome to the <strong class="text-[var(--foreground)]">Part VII Dynamic Programming (DP) Sprint</strong>! Most engineers fear DP because they try to stare at a blank screen and guess a magical table formula. Instead, apply the deterministic <strong class="text-[var(--foreground)]">4-Step DP Framework</strong> on EVERY DP problem from Day 61 to Day 70:
       </p>
@@ -386,6 +543,15 @@ def rob(nums: list[int]) -&gt; int:
         curr = max(prev1, prev2 + money)   # Skip current house OR rob it + best 2 back!
         prev2, prev1 = prev1, curr
     return prev1</code></pre>
+    </div>
+
+    <div class="measure space-y-3">
+      <p class="text-[var(--muted-foreground)]">
+        Both recurrences are justified by the same argument: classify every solution by its last decision. Every way of reaching step <code class="inline-code">i</code> ends with a hop of one or of two, the two groups do not overlap, and removing the last hop leaves a way of reaching <code class="inline-code">i - 1</code> or <code class="inline-code">i - 2</code>, so the counts add. Every plan for houses <code class="inline-code">0..i</code> either leaves house <code class="inline-code">i</code> alone, and is then a plan for <code class="inline-code">0..i - 1</code>, or robs it, and is then a plan for <code class="inline-code">0..i - 2</code> plus <code class="inline-code">nums[i]</code>, so the best plan is the larger of the two. Say this sentence in the interview before writing the loop, because it is the proof. The listing was checked against a brute force that tries every subset with no two adjacent houses, on 5,000 random inputs.
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        Three follow-ups come up. The stair count is a Fibonacci number and grows by a factor of about 1.618 a step, so <code class="inline-code">climb_stairs(45)</code> is 1,836,311,903, which just fits a signed 32-bit integer, and step 46 does not. That is why the problem stops at 45, and why a version with larger <code class="inline-code">n</code> asks for the answer modulo a prime. The two scalars give the best total but not which houses were robbed. To report the houses, keep the whole <code class="inline-code">dp</code> array and walk it backwards, taking house <code class="inline-code">i</code> whenever <code class="inline-code">dp[i]</code> differs from <code class="inline-code">dp[i - 1]</code>. And when the houses form a circle (LC #213), the first and last cannot both be robbed, so run the same function on <code class="inline-code">nums[1:]</code> and on <code class="inline-code">nums[:-1]</code> and return the larger, with a single house handled separately.
+      </p>
     </div>
 
     <!-- Figure 61.5: House Robber Take-or-Skip State Transition & O(1) Compression -->
@@ -432,7 +598,7 @@ def rob(nums: list[int]) -&gt; int:
 
   <!-- RAPID RETENTION CHECK -->
   <section class="space-y-4 pt-4 border-t border-[var(--border)] measure">
-    <h3 class="section-heading font-bold">4. 3-Minute Rapid Retention Check</h3>
+    <h3 class="section-heading font-bold">5. 3-Minute Rapid Retention Check</h3>
     <div class="space-y-3 text-sm text-[var(--muted-foreground)]">
       <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
         <p class="font-semibold text-[var(--foreground)]">Q1: p99 jumps from 80 ms to 1,200 ms, yet average pod CPU is only 32%. What are your top two immediate checks?</p>
@@ -450,6 +616,14 @@ def rob(nums: list[int]) -&gt; int:
         <p class="font-semibold text-[var(--foreground)]">Q4: What is the state transition for House Robber (LC #198), and why can its space shrink from O(N) to O(1)?</p>
         <p><code class="inline-code">dp[i] = max(dp[i - 1], dp[i - 2] + nums[i])</code> (skip house <code class="inline-code">i</code> vs rob house <code class="inline-code">i</code> plus best up to <code class="inline-code">i - 2</code>). Because each step reads only the prior two states, storing just two rolling variables (<code class="inline-code">prev2, prev1</code>) eliminates the DP array completely!</p>
       </div>
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q5: A pod has <code class="inline-code">limits.cpu: 2000m</code> and eight busy threads. How long is it frozen in each period, and does raising the limit to 4000m with sixteen threads help?</p>
+        <p>The quota is 200 ms of CPU per 100 ms period. Eight threads spend it in 25 ms and are frozen for 75 ms. 4000m with sixteen threads has the same ratio and freezes for the same 75 ms. Only a higher ratio of limit to runnable threads helps.</p>
+      </div>
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q6: p50 is unchanged and p99 rose tenfold. What does that shape tell you, and what do you do first?</p>
+        <p>Most requests are untouched and a minority is hit by something intermittent. Group the slow requests by pod, node, tenant, endpoint and payload size to find what they share, before opening a profiler.</p>
+      </div>
     </div>
   </section>
 
@@ -458,7 +632,7 @@ def rob(nums: list[int]) -&gt; int:
     <h3 class="section-heading font-bold">Optional Further Reading</h3>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
       <li><a href="https://www.brendangregg.com/flamegraphs.html" target="_blank" rel="noopener noreferrer" class="underline text-[var(--primary)]">Brendan Gregg · Flame Graphs &amp; Off-CPU Analysis</a> — Definitive handbook on on-CPU, off-CPU, and differential flamegraphs plus the USE Method.</li>
-      <li><a href="https://opentelemetry.io/docs/specs/otel/profiles/" target="_blank" rel="noopener noreferrer" class="underline text-[var(--primary)]">OpenTelemetry · Profiles Signal Specification</a> — Official architecture for always-on eBPF continuous profiling linked directly to distributed traces.</li>
+      <li><a href="https://opentelemetry.io/docs/specs/otel/profiles/" target="_blank" rel="noopener noreferrer" class="underline text-[var(--primary)]">OpenTelemetry · Profiles Signal Specification</a> — The specification of the Profiles signal (Alpha when checked), including the optional link from a sample to a trace span.</li>
       <li><a href="https://research.google/pubs/the-tail-at-scale/" target="_blank" rel="noopener noreferrer" class="underline text-[var(--primary)]">Jeffrey Dean &amp; Luiz André Barroso · The Tail at Scale</a> — Classic Google paper explaining fan-out latency amplification and hedged requests.</li>
     </ul>
   </section>
