@@ -1,8 +1,8 @@
 # Playbook27 — Complete 90-Day Curriculum Map
 
 **Live eBook:** https://aharita.github.io/playbook27/  
-**Edition Status:** Complete `90/90` chapters (`~337,634` pure prose words · `6,501` code lines · `450` custom inline SVGs) · Synced `2026-12-05`  
-**Realistic Pacing:** The target is **`~50–70 min`** of active study a day (reading + 5 diagrams + coding block). Chapters currently run **`25–65 min`** (median `50 min`), and **`79/90`** are at the target; the rest are being deepened part by part. Full calibration mocks (Days 87–89) take **`3–4 hours`** if run live under onsite timers.  
+**Edition Status:** Complete `90/90` chapters (`~339,627` pure prose words · `6,501` code lines · `450` custom inline SVGs) · Synced `2026-12-05`  
+**Realistic Pacing:** The target is **`~50–70 min`** of active study a day (reading + 5 diagrams + coding block). Chapters currently run **`25–65 min`** (median `50 min`), and **`80/90`** are at the target; the rest are being deepened part by part. Full calibration mocks (Days 87–89) take **`3–4 hours`** if run live under onsite timers.  
 **Market Pulse & Weekly Refresh:** See [MARKET_PULSE.md](./MARKET_PULSE.md) and [WEEKLY_REFRESH.md](./WEEKLY_REFRESH.md).
 
 ---
@@ -147,7 +147,7 @@
 - [x] **[Day 77](https://aharita.github.io/playbook27/day-77.html):** Stakeholder Management & Pushing Back on Executive Scope Creep: Data-Backed Trade-Off Menus Instead of Saying "No" — *Coding: LC #45 Jump Game II & LC #134 Gas Station* `(~50 min (34m read · 14m code))`
 - [x] **[Day 78](https://aharita.github.io/playbook27/day-78.html):** Cross-Org Influence Without Authority, Post-Acquisition Integrations & Navigating Reorgs With Psychological Safety — *Coding: LC #846 Hand of Straights* `(~50 min (37m read · 13m code))`
 - [x] **[Day 79](https://aharita.github.io/playbook27/day-79.html):** The First 100 Days Playbook: Listening Tour, Quick Operational Win, Strategy Co-Creation & Trust Building — *Coding: LC #136, #191, #338 Bit Manipulation Essentials* `(~50 min (35m read · 13m code))`
-- [x] **[Day 80](https://aharita.github.io/playbook27/day-80.html):** Part VIII Synthesis: Executive Leadership Decision Matrices, Task-Relevant Maturity & Avoiding Micromanagement vs. Abdication — *Coding: LC #48 Rotate Image & LC #54 Spiral Matrix* `(~25 min (17m read · 8m code))`
+- [x] **[Day 80](https://aharita.github.io/playbook27/day-80.html):** Part VIII Synthesis: Executive Leadership Decision Matrices, Task-Relevant Maturity & Avoiding Micromanagement vs. Abdication — *Coding: LC #48 Rotate Image & LC #54 Spiral Matrix* `(~50 min (34m read · 14m code))`
 
 ---
 
