@@ -1,6 +1,6 @@
-<article id="day-28" tabindex="-1" data-part="3" data-nav="Day 28 · Distributed Rate Limiters &amp; Redis Lua" data-time="~30 min (19m read · 11m code)" class="space-y-10">
+<article id="day-28" tabindex="-1" data-part="3" data-nav="Day 28 · Distributed Rate Limiters &amp; Redis Lua" data-time="~50 min (36m read · 14m code)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 28 of 90 · Part III: Transactions, Consensus &amp; Stateful Design · ~19 min reading + ~11 min coding (~30 min total)</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 28 of 90 · Part III: Transactions, Consensus &amp; Stateful Design · ~36 min reading + ~14 min coding (~50 min total)</p>
     <h2 class="day-heading font-bold">Distributed Rate Limiters: Token Bucket, Sliding Window, GCRA &amp; Atomic Redis Lua Scripts</h2>
     <p class="text-[var(--muted-foreground)]">
       Design a global multi-tenant rate limiter probed in nearly every Stripe, Meta, Google, and AI-gateway interview: compare all five algorithms visually, eliminate multi-pod race conditions with atomic Redis Lua scripts, choose Fail-Open vs. Fail-Closed policies, and implement an <code class="inline-code">O(1)</code>-space circular hit counter.
@@ -8,7 +8,7 @@
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~19 Min Reading / ~11 Min Coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~36 Min Reading / ~14 Min Coding</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Never use Fixed Window counters on public APIs:</strong> A client sending 100 requests at <code class="inline-code">0:59</code> and 100 at <code class="inline-code">1:01</code> slips 2&times; the rate limit past your gateway in two seconds.</li>
       <li><strong class="text-[var(--foreground)]">Match the algorithm to burst semantics:</strong> Use <strong>Token Bucket</strong> for general APIs and variable-cost LLM token quotas (allows short bursts), <strong>Sliding Window Counter</strong> for ultra-compact smooth limits, and <strong>GCRA / Leaky Bucket</strong> when downstream partners demand strictly uniform pacing.</li>
@@ -30,7 +30,7 @@
     <ol class="list-decimal pl-5 space-y-2">
       <li><strong class="text-[var(--foreground)]">Fixed Window Counter:</strong> Divide time into rigid buckets (<code class="inline-code">key = user:12:00</code>) and call <code class="inline-code">INCR</code> with a 60-second TTL. Tiny memory (~16 bytes/user), but vulnerable to the <strong class="text-[var(--foreground)]">2&times; Boundary Burst Attack</strong>: sending 100 requests at <code class="inline-code">12:00:59</code> and 100 at <code class="inline-code">12:01:01</code> pushes 200 requests through in 2 seconds!</li>
       <li><strong class="text-[var(--foreground)]">Sliding Window Log:</strong> Store every single request timestamp inside a Redis Sorted Set (<code class="inline-code">ZADD</code>), prune timestamps older than <code class="inline-code">now - window</code> (<code class="inline-code">ZREMRANGEBYSCORE</code>), and check <code class="inline-code">ZCARD</code>. Mathematically 100% exact with zero boundary bursts—but storing 10,000 timestamps per enterprise tenant explodes Redis RAM!</li>
-      <li><strong class="text-[var(--foreground)]">Sliding Window Counter (Cloudflare Production Workhorse):</strong> Keep just <em>two</em> lightweight integer counters (previous minute + current minute) and approximate the rolling window via linear overlap: <code class="inline-code">effective = prev_count &times; (1 - elapsed_fraction) + curr_count</code>. Uses only 32 bytes/user while empirical Cloudflare production benchmarks show &lt; 0.003% error vs. exact sliding logs!</li>
+      <li><strong class="text-[var(--foreground)]">Sliding Window Counter (Cloudflare Production Workhorse):</strong> Keep just <em>two</em> lightweight integer counters (previous minute + current minute) and approximate the rolling window via linear overlap: <code class="inline-code">effective = prev_count &times; (1 - elapsed_fraction) + curr_count</code>. Uses only 32 bytes/user while Cloudflare's analysis of 400 million requests found only 0.003% wrongly allowed or limited compared with an exact count!</li>
       <li><strong class="text-[var(--foreground)]">Token Bucket (Stripe, AWS API Gateway &amp; LLM Gateways):</strong> Each tenant owns a bucket holding up to <code class="inline-code">capacity B</code> tokens refilling lazily at steady rate <code class="inline-code">R tokens/sec</code> (no background refill timer needed—compute <code class="inline-code">min(B, tokens + (now - last_ts) * R)</code> on demand!). Allows healthy short bursts up to <code class="inline-code">B</code> AND supports <strong class="text-[var(--foreground)]">variable cost <code class="inline-code">cost = N</code></strong> seamlessly (critical for LLM prompt/output token buckets!).</li>
       <li><strong class="text-[var(--foreground)]">Leaky Bucket / GCRA (Generic Cell Rate Algorithm):</strong> Enforces a strictly smooth outflow rate by tracking a single 64-bit timestamp called <strong class="text-[var(--foreground)]">TAT (Theoretical Arrival Time)</strong>—mathematically equivalent to a token bucket with minimal jitter, requiring only <strong>8 bytes per key</strong> in Redis and ideal for protecting strict downstream vendor APIs!</li>
     </ol>
@@ -63,7 +63,7 @@
       <text x="165" y="172" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Both windows say "100 &le; 100" OK</text>
 
       <!-- Right: Sliding Window Counter -->
-      <text x="495" y="20" text-anchor="middle" fill="var(--success)" font-size="10.5" font-weight="700">SLIDING COUNTER (32B RAM, 99.97% EXACT)</text>
+      <text x="495" y="20" text-anchor="middle" fill="var(--success)" font-size="10.5" font-weight="700">SLIDING COUNTER (32B RAM, 99.997% EXACT)</text>
 
       <rect x="352" y="42" width="140" height="64" rx="6" fill="color-mix(in srgb, var(--chart-2) 10%, var(--card))" stroke="var(--chart-2)" />
       <text x="422" y="60" text-anchor="middle" fill="var(--chart-2)" font-size="9.5" font-weight="700">Prev Min: 84 reqs</text>
@@ -79,7 +79,7 @@
 
       <rect x="352" y="140" width="286" height="40" rx="6" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" />
       <text x="495" y="158" text-anchor="middle" fill="var(--foreground)" font-size="9.5" font-family="monospace">est = 84 &times; 0.75 + 36 = 99 &le; 100</text>
-      <text x="495" y="173" text-anchor="middle" fill="var(--success)" font-size="9" font-weight="700">Next 2 reqs rejected with 429!</text>
+      <text x="495" y="173" text-anchor="middle" fill="var(--success)" font-size="9" font-weight="700">1 more request fits; the next gets 429!</text>
     </svg>
     <figcaption><strong>Figure 28.1.</strong> Sliding Window Counter delivers virtually identical smoothing to a full timestamp log at 1/1,000th of the Redis RAM cost.</figcaption>
   </figure>
@@ -164,7 +164,7 @@
           <tr>
             <th scope="row">Sliding Window Counter</th>
             <td data-label="RAM">~32 B</td>
-            <td data-label="Burst">Negligible (&lt; 0.01%)</td>
+            <td data-label="Burst">Negligible (~0.003% of requests misjudged)</td>
             <td data-label="Cost">Yes</td>
             <td data-label="Fit">High-scale CDN / WAF edge throttling</td>
           </tr>
@@ -187,9 +187,40 @@
     </div>
   </section>
 
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">2. The Algorithms Worked Through: Token Bucket, GCRA and the Sliding Counter in Numbers</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Interviewers rarely accept the name of an algorithm. They give parameters and ask what the fourth request sees. Work each one through once and the follow-up questions become arithmetic.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Token bucket: capacity and rate are two separate promises</h4>
+      <p>
+        Take capacity <code class="inline-code">B = 10</code> and refill <code class="inline-code">R = 2</code> tokens per second. A client that has been idle sends 10 requests at once: all pass and the bucket is empty. At 1.5 seconds it holds <code class="inline-code">min(10, 0 + 1.5 × 2) = 3</code> tokens. A request costing 5 is refused, and the honest retry hint is <code class="inline-code">ceil((5 − 3) / 2) = 1</code> second, which is what Listing 28.1 returns.
+      </p>
+      <p>
+        Over any interval of <code class="inline-code">T</code> seconds the most a client can get through is <code class="inline-code">B + R × T</code>: the stored burst plus the refill. This matters when someone translates "100 requests per minute" into <code class="inline-code">B = 100, R = 100/60</code>. In the first minute that bucket admits up to 200 requests, the same doubling as the fixed window. Size the two numbers independently: <code class="inline-code">R</code> is the sustained rate the backend can serve, and <code class="inline-code">B</code> is the burst it can absorb without harm, often a few seconds' worth of <code class="inline-code">R</code>. One more edge to state: a request whose cost exceeds <code class="inline-code">B</code> can never succeed, so reject it as a client error with a clear message and not with a 429 that invites endless retries.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">GCRA: the same limit stored as one timestamp</h4>
+      <p>
+        GCRA keeps a single value per key, the theoretical arrival time (TAT) of the next request if traffic were perfectly even. With rate <code class="inline-code">R</code>, the emission interval is <code class="inline-code">T = 1/R</code>, and a burst allowance of <code class="inline-code">b</code> requests gives a tolerance <code class="inline-code">τ = (b − 1) × T</code>. A request at time <code class="inline-code">now</code> is allowed when <code class="inline-code">now ≥ TAT − τ</code>, and then <code class="inline-code">TAT = max(now, TAT) + T</code>. A refused request changes nothing.
+      </p>
+      <p>
+        With <code class="inline-code">R = 2</code> per second (<code class="inline-code">T = 0.5s</code>) and a burst of 3 (<code class="inline-code">τ = 1.0s</code>), four requests arrive at time 0. The first is allowed and TAT becomes 0.5. The second is allowed because <code class="inline-code">0 ≥ 0.5 − 1.0</code>, and TAT becomes 1.0. The third is allowed because <code class="inline-code">0 ≥ 1.0 − 1.0</code>, and TAT becomes 1.5. The fourth fails <code class="inline-code">0 ≥ 1.5 − 1.0</code> and is told to retry in 0.5 seconds. The behaviour equals a token bucket of capacity 3, but there is no token count to refill and nothing to write on refusal, which is why it suits very large key counts.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Sliding window counter: where the approximation comes from</h4>
+      <p>
+        Figure 28.1's numbers: limit 100 per minute, 84 requests in the previous minute, 36 so far in the current one, and the current minute is 25% elapsed. The estimate keeps 75% of the previous count: <code class="inline-code">84 × 0.75 + 36 = 99</code>. One more request brings it to 100 and is allowed; the one after is refused. The formula assumes the previous minute's requests were spread evenly. If they all arrived in its last seconds the estimate is too low, and if they all arrived at its start it is too high, which is the source of the small error Cloudflare measured.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Variable cost for LLM traffic: reserve, then settle</h4>
+      <p>
+        The cost of an LLM call is unknown when it is admitted, because output length is decided by the model. Deduct an estimate up front (prompt tokens plus the requested maximum output), then make a second call when the response ends that refunds the unused part. If responses can exceed the estimate, let the balance go negative instead of failing a request that has already been served; the debt delays that tenant's next requests until refill covers it, so average usage still respects the limit.
+      </p>
+    </div>
+  </section>
+
   <!-- SECTION 2 -->
   <section class="space-y-4">
-    <h3 class="section-heading font-bold">2. Eliminating Distributed Races (Redis Lua) &amp; Surviving Redis Outages</h3>
+    <h3 class="section-heading font-bold">3. Eliminating Distributed Races (Redis Lua) &amp; Surviving Redis Outages</h3>
     <div class="measure space-y-3 text-[var(--muted-foreground)]">
       <p>
         Scaling a rate limiter across 50 stateless API pods introduces three classic distributed-systems bugs that interviewers specifically test:
@@ -337,23 +368,119 @@ end
 
 -- Auto-expire idle buckets after 2x full-refill duration to keep Redis RAM bounded
 local ttl = math.max(60, math.ceil((capacity / rate) * 2))
-redis.call("HMSET", key, "tokens", tokens, "ts", now_sec)
+redis.call("HSET", key, "tokens", tokens, "ts", now_sec)
 redis.call("EXPIRE", key, ttl)
 
 return { allowed, math.floor(tokens), retry_after }</code></pre>
     </div>
   </section>
 
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">4. The Limiter as a Product: Keys, Layers, the 429 Contract and Load Shedding</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        The algorithm is a small part of a rate-limiting design. The questions that separate a senior answer are what you count, where you count it, what the client is told, and what happens when every caller is within its limit and the system is still overloaded.
+      </p>
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="tbl-28-layers" class="table-wrapper">
+      <table class="book-table">
+        <caption id="tbl-28-layers">Table 28.3. Where to Enforce a Limit, and What Each Layer Can and Cannot See.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Layer</th>
+            <th scope="col">Typical Key</th>
+            <th scope="col">Stops</th>
+            <th scope="col">Blind To</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">CDN / edge / WAF</th>
+            <td data-label="Typical Key">IP address or network prefix, sometimes a bot score</td>
+            <td data-label="Stops">Volumetric floods and scraping before they reach your network</td>
+            <td data-label="Blind To">Who the customer is; many users share one address behind NAT, and one IPv6 user controls a whole /64</td>
+          </tr>
+          <tr>
+            <th scope="row">API gateway</th>
+            <td data-label="Typical Key">API key, tenant, route class</td>
+            <td data-label="Stops">A tenant exceeding its plan; one integration looping</td>
+            <td data-label="Blind To">What the request costs inside the service</td>
+          </tr>
+          <tr>
+            <th scope="row">Inside the service</th>
+            <td data-label="Typical Key">Tenant plus resource (export jobs, tokens, seats)</td>
+            <td data-label="Stops">Expensive operations and business quotas, charged by real cost</td>
+            <td data-label="Blind To">Traffic that was already rejected upstream, which is the point</td>
+          </tr>
+          <tr>
+            <th scope="row">Load shedder (any layer)</th>
+            <td data-label="Typical Key">Not keyed by caller: uses overall utilisation and request priority</td>
+            <td data-label="Stops">Overload when the sum of well-behaved callers exceeds capacity</td>
+            <td data-label="Blind To">Fairness between callers; it protects the system, not a quota</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Layered limits must be checked together</h4>
+      <p>
+        Real systems apply several limits to one request: per user, per tenant, per endpoint class, and a global ceiling. Evaluate all of them before deducting from any. If the script deducts from the user bucket, then finds the tenant bucket empty and refuses, the user has paid for a request that never ran. One Lua script that reads every bucket, decides, and only then writes keeps them consistent. In Redis Cluster a script may touch only keys in one hash slot, so give related buckets a common hash tag, as in <code class="inline-code">rl:{org:42}:rpm</code> and <code class="inline-code">rl:{org:42}:tpm</code>, and pass every key through <code class="inline-code">KEYS</code>.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">The response is an interface</h4>
+      <p>
+        Refuse with <code class="inline-code">429 Too Many Requests</code> and a <code class="inline-code">Retry-After</code> header computed from the bucket, so a well-written client waits exactly as long as needed. Report remaining quota on successful responses as well. The IETF HTTPAPI working group is standardising <code class="inline-code">RateLimit</code> and <code class="inline-code">RateLimit-Policy</code> header fields; that work is still an Internet-Draft, and many APIs continue to send the older <code class="inline-code">X-RateLimit-*</code> trio. Keep 429 for "you exceeded your quota" and use <code class="inline-code">503</code> for "the service is shedding load", because clients and dashboards should treat the two differently: the first is the caller's to fix, the second is yours. On the client side, honour <code class="inline-code">Retry-After</code> and add jitter (Day 7), or every throttled client returns in the same instant.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Rate limiters and load shedders are different tools</h4>
+      <p>
+        Stripe's engineering write-up describes four mechanisms in production. Two are per caller: a request rate limiter, which it calls by far the most important, and a concurrent requests limiter for expensive endpoints. Two are load shedders that look at the whole system and not at the caller: one reserves a share of fleet capacity for critical request types and rejects non-critical ones when that reserve is threatened, and one sheds by priority, lowest first, when workers are saturated. The design lesson is to classify requests by criticality ahead of time (charge creation above listing, listing above analytics) so that during an incident the system knows what to drop.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Fairness when everyone is within quota</h4>
+      <p>
+        A tenant on a large plan can be inside its limit and still occupy most of a shared worker pool. Quotas bound each caller; they do not divide capacity. Add a per-tenant concurrency cap sized as a fraction of the pool, or schedule queued work with weighted fair queuing so that each tenant's next job is taken in turn. This is the limiter-side answer to the "whale tenant" problem from Day 15.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">How wrong the count can be, and why that is acceptable</h4>
+      <ul class="list-disc pl-5 space-y-1.5">
+        <li><strong class="text-[var(--foreground)]">Local leasing.</strong> If each of 50 pods leases 50 tokens at a time, up to 2,500 tokens are held in pod memory. A tenant with a limit of 1,000 per minute could have its whole allowance sitting unused in pods that are not receiving its traffic. Keep the lease small relative to the limit divided by the pod count, or lease only for tenants whose volume justifies it.</li>
+        <li><strong class="text-[var(--foreground)]">Replica failover.</strong> Redis replication is asynchronous, so a promoted replica may be missing the last few decrements and admits slightly more than the limit for one window. For throttling this is fine. For a hard commercial quota (credits the customer paid for), keep the authoritative balance in the database and use Redis only as the fast pre-check.</li>
+        <li><strong class="text-[var(--foreground)]">Hot keys.</strong> One very large tenant's bucket is a single key on a single shard. Batch its decrements in the pods (count locally, flush every few milliseconds) before the shard's CPU becomes the limit on your limiter.</li>
+      </ul>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Concurrency limits in numbers</h4>
+      <p>
+        A rate limit bounds arrivals; a concurrency limit bounds work in progress, which is what actually exhausts connection pools. Size it from the scarce resource. With a pool of 200 database connections and a rule that no tenant may hold more than 10% of it, the cap is 20 requests in flight per tenant. Acquire a slot before starting and release it in a <code class="inline-code">finally</code> block. Slots leak when a pod dies mid-request, so each slot carries an expiry slightly longer than the request timeout and expired slots are discarded on the next acquire.
+      </p>
+      <p>
+        A fixed cap is a guess about capacity. An adaptive limiter measures instead, using the additive-increase, multiplicative-decrease rule that TCP uses: while latency stays near its baseline, raise the limit by one every window; when latency or errors cross a threshold, multiply the limit by 0.9. Starting at 100, three bad windows bring it to about 73, and it then climbs back one step at a time. The limit follows what the dependency can serve today, including the day its capacity halves because a replica is down.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">A six-step outline for the interview</h4>
+      <ol class="list-decimal pl-5 space-y-1.5">
+        <li><strong class="text-[var(--foreground)]">Clarify what is being protected</strong>: a plan quota, a fragile dependency, or cost. That decides the key and the algorithm.</li>
+        <li><strong class="text-[var(--foreground)]">Pick the key and the layers</strong> from Table 28.A, and say what each layer cannot see.</li>
+        <li><strong class="text-[var(--foreground)]">Pick the algorithm and give numbers</strong>: sustained rate, burst, and the worst case over one window.</li>
+        <li><strong class="text-[var(--foreground)]">Make the check atomic</strong>: one script, server clock, expiry on idle keys, hash tags for multi-key checks.</li>
+        <li><strong class="text-[var(--foreground)]">Say what happens when the limiter's store is down</strong>, endpoint by endpoint, and how local fallback bounds the damage.</li>
+        <li><strong class="text-[var(--foreground)]">Describe the contract and the rollout</strong>: status code, retry hint, headers, shadow mode, per-tenant overrides, and the dashboard you would watch.</li>
+      </ol>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Rolling a limit out without an incident</h4>
+      <p>
+        Ship a new limit in shadow mode first: evaluate it and log the decision without enforcing it, then review which tenants would have been refused. Contact the ones above the line, offer an override stored as per-tenant configuration, and only then enforce. Track refusals by tenant and by limit on a dashboard, because a sudden rise in 429s for one customer is usually that customer's bug, and a rise across all customers is usually yours.
+      </p>
+    </div>
+  </section>
+
   <!-- SECTION 3: 20% CODING BLOCK -->
   <section class="space-y-5 pt-4 border-t border-[var(--border)]">
     <div class="measure space-y-2">
-      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~11 Minutes</p>
-      <h3 class="section-heading font-bold">3. Stateful Design #8: Bounded Circular Buckets (<code class="inline-code">Design Hit Counter</code>, LC #362)</h3>
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~14 Minutes</p>
+      <h3 class="section-heading font-bold">5. Stateful Design #8: Bounded Circular Buckets (<code class="inline-code">Design Hit Counter</code>, LC #362)</h3>
       <p class="text-[var(--muted-foreground)]">
         <strong class="text-[var(--foreground)]">Design Hit Counter (LC #362)</strong> asks you to count hits received in the past 5 minutes (300 seconds) given monotonically non-decreasing timestamps. The naive solution pushes every timestamp onto a <code class="inline-code">deque</code>—and immediately fails the standard Staff follow-up: <strong class="text-[var(--foreground)]"><em>"What if 500,000 requests arrive in the exact same second?"</em></strong> A deque explodes to 150 million integers and OOMs your pod!
       </p>
       <p class="text-[var(--muted-foreground)]">
         The <code class="inline-code">O(1)</code>-space production solution allocates two fixed arrays of length <strong>300</strong>: <code class="inline-code">times[300]</code> and <code class="inline-code">hits[300]</code>. Map any timestamp to <code class="inline-code">idx = timestamp % 300</code>. If <code class="inline-code">times[idx] == timestamp</code>, increment <code class="inline-code">hits[idx] += 1</code> (collapsing 500,000 same-second hits into <em>one single integer</em>!); otherwise overwrite the expired slot with <code class="inline-code">times[idx] = timestamp; hits[idx] = 1</code>. On <code class="inline-code">getHits(timestamp)</code>, sum <code class="inline-code">hits[i]</code> across all 300 slots where <code class="inline-code">timestamp - times[i] &lt; 300</code>—strictly <strong class="text-[var(--foreground)]"><code class="inline-code">O(1)</code> time and 2.4 KB bounded RAM forever!</strong>
+      </p>
+      <p>
+        <strong class="text-[var(--foreground)]">Follow-ups to expect.</strong> If timestamps can arrive out of order, a late hit for a second whose slot has already been reused must be dropped, because the slot now belongs to a newer second; say so instead of silently miscounting. If the window is five minutes at millisecond resolution, 300,000 slots is still constant space, but a coarser grid (one slot per second) with the sliding-counter weighting from Figure 28.1 is the usual trade. If several threads call <code class="inline-code">hit()</code>, the compare-and-reset of a slot must be atomic, so guard each slot or the whole structure with a lock. And if the counter must span many servers, each one keeps this structure locally and a collector sums the per-second slots, which is exactly how the distributed limiter earlier in the chapter is built.
       </p>
     </div>
 
@@ -392,7 +519,7 @@ return { allowed, math.floor(tokens), retry_after }</code></pre>
     <figure class="book-figure">
       <svg viewBox="0 0 660 186" class="w-full h-auto" role="img" aria-labelledby="fig285-title fig285-desc">
         <title id="fig285-title">Figure 28.5: Design Hit Counter (LC #362) 300-Slot Circular Bucket Array Handling High Burst Load</title>
-        <desc id="fig285-desc">Fixed 300-slot ring array showing idx 0..299. Slot 1 holds (ts=301, hits=450) — overwriting expired ts=1 cleanly on wraparound! Slot 2 holds stale (ts=2, hits=99) ignored because 301 - 2 = 299? Wait: 302 - 2 = 300 &gt;= 300 (expired!). Slot 299 holds active (ts=299, hits=120). Total memory stays constant 2.4KB regardless of QPS.</desc>
+        <desc id="fig285-desc">Fixed 300-slot ring array showing idx 0..299. Slot 1 holds (ts=301, hits=450) — overwriting expired ts=1 cleanly on wraparound! Slot 2 holds stale (ts=2, hits=99) ignored because 302 - 2 = 300 is not &lt; 300 (expired). Slot 299 holds active (ts=299, hits=120). Total memory stays constant 2.4KB regardless of QPS.</desc>
 
         <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">LC #362 CIRCULAR RING (WINDOW = 300s) · getHits(ts = 302) SUMS SLOTS WITH (302 - times[i]) &lt; 300</text>
 
@@ -435,12 +562,14 @@ return { allowed, math.floor(tokens), retry_after }</code></pre>
 
   <!-- SECTION 4: RAPID RETENTION CHECK -->
   <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
-    <h3 class="section-heading font-bold">4. 3-Minute Rapid Retention Check</h3>
+    <h3 class="section-heading font-bold">6. 3-Minute Rapid Retention Check</h3>
     <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Why is a Token Bucket superior to a Sliding Window Log for an enterprise LLM API gateway?</strong> A Token Bucket supports variable-weight deductions (e.g., deducting 4,200 tokens in one call) in 32 bytes of RAM, whereas a Sliding Window Log explodes memory storing individual timestamps at high QPS.</li>
-      <li><strong class="text-[var(--foreground)]">Why should your Redis Lua rate-limiter script call <code class="inline-code">redis.call("TIME")</code> instead of accepting <code class="inline-code">Date.now()</code> from API pods?</strong> Different Kubernetes pods suffer NTP clock drift; relying on one authoritative Redis server clock guarantees monotonic, skew-free token refills.</li>
+      <li><strong class="text-[var(--foreground)]">Why should your Redis Lua rate-limiter script call <code class="inline-code">redis.call("TIME")</code> instead of accepting <code class="inline-code">Date.now()</code> from API pods?</strong> Different Kubernetes pods suffer NTP clock drift; relying on one authoritative Redis server clock removes pod-to-pod skew. That clock is still a wall clock and can step backwards (an NTP correction, or a failover to a replica whose clock is behind), which is why the script clamps negative elapsed time to zero.</li>
       <li><strong class="text-[var(--foreground)]">Why must checkout APIs Fail-Open to a local pod fallback when Redis times out, while login endpoints Fail-Closed?</strong> Blocking checkout turns a 20-second cache blip into a total revenue outage, whereas failing open on login enables credential stuffing and OTP SMS pumping.</li>
       <li><strong class="text-[var(--foreground)]">In LC #362, why does a 300-slot circular array beat a <code class="inline-code">deque</code> under 500,000 hits/sec?</strong> A <code class="inline-code">deque</code> stores 150 million integers in RAM and OOMs, whereas the circular array folds all same-second hits into a single counter inside constant 300-slot memory.</li>
+      <li><strong class="text-[var(--foreground)]">A limit of "100 per minute" is configured as a token bucket with capacity 100 and refill 100/60 per second. How many requests can pass in the first minute?</strong> Up to 200: the 100 stored tokens plus 100 refilled. The maximum over any interval is <code class="inline-code">B + R × T</code>, so size the burst capacity separately from the sustained rate.</li>
+      <li><strong class="text-[var(--foreground)]">Every caller is inside its quota and the service is still overloaded. What handles that?</strong> A load shedder, which decides from overall utilisation and request priority and not from the caller: it reserves capacity for critical request types and rejects the lowest-priority work first, answering with 503.</li>
     </ol>
   </section>
 
