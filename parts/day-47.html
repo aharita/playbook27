@@ -1,6 +1,6 @@
-<article id="day-47" tabindex="-1" data-part="5" data-nav="Day 47 · AI #7: Guardrails & PII Redaction Proxy" data-time="~25 min (16m read · 9m code)" class="space-y-10">
+<article id="day-47" tabindex="-1" data-part="5" data-nav="Day 47 · AI #7: Guardrails & PII Redaction Proxy" data-time="~50 min (38m read · 10m code)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 47 of 90 · Part V: AI/ML Infrastructure &amp; Graphs · ~16 min reading + ~9 min coding (~25 min total)</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 47 of 90 · Part V: AI/ML Infrastructure &amp; Graphs · ~38 min reading + ~10 min coding (~50 min total)</p>
     <h2 class="day-heading font-bold">AI Blueprint #7: Enterprise Guardrails, PII Redaction Proxy &amp; Real-Time Content Safety Pipeline (Shadow Classifiers &amp; Latency Budgets)</h2>
     <p class="text-[var(--muted-foreground)]">
       Master regulated-enterprise AI security architecture (healthcare HIPAA, banking PCI/GDPR, and frontier trust &amp; safety): zero-leak reversible PII tokenization, cutting guardrail TTFT tax from 300 ms to &lt; 10 ms via parallel speculative racing, windowed streaming output safety buffers, shadow classifier rollouts, and Bellman-Ford Constrained Shortest Paths (LC #787).
@@ -8,7 +8,7 @@
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~16 Min Reading / ~9 Min Coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~38 Min Reading / ~10 Min Coding</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Never pay a sequential 300 ms guardrail latency tax:</strong> Running safety classifiers synchronously <em>before</em> starting LLM prefill cripples UX; instead, run deterministic regex/PII redaction synchronously (&lt; 6 ms), then <strong class="text-[var(--foreground)]">speculatively race</strong> the neural Prompt-Injection / Safety classifier in parallel with the Main LLM—buffering Byte #1 until the 35 ms classifier returns <code class="inline-code">ALLOW</code>!</li>
       <li><strong class="text-[var(--foreground)]">Reversible Pseudonymization beats destructive <code class="inline-code">[REDACTED]</code> masks:</strong> Replacing names and emails with consistent per-request tokens (<code class="inline-code">&lt;PERSON_1&gt;</code>, <code class="inline-code">&lt;EMAIL_1&gt;</code>) stored in an ephemeral encrypted in-VPC map preserves 100% LLM reasoning accuracy while ensuring raw PII/PHI/PCI <em>never</em> crosses out to external LLM APIs!</li>
@@ -25,7 +25,7 @@
       "Design an Enterprise AI Safety &amp; PII Redaction Proxy" is the exact interview question asked by fintechs, healthcare platforms, Apple/Google Privacy teams, and frontier AI labs because every naive guardrail destroys either <strong class="text-[var(--foreground)]">latency (UX)</strong>, <strong class="text-[var(--foreground)]">utility (over-refusal)</strong>, or <strong class="text-[var(--foreground)]">security (bypassable regexes)</strong>. Frame the engineering problem cleanly across four concrete requirements:
     </p>
     <ul class="list-disc pl-5 space-y-1.5">
-      <li><strong class="text-[var(--foreground)]">Scale &amp; Latency SLA:</strong> Sit inline inside your Day 42 LLM Gateway at <strong>10,000 QPS peak</strong>. Hard UX budget: total added Time-to-First-Token (TTFT) overhead MUST remain <strong>&lt; 25 ms p99</strong> on safe prompts, while streaming output moderation adds strictly <strong>&lt; 250 ms</strong> lookahead buffering without jitter!</li>
+      <li><strong class="text-[var(--foreground)]">Scale &amp; Latency SLA:</strong> Sit inline inside your Day 42 LLM Gateway at <strong>5,000 QPS peak</strong>, the size Day 42 used. Hard UX budget: total added Time-to-First-Token (TTFT) overhead MUST remain <strong>&lt; 25 ms p99</strong> on safe prompts, while streaming output moderation adds strictly <strong>&lt; 250 ms</strong> lookahead buffering without jitter!</li>
       <li><strong class="text-[var(--foreground)]">Zero-Leak Compliance Boundary (HIPAA / PCI / GDPR):</strong> Raw SSNs, Credit Card PANs (Luhn-verified), API Keys/JWTs (high-entropy secret scanning), patient MRNs, and personal emails/names must be intercepted and tokenized <strong>inside the customer's private VPC</strong> before a single prompt byte leaves for an external LLM provider!</li>
       <li><strong class="text-[var(--foreground)]">Four-Class Threat Coverage:</strong> (1) <em>Outbound Data Exfiltration</em> (accidental employee paste of customer CSVs or AWS keys); (2) <em>Prompt Injection &amp; Jailbreaks</em> (direct user attacks + indirect injections hidden inside retrieved RAG PDFs/HTML); (3) <em>Harmful / Policy-Violating Outputs</em> (CSAM, self-harm, cyber-offense, hate, competitor/legal-liability hallucinations); and (4) <em>Unicode / Encoding Evasion</em> (Base64 payloads, zero-width spaces, Cyrillic homoglyphs designed to blind naive regex filters!).</li>
       <li><strong class="text-[var(--foreground)]">Explicit Failure Posture Policy:</strong> Never leave Fail-Open vs. Fail-Closed ambiguous! <strong class="text-[var(--foreground)]">PII/Secret Redaction</strong> MUST be strictly <strong>Fail-Closed</strong> (if the redactor crashes, reject HTTP 503—never leak raw patient data to third-party APIs!); meanwhile, non-regulatory brand-tone classifiers can gracefully degrade to <strong>Fail-Open + Async Shadow Alert</strong> if overloaded!</li>
@@ -112,7 +112,7 @@
     <div class="measure space-y-4 text-[var(--muted-foreground)]">
       <h4 class="font-bold text-[var(--foreground)] text-lg">2.1 Eliminating Guardrail Latency Tax via Parallel Speculative Execution</h4>
       <p>
-        In a naive guardrail chain, a prompt passes serially through PII NER (25 ms) &rarr; Prompt Injection Classifier (60 ms) &rarr; Topic/Policy Guard (90 ms) &rarr; Main LLM Prefill (450 ms) = <strong>625 ms TTFT</strong> (a sluggish +175 ms tax on 99.5% of completely benign requests!).
+        In a naive guardrail chain, a prompt passes serially through PII Redaction (8 ms) &rarr; Prompt Injection Classifier (55 ms) &rarr; Topic/Policy Guard (80 ms) &rarr; Main LLM Prefill (450 ms) = <strong>593 ms TTFT</strong> (a sluggish +143 ms tax on 99.5% of completely benign requests!).
       </p>
       <p>
         Exploit the exact timing asymmetry of LLMs with <strong class="text-[var(--foreground)]">Parallel Speculative Guardrail Racing</strong> (Figure 47.2): PII redaction MUST run synchronously upfront (~6 ms via Rust regex/checksums + quantized INT8 ONNX NER) because you can never transmit raw secrets to the external LLM. The instant PII is scrubbed, launch <strong class="text-[var(--foreground)]">both the Main LLM prefill AND your neural Input Safety Classifier concurrently</strong>! Because the safety classifier finishes in ~35–50 ms while the Main LLM takes ~400–600 ms to produce Token #1, the safety verdict arrives <strong>350 milliseconds BEFORE Token #1 even exists!</strong> If safe (~99.5% of traffic), Token #1 streams with <strong>literally 0 ms extra classifier latency</strong>; if unsafe (~0.5% of traffic), abort the upstream LLM request immediately (wasting negligible prefill compute on 0.5% of traffic—an easy FinOps win for 99.5% faster UX!).
@@ -193,7 +193,7 @@
       </p>
       <ul class="list-disc pl-5 space-y-2">
         <li><strong class="text-[var(--foreground)]">Reversible Entity-Preserving Tokenization (Figure 47.3):</strong> Replacing every PII span blindly with <code class="inline-code">[REDACTED]</code> destroys coreference: <em>"Compare [REDACTED]'s claim against [REDACTED]'s policy"</em> leaves the LLM unable to distinguish who is who! Instead, assign deterministic per-request numbered tokens (<code class="inline-code">&lt;PERSON_1&gt;</code>, <code class="inline-code">&lt;PERSON_2&gt;</code>, <code class="inline-code">&lt;EMAIL_1&gt;</code>) stored strictly in memory/KMS-encrypted Valkey (300s TTL). When the LLM replies <em>"Send the refund confirmation to &lt;EMAIL_1&gt;,"</em> your VPC proxy streams the detokenized string seamlessly back to the employee! Watch one critical edge case on streaming detokenization: if the token stream splits <code class="inline-code">"&lt;EMA"</code> and <code class="inline-code">"IL_1&gt;"</code> across two SSE chunks, hold any partial <code class="inline-code">"&lt;"</code> prefix in a tiny 16-byte carryover buffer until <code class="inline-code">"&gt;"</code> arrives!</li>
-        <li><strong class="text-[var(--foreground)]">Streaming Output Sliding Window &amp; Anti-Obfuscation (Figure 47.4):</strong> Before running ANY Tier 1–3 detector on input, apply <strong class="text-[var(--foreground)]">Canonical Pre-Normalization</strong>: strip invisible Unicode directional/zero-width characters (<code class="inline-code">\u200B</code>), normalize NFKC homoglyphs (mapping Cyrillic <code class="inline-code">а</code> to Latin <code class="inline-code">a</code>), and speculatively decode short Base64/Hex blobs so attackers cannot smuggle jailbreaks past classifiers! On output streams, accumulate a 32-token (or sentence-delimited) sliding lookahead buffer (~200–250 ms) scored asynchronously by your Safety SLM; if Chunk #4 triggers a violation, terminate the SSE stream immediately and emit a clean <code class="inline-code">event: safety_replace</code> signal replacing the unsafe partial reply on screen!</li>
+        <li><strong class="text-[var(--foreground)]">Streaming Output Sliding Window &amp; Anti-Obfuscation (Figure 47.4):</strong> Before running ANY Tier 1–3 detector on input, apply <strong class="text-[var(--foreground)]">Canonical Pre-Normalization</strong>: strip invisible Unicode format characters (zero-width spaces and joiners, directional marks and overrides, the word joiner and the soft hyphen), apply NFKC, which folds fullwidth letters, ligatures and other compatibility forms, flag words that mix scripts and map their look-alikes with the Unicode confusables table (NFKC alone leaves a Cyrillic <code class="inline-code">а</code> unchanged), and speculatively decode short Base64/Hex blobs so attackers cannot smuggle jailbreaks past classifiers! On output streams, accumulate a 32-token (or sentence-delimited) sliding lookahead buffer (~200–250 ms) scored asynchronously by your Safety SLM; if Chunk #4 triggers a violation, terminate the SSE stream immediately and emit a clean <code class="inline-code">event: safety_replace</code> signal replacing the unsafe partial reply on screen!</li>
       </ul>
     </div>
 
@@ -226,7 +226,7 @@
 
         <rect x="24" y="48" width="96" height="44" rx="5" fill="var(--content)" stroke="var(--border)" />
         <text x="72" y="67" text-anchor="middle" fill="var(--foreground)" font-size="8" font-weight="700">SSE Tokens</text>
-        <text x="72" y="81" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.5">1 tok / 18ms</text>
+        <text x="72" y="81" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.5">1 tok / 7ms</text>
 
         <rect x="136" y="48" width="106" height="44" rx="5" fill="color-mix(in srgb, var(--warning) 16%, var(--card))" stroke="var(--warning)" />
         <text x="189" y="66" text-anchor="middle" fill="var(--warning)" font-size="8" font-weight="700">32-Tok Buffer</text>
@@ -275,7 +275,7 @@
           <tr>
             <th scope="row">Base64 / Homoglyph Evasion</th>
             <td data-label="Risk">Attacker encodes jailbreak in Base64 or Cyrillic letters</td>
-            <td data-label="Defense">Canonical NFKC strip + speculative decode + evaluate decoded text in Safety SLM</td>
+            <td data-label="Defense">Strip format characters + NFKC + confusables mapping for mixed-script words + speculative decode, then evaluate the decoded text in the Safety SLM</td>
           </tr>
           <tr>
             <th scope="row">Multi-Turn Crescendo Attack</th>
@@ -289,21 +289,30 @@
     <!-- Listing 47.1 -->
     <div>
       <p class="code-caption">Listing 47.1 · src/guardrails/speculative-proxy.ts — Reversible PII Proxy + Parallel Speculative Safety Race (TypeScript)</p>
-<pre class="book-code"><code class="language-typescript">export async function guardedLlmCall(
+<pre class="book-code"><code class="language-typescript">const INVISIBLE_FORMAT_CHARS = /[­᠎​-‏‪-‮⁠-⁤⁦-⁩﻿]/g;
+
+export async function guardedLlmCall(
   rawPrompt: string,
   deps: { pii: PiiVaultRedactor; safety: SafetyClassifier; llm: LlmClient }
 ) {
   // 1. Canonical normalize + Synchronous Fail-Closed PII Tokenization (&lt;8ms inside VPC!)
-  const normalized = rawPrompt.normalize("NFKC").replace(/[\u200B-\u200D\uFEFF]/g, "");
+  const normalized = rawPrompt.normalize("NFKC").replace(INVISIBLE_FORMAT_CHARS, "");
   const { scrubbedText, tokenMap } = await deps.pii.tokenizeFailClosed(normalized);
 
   // 2. Speculative Parallel Race: launch Main LLM AND 35ms Safety Classifier simultaneously!
   const abortCtrl = new AbortController();
   const safetyPromise = deps.safety.classifyInput(scrubbedText);
   const llmStreamPromise = deps.llm.openStream(scrubbedText, { signal: abortCtrl.signal });
+  llmStreamPromise.catch(() =&gt; {});
 
   // Gate Byte #1 behind Safety Verdict (finishes ~350ms before LLM TTFT -&gt; 0ms added tax!)
-  const verdict = await safetyPromise;
+  let verdict: SafetyVerdict;
+  try {
+    verdict = await safetyPromise;
+  } catch (err) {
+    abortCtrl.abort();
+    throw err;
+  }
   if (verdict.action === "BLOCK") {
     abortCtrl.abort(); // Cancel speculative prefill immediately!
     return { blocked: true as const, reason: verdict.category };
@@ -316,19 +325,156 @@
     chunks: detokenizeAndModerateStream(stream, tokenMap, deps.safety, abortCtrl),
   };
 }</code></pre>
+      <p class="text-[var(--muted-foreground)]">
+        Three details in the listing are about failure, not the happy path. The LLM promise is started before the verdict, so it gets a rejection handler at once: without it, aborting on a BLOCK leaves a rejected promise nobody awaits, and Node ends the process on an unhandled rejection. If the classifier itself throws, the speculative call is aborted and the error propagates, which is the fail-closed posture for input safety. And the stream is awaited only after an ALLOW, so a provider error on a blocked request is never reported to the user as a model failure. The listing strips invisible characters and applies NFKC; the mixed-script check from Section 2.2 belongs in the PII and safety tiers and is not shown.
+      </p>
+    </div>
+  </section>
+
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">3. Base Rates, Token Vaults and the Limits of Each Guardrail</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Why Most Blocks Are Wrong: Base Rates</h4>
+        <p>
+          A classifier's accuracy on a balanced test set says little about how it behaves on real traffic, where almost every prompt is benign. Take 100,000 prompts of which 0.5% are malicious, and a classifier that catches 95% of attacks with a 1% false-positive rate. It blocks 475 of the 500 attacks, and it also blocks 995 of the 99,500 benign prompts. Of 1,470 blocks, 475 are correct: a precision of 32%. Two of every three people who are refused did nothing wrong, and at 5,000 requests a second that is about 50 wrongly refused requests every second.
+        </p>
+
+        <p>
+          Lower the false-positive rate to 0.1% and the same arithmetic gives 100 false blocks against 475 true ones, a precision of 83%. That is the number to design for, and it is why the chapter insists on measuring false positives before blocking anything. It also argues against a single action. A high-confidence detection of a severe category is blocked; a medium-confidence one is answered with a narrower system prompt or sent for review; a low-severity one is only logged. Thresholds are set per category, because the cost of a miss differs by orders of magnitude between a rude reply and a leaked credential.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">What Shadow Mode Has to Prove</h4>
+        <p>
+          In shadow mode the classifier scores live traffic and its verdicts are recorded and not enforced. Two questions need answers before promotion. How often would it have blocked a benign prompt, and how many real attacks would it have caught? Both need labels, which come from a stronger model acting as judge on a sample, with humans reviewing the disagreements and a slice of the agreements.
+        </p>
+
+        <p>
+          The sample must be large enough for the rate being measured. To estimate a false-positive rate near 0.1% to within 0.05 percentage points at 95% confidence needs about <code class="inline-code">1.96² × p × (1 - p) / e²</code> benign examples: 3.84 × 0.001 / 0.00000025, about 15,000. A few hundred hand-checked prompts cannot tell 0.1% from 1%, and the previous section showed that difference decides whether the product is usable. Promotion then goes in steps (record only, then flag for review, then block for 1% of traffic, then everyone), with a rollback rule written in advance, such as block rate above twice the shadow estimate for 10 minutes.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">What Each PII Detector Can and Cannot Promise</h4>
+        <p>
+          Structured identifiers can be detected almost perfectly, because they carry their own evidence. A card number has a known length and a Luhn check digit. A check digit alone is weak: one random digit string in ten passes it, so the detector also requires a valid issuer prefix and length, or surrounding context. Cloud credentials usually carry a fixed prefix and length. Generic secrets are found by entropy: a 40-character string using most of the Base64 alphabet has far more bits per character than English text, so a threshold on Shannon entropy over long unbroken strings catches keys nobody wrote a pattern for, at the cost of flagging hashes and IDs.
+        </p>
+
+        <p>
+          Names, addresses and free-text health details have no checksum. A named-entity model finds most of them and misses some, and no threshold makes its recall 100%. So be exact about the claim. For structured identifiers the proxy can promise that none leave the VPC. For free text it reduces what leaves. That distinction matters under HIPAA, which recognises two de-identification methods: Safe Harbor, which removes 18 listed types of identifier, and Expert Determination. Replacing names with placeholders does not make a record de-identified if the rest of the text still identifies the person: <code class="inline-code">the 87-year-old mayor of <CITY_1></code> is one individual. Tokenisation lowers exposure; the contract with the model provider and the data-handling terms still have to cover what remains.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Designing the Token Vault</h4>
+        <p>
+          The map from placeholder to real value is the most sensitive object in the system, and four decisions shape it. Scope: a per-request map breaks multi-turn conversations, because the same person becomes <code class="inline-code"><PERSON_1></code> in one turn and <code class="inline-code"><PERSON_2></code> in the next, so key the map by conversation and reuse the assignments. Lifetime: it lives as long as the conversation can be resumed and is then deleted, which is also the simplest way to honour a deletion request. Protection: encrypt it with a per-tenant key and keep it in the tenant's region.
+        </p>
+
+        <p>
+          The fourth decision is who may detokenise. The reply to the original user is detokenised, because that user supplied the values. Tool calls are a separate question. If the model asks to send an email to <code class="inline-code"><EMAIL_1></code>, the proxy must substitute the real address for the mail tool, and must not substitute it into a web-search query that leaves the organisation. So detokenisation is a per-tool permission, not a global step. Expect the model to damage placeholders occasionally, writing <code class="inline-code">PERSON_1</code> without brackets or changing the case. Match tolerantly, count what could not be restored, and treat a rising count as a bug in the prompt, not a curiosity.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Prompt Injection: Plan for the Classifier to Miss</h4>
+        <p>
+          OWASP's guidance on prompt injection says plainly that it is unclear whether fool-proof prevention exists, and lists mitigations that reduce impact. A classifier is one of them, and its recall is not 100%, least of all for instructions hidden in retrieved documents, web pages or tool results. The mitigations that hold when the classifier misses are structural: give the model the least privilege its task needs, require human approval for high-risk actions, keep external content separated and marked as data, and validate that the output has the expected format before acting on it.
+        </p>
+
+        <p>
+          In an interview, say it as a design rule: assume some injection succeeds, and make sure a successful one can do little. An assistant that can only read the user's own documents and draft a reply has a small blast radius. One that can send email and call internal APIs with a service account has a large one, whatever its classifier scores. Indirect injection also changes the latency budget, since retrieved chunks must be scanned too. That scan runs in parallel with retrieval post-processing, and its cost scales with the number of chunks.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">What Speculative Racing Costs, and When Not to Use It</h4>
+        <p>
+          Racing the classifier against the model removes the latency tax and adds two costs. The first is wasted work: every blocked request has already started a prefill. With 0.5% attacks and a 0.1% false-positive rate that is under 1% of calls, and an abort stops generation, though the provider may still bill the input tokens. The second is that the scrubbed prompt has already been sent when the verdict arrives. For safety categories that is acceptable, because the output is never shown. For rules about what may be sent at all, such as export-controlled or contract-restricted content, it is not: those checks run synchronously before egress, next to PII redaction.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Sizing the Classifier Tier</h4>
+        <p>
+          The safety classifier is a model service with its own capacity plan. By Little's Law, 5,000 requests a second at 35 ms each is 175 classifications in flight on input alone. Output moderation is the larger load: Day 42 derived 60,000 concurrent streams for this gateway, and if each is scored once per 32-token window at 7 ms per token, that is one call per stream every 224 ms, about 268,000 window checks a second. That figure, not the input check, decides the GPU count, and it is the reason the output tier uses a small model, batches aggressively and scores windows instead of tokens. If the budget does not stretch, score longer windows, or moderate only the surfaces and tenants whose policy requires it.
+        </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Conversations, Not Messages</h4>
+        <p>
+          Table 47.2 mentions attacks that build up over several turns. The defence is to score the recent conversation and not just the last message, which raises cost in proportion to the window: four turns of 300 tokens is 1,200 tokens per check instead of 300. Keep a running risk score per conversation as well, so that three borderline turns in a row can trigger a stricter mode even though none crossed the threshold alone. Reset it when the topic clearly changes, or one ambiguous question will follow a user for the rest of the session.
+        </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">A Regression Suite for Guardrails</h4>
+        <p>
+          Guardrails change often, and each change can break something that used to work. Keep two test sets under version control: known attacks that must be blocked, and benign prompts that were once wrongly blocked and must now pass, including the security engineer asking about SQL injection. Run both on every classifier, threshold or normaliser change, and fail the build if recall on the first set or the pass rate on the second falls. Add every production incident to one of the two sets. This is ordinary regression testing, and it is what stops a threshold tweak made for one tenant from quietly raising refusals for all of them.
+        </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Size the Output Window in Time, Not Tokens</h4>
+        <p>
+          A lookahead buffer delays every token by the time it takes to fill, so the same 32-token window is a different product on different models. At 7 ms per token it adds 224 ms; at 18 ms per token it adds 576 ms, which users notice. Add the classifier's own 35 ms. So choose the delay the product can accept, convert it to tokens for each model, and score overlapping windows so a phrase split across two windows is still seen whole. Text already released cannot be recalled, only replaced on screen, and a client that ignores the replace event keeps showing it. Where that is unacceptable, do not stream: buffer the whole answer, check it, then send it.
+        </p>
+
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="t47a-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t47a-cap">Table 47.3. Failure Posture per Control: What Happens When Each One Is Down.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Control</th>
+            <th scope="col">If It Is Unavailable</th>
+            <th scope="col">Reason</th>
+            <th scope="col">What the User Sees</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">PII and secret redaction</th>
+            <td data-label="If It Is Unavailable">Fail closed</td>
+            <td data-label="Reason">Sending the prompt would disclose regulated data</td>
+            <td data-label="What the User Sees">A 503 with a retry hint; nothing leaves the VPC</td>
+          </tr>
+          <tr>
+            <th scope="row">Input safety, high-severity categories</th>
+            <td data-label="If It Is Unavailable">Fail closed, or fall back to stricter cheap rules</td>
+            <td data-label="Reason">A missed block here is the costly error</td>
+            <td data-label="What the User Sees">An error, or a more conservative service</td>
+          </tr>
+          <tr>
+            <th scope="row">Tone and brand classifier</th>
+            <td data-label="If It Is Unavailable">Fail open and alert</td>
+            <td data-label="Reason">A miss is embarrassing, not a breach</td>
+            <td data-label="What the User Sees">Normal service</td>
+          </tr>
+          <tr>
+            <th scope="row">Streaming output moderation</th>
+            <td data-label="If It Is Unavailable">Switch to buffered responses checked by rules</td>
+            <td data-label="Reason">Unmoderated streaming cannot be recalled once shown</td>
+            <td data-label="What the User Sees">The answer arrives whole instead of streaming</td>
+          </tr>
+          <tr>
+            <th scope="row">Token vault</th>
+            <td data-label="If It Is Unavailable">Fail closed on detokenize</td>
+            <td data-label="Reason">Without the map the answer contains placeholders, and guessing is worse</td>
+            <td data-label="What the User Sees">An error instead of a reply full of placeholders</td>
+          </tr>
+          <tr>
+            <th scope="row">Audit log</th>
+            <td data-label="If It Is Unavailable">Buffer locally, then fail closed for regulated tenants</td>
+            <td data-label="Reason">A decision that was not recorded cannot be defended later</td>
+            <td data-label="What the User Sees">Normal service until the buffer fills</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Auditing Without Creating a Second Copy of the Data</h4>
+        <p>
+          Compliance needs a record of every decision, and a log of raw prompts would be a new store of the very data the proxy exists to protect. Log what was decided, not what was said: request and tenant IDs, which detectors fired, entity types and counts, the verdict and its score, the classifier and policy versions, and the latency of each tier. When a value must be correlated across requests, such as one leaked key pasted repeatedly, store a keyed hash (an HMAC with a per-tenant secret), which supports equality checks and cannot be reversed or compared across tenants. Sampled raw content for classifier evaluation is a separate store with its own retention and access rules.
+        </p>
+
     </div>
   </section>
 
   <!-- SECTION 3: 20% CODING BLOCK -->
   <section class="space-y-5 pt-4 border-t border-[var(--border)]">
     <div class="measure space-y-2">
-      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~9 Minutes</p>
-      <h3 class="section-heading font-bold">3. Graph Mastery #7: Constrained-Hop Shortest Path (<code class="inline-code">Cheapest Flights Within K Stops</code> LC #787 — Bellman-Ford)</h3>
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~10 Minutes</p>
+      <h3 class="section-heading font-bold">4. Graph Mastery #7: Constrained-Hop Shortest Path (<code class="inline-code">Cheapest Flights Within K Stops</code> LC #787 — Bellman-Ford)</h3>
       <p class="text-[var(--muted-foreground)]">
         Yesterday's Dijkstra (LC #743) crushed unconstrained shortest paths—so interviewers immediately throw <strong class="text-[var(--foreground)]">LC #787 (Cheapest Flights Within K Stops)</strong> to test whether you spot the exact subtle trap: in a stop-constrained graph, a <em>cheaper</em> route to intermediate city <code class="inline-code">u</code> using 3 stops might violate the <code class="inline-code">K</code>-stop cap downstream, whereas a <em>slightly pricier</em> route reaching <code class="inline-code">u</code> in 1 stop succeeds! Marking <code class="inline-code">u</code> permanently visited on its cheapest arrival breaks plain Dijkstra!
       </p>
       <p class="text-[var(--muted-foreground)]">
         <strong class="text-[var(--foreground)]">Bellman-Ford</strong> solves <code class="inline-code">K</code> stops (at most <code class="inline-code">K + 1</code> flights/edges!) with stunning 10-line elegance: run strictly <code class="inline-code">K + 1</code> edge-relaxation rounds, and <strong class="text-[var(--foreground)]">snapshot <code class="inline-code">prev = dist.copy()</code> at the start of every round</strong>! Reading strictly from <code class="inline-code">prev[u]</code> while updating <code class="inline-code">dist[v]</code> guarantees Round <code class="inline-code">r</code> considers ONLY paths using at most <code class="inline-code">r</code> edges—preventing multi-edge cascading inside a single round! Time: <code class="inline-code">O(K &times; E)</code>, Space: <code class="inline-code">O(V)</code>—AND Bellman-Ford handles negative edge weights too!
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">Cost, and the alternative.</strong> Each of the K + 1 rounds scans every flight once and copies the distance array, so the cost is O(K × (E + V)) time and O(V) space. If a round changes nothing, later rounds cannot either, and you can stop early. Dijkstra can also solve the problem if the state is widened: push <code class="inline-code">(cost, city, stops_used)</code> and allow a city to be revisited when it is reached with fewer stops, even at a higher cost. That version is easy to get subtly wrong, which is why the round-based form is the safer one to write under time pressure. Remember the off-by-one: K stops means K + 1 flights.
       </p>
     </div>
 
@@ -402,12 +548,14 @@
 
   <!-- SECTION 4: RAPID RETENTION CHECK -->
   <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
-    <h3 class="section-heading font-bold">4. 3-Minute Rapid Retention Check</h3>
+    <h3 class="section-heading font-bold">5. 3-Minute Rapid Retention Check</h3>
     <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">How does Parallel Speculative Guardrail Racing cut classifier TTFT overhead to near 0 ms without compromising security?</strong> Run PII scrubbing synchronously (&lt; 8 ms) so zero raw PII leaves the VPC, then race the 35–80 ms Input Safety Classifier in parallel with the 450 ms Main LLM prefill, gating Byte #1 release on <code class="inline-code">ALLOW</code> and aborting immediately on <code class="inline-code">BLOCK</code>!</li>
       <li><strong class="text-[var(--foreground)]">Why does reversible request-scoped tokenization (<code class="inline-code">&lt;PERSON_1&gt;</code>) outperform blind <code class="inline-code">[REDACTED]</code> scrubbing?</strong> Numbered placeholders preserve entity coreference so the LLM reasons accurately across multiple people/emails while real PII stays strictly inside an ephemeral encrypted VPC map!</li>
       <li><strong class="text-[var(--foreground)]">Why must PII redaction fail-closed while deploying new neural safety classifiers in Shadow Mode first?</strong> Failing open on PII causes immediate regulatory/HIPAA data breaches, whereas deploying an uncalibrated safety classifier directly to active blocking risks high false-positive over-refusals driving employees to shadow-IT workarounds!</li>
       <li><strong class="text-[var(--foreground)]">In LC #787 (Cheapest Flights Within K Stops), why must Bellman-Ford clone <code class="inline-code">prev = dist[:]</code> before each relaxation round?</strong> Reading strictly from <code class="inline-code">prev</code> prevents an edge relaxed earlier in round <code class="inline-code">r</code> from cascading into a second hop during the exact same round, preserving the strict <code class="inline-code">&le; K + 1</code> edge bound!</li>
+      <li><strong class="text-[var(--foreground)]">0.5% of prompts are attacks. A classifier has 95% recall and a 1% false-positive rate. What share of its blocks are correct?</strong> Per 100,000 prompts it blocks 475 attacks and 995 benign prompts, so 475 of 1,470, about 32%. At a 0.1% false-positive rate it is 475 of 575, about 83%, which is why the false-positive rate is measured in shadow mode before blocking is enabled.</li>
+      <li><strong class="text-[var(--foreground)]">Why is detokenisation a per-tool permission and not one global step?</strong> The user who supplied the values may see them again, and a mail tool needs the real address, but a web search or an external API must not receive it. Substituting everywhere would send the protected values out through the first tool call that leaves the organisation.</li>
     </ol>
   </section>
 
