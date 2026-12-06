@@ -1,8 +1,8 @@
 # Playbook27 — Complete 90-Day Curriculum Map
 
 **Live eBook:** https://aharita.github.io/playbook27/  
-**Edition Status:** Complete `90/90` chapters (`~261,106` pure prose words · `6,100` code lines · `450` custom inline SVGs) · Synced `2026-12-05`  
-**Realistic Pacing:** The target is **`~50–70 min`** of active study a day (reading + 5 diagrams + coding block). Chapters currently run **`25–65 min`** (median `40 min`), and **`43/90`** are at the target; the rest are being deepened part by part. Full calibration mocks (Days 87–89) take **`3–4 hours`** if run live under onsite timers.  
+**Edition Status:** Complete `90/90` chapters (`~263,148` pure prose words · `6,100` code lines · `450` custom inline SVGs) · Synced `2026-12-05`  
+**Realistic Pacing:** The target is **`~50–70 min`** of active study a day (reading + 5 diagrams + coding block). Chapters currently run **`25–65 min`** (median `45 min`), and **`44/90`** are at the target; the rest are being deepened part by part. Full calibration mocks (Days 87–89) take **`3–4 hours`** if run live under onsite timers.  
 **Market Pulse & Weekly Refresh:** See [MARKET_PULSE.md](./MARKET_PULSE.md) and [WEEKLY_REFRESH.md](./WEEKLY_REFRESH.md).
 
 ---
@@ -96,7 +96,7 @@
 - [x] **[Day 41](https://aharita.github.io/playbook27/day-41.html):** AI Blueprint #1: Enterprise Permissioned Hybrid RAG Platform (Ingestion Chunking, Incremental Indexing, Zanzibar ACL Sync & Citation Grounding) — *Coding: LC #200 Number of Islands & LC #695 Max Area of Island* `(~50 min (33m read · 19m code))`
 - [x] **[Day 42](https://aharita.github.io/playbook27/day-42.html):** AI Blueprint #2: Multi-Tenant LLM Gateway & Token Rate Limiter (Streaming SSE, Semantic Caching, Multi-Provider Failover & Chargeback) — *Coding: LC #133 Clone Graph & LC #994 Rotting Oranges* `(~50 min (30m read · 20m code))`
 - [x] **[Day 43](https://aharita.github.io/playbook27/day-43.html):** AI Blueprint #3: Durable Multi-Step AI Agent Orchestrator (Temporal State Machines, Firecracker Sandboxes, HITL & Checkpoints) — *Coding: LC #207 Course Schedule & LC #210 Course Schedule II (Kahn's Topo Sort)* `(~50 min (32m read · 16m code))`
-- [x] **[Day 44](https://aharita.github.io/playbook27/day-44.html):** AI Blueprint #4: GPU Inference Serving at Scale (vLLM PagedAttention, SGLang RadixAttention, Continuous Batching & P/D Disaggregation) — *Coding: LC #417 Pacific Atlantic Water Flow* `(~30 min (18m read · 12m code))`
+- [x] **[Day 44](https://aharita.github.io/playbook27/day-44.html):** AI Blueprint #4: GPU Inference Serving at Scale (vLLM PagedAttention, SGLang RadixAttention, Continuous Batching & P/D Disaggregation) — *Coding: LC #417 Pacific Atlantic Water Flow* `(~50 min (35m read · 13m code))`
 - [x] **[Day 45](https://aharita.github.io/playbook27/day-45.html):** AI Blueprint #5: GPU Training Data Ingestion, Distributed Checkpointing & Cluster Reliability (NVIDIA / Frontier Lab Bar) — *Coding: LC #684 Redundant Connection & LC #323 Connected Components (Union-Find)* `(~30 min (17m read · 13m code))`
 - [x] **[Day 46](https://aharita.github.io/playbook27/day-46.html):** AI Blueprint #6: Real-Time Personalization, Two-Tower Retrieval & Feature Stores (Online/Offline Parity, Feast/Valkey & Feedback Loops) — *Coding: LC #743 Network Delay Time (Dijkstra)* `(~25 min (17m read · 8m code))`
 - [x] **[Day 47](https://aharita.github.io/playbook27/day-47.html):** AI Blueprint #7: Enterprise Guardrails, PII Redaction Proxy & Real-Time Content Safety Pipeline (Shadow Classifiers & Latency Budgets) — *Coding: LC #787 Cheapest Flights Within K Stops (Bellman-Ford / Bounded BFS)* `(~25 min (16m read · 9m code))`
