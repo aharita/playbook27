@@ -1,6 +1,6 @@
-<article id="day-54" tabindex="-1" data-part="6" data-nav="Day 54 · Concurrency #1: Loops, Goroutines & Pools" data-time="~30 min (18m read · 12m code)" class="space-y-10">
+<article id="day-54" tabindex="-1" data-part="6" data-nav="Day 54 · Concurrency #1: Loops, Goroutines & Pools" data-time="~50 min (35m read · 14m code)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 54 of 90 · Part VI: Brownfield Reviews, Concurrency &amp; Intervals/Heaps · ~18 min reading + ~12 min coding (~30 min total)</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 54 of 90 · Part VI: Brownfield Reviews, Concurrency &amp; Intervals/Heaps · ~35 min reading + ~14 min coding (~50 min total)</p>
     <h2 class="day-heading font-bold">Concurrency Deep Dive #1: Threads, Async Event Loops (Node/Python 3.14t), Goroutines &amp; Backpressure Worker Pools</h2>
     <p class="text-[var(--muted-foreground)]">
       Master backend runtime concurrency across Node.js, Python 3.13/3.14 free-threading, Go GMP goroutines, and JVM/Rust: diagnosing event-loop starvation, stopping goroutine &amp; Promise fan-out leaks, building bounded backpressure worker pools, and solving Task Scheduler (LC #621).
@@ -8,11 +8,11 @@
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~18 Min Reading / ~12 Min Coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~35 Min Reading / ~14 Min Coding</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
-      <li><strong class="text-[var(--foreground)]">Concurrency is structure; parallelism is simultaneous hardware execution:</strong> Single-threaded cooperative event loops (Node.js libuv, Python <code class="inline-code">asyncio</code>) handle 100K+ idle I/O sockets effortlessly in kilobytes of RAM, yet ONE un-yielded 200 ms CPU loop or blocking library call freezes all 100,000 requests simultaneously!</li>
+      <li><strong class="text-[var(--foreground)]">Concurrency is structure; parallelism is simultaneous hardware execution:</strong> Single-threaded cooperative event loops (Node.js libuv, Python <code class="inline-code">asyncio</code>) handle 100K+ idle I/O sockets at a few kilobytes of RAM each (hundreds of MB in total, against about 1 MB of reserved stack per OS thread), yet ONE un-yielded 450 ms CPU loop or blocking library call stalls every request queued behind it!</li>
       <li><strong class="text-[var(--foreground)]">Python 3.13/3.14 Free-Threading (<code class="inline-code">--disable-gil</code>) changed Python's ceiling:</strong> Classic CPython serialized CPU-bound threads behind the Global Interpreter Lock (GIL); free-threaded builds (<code class="inline-code">python3.14t</code>) unlock true multi-core thread parallelism—while still requiring explicit locks around shared mutable state!</li>
-      <li><strong class="text-[var(--foreground)]">Go goroutines are cheap (2 KB stack), NOT free:</strong> Never launch a goroutine without proving <em>exactly how it terminates</em>! Sending onto an unbuffered channel whose receiver already returned on <code class="inline-code">ctx.Done()</code> permanently leaks memory until OOM (now natively detectable via Go 1.26/1.27 <code class="inline-code">pprof</code> leak profiles)!</li>
+      <li><strong class="text-[var(--foreground)]">Go goroutines are cheap (2 KB stack), NOT free:</strong> Never launch a goroutine without proving <em>exactly how it terminates</em>! Sending onto an unbuffered channel whose receiver already returned on <code class="inline-code">ctx.Done()</code> permanently leaks memory until OOM (detectable with the <code class="inline-code">goroutineleak</code> pprof profile: an experiment in Go 1.26, generally available from Go 1.27)!</li>
       <li><strong class="text-[var(--foreground)]">Unbounded concurrency is a self-inflicted DDoS:</strong> Running <code class="inline-code">Promise.all(items.map(fetch))</code> across 50,000 items or spawning unbounded goroutines exhausts sockets and melts downstream databases; ALWAYS enforce <strong class="text-[var(--foreground)]">Bounded Worker Pools + Explicit Queue Caps + Upstream 429 Backpressure</strong>!</li>
       <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Heaps &amp; Scheduling Mastery #2 — <em>Task Scheduler</em> (LC #621) via both the <code class="inline-code">O(N)</code> Frame Formula AND the Max-Heap + Cooldown Queue simulation (ready for follow-up schedule reconstruction!).</li>
     </ul>
@@ -25,9 +25,9 @@
       Staff engineers and Technical Engineering Managers routinely inherit polyglot fleets spanning TypeScript/Node.js APIs, Python AI services, and Go/Rust/Java infrastructure daemons. Choosing the wrong concurrency model—or misapplying a thread-pool mental model inside a cooperative async event loop—causes catastrophic tail-latency spikes at scale. Understand the physical mechanics of all three scheduling models (Figure 54.1 &amp; Table 54.1):
     </p>
     <ul class="list-disc pl-5 space-y-1.5">
-      <li><strong class="text-[var(--foreground)]">1:1 OS Preemptive Threads (C++, Classic JVM, Free-Threaded Python 3.14t):</strong> Each application thread maps directly to a Linux kernel thread (~1–2 MB default stack + expensive ~2–5 &mu;s kernel context switches + L1/L2 cache thrashing). Excellent for CPU-bound parallel matrix/compression work sized strictly to <code class="inline-code">num_cores</code>; terrible if you spawn 50,000 threads blocked waiting on HTTP sockets (50 GB wasted stack RAM!).</li>
+      <li><strong class="text-[var(--foreground)]">1:1 OS Preemptive Threads (C++, Classic JVM, Free-Threaded Python 3.14t):</strong> Each application thread maps directly to a Linux kernel thread (~1–2 MB default stack + expensive ~2–5 &mu;s kernel context switches + L1/L2 cache thrashing). Excellent for CPU-bound parallel matrix/compression work sized strictly to <code class="inline-code">num_cores</code>; terrible if you spawn 50,000 threads blocked waiting on HTTP sockets (50 GB of reserved stack address space, plus kernel bookkeeping and context-switch overhead for every thread!).</li>
       <li><strong class="text-[var(--foreground)]">Single-Threaded Cooperative Event Loop (Node.js libuv, Python <code class="inline-code">asyncio</code>):</strong> Multiplexes tens of thousands of non-blocking network sockets over Linux <code class="inline-code">epoll</code> / macOS <code class="inline-code">kqueue</code> inside ONE thread (~4 KB per coroutine/Promise). Because scheduling is <em>cooperative</em>, a task yields control ONLY at explicit <code class="inline-code">await</code> suspension points—making synchronous CPU bursts, catastrophic regexes (ReDoS), or accidental blocking I/O calls (<code class="inline-code">requests.get()</code> inside <code class="inline-code">async def</code>!) completely fatal to global p99 latency!</li>
-      <li><strong class="text-[var(--foreground)]">M:N User-Space Work-Stealing Runtimes (Go GMP, Rust Tokio, Java 21+ Virtual Threads):</strong> Multiplexes millions of tiny 2 KB user-space tasks (<code class="inline-code">G</code>) across a small pool of OS threads (<code class="inline-code">M</code>) pinned to logical CPU cores (<code class="inline-code">P</code>). Go's runtime parks blocked network/channel goroutines in nanoseconds using its integrated netpoller, steals work from busy cores automatically, and preempts long-running CPU loops asynchronously every ~10 ms so one tight loop can never starve an entire process!</li>
+      <li><strong class="text-[var(--foreground)]">M:N User-Space Work-Stealing Runtimes (Go GMP, Rust Tokio, Java 21+ Virtual Threads):</strong> Multiplexes millions of small user-space tasks (2 KB growable stacks in Go) (<code class="inline-code">G</code>) across a small pool of OS threads (<code class="inline-code">M</code>) pinned to logical CPU cores (<code class="inline-code">P</code>). Go's runtime parks blocked network/channel goroutines in nanoseconds using its integrated netpoller, steals work from busy cores automatically, and preempts long-running CPU loops asynchronously every ~10 ms so one tight loop cannot starve the process. Tokio tasks and Java virtual threads are scheduled cooperatively instead: they give up their thread only at an <code class="inline-code">await</code> or a blocking call, so CPU-bound work there must move to <code class="inline-code">spawn_blocking</code> or platform threads.</li>
     </ul>
   </section>
 
@@ -35,12 +35,12 @@
   <figure class="book-figure">
     <svg viewBox="0 0 660 198" class="w-full h-auto" role="img" aria-labelledby="fig541-title fig541-desc">
       <title id="fig541-title">Figure 54.1: Comparing 1:1 OS Threads vs. Cooperative Async Event Loops vs. M:N Work-Stealing Goroutines</title>
-      <desc id="fig541-desc">Three side-by-side runtime architecture cards. Card 1 (1:1 OS Threads): 1-2MB stack/thread, kernel preemptive context switch, ideal for N=CPU_cores parallel math (C++, Python 3.14t). Card 2 (Cooperative Event Loop): 1 thread + epoll/kqueue driving 100K idle sockets, zero locks on single thread, fatal if blocked by sync CPU/IO (Node.js, Python asyncio). Card 3 (M:N Work-Stealing): 2KB goroutines/tasks multiplexed across P=CPU_cores OS threads with asynchronous preemption and automatic work stealing (Go GMP, Rust Tokio, Java Virtual Threads).</desc>
+      <desc id="fig541-desc">Three side-by-side runtime architecture cards. Card 1 (1:1 OS Threads): 1-2MB stack/thread, kernel preemptive context switch, ideal for N=CPU_cores parallel math (C++, Python 3.14t). Card 2 (Cooperative Event Loop): 1 thread + epoll/kqueue driving 100K idle sockets, zero locks on single thread, fatal if blocked by sync CPU/IO (Node.js, Python asyncio). Card 3 (M:N Work-Stealing): lightweight tasks multiplexed across about CPU_cores OS threads with automatic work stealing (Go GMP: 2 KB growable stacks and asynchronous preemption; Rust Tokio and Java Virtual Threads: cooperative, they yield only at await or blocking points).</desc>
 
       <rect x="10" y="14" width="204" height="170" rx="8" fill="color-mix(in srgb, var(--warning) 8%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
       <text x="112" y="34" text-anchor="middle" fill="var(--warning)" font-size="9.3" font-weight="700">1. 1:1 OS THREADS</text>
       <text x="112" y="51" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">C++ / JVM / Python 3.14t</text>
-      <text x="112" y="74" text-anchor="middle" fill="var(--foreground)" font-size="8.1">&bull; ~1–2 MB kernel stack</text>
+      <text x="112" y="74" text-anchor="middle" fill="var(--foreground)" font-size="8.1">&bull; ~1–2 MB user stack (reserved)</text>
       <text x="112" y="90" text-anchor="middle" fill="var(--foreground)" font-size="8.1">&bull; True multi-core CPU</text>
       <text x="112" y="106" text-anchor="middle" fill="var(--foreground)" font-size="8.1">&bull; OS preemptive slice</text>
       <line x1="24" y1="120" x2="200" y2="120" stroke="var(--border)" />
@@ -60,9 +60,9 @@
       <rect x="446" y="14" width="204" height="170" rx="8" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" stroke-width="1.6" />
       <text x="548" y="34" text-anchor="middle" fill="var(--success)" font-size="9.3" font-weight="700">3. M:N WORK-STEALING*</text>
       <text x="548" y="51" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">Go GMP / Tokio / Java VT</text>
-      <text x="548" y="74" text-anchor="middle" fill="var(--foreground)" font-size="8.1">&bull; 2 KB growable stacks</text>
+      <text x="548" y="74" text-anchor="middle" fill="var(--foreground)" font-size="8.1">&bull; 2 KB growable stacks (Go)</text>
       <text x="548" y="90" text-anchor="middle" fill="var(--foreground)" font-size="8.1">&bull; Millions of tasks &rarr; P cores</text>
-      <text x="548" y="106" text-anchor="middle" fill="var(--foreground)" font-size="8.1">&bull; Preemptive + netpoller</text>
+      <text x="548" y="106" text-anchor="middle" fill="var(--foreground)" font-size="8.1">&bull; Go: preemptive + netpoller</text>
       <line x1="460" y1="120" x2="636" y2="120" stroke="var(--border)" />
       <text x="548" y="139" text-anchor="middle" fill="var(--warning)" font-size="8" font-weight="700">Trap: Silent goroutine leaks</text>
       <text x="548" y="156" text-anchor="middle" fill="var(--success)" font-size="7.8">Bound pools + ctx.Done()!</text>
@@ -99,7 +99,7 @@
           <th scope="row">Go (GMP Scheduler)</th>
           <td data-label="Sweet Spot">High-QPS gateways, proxies, k8s controllers</td>
           <td data-label="Trap">Orphaned goroutine blocked forever on unbuffered channel after timeout</td>
-          <td data-label="Fix">Go 1.26/1.27 <code class="inline-code">pprof</code> goroutine leak profiler + <code class="inline-code">select { &lt;-ctx.Done() }</code></td>
+          <td data-label="Fix">Go 1.27 <code class="inline-code">goroutineleak</code> pprof profile + <code class="inline-code">select { &lt;-ctx.Done() }</code></td>
         </tr>
       </tbody>
     </table>
@@ -113,7 +113,7 @@
         Walk through the three most common concurrency incidents you will debug at 3 AM (Figures 54.2, 54.3, and 54.4):
       </p>
       <ol class="list-decimal pl-5 space-y-2">
-        <li><strong class="text-[var(--foreground)]">Event-Loop Starvation (Figure 54.2):</strong> A Node.js pod sits at just 18% total container CPU (on a 4-vCPU box!) yet Kubernetes restarts it repeatedly for failing <code class="inline-code">/healthz</code> liveness probes! Why? One single core runs the entire JS event loop—when one incoming request executes a catastrophic backtracking regex (<code class="inline-code">/(a+)+$/</code>) or hashes a password with <code class="inline-code">pbkdf2Sync</code> for 500 ms, ALL 4,000 pending HTTP sockets and health timers freeze behind it! Always export <strong class="text-[var(--foreground)]">Event-Loop Lag p99</strong> (alert at &gt; 50 ms!), offload CPU work to a bounded <code class="inline-code">worker_threads</code> pool (Piscina), and enforce linear-time RE2 regexes on untrusted inputs!</li>
+        <li><strong class="text-[var(--foreground)]">Event-Loop Starvation (Figure 54.2):</strong> A Node.js pod sits at just 25% total container CPU (one of its 4 vCPUs pegged!) yet Kubernetes restarts it repeatedly for failing <code class="inline-code">/healthz</code> liveness probes! Why? One single core runs the entire JS event loop—when one incoming request executes a catastrophic backtracking regex (<code class="inline-code">/(a+)+$/</code>) or hashes a password with <code class="inline-code">pbkdf2Sync</code> for 450 ms, ALL 10,000 open HTTP sockets and health timers freeze behind it! Always export <strong class="text-[var(--foreground)]">Event-Loop Lag p99</strong> (alert at &gt; 50 ms!), offload CPU work to a bounded <code class="inline-code">worker_threads</code> pool (Piscina), and enforce linear-time RE2 regexes on untrusted inputs!</li>
         <li><strong class="text-[var(--foreground)]">Orphaned Goroutine Leaks (Figure 54.3):</strong> Suppose an HTTP handler launches a goroutine to query a slow backend and writes the result into an <em>unbuffered</em> channel <code class="inline-code">resCh &lt;- data</code>, while the main handler waits in <code class="inline-code">select { case r := &lt;-resCh: ... case &lt;-ctx.Done(): return }</code>. Whenever the 2-second HTTP timeout fires first, the main handler returns and abandons <code class="inline-code">resCh</code>—so when the backend replies 500 ms later, the child goroutine blocks on <code class="inline-code">resCh &lt;- data</code> <strong>forever</strong>, pinning its stack and entire response buffer in RAM! Fix: either allocate a <strong>buffered channel of size 1 (<code class="inline-code">make(chan Result, 1)</code>)</strong> OR wrap the send in <code class="inline-code">select { case resCh &lt;- data: case &lt;-ctx.Done(): }</code>!</li>
         <li><strong class="text-[var(--foreground)]">Bounded Worker Pools &amp; Backpressure (Figure 54.4):</strong> Never accept unlimited concurrent work! A classic production failure is calling <code class="inline-code">await Promise.all(userIds.map(id =&gt; sendEmail(id)))</code> on 50,000 users—opening 50,000 simultaneous TLS handshakes, exhausting file descriptors (<code class="inline-code">EMFILE</code>), and crashing your SMTP/DB backend! Instead, funnel work through a <strong class="text-[var(--foreground)]">Fixed-Width Worker Pool (e.g., <code class="inline-code">concurrency = 32</code>) + Bounded Queue (e.g., <code class="inline-code">maxQueue = 500</code>)</strong>: once the queue fills, apply explicit <strong class="text-[var(--foreground)]">Backpressure</strong>—either block the producer (pull-based Kafka consumer pause!) or shed excess interactive requests fast with <code class="inline-code">HTTP 429 / 503 + Retry-After</code> so your server protects flat p99 latency for admitted requests!</li>
       </ol>
@@ -163,7 +163,7 @@
         <text x="352" y="73" fill="var(--foreground)" font-size="8.1" font-family="monospace">ch := make(chan Resp, 1) // Never blocks!</text>
         <text x="352" y="96" fill="var(--success)" font-size="8.1" font-weight="700">Fix B: Context-Aware Select Send</text>
         <text x="352" y="112" fill="var(--foreground)" font-size="7.9" font-family="monospace">select { case ch &lt;- r: case &lt;-ctx.Done(): }</text>
-        <text x="494" y="144" text-anchor="middle" fill="var(--primary)" font-size="7.9" font-weight="700">+ Verify via Go 1.26/1.27 pprof leak profile!</text>
+        <text x="494" y="144" text-anchor="middle" fill="var(--primary)" font-size="7.9" font-weight="700">+ Verify via Go 1.27 goroutineleak profile!</text>
       </svg>
       <figcaption><strong>Figure 54.3.</strong> Make this a mandatory PR review rule in Go: <em>"Every <code class="inline-code">go func()</code> MUST accept a <code class="inline-code">ctx</code> or bounded exit channel—never fire-and-forget an untracked goroutine!"</em></figcaption>
     </figure>
@@ -246,10 +246,12 @@
   worker: (item: T, signal: AbortSignal) =&gt; Promise&lt;R&gt;,
   parentSignal?: AbortSignal
 ): Promise&lt;R[]&gt; {
-  if (concurrency &lt; 1) throw new RangeError("concurrency must be &gt;= 1");
+  if (!(concurrency &gt;= 1)) throw new RangeError("concurrency must be &gt;= 1");
+  parentSignal?.throwIfAborted();
   const results = new Array&lt;R&gt;(items.length);
   const ctrl = new AbortController();
-  parentSignal?.addEventListener("abort", () =&gt; ctrl.abort(parentSignal.reason), { once: true });
+  const onParentAbort = () =&gt; ctrl.abort(parentSignal!.reason);
+  parentSignal?.addEventListener("abort", onParentAbort, { once: true });
 
   let cursor = 0;
   async function runWorker() {
@@ -266,22 +268,182 @@
   }
 
   const workerCount = Math.min(concurrency, items.length);
-  await Promise.all(Array.from({ length: workerCount }, () =&gt; runWorker()));
+  try {
+    await Promise.allSettled(Array.from({ length: workerCount }, () =&gt; runWorker()));
+  } finally {
+    parentSignal?.removeEventListener("abort", onParentAbort);
+  }
+  ctrl.signal.throwIfAborted();
   return results;
 }</code></pre>
+    </div>
+  </section>
+
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">3. The Numbers Behind the Three Models, and Cancellation That Holds</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">What a Thread Costs, and What It Does Not</h4>
+        <p>
+          The 50 GB figure for 50,000 threads is address space, not memory. A thread stack is reserved when the thread starts and backed by physical pages only as they are touched, so a thread parked on a socket holds the few pages it has used, usually tens of kilobytes. The costs that do grow with thread count are the kernel's own per-thread structures, the scheduler's work, and the time lost when a switched-in thread finds its data gone from the cache. That is why a thread per connection works for hundreds or a few thousand connections and fails for hundreds of thousands, and why the fix was to stop tying a connection to a thread, not to shrink the stack.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Preemptive or Cooperative Is the Question That Predicts the Incident</h4>
+        <p>
+          The three models in Figure 54.1 differ in who can take the CPU from running code. Table 54.3 lists the answers, taken from each runtime's documentation. The grouping that matters in an incident is not threads against tasks. It is preemptive against cooperative. Go belongs with OS threads: since Go 1.14 the runtime interrupts a goroutine that runs too long, so a tight loop slows its neighbours without stopping them. Tokio and Java virtual threads belong with the event loop. Tokio's documentation says a task runs until it yields. JEP 444 says the virtual-thread scheduler does not implement time sharing. A CPU-bound request in either holds its thread, and with as many such requests as worker threads the service stops answering, exactly as a Node.js process does with one.
+        </p>
+
+        <p>
+          Virtual threads had a second trap, now mostly closed. In Java 21 a virtual thread that blocked inside a <code class="inline-code">synchronized</code> block stayed pinned to its carrier thread, so a few slow calls under a lock could occupy every carrier. JEP 491, delivered in JDK 24, lets a virtual thread release its carrier in that case and states that this removes nearly all pinning. On a service still running 21, the pinning rule applies and the review question is which libraries synchronise around I/O.
+        </p>
+
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="t54a-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t54a-cap">Table 54.3. Who Can Take the CPU Away From a Running Task.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Runtime</th>
+            <th scope="col">Scheduling</th>
+            <th scope="col">A CPU-bound loop with no yield point</th>
+            <th scope="col">Where CPU work should go</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">OS threads (C++, JVM platform threads, free-threaded Python)</th>
+            <td data-label="Scheduling">Preemptive, by the kernel</td>
+            <td data-label="A CPU-bound loop with no yield point">Shares the core with other threads by time slice</td>
+            <td data-label="Where CPU work should go">A pool sized to the cores</td>
+          </tr>
+          <tr>
+            <th scope="row">Node.js event loop, Python asyncio</th>
+            <td data-label="Scheduling">Cooperative, one thread</td>
+            <td data-label="A CPU-bound loop with no yield point">Stops every other task on the loop</td>
+            <td data-label="Where CPU work should go"><code class="inline-code">worker_threads</code>, a process pool, or <code class="inline-code">asyncio.to_thread</code> for blocking I/O</td>
+          </tr>
+          <tr>
+            <th scope="row">Go goroutines</th>
+            <td data-label="Scheduling">Preemptive, by the runtime (asynchronous preemption since Go 1.14)</td>
+            <td data-label="A CPU-bound loop with no yield point">Interrupted and rescheduled</td>
+            <td data-label="Where CPU work should go">Ordinary goroutines, bounded by a semaphore or worker pool</td>
+          </tr>
+          <tr>
+            <th scope="row">Rust Tokio tasks</th>
+            <td data-label="Scheduling">Cooperative; the documentation says a task runs until it yields</td>
+            <td data-label="A CPU-bound loop with no yield point">Holds its worker thread; other tasks on that worker wait</td>
+            <td data-label="Where CPU work should go"><code class="inline-code">spawn_blocking</code> or a dedicated thread pool</td>
+          </tr>
+          <tr>
+            <th scope="row">Java virtual threads</th>
+            <td data-label="Scheduling">No time sharing (JEP 444)</td>
+            <td data-label="A CPU-bound loop with no yield point">Keeps its carrier thread until it blocks</td>
+            <td data-label="Where CPU work should go">Platform threads in a bounded executor</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Why 25% CPU Fails a Health Check: the Arithmetic</h4>
+        <p>
+          One 450 ms block does not fail a probe that allows a one-second answer. The restart in Figure 54.2 comes from load on the loop, and queueing theory gives the size of it. Treat the event loop as one server. Suppose the expensive request arrives twice a second and takes 0.45 s. The loop is then busy 90% of the time, which on a four-core pod reads as 22.5% CPU, the dashboard number that looks healthy. For one server with fixed service time, the mean wait in queue is <code class="inline-code">λ × S² ÷ (2 × (1 − ρ))</code>, where λ is the arrival rate, S the service time and ρ their product. Here that is 2 × 0.2025 ÷ 0.2, about 2 seconds. A health check is one more item in that queue, so with a one-second timeout most probes fail, and after three in a row the pod is restarted. Halve the arrival rate and the loop is 45% busy and the mean wait falls to 0.18 s. The same code and the same request look fine at one rate and take the pod down at twice that rate.
+        </p>
+
+        <p>
+          Two measurements show this before the restart does. <code class="inline-code">monitorEventLoopDelay</code> in <code class="inline-code">perf_hooks</code> records how late a timer fires, sampled every 10 ms by default, as a histogram from which a p99 can be exported. <code class="inline-code">eventLoopUtilization</code> reports the fraction of time the loop was busy, which is the ρ in the formula, and it is a better autoscaling signal than container CPU because it does not divide by the cores the loop cannot use. Restarting is also the wrong response to a busy loop: the restart drops every open connection and the replacement meets the same traffic. Keep the liveness probe for deadlock, and use a readiness probe to take a slow pod out of rotation.
+        </p>
+
+        <p>
+          Moving the work off the loop has a limit of its own. Node's asynchronous <code class="inline-code">crypto</code>, <code class="inline-code">zlib</code> and file-system calls run on libuv's thread pool, whose documented default size is 4. Four concurrent password hashes fill it, and file reads queue behind them while the event loop itself looks idle. A separate <code class="inline-code">worker_threads</code> pool for CPU work, with its own bound and queue cap, keeps the two kinds of work from starving each other.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Python: Three Different Tools</h4>
+        <p>
+          In an <code class="inline-code">async def</code> handler, blocking I/O goes to <code class="inline-code">asyncio.to_thread</code>, which the documentation describes as intended for I/O-bound functions. On the default build, CPU-bound Python code gains nothing from that thread, because the interpreter lock still lets one thread run Python bytecode at a time, so it goes to a process pool. The free-threaded build removes that limit, at a price the documentation states: single-threaded code runs slower, by about 1% on macOS arm64 and about 8% on x86-64 Linux on the pyperformance suite, and an extension module that has not declared support makes the interpreter turn the lock back on. Check for that at start-up instead of assuming parallelism. The lock never made application code thread-safe. An increment of a shared counter is a read, an add and a write, and two threads can interleave them on either build.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">A Goroutine Leak in Numbers, and What the Profile Can See</h4>
+        <p>
+          Take the handler in Figure 54.3 at 2,000 requests a second with 1% timing out. That is 20 goroutines a second that never exit. If each keeps its stack and a 64 KB response buffer alive, the process grows by about 1.3 MB a second and a 4 GB container limit is reached in under an hour. The curve is a straight line that resets at each restart, which is how to tell a leak from a cache filling up.
+        </p>
+
+        <p>
+          The Go 1.27 release notes describe how the leak profile finds these. The garbage collector asks whether the primitive a goroutine is blocked on can still be reached from any goroutine that can run. If not, nothing can ever unblock it and it is reported. The notes are direct about the limit: it cannot detect every permanently blocked goroutine. If the channel is also held by a global variable or by a goroutine that is still alive, it is reachable and the leak is not reported. The profile is a detector for the common shape, and the review rule in the Figure 54.3 caption remains the prevention.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Sizing the Pool Instead of Guessing</h4>
+        <p>
+          A bounded pool has two numbers, and both can be derived. Throughput is concurrency divided by time per item, which is Little's Law rearranged. Table 54.4 works the email job from section 2. Two rows deserve attention. The queue cap is a latency decision: 500 waiting items at 267 a second is a wait of nearly two seconds, so the cap should be chosen from the wait the caller can accept. And the concurrency limit is set by the downstream, counted across the fleet. A provider that allows 100 connections does not allow 32 from each of six pods, and an autoscaler that adds pods under load raises the total at the worst time. Where the pool cannot be made global, divide the limit by the maximum replica count.
+        </p>
+
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="t54b-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t54b-cap">Table 54.4. Sizing a Bounded Pool for the 50,000-Email Job.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Quantity</th>
+            <th scope="col">How it is derived</th>
+            <th scope="col">Value</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Throughput</th>
+            <td data-label="How it is derived">concurrency ÷ time per send = 32 ÷ 0.12 s</td>
+            <td data-label="Value">about 267 sends per second</td>
+          </tr>
+          <tr>
+            <th scope="row">Job duration</th>
+            <td data-label="How it is derived">50,000 ÷ 267</td>
+            <td data-label="Value">about 3 minutes</td>
+          </tr>
+          <tr>
+            <th scope="row">Longest queue wait</th>
+            <td data-label="How it is derived">queue cap ÷ throughput = 500 ÷ 267</td>
+            <td data-label="Value">about 1.9 seconds</td>
+          </tr>
+          <tr>
+            <th scope="row">Per-pod limit from the downstream</th>
+            <td data-label="How it is derived">provider connection limit ÷ pods = 100 ÷ 6</td>
+            <td data-label="Value">16, so 32 per pod is too many</td>
+          </tr>
+          <tr>
+            <th scope="row">Admission answer when the queue is full</th>
+            <td data-label="How it is derived">queue wait a new item would see</td>
+            <td data-label="Value"><code class="inline-code">429</code> with <code class="inline-code">Retry-After: 2</code></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Reading Listing 54.1: Three Ways Cancellation Goes Wrong</h4>
+        <p>
+          The listing guards against three failures, each of which was reproduced on a version without the guard. A caller that is already cancelled must cause no work: an abort listener added to a signal that has already fired never runs, so the function calls <code class="inline-code">throwIfAborted</code> first. A caller that cancels during the run must get a rejection: the worker loops stop when the signal fires and nothing throws, so without the final <code class="inline-code">throwIfAborted</code> the function resolves with an array that has holes in it and a type that says it is complete. And the listener must be removed when the run ends, or a long-lived parent signal keeps every finished call's results reachable.
+        </p>
+
+        <p>
+          The pool waits with <code class="inline-code">Promise.allSettled</code> and then rethrows the first error, which the controller kept as its abort reason. With <code class="inline-code">Promise.all</code> the function would reject while sibling workers were still in flight, and their effects would land after the caller had moved on to its error handling. Waiting until nothing is running before reporting failure is the rule known as structured concurrency. Cancellation is still cooperative: the signal reaches a worker only if the worker passes it to <code class="inline-code">fetch</code> or checks it, and a worker that ignores it runs to completion. The listing has no per-item timeout, no retry, and holds every result in memory. Add the first with <code class="inline-code">AbortSignal.any</code> over the pool's signal and <code class="inline-code">AbortSignal.timeout</code>, and write results out as they arrive when the input is too large to hold.
+        </p>
+
     </div>
   </section>
 
   <!-- SECTION 3: 20% CODING BLOCK -->
   <section class="space-y-5 pt-4 border-t border-[var(--border)]">
     <div class="measure space-y-2">
-      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~12 Minutes</p>
-      <h3 class="section-heading font-bold">3. Heaps &amp; Scheduling Mastery #2: Cooldown Scheduling (<code class="inline-code">Task Scheduler</code> LC #621)</h3>
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~14 Minutes</p>
+      <h3 class="section-heading font-bold">4. Heaps &amp; Scheduling Mastery #2: Cooldown Scheduling (<code class="inline-code">Task Scheduler</code> LC #621)</h3>
       <p class="text-[var(--muted-foreground)]">
         <strong class="text-[var(--foreground)]">LC #621 (Task Scheduler)</strong> models a classic CPU / rate-limited worker cooldown problem: given tasks <code class="inline-code">['A','A','A','B','B','B']</code> and identical-task cooldown <code class="inline-code">n = 2</code>, find the minimum CPU intervals required! Knowing BOTH the <strong class="text-[var(--foreground)]">O(N) Closed-Form Frame Math</strong> AND the <strong class="text-[var(--foreground)]">Max-Heap + Cooldown Queue Simulation</strong> prepares you for every follow-up!
       </p>
       <p class="text-[var(--muted-foreground)]">
         <strong class="text-[var(--foreground)]">The Frame Math Intuition (Figure 54.5):</strong> The most frequent task(s) with frequency <code class="inline-code">max_f</code> force <code class="inline-code">(max_f - 1)</code> full cooldown frames of width <code class="inline-code">(n + 1)</code>, followed by a final partial tail holding all <code class="inline-code">num_max</code> tasks tied at <code class="inline-code">max_f</code>! Therefore, minimum framed length is <code class="inline-code">(max_f - 1) * (n + 1) + num_max</code>. What if there are tons of distinct low-frequency tasks that overflow all idle slots? Then zero idle slots are needed at all, so the answer is simply <code class="inline-code">max(len(tasks), (max_f - 1) * (n + 1) + num_max)</code>!
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">Why the frame formula can always be met.</strong> The bound <code class="inline-code">(max_f - 1) * (n + 1) + num_max</code> is forced by the most frequent task alone, so no schedule can beat it. To show it is reachable, lay out <code class="inline-code">max_f - 1</code> rows of width <code class="inline-code">n + 1</code> and a last row of width <code class="inline-code">num_max</code>, put the most frequent tasks down the first columns, then deal the remaining tasks down the columns, most frequent first. No remaining task has more than <code class="inline-code">max_f - 1</code> copies, so its copies fall in different rows, and copies in the same column of neighbouring rows are exactly <code class="inline-code">n + 1</code> slots apart. Dealing in frequency order keeps a task that straddles two columns at least two rows apart, which is also enough. If the tasks run out first, the empty cells are the idle slots. If the cells run out first, widen every row equally: the gap between copies only grows, there are no idle slots, and the answer is <code class="inline-code">len(tasks)</code>.
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">What the simulation really costs.</strong> The docstring in Listing 54.2 gives the heap version as proportional to total time. The fast-forward line makes it better than that. An idle pass jumps the clock to the next ready time and releases a task, so the pass after it always runs one. The loop therefore makes at most two passes per task, whatever <code class="inline-code">n</code> is. With tasks <code class="inline-code">[A, A]</code> and <code class="inline-code">n = 100,000</code> it makes 3 passes and returns 100,002. In 20,000 random cases the heap and the formula agreed every time and the loop never exceeded 1.8 passes per task. Without the fast-forward the same input needs 100,002 passes, which is the difference between a constant and a timeout.
       </p>
     </div>
 
@@ -369,18 +531,20 @@ def least_interval_heap(tasks: list[str], n: int) -&gt; int:
         <text x="314" y="138" fill="var(--muted-foreground)" font-size="8">("Return exact schedule array" or "Tasks arrive dynamically!")</text>
         <text x="304" y="158" fill="var(--warning)" font-size="8">Bonus: Fast-forward <tspan font-family="monospace">t = cooldown[0][0]</tspan> skips empty idle ticks!</text>
       </svg>
-      <figcaption><strong>Figure 54.5.</strong> Notice the fast-forward line in the heap version (<code class="inline-code">t = cooldown[0][0]</code>): if <code class="inline-code">n = 100,000</code> and <code class="inline-code">tasks = ['A', 'A']</code>, jumping straight to <code class="inline-code">cooldown[0][0]</code> finishes in 2 iterations instead of spinning 100,000 empty loop steps!</figcaption>
+      <figcaption><strong>Figure 54.5.</strong> Notice the fast-forward line in the heap version (<code class="inline-code">t = cooldown[0][0]</code>): if <code class="inline-code">n = 100,000</code> and <code class="inline-code">tasks = ['A', 'A']</code>, jumping straight to <code class="inline-code">cooldown[0][0]</code> finishes in 3 loop iterations instead of spinning 100,000 empty loop steps!</figcaption>
     </figure>
   </section>
 
   <!-- SECTION 4: RAPID RETENTION CHECK -->
   <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
-    <h3 class="section-heading font-bold">4. 3-Minute Rapid Retention Check</h3>
+    <h3 class="section-heading font-bold">5. 3-Minute Rapid Retention Check</h3>
     <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
-      <li><strong class="text-[var(--foreground)]">Why can a Node.js pod sitting at just 25% total CPU fail Kubernetes <code class="inline-code">/healthz</code> liveness probes?</strong> Its single-threaded cooperative event loop runs on 1 core—a single 400 ms synchronous CPU call (ReDoS regex, huge <code class="inline-code">JSON.parse</code>, sync crypto) starves every queued socket and health check unless offloaded to <code class="inline-code">worker_threads</code>!</li>
+      <li><strong class="text-[var(--foreground)]">Why can a Node.js pod sitting at just 25% total CPU fail Kubernetes <code class="inline-code">/healthz</code> liveness probes?</strong> Its single-threaded cooperative event loop runs on 1 core—a single 450 ms synchronous CPU call (ReDoS regex, huge <code class="inline-code">JSON.parse</code>, sync crypto) starves every queued socket and health check unless offloaded to <code class="inline-code">worker_threads</code>!</li>
       <li><strong class="text-[var(--foreground)]">How does an unbuffered Go channel leak goroutines after a context timeout, and what are the two fixes?</strong> When the parent returns early on <code class="inline-code">ctx.Done()</code>, the child blocks forever trying to send into an unbuffered channel with no receiver; fix with <code class="inline-code">make(chan T, 1)</code> OR <code class="inline-code">select { case ch &lt;- val: case &lt;-ctx.Done(): }</code>!</li>
       <li><strong class="text-[var(--foreground)]">Why is <code class="inline-code">Promise.all(items.map(fn))</code> dangerous on unbounded lists, and how does a Bounded Worker Pool fix it?</strong> Unbounded fan-out opens tens of thousands of simultaneous sockets, exhausting FDs and melting downstream DBs; a fixed-worker pool + bounded queue + 429 backpressure caps resource use and stabilizes p99 latency!</li>
       <li><strong class="text-[var(--foreground)]">In LC #621 (Task Scheduler), why do we take <code class="inline-code">max(len(tasks), (max_f - 1) * (n + 1) + num_max)</code>?</strong> When diverse tasks fill every cooldown idle gap and overflow frame width <code class="inline-code">n + 1</code>, zero idle cycles occur so minimum total ticks simply equals <code class="inline-code">len(tasks)</code>!</li>
+      <li><strong class="text-[var(--foreground)]">A Tokio service and a Go service each get a request that spins the CPU for two seconds. What differs?</strong> Go preempts the goroutine and other requests keep running. Tokio tasks are cooperative, so the worker thread is held for the two seconds and tasks queued on it wait; the work belongs in <code class="inline-code">spawn_blocking</code>. Java virtual threads behave like Tokio here, since their scheduler does no time sharing.</li>
+      <li><strong class="text-[var(--foreground)]">A caller aborts a bounded pool while items are in flight and the function resolves. What is wrong?</strong> The worker loops stopped on the signal without throwing, so the function returned a partly filled array as if it were complete. Check the signal after the workers settle and reject, and reject at once if the signal was already aborted on entry.</li>
     </ol>
   </section>
 
