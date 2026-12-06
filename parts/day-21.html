@@ -1,6 +1,6 @@
-<article id="day-21" tabindex="-1" data-part="3" data-nav="Day 21 · Isolation Levels &amp; Write Skew" data-time="~45 min (20m read · 25m code)" class="space-y-10">
+<article id="day-21" tabindex="-1" data-part="3" data-nav="Day 21 · Isolation Levels &amp; Write Skew" data-time="~60 min (33m read · 25m code)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 21 of 90 · Part III: Transactions, Consensus &amp; Stateful Design · ~20 min reading + ~25 min coding (~45 min total)</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 21 of 90 · Part III: Transactions, Consensus &amp; Stateful Design · ~33 min reading + ~25 min coding (~60 min total)</p>
     <h2 class="day-heading font-bold">ACID Isolation Levels Deep Dive: Read Committed, Snapshot Isolation (MVCC), Phantom Reads &amp; Write Skew</h2>
     <p class="text-[var(--muted-foreground)]">
       Open Part III by dismantling the biggest myth in relational databases: why ACID's "I" is rarely Serializable by default, how MVCC Snapshot Isolation still falls to Write Skew and Phantom Reads, how Postgres SSI, CockroachDB, and Google Cloud Spanner enforce serializability in 2026, and how to build a strict <code class="inline-code">O(1)</code> LRU Cache from scratch.
@@ -8,7 +8,7 @@
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~20 Min Reading / ~25 Min Coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~33 Min Reading / ~25 Min Coding</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Default ACID isolation is weak:</strong> PostgreSQL, Oracle, and SQL Server default to <code class="inline-code">READ COMMITTED</code>, preventing dirty reads/writes while permitting Read Skew, Lost Updates, Phantoms, and Write Skew.</li>
       <li><strong class="text-[var(--foreground)]">Snapshot Isolation (MVCC) still allows Write Skew:</strong> Readers never block writers and writers never block readers, yet two transactions checking an overlapping premise and updating <em>disjoint</em> rows silently break cross-row invariants.</li>
@@ -313,9 +313,48 @@
     </figure>
   </section>
 
+  <!-- SECTION: CHOOSING A LEVEL -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">3. Choosing an Isolation Level in Practice: A Procedure You Can Apply in Code Review</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        The anomaly names matter less than being able to look at a transaction and say whether it is safe at the level it runs at. Three questions do that.
+      </p>
+      <ol class="list-decimal pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]">Does the transaction read something and then write based on what it read?</strong> If every statement is a self-contained write, such as <code class="inline-code">UPDATE ... SET n = n - 1 WHERE n > 0</code>, Read Committed is enough: the check and the change happen in one statement under a row lock. Rewriting read-then-write logic as a single conditional statement is the cheapest fix there is.</li>
+        <li><strong class="text-[var(--foreground)]">Is the row it writes the same row it read?</strong> If so, the risk is a lost update. A <code class="inline-code">SELECT ... FOR UPDATE</code>, a version column checked in the <code class="inline-code">WHERE</code> clause, or Repeatable Read in Postgres all close it.</li>
+        <li><strong class="text-[var(--foreground)]">Does the decision depend on rows it does not write, or on rows that do not exist yet?</strong> This is write skew or a phantom. Row locks and snapshot isolation do not help, because the two transactions touch different rows. The choice is Serializable, a lock on a shared parent row, or a constraint.</li>
+      </ol>
+      <p>
+        The third case is the one reviews miss, and it has a recognizable shape: <strong class="text-[var(--foreground)]">a rule that spans several rows</strong>. "At least one doctor on call." "No overlapping bookings for a room." "The sum of allocations does not exceed the budget." "A username is unique among active accounts." Search the codebase for a count, a sum or an existence check followed by a write, and you have the list of places to examine.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Prefer the Database Constraint When One Exists</h4>
+      <p>
+        A unique index, a foreign key, a check constraint or an exclusion constraint enforces a rule at every isolation level, for every code path, including the script someone runs by hand next year. Application-level checks protect only the paths that remember to run them. Use isolation levels and explicit locks for the rules a constraint cannot express.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Read Committed Sees a New Snapshot per Statement</h4>
+      <p>
+        This single fact explains most surprises at the default level. Two <code class="inline-code">SELECT</code> statements in one transaction can disagree, because another transaction committed between them. A report that runs five queries can show totals that never existed together. For read-only work that must be consistent, open the transaction at Repeatable Read, which costs nothing extra in Postgres and gives every statement the same snapshot. For a long report at Serializable, declare it <code class="inline-code">READ ONLY DEFERRABLE</code>: Postgres waits for a snapshot that is known to be safe, and the transaction then cannot be cancelled by a serialization failure.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">What Serializable Costs, and How to Keep the Cost Low</h4>
+      <p>
+        Postgres documents the contract plainly: an application using this level must be prepared to retry, starting the whole transaction again from the beginning. The costs are the retries and the memory used to track what each transaction read. Four habits keep both small.
+      </p>
+      <ul class="list-disc pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]">Keep transactions short</strong> and never wait for a person or an external call inside one. The longer a transaction lives, the more others it can conflict with.</li>
+        <li><strong class="text-[var(--foreground)]">Read through indexes.</strong> A sequential scan takes a predicate lock on the whole relation, which conflicts with every write to the table. A narrow index lookup conflicts only with nearby changes.</li>
+        <li><strong class="text-[var(--foreground)]">Mark read-only transactions as read-only.</strong> The database can then rule out many conflicts early.</li>
+        <li><strong class="text-[var(--foreground)]">Measure the retry rate.</strong> A few per thousand is normal. A rising rate points to one hot row or one unindexed query, and fixing that is better than raising the retry limit.</li>
+      </ul>
+      <p>
+        The isolation level is set per transaction, so the practical answer is rarely "everything Serializable" or "nothing". Run the default for the bulk of simple statements, and use Serializable or an explicit lock for the handful of transactions that enforce a rule across rows. Naming which transactions those are is the answer an interviewer wants.
+      </p>
+    </div>
+  </section>
+
   <!-- SECTION 3 -->
   <section class="space-y-4">
-    <h3 class="section-heading font-bold">3. The 2026 Reality of True Serializability: Postgres SSI vs. CockroachDB vs. Google Cloud Spanner</h3>
+    <h3 class="section-heading font-bold">4. The 2026 Reality of True Serializability: Postgres SSI vs. CockroachDB vs. Google Cloud Spanner</h3>
     <div class="measure space-y-3 text-[var(--muted-foreground)]">
       <p>
         In 2026, treating <code class="inline-code">SERIALIZABLE</code> as "unusable table-locking 2PL" is an outdated reflex. Three production database architectures deliver true serializability at scale—each trading off contention aborts, clock hardware, and write latency differently:
@@ -495,12 +534,12 @@ export async function withSerializableRetry&lt;T&gt;(
       if (!RETRYABLE_SQLSTATES.has(code) || attempt === maxAttempts) {
         throw err;
       }
-      // Full-jitter backoff prevents synchronized retry storms on hot shifts
-      const capMs = Math.min(400, 20 * 2 ** (attempt - 1));
-      await sleep(Math.floor(Math.random() * capMs));
     } finally {
       client.release();
     }
+    // Full-jitter backoff prevents synchronized retry storms on hot shifts
+    const capMs = Math.min(400, 20 * 2 ** (attempt - 1));
+    await sleep(Math.floor(Math.random() * capMs));
   }
   throw new Error("Unreachable: retry loop exhausted");
 }
@@ -536,11 +575,36 @@ export async function requestOffCallSSI(pool: Pool, shiftId: number, doctorId: s
     </div>
   </section>
 
+  <!-- SECTION: DISTRIBUTED DETAILS -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">5. Three Details About the Distributed Engines That Change Designs</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Both Distributed Engines Now Offer a Weaker Level</h4>
+      <p>
+        "CockroachDB and Spanner are always serializable" was true for years and no longer is. CockroachDB still defaults to Serializable and also supports Read Committed. Its documentation aims that level at applications migrating from databases where Read Committed was the default, notes that such transactions never return serialization retry errors, and recommends staying on Serializable when a workload already runs well there. Spanner's default remains serializable with external consistency, and it also supports Repeatable Read, implemented as snapshot isolation, with <code class="inline-code">SELECT ... FOR UPDATE</code> available for workloads that want pessimistic locking.
+      </p>
+      <p>
+        The lesson is general. Weaker levels exist because retries and aborts under contention are a real cost, and because a great deal of existing application code was written against Read Committed semantics. Everything in sections 1 and 2 about write skew applies to those weaker levels in a distributed database exactly as it does in Postgres.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Clock Uncertainty Is a Latency Cost Somewhere</h4>
+      <p>
+        Both engines order transactions with timestamps, and no two machines agree on the time exactly. Each design pays for that uncertainty in a different place. Spanner <strong class="text-[var(--foreground)]">waits it out on commit</strong>: TrueTime reports an interval that is guaranteed to contain the true time, and a transaction holds its result until that interval has passed. The original Spanner paper reported an uncertainty generally under 7 ms, which is the figure quoted in this chapter. The tighter the clocks, the shorter the wait, which is why Google invests in atomic clocks and GPS receivers in every datacenter.
+      </p>
+      <p>
+        CockroachDB runs on ordinary synchronized clocks and <strong class="text-[var(--foreground)]">pays on reads</strong>. If a transaction reads a value whose timestamp falls inside the window where clock skew makes the order ambiguous, it restarts at a later timestamp. A cluster-wide maximum clock offset bounds that window, and the documentation states the consequence of exceeding it: a node whose clock drifts past the limit shuts itself down, because continuing could return inconsistent data. A larger limit is safer against bad clocks and causes more restarts. Clock synchronization is therefore part of operating the database, and an alert on clock offset belongs next to the alert on disk space.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Serializable and Strict Serializable Are Different Promises</h4>
+      <p>
+        Serializable means the result equals <strong class="text-[var(--foreground)]">some</strong> one-at-a-time order of the transactions. It does not say that order matches real time. Strict serializability, which Spanner calls external consistency, adds that if one transaction finishes before another starts, the second sees the first. The difference appears when two actions are connected outside the database. A user saves a setting and then tells a colleague, who loads it from another region. Under plain serializability across nodes with skewed clocks, the colleague's read could be ordered before the save. A single-node database gives the stricter guarantee for free, because one log orders everything. The question only arises once there is more than one place to commit, which is where Day 23 picks up.
+      </p>
+    </div>
+  </section>
+
   <!-- SECTION 4: 20% CODING BLOCK -->
   <section class="space-y-5 pt-4 border-t border-[var(--border)]">
     <div class="measure space-y-2">
       <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~25 Minutes</p>
-      <h3 class="section-heading font-bold">4. Stateful Design #1: Strict <code class="inline-code">O(1)</code> LRU Cache (<code class="inline-code">LRU Cache</code>, LC #146)</h3>
+      <h3 class="section-heading font-bold">6. Stateful Design #1: Strict <code class="inline-code">O(1)</code> LRU Cache (<code class="inline-code">LRU Cache</code>, LC #146)</h3>
       <p class="text-[var(--muted-foreground)]">
         Part III launches our <strong class="text-[var(--foreground)]">Stateful Design</strong> track with <strong class="text-[var(--foreground)]">LRU Cache (LC #146)</strong>—the exact eviction primitive behind database buffer pools. Skip Python's <code class="inline-code">collections.OrderedDict</code> shortcut: Big Tech interviewers expect you to build strict <strong class="text-[var(--foreground)]"><code class="inline-code">O(1)</code> <code class="inline-code">get()</code> and <code class="inline-code">put()</code></strong> from scratch by pairing a <strong class="text-[var(--foreground)]">Hash Map (<code class="inline-code">key &rarr; Node</code>)</strong> with a <strong class="text-[var(--foreground)]">Doubly-Linked List bounded by dummy <code class="inline-code">head</code> and <code class="inline-code">tail</code> sentinels</strong>.
       </p>
@@ -548,6 +612,9 @@ export async function requestOffCallSSI(pool: Pool, shiftId: number, doctorId: s
         <li><strong class="text-[var(--foreground)]">Dummy sentinels kill edge cases:</strong> Permanent empty <code class="inline-code">head</code> (MRU end) and <code class="inline-code">tail</code> (LRU end) guarantee every real node has non-null <code class="inline-code">prev</code> and <code class="inline-code">next</code>—making <code class="inline-code">capacity == 1</code> and empty caches completely branchless.</li>
         <li><strong class="text-[var(--foreground)]">Store <code class="inline-code">key</code> inside <code class="inline-code">Node</code> (the #1 bug!):</strong> Evicting <code class="inline-code">lru = self.tail.prev</code> requires deleting <code class="inline-code">self.cache[lru.key]</code> in <code class="inline-code">O(1)</code>; omitting <code class="inline-code">key</code> forces an <code class="inline-code">O(n)</code> scan. Also verify that <code class="inline-code">put(existing_key, new_val)</code> updates in place and promotes to MRU <em>without</em> triggering eviction.</li>
       </ul>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">Three follow-ups come up often enough to prepare.</strong> <strong class="text-[var(--foreground)]">Thread safety:</strong> both <code class="inline-code">get</code> and <code class="inline-code">put</code> modify the list, so even reads need the lock, and a single mutex around each operation is the correct first answer. High-throughput caches reduce that contention by splitting the cache into independently locked segments, or by sampling a few keys and evicting the oldest of them instead of keeping an exact order, which is the approximation Redis uses (Day 16). <strong class="text-[var(--foreground)]">Expiry:</strong> store a deadline in each node, treat an expired node as a miss on <code class="inline-code">get</code>, and remove it then. <strong class="text-[var(--foreground)]">Frequency instead of recency</strong> (LFU, LC #460): keep one doubly-linked list per access count and a pointer to the lowest non-empty count, which preserves O(1) for every operation.
+      </p>
     </div>
 
     <div>
@@ -708,12 +775,13 @@ class LRUCache:
 
   <!-- SECTION 5: RAPID RETENTION CHECK -->
   <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
-    <h3 class="section-heading font-bold">5. 3-Minute Rapid Retention Check</h3>
+    <h3 class="section-heading font-bold">7. 3-Minute Rapid Retention Check</h3>
     <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Why does Postgres <code class="inline-code">REPEATABLE READ</code> still allow Write Skew, and why fails <code class="inline-code">FOR UPDATE</code> on room-booking phantoms?</strong> Snapshot Isolation aborts only when two transactions update the <em>same</em> row; Write Skew mutates disjoint rows after reading a shared snapshot. On empty overlap checks, zero rows exist to lock—fix via a parent lock row, GiST exclusion constraint, or <code class="inline-code">SERIALIZABLE</code>.</li>
       <li><strong class="text-[var(--foreground)]">How does Postgres SSI prevent Write Skew without blocking, and why can low-contention apps still see <code class="inline-code">40001</code>?</strong> SSI attaches non-blocking <code class="inline-code">SIREAD</code> predicate locks and aborts rw-antidependency cycles with <code class="inline-code">SQLSTATE 40001</code>; memory-driven lock escalation to pages/tables can cause false positives, making idempotent retry loops mandatory.</li>
       <li><strong class="text-[var(--foreground)]">What does Spanner's External Consistency guarantee over CockroachDB's Serializability, and how does TrueTime enforce it?</strong> If <code class="inline-code">T1</code> commits before <code class="inline-code">T2</code> begins in real wall-clock time globally, <code class="inline-code">T2</code> strictly sees <code class="inline-code">T1</code> (<code class="inline-code">s2 &gt; s1</code>). Spanner uses GPS/atomic TrueTime (<code class="inline-code">&epsilon; &lt; 7 ms</code>) and sleeps through Commit Wait until <code class="inline-code">TT.now().earliest &gt; s1</code> before releasing 2PL locks.</li>
       <li><strong class="text-[var(--foreground)]">Why must every LRU Cache (LC #146) list <code class="inline-code">Node</code> store its <code class="inline-code">key</code> alongside its <code class="inline-code">val</code>?</strong> Evicting <code class="inline-code">lru = tail.prev</code> requires deleting <code class="inline-code">cache[lru.key]</code> in <code class="inline-code">O(1)</code>; without <code class="inline-code">lru.key</code>, locating that dictionary entry degrades to <code class="inline-code">O(n)</code>.</li>
+      <li><strong class="text-[var(--foreground)]">In code review, what shape of transaction signals a write-skew risk, and what are the three fixes?</strong> A count, sum or existence check followed by a write to different rows, enforcing a rule that spans rows. Fix it with a database constraint where one can express the rule, a lock on a shared parent row, or Serializable with a retry loop.</li>
     </ol>
   </section>
 
