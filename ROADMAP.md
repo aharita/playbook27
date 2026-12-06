@@ -1,8 +1,8 @@
 # Playbook27 — Complete 90-Day Curriculum Map
 
 **Live eBook:** https://aharita.github.io/playbook27/  
-**Edition Status:** Complete `90/90` chapters (`~231,471` pure prose words · `5,974` code lines · `450` custom inline SVGs) · Synced `2026-12-05`  
-**Realistic Pacing:** The target is **`~50–70 min`** of active study a day (reading + 5 diagrams + coding block). Chapters currently run **`25–65 min`** (median `35 min`), and **`27/90`** are at the target; the rest are being deepened part by part. Full calibration mocks (Days 87–89) take **`3–4 hours`** if run live under onsite timers.  
+**Edition Status:** Complete `90/90` chapters (`~233,058` pure prose words · `5,971` code lines · `450` custom inline SVGs) · Synced `2026-12-05`  
+**Realistic Pacing:** The target is **`~50–70 min`** of active study a day (reading + 5 diagrams + coding block). Chapters currently run **`25–65 min`** (median `35 min`), and **`28/90`** are at the target; the rest are being deepened part by part. Full calibration mocks (Days 87–89) take **`3–4 hours`** if run live under onsite timers.  
 **Market Pulse & Weekly Refresh:** See [MARKET_PULSE.md](./MARKET_PULSE.md) and [WEEKLY_REFRESH.md](./WEEKLY_REFRESH.md).
 
 ---
@@ -68,7 +68,7 @@
 - [x] **[Day 23](https://aharita.github.io/playbook27/day-23.html):** Distributed Consensus (Raft & Paxos), Linearizability vs. Serializability, Leader Leases & Fencing Tokens — *Coding: LC #1146 Snapshot Array* `(~60 min (38m read · 21m code))`
 - [x] **[Day 24](https://aharita.github.io/playbook27/day-24.html):** Distributed Transactions: Two-Phase Commit (2PC) Failure Modes vs. Saga Orchestration & Temporal — *Coding: LC #208 Implement Trie (Prefix Tree)* `(~65 min (30m read · 36m code))`
 - [x] **[Day 25](https://aharita.github.io/playbook27/day-25.html):** Event-Driven Reliability: The Transactional Outbox Pattern, Debezium CDC & Solving Dual-Write Corruption — *Coding: LC #211 Design Add and Search Words Data Structure* `(~55 min (30m read · 27m code))`
-- [x] **[Day 26](https://aharita.github.io/playbook27/day-26.html):** Exactly-Once Semantics Myth: Atomic Idempotency Keys, Double-Entry Ledgers & Webhook Deduplication — *Coding: LC #380 Insert Delete GetRandom O(1)* `(~40 min (20m read · 20m code))`
+- [x] **[Day 26](https://aharita.github.io/playbook27/day-26.html):** Exactly-Once Semantics Myth: Atomic Idempotency Keys, Double-Entry Ledgers & Webhook Deduplication — *Coding: LC #380 Insert Delete GetRandom O(1)* `(~50 min (30m read · 20m code))`
 - [x] **[Day 27](https://aharita.github.io/playbook27/day-27.html):** Message Brokers & Stream Processing: Kafka KRaft, KIP-848 Rebalancing, Backpressure & Poison-Pill DLQs — *Coding: LC #355 Design Twitter* `(~35 min (19m read · 16m code))`
 - [x] **[Day 28](https://aharita.github.io/playbook27/day-28.html):** Distributed Rate Limiters: Token Bucket, Sliding Window, GCRA & Atomic Redis Lua Scripts — *Coding: LC #362 Design Hit Counter / Rate Limiter* `(~30 min (19m read · 11m code))`
 - [x] **[Day 29](https://aharita.github.io/playbook27/day-29.html):** Distributed Unique IDs (Snowflake & UUIDv7), Clock Skew & Tail-Latency Budgets — *Coding: LC #155 Min Stack & LC #622 Design Circular Queue* `(~35 min (20m read · 15m code))`

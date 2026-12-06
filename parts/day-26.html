@@ -1,6 +1,6 @@
-<article id="day-26" tabindex="-1" data-part="3" data-nav="Day 26 · Idempotency Keys &amp; Double-Entry Ledgers" data-time="~40 min (20m read · 20m code)" class="space-y-10">
+<article id="day-26" tabindex="-1" data-part="3" data-nav="Day 26 · Idempotency Keys &amp; Double-Entry Ledgers" data-time="~50 min (30m read · 20m code)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 26 of 90 · Part III: Transactions, Consensus &amp; Stateful Design · ~20 min reading + ~20 min coding (~40 min total)</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 26 of 90 · Part III: Transactions, Consensus &amp; Stateful Design · ~30 min reading + ~20 min coding (~50 min total)</p>
     <h2 class="day-heading font-bold">Exactly-Once Semantics Myth: Atomic Idempotency Keys, Double-Entry Ledgers &amp; Webhook Deduplication</h2>
     <p class="text-[var(--muted-foreground)]">
       Learn why true network "exactly-once delivery" is impossible, implement Stripe-grade atomic idempotency keys with payload fingerprinting, build immutable zero-sum double-entry financial ledgers that survive audits and retries, harden webhook ingestion against replays, and master <code class="inline-code">O(1)</code> swap-with-last randomized sets.
@@ -8,7 +8,7 @@
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~20 Min Reading / ~20 Min Coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~30 Min Reading / ~20 Min Coding</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Effectively-Once = At-Least-Once Delivery + Atomic Idempotent Receiver:</strong> Because a network can always drop an ACK after a database commits, callers <em>must</em> retry—and receivers <em>must</em> make duplicate executions harmless inside one ACID transaction.</li>
       <li><strong class="text-[var(--foreground)]">Idempotency keys need a 3-state machine + payload hash:</strong> Guard concurrent in-flight retries (<code class="inline-code">409 Conflict</code>), cache exact responses on completion, and reject reused keys carrying different amounts/bodies (<code class="inline-code">422</code>).</li>
@@ -96,9 +96,9 @@
       </p>
       <ol class="list-decimal pl-5 space-y-2">
         <li><strong class="text-[var(--foreground)]">Trap 1 — Concurrent Double-Click Race:</strong> Two identical requests carrying <code class="inline-code">Key: k-99</code> arrive 3ms apart. Both run <code class="inline-code">SELECT</code> before either finishes, so both execute the payment! <strong class="text-[var(--foreground)]">Fix:</strong> Atomically claim the key first via <code class="inline-code">INSERT INTO idempotency_keys (org_id, key, req_hash, status) VALUES (..., 'IN_PROGRESS') ON CONFLICT DO NOTHING</code>. If a concurrent retry arrives while <code class="inline-code">status = 'IN_PROGRESS'</code>, immediately return HTTP <code class="inline-code">409 Conflict</code> (with <code class="inline-code">Retry-After: 1</code>) so the caller retries cleanly once Attempt 1 completes.</li>
-        <li><strong class="text-[var(--foreground)]">Trap 2 — Reused Key With Mutated Payload:</strong> A client bug accidentally reuses yesterday's idempotency key <code class="inline-code">k-99</code> for a brand-new $500 purchase instead of the original $50 purchase. Blindly returning the cached $50 receipt silently hides a $450 discrepancy! <strong class="text-[var(--foreground)]">Fix:</strong> Store <code class="inline-code">SHA-256(canonical_request_body)</code> alongside the key; if an incoming retry matches the key but has a different hash, return HTTP <code class="inline-code">422 Unprocessable Entity</code> immediately.</li>
+        <li><strong class="text-[var(--foreground)]">Trap 2 — Reused Key With Mutated Payload:</strong> A client bug accidentally reuses yesterday's idempotency key <code class="inline-code">k-99</code> for a brand-new $500 purchase instead of the original $50 purchase. Blindly returning the cached $50 receipt silently hides a $450 discrepancy! <strong class="text-[var(--foreground)]">Fix:</strong> Store <code class="inline-code">SHA-256(canonical_request_body)</code> alongside the key; if an incoming retry matches the key but has a different hash, return HTTP <code class="inline-code">422 Unprocessable Content</code> immediately. That is the code the IETF <code class="inline-code">Idempotency-Key</code> draft recommends; Stripe reports the same condition as an error of type <code class="inline-code">idempotency_error</code>.</li>
         <li><strong class="text-[var(--foreground)]">Trap 3 — Cross-Tenant Key Probing:</strong> Never key your table solely by <code class="inline-code">PRIMARY KEY (idempotency_key)</code>! Always enforce composite <code class="inline-code">PRIMARY KEY (org_id, idempotency_key)</code> so Tenant A cannot collide with or inspect Tenant B's cached payment response.</li>
-        <li><strong class="text-[var(--foreground)]">Trap 4 — Abandoned <code class="inline-code">IN_PROGRESS</code> Zombie Locks:</strong> If the API pod crashes (OOM kill) mid-request after marking <code class="inline-code">IN_PROGRESS</code> and before reaching <code class="inline-code">COMPLETED</code>, the key would lock the customer out forever unless protected by a short lease expiration (<code class="inline-code">locked_until = NOW() + INTERVAL '30 seconds'</code>) or durable step checkpoints (Stripe's recovery points / Temporal activities).</li>
+        <li><strong class="text-[var(--foreground)]">Trap 4 — Abandoned <code class="inline-code">IN_PROGRESS</code> Zombie Locks:</strong> If the API pod crashes (OOM kill) mid-request after marking <code class="inline-code">IN_PROGRESS</code> and before reaching <code class="inline-code">COMPLETED</code>, the key would lock the customer out forever unless protected by a short lease expiration (<code class="inline-code">locked_until = NOW() + INTERVAL '30 seconds'</code>) or durable step checkpoints (recovery points, as in Brandur Leach's Stripe-like Postgres design, or Temporal activities).</li>
       </ol>
     </div>
 
@@ -148,9 +148,42 @@
     </figure>
   </section>
 
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">3. One Transaction or Two: When <code class="inline-code">IN_PROGRESS</code> Is Actually Visible</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        The three-state machine in Figure 26.2 describes two different implementations, and an interviewer will ask which one you mean. The difference is whether the work behind the key can be finished inside one database transaction.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">All the work is local: one transaction, and no request ever sees IN_PROGRESS</h4>
+      <p>
+        Listing 26.1 posts ledger rows in the same database as the key, so it claims the key, writes the entries and stores the response in a single transaction. An uncommitted row is invisible to other sessions. When a duplicate arrives 3ms later, its <code class="inline-code">INSERT ... ON CONFLICT DO NOTHING</code> does not return immediately: it waits on the first transaction's uncommitted unique-index entry. If the first transaction commits, the duplicate's insert returns zero rows, it reads the finished row and replays the stored response. If the first transaction rolls back, the claim vanishes with it and the duplicate proceeds as the first attempt. There is no window in which a second request can observe <code class="inline-code">IN_PROGRESS</code>, so this design needs neither a <code class="inline-code">409</code> branch nor a lease, and a crashed pod cannot leave a stuck key behind. Prefer it whenever it is possible. Its one cost is that a duplicate holds a connection while it waits, which is why the transaction must stay short.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">The work calls another system: two transactions, a lease and a downstream key</h4>
+      <p>
+        A card charge cannot run inside your transaction, and holding a transaction open across a network call to a gateway pins a connection and row locks for seconds. So the handler works in phases:
+      </p>
+      <ol class="list-decimal pl-5 space-y-1.5">
+        <li><strong class="text-[var(--foreground)]">Claim and commit.</strong> Insert the key as <code class="inline-code">IN_PROGRESS</code> with <code class="inline-code">locked_until</code> a little longer than the request timeout, and commit. From this moment other requests can see the claim, and a duplicate gets <code class="inline-code">409 Conflict</code> with <code class="inline-code">Retry-After</code>.</li>
+        <li><strong class="text-[var(--foreground)]">Call the gateway with a key derived from yours.</strong> Send the provider's own idempotency key, for example your key plus the step name. This is what makes the next point safe.</li>
+        <li><strong class="text-[var(--foreground)]">Record the outcome and commit.</strong> Write the business rows and the response, and set <code class="inline-code">COMPLETED</code>, in a second transaction.</li>
+      </ol>
+      <p>
+        A crash between phases 1 and 3 leaves a committed <code class="inline-code">IN_PROGRESS</code> row. When <code class="inline-code">locked_until</code> passes, the next retry may take the claim over, but it does not know whether the gateway was charged. It must not start again from nothing and must not give up: it repeats the gateway call with the same derived key, and the gateway returns the original result instead of charging twice. A <strong class="text-[var(--foreground)]">recovery point</strong> column generalises this to several steps: each completed step commits its name, and a retry resumes from the last one recorded. Durable execution engines (Day 24) give you the same thing without the table.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">What the stored response should and should not contain</h4>
+      <ul class="list-disc pl-5 space-y-1.5">
+        <li><strong class="text-[var(--foreground)]">Store outcomes of executed requests, including failures.</strong> Stripe saves the status code and body of the first request once execution has begun, and a retry with the same key returns that saved response even when it was a <code class="inline-code">500</code>. A declined card stays declined for that key; the client needs a new key to try a new card.</li>
+        <li><strong class="text-[var(--foreground)]">Do not store rejections that happened before execution.</strong> A request that fails validation, or that conflicts with one still running, executed nothing. Stripe does not save a result for those, so the client can fix the request and reuse the key.</li>
+        <li><strong class="text-[var(--foreground)]">Keys expire, so retries need a shorter horizon.</strong> Stripe may remove keys once they are at least 24 hours old, and a key reused after that is treated as a new request. A client that retries for longer than the server remembers can double-charge. Give the client a retry budget well inside the retention period and partition the key table by day so old keys are dropped cheaply.</li>
+        <li><strong class="text-[var(--foreground)]">Generate the key at the user's intent, not per HTTP attempt.</strong> One tap on Pay creates one key, which is persisted on the device before the first send so that it survives an app restart. A key minted inside the retry loop deduplicates nothing.</li>
+        <li><strong class="text-[var(--foreground)]">Hash a canonical form.</strong> Two JSON bodies with the same fields in a different order are the same request. Sort keys, or hash the parsed and validated parameters, so that a harmless serialisation change is not reported as a payload mismatch. Listing 26.1 hashes the entries in the order sent, which is acceptable only because its callers build that array deterministically.</li>
+      </ul>
+    </div>
+  </section>
+
   <!-- SECTION 3 -->
   <section class="space-y-4">
-    <h3 class="section-heading font-bold">3. Immutable Double-Entry Ledger Accounting &amp; Hardened Webhooks</h3>
+    <h3 class="section-heading font-bold">4. Immutable Double-Entry Ledger Accounting &amp; Hardened Webhooks</h3>
     <div class="measure space-y-3 text-[var(--muted-foreground)]">
       <p>
         Whenever an interview asks you to design a payments engine, marketplace wallet, gift-card system, or inventory tracking ledger, never propose a single mutable column <code class="inline-code">UPDATE accounts SET balance = balance - 100</code> as your source of truth. If a bug or partial retry corrupts that single integer, you have <strong class="text-[var(--foreground)]">zero forensic audit trail</strong> explaining where the $100 vanished!
@@ -288,7 +321,7 @@
 
     <div tabindex="0" role="region" aria-labelledby="t262-cap" class="table-wrapper">
       <table class="book-table">
-        <caption id="t262-cap">Table 26.2. Idempotency Key Edge Cases &amp; Expected HTTP Status Codes (Stripe API Standard).</caption>
+        <caption id="t262-cap">Table 26.2. Idempotency Key Edge Cases &amp; Expected HTTP Status Codes (IETF Idempotency-Key Draft Conventions).</caption>
         <thead>
           <tr>
             <th scope="col">Retry Scenario</th>
@@ -309,7 +342,7 @@
           </tr>
           <tr>
             <th scope="row">Key reused with <em>different</em> payload hash</th>
-            <td data-label="Status"><code class="inline-code">422 Unprocessable</code></td>
+            <td data-label="Status"><code class="inline-code">422 Unprocessable Content</code></td>
             <td data-label="Action">Reject loudly; flag client-side key-generation bug</td>
           </tr>
           <tr>
@@ -349,8 +382,8 @@ export async function postDoubleEntryTransfer(
   return db.withTransaction(async (tx) =&gt; {
     // 2. Atomic claim of (org_id, idempotency_key)
     const claim = await tx.query(
-      `INSERT INTO idempotency_keys (org_id, key, req_hash, status, locked_until)
-       VALUES ($1, $2, $3, 'IN_PROGRESS', NOW() + INTERVAL '30 seconds')
+      `INSERT INTO idempotency_keys (org_id, key, req_hash, status)
+       VALUES ($1, $2, $3, 'IN_PROGRESS')
        ON CONFLICT (org_id, key) DO NOTHING
        RETURNING key`,
       [orgId, idempotencyKey, reqHash]
@@ -358,17 +391,14 @@ export async function postDoubleEntryTransfer(
 
     if (claim.rowCount === 0) {
       const existing = await tx.queryOne(
-        `SELECT req_hash, status, response_status, response_body
+        `SELECT req_hash, response_status, response_body
          FROM idempotency_keys WHERE org_id = $1 AND key = $2`,
         [orgId, idempotencyKey]
       );
       if (existing.req_hash !== reqHash) {
         return { status: 422, body: { error: "IDEMPOTENCY_PAYLOAD_MISMATCH" } };
       }
-      if (existing.status === "COMPLETED") {
-        return { status: existing.response_status, body: existing.response_body };
-      }
-      return { status: 409, body: { error: "REQUEST_IN_PROGRESS" } };
+      return { status: existing.response_status, body: existing.response_body };
     }
 
     // 3. Deterministic sorted row locks on cached balances (prevents deadlocks, Day 22!)
@@ -403,11 +433,45 @@ export async function postDoubleEntryTransfer(
     </div>
   </section>
 
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">5. Ledger and Webhook Details Interviewers Ask Next</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Refusing an overdraft inside the same transaction</h4>
+      <p>
+        A zero-sum check proves that money was not created. It does not prove the payer had it. For accounts that must not go negative, make the balance update conditional (<code class="inline-code">UPDATE account_balances SET balance_cents = balance_cents + $1 WHERE ... AND balance_cents + $1 &gt;= 0</code>) and roll the whole transfer back when it touches zero rows, or put a <code class="inline-code">CHECK (balance_cents &gt;= 0)</code> constraint on those accounts and let the database refuse. Reading the balance first and deciding in application code is the lost-update race from Day 22.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Pending and posted amounts</h4>
+      <p>
+        A card authorization reserves money that has not moved yet, and it can be captured for less, or released. Ledgers model this with two balances per account, pending and posted, and a two-step transfer: create it as pending, then post it or void it. Available funds are the posted balance minus pending debits. Without this, a design either lets customers spend held money twice or records movements that never happened and must be reversed.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">One currency per account, and rounding that still sums to zero</h4>
+      <p>
+        An account holds one currency, and a transfer sums to zero within each currency. A conversion is two legs through exchange accounts with the rate recorded, never a single entry pair in mixed units. When a fee or split does not divide evenly, compute the shares in integer cents and assign the leftover cents by a fixed rule (for example, largest remainder first). Rounding each share independently is how a three-way split of 100 cents becomes 99.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">The hot account</h4>
+      <p>
+        Every sale credits the platform fee account, so the cached-balance row for that one account is locked by every transaction, and throughput falls to what a single row lock allows. Common answers are to keep no synchronous cached balance for such accounts and derive it from the entries asynchronously, or to split the account into many sub-accounts chosen by hash and sum them when reading. Customer accounts keep their synchronous balance because they are the ones that need the overdraft check.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Reconciliation is part of the design</h4>
+      <p>
+        Two checks run on a schedule. Internally, every transaction's entries sum to zero and every cached balance equals the sum of its entries. Externally, the ledger's view of each processor account matches the processor's settlement report line by line. Differences go to a queue that a person works through, and are fixed with new entries, never by editing old ones.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Webhooks: what the provider promises</h4>
+      <ul class="list-disc pl-5 space-y-1.5">
+        <li><strong class="text-[var(--foreground)]">Retries last for days.</strong> Stripe retries a failed live-mode delivery with exponential backoff for up to three days. A handler that was down for an afternoon receives the backlog later, so duplicates and old events are normal traffic.</li>
+        <li><strong class="text-[var(--foreground)]">Order is not guaranteed.</strong> Stripe says so directly, and advises against using the event's <code class="inline-code">created</code> time to order events or to detect duplicates. Deduplicate by event id. For state, treat the event as a signal and fetch the current object from the API, or compare a version on the object, so that a late <code class="inline-code">updated</code> cannot overwrite a newer state.</li>
+        <li><strong class="text-[var(--foreground)]">The webhook can arrive before your own write.</strong> You call the API to create a payment, and the event reaches your endpoint before your request handler has committed the row that the event refers to. Upsert on the provider's object id, or return a non-2xx status so the provider retries.</li>
+        <li><strong class="text-[var(--foreground)]">Verify the raw bytes.</strong> The signature covers the body exactly as sent. A framework that parses JSON and re-serialises it changes the bytes and every verification fails, so capture the raw body before any middleware touches it.</li>
+        <li><strong class="text-[var(--foreground)]">Rotate secrets with an overlap.</strong> Accept signatures from both the old and the new secret during a rotation window, then retire the old one.</li>
+      </ul>
+    </div>
+  </section>
+
   <!-- SECTION 4: 20% CODING BLOCK -->
   <section class="space-y-5 pt-4 border-t border-[var(--border)]">
     <div class="measure space-y-2">
       <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~20 Minutes</p>
-      <h3 class="section-heading font-bold">4. Stateful Design #6: Swap-With-Last Trick (<code class="inline-code">Insert Delete GetRandom O(1)</code>, LC #380)</h3>
+      <h3 class="section-heading font-bold">6. Stateful Design #6: Swap-With-Last Trick (<code class="inline-code">Insert Delete GetRandom O(1)</code>, LC #380)</h3>
       <p class="text-[var(--muted-foreground)]">
         <strong class="text-[var(--foreground)]">Insert Delete GetRandom O(1) (LC #380)</strong> is one of the highest-frequency practical design prompts at Meta, Amazon, and Uber (it powers uniform load-balancer endpoint sampling and active-connection pools!). A hash set supports <code class="inline-code">O(1)</code> insert and delete, but cannot pick a uniform random element in <code class="inline-code">O(1)</code>; a dynamic array supports <code class="inline-code">O(1)</code> random indexing, but deleting from the middle takes <code class="inline-code">O(n)</code> shifting!
       </p>
@@ -494,19 +558,23 @@ class RandomizedSet:
 
   <!-- SECTION 5: RAPID RETENTION CHECK -->
   <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
-    <h3 class="section-heading font-bold">5. 3-Minute Rapid Retention Check</h3>
+    <h3 class="section-heading font-bold">7. 3-Minute Rapid Retention Check</h3>
     <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Why is hashing the request payload (<code class="inline-code">req_hash</code>) mandatory on an idempotency key table?</strong> If a buggy caller accidentally reuses an earlier idempotency key with a different dollar amount or destination account, comparing hashes catches the bug (<code class="inline-code">422</code>) instead of silently replaying the wrong receipt.</li>
       <li><strong class="text-[var(--foreground)]">Why do double-entry ledgers ban <code class="inline-code">UPDATE</code> and <code class="inline-code">DELETE</code> on posted rows?</strong> Immutable zero-sum entries (<code class="inline-code">SUM == 0</code> in integer cents) guarantee a complete cryptographic/financial audit trail where every error or refund is explicitly recorded as a linked reversing transaction.</li>
       <li><strong class="text-[var(--foreground)]">Why should a webhook handler verify HMAC + insert into an inbox table and return <code class="inline-code">200 OK</code> BEFORE running business logic?</strong> Slow synchronous processing triggers the sender's 5–10s retry timeout, multiplying webhook duplicates and cascading load onto your API.</li>
       <li><strong class="text-[var(--foreground)]">In LC #380, what bug occurs if you run <code class="inline-code">del self.idx[val]</code> BEFORE <code class="inline-code">self.idx[last] = pos</code>?</strong> When deleting the tail element itself (<code class="inline-code">val == last</code>), assigning <code class="inline-code">self.idx[last] = pos</code> afterward silently resurrects the deleted element inside the map pointing to an out-of-bounds index!</li>
+      <li><strong class="text-[var(--foreground)]">In a handler that claims the key and does all its work in one transaction, what does a concurrent duplicate see?</strong> Nothing until the first transaction ends: its insert waits on the uncommitted unique-index entry, then either replays the committed response or, after a rollback, runs as the first attempt. A visible <code class="inline-code">IN_PROGRESS</code> state, the <code class="inline-code">409</code> and the lease exist only when the claim is committed separately, which is required when the work calls an external system.</li>
+      <li><strong class="text-[var(--foreground)]">A retry takes over an expired <code class="inline-code">IN_PROGRESS</code> claim after a crash. How does it avoid charging the card twice?</strong> It repeats the gateway call with the same downstream idempotency key derived from the original key, so the gateway returns the first result. It then records the outcome and completes the key.</li>
     </ol>
   </section>
 
   <section class="refs-box measure space-y-2 text-sm text-[var(--muted-foreground)]">
     <h3 class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">Optional Further Reading</h3>
     <ul class="list-disc pl-5 space-y-1">
-      <li><a href="https://stripe.com/blog/idempotency" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Stripe Engineering — Designing Robust and Predictable APIs With Idempotency</a> — Canonical reference for 3-state idempotency keys and recovery points.</li>
+      <li><a href="https://stripe.com/blog/idempotency" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Stripe Engineering — Designing Robust and Predictable APIs With Idempotency</a> — Why keys, retries, exponential backoff and jitter belong together.</li>
+      <li><a href="https://brandur.org/idempotency-keys" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Brandur Leach — Implementing Stripe-like Idempotency Keys in Postgres</a> — Source of the recovery-point and atomic-phase design for requests that call external services.</li>
+      <li><a href="https://datatracker.ietf.org/doc/draft-ietf-httpapi-idempotency-key-header/" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">IETF HTTPAPI — The Idempotency-Key HTTP Header Field (Internet-Draft)</a> — Where the 400 / 409 / 422 conventions in Table 26.2 come from.</li>
       <li><a href="https://www.moderntreasury.com/journal/accounting-for-developers-part-i" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Modern Treasury — Accounting for Developers</a> — Practical guide to immutable double-entry database schemas.</li>
     </ul>
   </section>
