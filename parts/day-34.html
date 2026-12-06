@@ -1,16 +1,16 @@
-<article id="day-34" tabindex="-1" data-part="4" data-nav="Day 34 · Blueprint #4: Global Payment Ledger" data-time="~50 min (25m read · 25m code)" class="space-y-10">
+<article id="day-34" tabindex="-1" data-part="4" data-nav="Day 34 · Blueprint #4: Global Payment Ledger" data-time="~50 min (26m read · 25m code)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 34 of 90 · Part IV: Classic Scale Architectures &amp; Trees · ~25 min reading + ~25 min coding (~50 min total)</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 34 of 90 · Part IV: Classic Scale Architectures &amp; Trees · ~26 min reading + ~25 min coding (~50 min total)</p>
     <h2 class="day-heading font-bold">Blueprint #4: Multi-Region Payment Ledger &amp; Settlement Engine (Double-Entry ACID, Split-Plane Ledgers, Reconciliation &amp; PCI)</h2>
     <p class="text-[var(--muted-foreground)]">
-      Master Stripe, Square, and Adyen's flagship staff-level architecture round: immutable double-entry accounting in integer minor units, defeating hot platform-account lock contention, 2026 split-plane ledger engines (TigerBeetle vs. managed payment ops control planes), PCI DSS v4.0 tokenization boundaries, automated 3-way T+0/T+1 reconciliation, and Lowest Common Ancestor tree traversals.
+      Master Stripe, Square, and Adyen's flagship staff-level architecture round: immutable double-entry accounting in integer minor units, defeating hot platform-account lock contention, 2026 split-plane ledger engines (TigerBeetle vs. managed payment ops control planes), PCI DSS v4.0.1 tokenization boundaries, automated 3-way T+0/T+1 reconciliation, and Lowest Common Ancestor tree traversals.
     </p>
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~25 Min Reading / ~25 Min Coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~26 Min Reading / ~25 Min Coding</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
-      <li><strong class="text-[var(--foreground)]">Never store money as floating-point or mutable balance rows:</strong> Represent currency in integer minor units (or fixed-precision 128-bit integers for sub-cent FX/crypto) and enforce immutable double-entry journal entries where <code class="inline-code">SUM(debits) == SUM(credits)</code> per currency on every atomic commit—correct mistakes solely via compensating reversing entries.</li>
+      <li><strong class="text-[var(--foreground)]">Never store money as floating-point, or only as a mutable balance row:</strong> Represent currency in integer minor units (or fixed-precision 128-bit integers for sub-cent FX/crypto) and enforce immutable double-entry journal entries where <code class="inline-code">SUM(debits) == SUM(credits)</code> per currency on every atomic commit—correct mistakes solely via compensating reversing entries.</li>
       <li><strong class="text-[var(--foreground)]">Solve the Hot Account Bottleneck proactively:</strong> A single <code class="inline-code">platform_fee_revenue</code> account locked on every checkout caps Postgres throughput at ~800 TPS; shard hot omnibus accounts into N sub-accounts (e.g., <code class="inline-code">fee_shard_00..63</code>) or adopt a deterministic batching engine like TigerBeetle (1M+ TPS via strict Viewstamped Replication).</li>
       <li><strong class="text-[var(--foreground)]">Split-plane architecture is the 2026 fintech standard:</strong> Keep high-velocity financial state transitions in a narrow, fixed-schema ledger core while offloading complex customer metadata, ACH/FedNow/RTP/stablecoin routing, compliance checks, and webhook retries to an asynchronous payment control plane.</li>
       <li><strong class="text-[var(--foreground)]">Isolate PCI Cardholder Data Environment (CDE) at the edge:</strong> Tokenize PANs directly from browser/SDK into an isolated PCI Vault so your core ledger, Kafka topics, logs, and analytics warehouse never touch raw card numbers.</li>
@@ -27,7 +27,7 @@
     <ul class="list-disc pl-5 space-y-1.5">
       <li><strong class="text-[var(--foreground)]">Scale &amp; Latency Targets:</strong> Support <strong>100M daily payment intents</strong> (~1,200 avg TPS, <strong>15,000 peak TPS</strong> during Black Friday / holiday drops across 30+ currencies). Each checkout generates a multi-leg journal entry (average 4 legs: customer receivable, merchant payable, platform fee, sales tax), yielding <strong>60,000 ledger lines/sec</strong> at peak. Checkout authorization p99 must stay under <strong>450 ms</strong> (of which 250–350 ms belongs to external card networks/PSPs, leaving strictly <strong>&lt; 80 ms internal budget</strong> for tokenization, fraud check, idempotency, and ledger hold!).</li>
       <li><strong class="text-[var(--foreground)]">Storage Math &amp; 7-Year Compliance Retention:</strong> At 60,000 peak lines/sec (~5,000 avg lines/sec = 432M rows/day) with ~200 bytes per immutable ledger entry + indexes, raw daily growth is <strong>~86 GB/day (~31 TB/year, ~220 TB over a mandatory 7-year SOX/tax retention window)</strong>. You cannot keep 220 TB inside hot SSD B-trees forever: partition ledger tables strictly by time (<code class="inline-code">posted_at</code> monthly/weekly partitions), compute verified period-end balance snapshots, and tier cold partitions beyond 180 days onto immutable WORM S3 Parquet/Iceberg storage.</li>
-      <li><strong class="text-[var(--foreground)]">Zero-Sum Accounting &amp; Consistency Invariant:</strong> Every monetary movement is strictly <strong>ACID Serializable (or Strict Serializable)</strong> within its shard, strictly <strong>immutable</strong> (no <code class="inline-code">UPDATE</code> or <code class="inline-code">DELETE</code> grants on the ledger role), and <strong>idempotent</strong> end-to-end across client retries, internal workers, and external payment rails (building directly on Day 26's atomic idempotency ledger).</li>
+      <li><strong class="text-[var(--foreground)]">Zero-Sum Accounting &amp; Consistency Invariant:</strong> Every monetary movement is strictly <strong>ACID Serializable (or Strict Serializable)</strong> in effect within its shard (Listing 34.1 gets there by locking every account row it reads, not by raising the isolation level), strictly <strong>immutable</strong> (no <code class="inline-code">UPDATE</code> or <code class="inline-code">DELETE</code> grants on <code class="inline-code">ledger_journals</code> / <code class="inline-code">ledger_entries</code>; the only mutable row is the cached <code class="inline-code">posted_balance</code>, updated in the same transaction and rebuildable from the entries), and <strong>idempotent</strong> end-to-end across client retries, internal workers, and external payment rails (building directly on Day 26's atomic idempotency ledger).</li>
       <li><strong class="text-[var(--foreground)]">Multi-Region Constraint (Why Active-Active Writes Break Money):</strong> Never propose blind multi-master active-active writes to the same merchant wallet across US-East and EU-Central—async conflict resolution (LWW) lets a fraudster spend the same $10,000 balance simultaneously in two regions before replication converges! Partition account ownership cleanly into <strong class="text-[var(--foreground)]">Home Regions / Financial Cells</strong> (e.g., US-domiciled merchants write to US consensus cells; EU merchants write to EU cells for GDPR + PSD2 compliance), using cross-region synchronous Quorum (Spanner / CockroachDB) or local Raft/VSR clusters with RPO=0 standby failover.</li>
     </ul>
   </section>
@@ -49,7 +49,7 @@
 
       <!-- PCI Zone Dashed Box -->
       <rect x="10" y="12" width="132" height="106" rx="8" fill="color-mix(in srgb, var(--error) 8%, var(--card))" stroke="var(--error)" stroke-width="1.3" stroke-dasharray="4 3" />
-      <text x="76" y="29" text-anchor="middle" fill="var(--error)" font-size="9.5" font-weight="700">PCI DSS v4.0 CDE</text>
+      <text x="76" y="29" text-anchor="middle" fill="var(--error)" font-size="9.5" font-weight="700">PCI DSS v4.0.1 CDE</text>
       <rect x="22" y="40" width="108" height="34" rx="5" fill="var(--content)" stroke="var(--error)" />
       <text x="76" y="55" text-anchor="middle" fill="var(--foreground)" font-size="9.5" font-weight="700">Card Vault</text>
       <text x="76" y="68" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">PAN &rarr; pm_tok_9x</text>
@@ -187,7 +187,7 @@
         </thead>
         <tbody>
           <tr>
-            <th scope="row">PostgreSQL (<code class="inline-code">SERIALIZABLE</code> + Sub-Shards)</th>
+            <th scope="row">PostgreSQL (Sorted Row Locks + Sub-Shards)</th>
             <td data-label="Throughput">5K–25K TPS with 64-way fee sub-sharding &amp; sorted lock order</td>
             <td data-label="Trade-Off">Familiar SQL &amp; team skills; needs careful VACUUM &amp; partition hygiene</td>
             <td data-label="Best Fit">90% of SaaS/fintechs up to ~$10B/yr GMV</td>
@@ -285,7 +285,7 @@
         Your internal database can be 100% strictly serializable and your system will <em>still</em> lose money if you mishandle the boundary with external banks and PSPs. Consider the classic <strong>3 AM Ambiguous Timeout</strong>: your Payment Orchestrator sends a <code class="inline-code">POST /charges</code> request to Adyen or Stripe with <code class="inline-code">Idempotency-Key: pay_019a...</code>, and the TCP socket resets after 30 seconds. Did the customer's card get charged? <em>You do not know.</em> Never immediately flip the order to <code class="inline-code">FAILED</code> and ask the user to retry with a brand-new key—that creates a double charge! Instead, transition the internal payment intent to <code class="inline-code">UNCERTAIN_PENDING</code>, enqueue an async status-polling worker (Temporal activity with exponential backoff) calling the PSP's idempotent lookup endpoint using the exact same key, and only mark <code class="inline-code">FAILED</code> once the PSP explicitly confirms non-execution or the authorization window definitively lapses.
       </p>
       <p>
-        Because external banking rails (ACH NACHA files, Visa/Mastercard clearing batches, SWIFT wires, and even instant rails like FedNow/RTP) operate asynchronously across multi-day settlement windows with unexpected interchange fees, bank rejects (ACH return codes like <code class="inline-code">R01 Insufficient Funds</code> arriving T+2!), and FX spreads, every production payment engine requires an automated <strong class="text-[var(--foreground)]">3-Way Reconciliation Engine</strong> (Figure 34.4):
+        Because external banking rails (ACH NACHA files, Visa/Mastercard clearing batches, SWIFT wires) operate asynchronously across multi-day settlement windows with unexpected interchange fees, bank rejects (ACH return codes like <code class="inline-code">R01 Insufficient Funds</code> arriving T+2!), and FX spreads, and because even instant rails like FedNow/RTP, which settle each payment at once and irrevocably, can still time out with the outcome unknown, every production payment engine requires an automated <strong class="text-[var(--foreground)]">3-Way Reconciliation Engine</strong> (Figure 34.4):
       </p>
       <ul class="list-disc pl-5 space-y-1.5">
         <li><strong class="text-[var(--foreground)]">Leg 1 (Internal Ledger Truth):</strong> What our double-entry ledger believes we authorized, captured, refunded, and owe to merchants.</li>
@@ -367,7 +367,7 @@
           </tr>
           <tr>
             <th scope="row">ACH / SEPA Direct Debit</th>
-            <td data-label="Finality">Batch T+1 to T+3; Late returns (<code class="inline-code">R01/R10</code>) up to 60d</td>
+            <td data-label="Finality">Batch T+1 to T+3; returns: <code class="inline-code">R01</code> (NSF) within 2 banking days, unauthorized-debit returns (<code class="inline-code">R07/R10</code>) up to 60d</td>
             <td data-label="Failure">Duplicate NACHA file upload sends payroll twice!</td>
             <td data-label="Mitigation">SHA-256 batch-hash dedup lock + mandatory 2-person approval above threshold</td>
           </tr>
@@ -423,7 +423,7 @@ export async function postDoubleEntryJournal(
 
   const client = await db.connect();
   try {
-    await client.query("BEGIN ISOLATION LEVEL SERIALIZABLE");
+    await client.query("BEGIN");
 
     // 2. Atomic Idempotency Gate: return existing journal on network retry
     const inserted = await client.query(
@@ -468,8 +468,8 @@ export async function postDoubleEntryJournal(
         [journalId, leg.accountId, leg.direction, leg.amountMinor.toString(), params.currency]
       );
       await client.query(
-        `UPDATE ledger_accounts SET posted_balance = $1 WHERE account_id = $2`,
-        [nextBal.toString(), leg.accountId]
+        `UPDATE ledger_accounts SET posted_balance = $1 WHERE account_id = $2 AND currency = $3`,
+        [nextBal.toString(), leg.accountId, params.currency]
       );
     }
 
@@ -491,12 +491,12 @@ export async function postDoubleEntryJournal(
     </div>
 
     <div class="measure space-y-4 text-[var(--muted-foreground)]">
-      <h4 class="font-bold text-[var(--foreground)] text-lg">2.3 PCI DSS v4.0 Scope Minimization &amp; Principal Interview Follow-Ups</h4>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">2.3 PCI DSS v4.0.1 Scope Minimization &amp; Principal Interview Follow-Ups</h4>
       <p>
-        In Big Tech and fintech design reviews, security architecture separates Senior candidates from Staff/EM hires. If your API Gateway receives raw Primary Account Numbers (PANs) and CVVs directly from a merchant's backend, <strong class="text-[var(--foreground)]">every load balancer, Kubernetes node, tracing collector, and log aggregator in your VPC enters PCI DSS v4.0 Audit Scope</strong>—costing hundreds of thousands of dollars annually in QSA audits, HSM hardware, and engineering velocity drag. Instead, embed a hosted client iframe/SDK that transmits card credentials directly to a tiny, zero-dependency <strong class="text-[var(--foreground)]">Card Vault CDE</strong> (using envelope encryption + KMS HSMs as covered in Day 19) and returns an opaque single-use or network-tokenized handle (<code class="inline-code">pm_tok_...</code>). Even better: adopt <strong class="text-[var(--foreground)]">Network Tokens</strong> (Visa/Mastercard token requestors) rather than locking tokens strictly inside one PSP, so your Orchestrator can fail over seamlessly from Stripe to Adyen during a regional PSP outage without forcing users to re-enter cards!
+        In Big Tech and fintech design reviews, security architecture separates Senior candidates from Staff/EM hires. If your API Gateway receives raw Primary Account Numbers (PANs) and CVVs directly from a merchant's backend, <strong class="text-[var(--foreground)]">every load balancer, Kubernetes node, tracing collector, and log aggregator in your VPC enters PCI DSS v4.0.1 Audit Scope</strong>—costing hundreds of thousands of dollars annually in QSA audits, HSM hardware, and engineering velocity drag. Instead, embed a hosted client iframe/SDK that transmits card credentials directly to a tiny, zero-dependency <strong class="text-[var(--foreground)]">Card Vault CDE</strong> (using envelope encryption + KMS HSMs as covered in Day 19) and returns an opaque single-use or network-tokenized handle (<code class="inline-code">pm_tok_...</code>). Even better: adopt <strong class="text-[var(--foreground)]">Network Tokens</strong> (Visa/Mastercard token requestors) rather than locking tokens strictly inside one PSP, so your Orchestrator can fail over seamlessly from Stripe to Adyen during a regional PSP outage without forcing users to re-enter cards!
       </p>
       <p>
-        Expect two classic closing probes from interviewers: <strong class="text-[var(--foreground)]">(1) How do you prevent rounding leakage on percentage splits (e.g., 2.9% fee on $10.01 = 29.029 cents)?</strong> Standardize one deterministic rounding policy (Banker's Round-Half-to-Even or Round-Half-Up) documented in the ledger contract, compute the fee leg first as an integer, and assign the exact remainder (<code class="inline-code">gross - fee - tax</code>) to the merchant leg—never compute all legs independently and hope they sum to gross! <strong class="text-[var(--foreground)]">(2) How do you handle PostgreSQL <code class="inline-code">40001</code> serialization failures under peak checkout load?</strong> Because our <code class="inline-code">postDoubleEntryJournal</code> function is protected by an atomic idempotency key and sorted lock ordering, retry <code class="inline-code">40001</code> transparently with short jittered backoff (5–25 ms, max 3 retries) at the application boundary while exporting retry-rate metrics to trigger automated fee-shard expansion before p99 degrades.
+        Expect two classic closing probes from interviewers: <strong class="text-[var(--foreground)]">(1) How do you prevent rounding leakage on percentage splits (e.g., 2.9% fee on $10.01 = 29.029 cents)?</strong> Standardize one deterministic rounding policy (Banker's Round-Half-to-Even or Round-Half-Up) documented in the ledger contract, compute the fee leg first as an integer, and assign the exact remainder (<code class="inline-code">gross - fee - tax</code>) to the merchant leg—never compute all legs independently and hope they sum to gross! <strong class="text-[var(--foreground)]">(2) Which isolation level does the posting transaction use, and what happens under peak checkout load?</strong> Listing 34.1 runs at PostgreSQL's default <code class="inline-code">READ COMMITTED</code> and takes sorted <code class="inline-code">FOR UPDATE</code> locks on every account it touches. A transaction that waits for a lock re-reads the latest committed balance when it gets it, so waiters queue and each sees the true balance, which is the behaviour the hot-account analysis assumes. Under <code class="inline-code">REPEATABLE READ</code> or <code class="inline-code">SERIALIZABLE</code> the same waiter would abort with <code class="inline-code">40001</code> ("could not serialize access due to concurrent update") the moment the row it waited for had changed, turning every collision on a hot account into a retry. If a wider invariant ever requires <code class="inline-code">SERIALIZABLE</code>, retry <code class="inline-code">40001</code> with short jittered backoff at the application boundary, cap the attempts, and export the retry rate so that fee-shard expansion is triggered before p99 degrades.
       </p>
     </div>
   </section>
