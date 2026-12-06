@@ -1,6 +1,6 @@
-<article id="day-13" tabindex="-1" data-part="2" data-nav="Day 13 · Replication Lag &amp; Read-Your-Writes" data-time="~30 min (20m read · 10m code)" class="space-y-10">
+<article id="day-13" tabindex="-1" data-part="2" data-nav="Day 13 · Replication Lag &amp; Read-Your-Writes" data-time="~55 min (45m read · 12m code)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 13 of 90 · Part II: Storage, Replication, Sharding &amp; Systems · ~20 min reading + ~10 min coding (~30 min total)</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 13 of 90 · Part II: Storage, Replication, Sharding &amp; Systems · ~45 min reading + ~12 min coding (~55 min total)</p>
     <h2 class="day-heading font-bold">Single-Leader Replication, WAL &amp; Logical Streams, Lag Anomalies &amp; Failover Hazards</h2>
     <p class="text-[var(--muted-foreground)]">
       Bridge single-database application intuition to replicated cloud clusters: dissect synchronous vs. semi-sync vs. async replication, physical WAL vs. logical CDC streams, the three user-facing replication lag bugs (and LSN watermark fixes), split-brain failover traps, and rotated-array minimum binary search.
@@ -8,7 +8,7 @@
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~20 Min Reading / ~10 Min Coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~45 Min Reading / ~12 Min Coding</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Never run 100% synchronous replication across all replicas:</strong> One slow or dead follower halts every write; Big Tech uses <strong>semi-synchronous</strong> (1 sync standby in-region for RPO=0 + async read replicas) or storage quorums.</li>
       <li><strong class="text-[var(--foreground)]">Logical replication unlocks zero-downtime upgrades:</strong> Physical WAL replication couples storage byte-for-byte to one major Postgres version; logical CDC streams row-level mutations across versions and into Kafka/sync engines.</li>
@@ -124,7 +124,7 @@
           </tr>
           <tr>
             <th scope="row">Storage Quorum (Aurora / Spanner)</th>
-            <td data-label="RPO">0 across AZ (4/6 storage nodes)</td>
+            <td data-label="RPO">0 across AZ (Aurora: 4 of 6 storage copies; Spanner: a Paxos majority of voting replicas)</td>
             <td data-label="Latency">Low (parallel quorum wait, hides 1–2 slow nodes)</td>
             <td data-label="Risk">Cloud vendor coupling &amp; cross-AZ I/O pricing</td>
           </tr>
@@ -133,9 +133,87 @@
     </div>
   </section>
 
+  <!-- SECTION: COMMIT DIAL -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">2. What a Commit Actually Waits For: The <code class="inline-code">synchronous_commit</code> Dial</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        "Sync or async" sounds like one switch. In Postgres it is two settings that work together, and knowing both lets you answer the follow-up question every interviewer asks: <strong class="text-[var(--foreground)]">what exactly had happened to my write when the client saw success?</strong>
+      </p>
+      <p>
+        <code class="inline-code">synchronous_standby_names</code> says <strong class="text-[var(--foreground)]">which</strong> standbys count and how many must answer. <code class="inline-code">synchronous_commit</code> says <strong class="text-[var(--foreground)]">how far</strong> the commit record must have travelled before the client is told. The second one has five levels, listed in Table 13.2 from weakest to strongest.
+      </p>
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="tbl-13-commit" class="table-wrapper">
+      <table class="book-table">
+        <caption id="tbl-13-commit">Table 13.2. The five levels of Postgres <code class="inline-code">synchronous_commit</code>, from weakest to strongest.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Level</th>
+            <th scope="col">The Client Hears Success After</th>
+            <th scope="col">What You Can Lose</th>
+            <th scope="col">Typical Use</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row"><code class="inline-code">off</code></th>
+            <td data-label="The Client Hears Success After">Nothing is awaited; the WAL is flushed shortly afterwards in the background</td>
+            <td data-label="What You Can Lose">The last few hundred milliseconds of commits on a crash (at most three times <code class="inline-code">wal_writer_delay</code>). The database stays consistent</td>
+            <td data-label="Typical Use">Clickstream, logs, sessions: data you can afford to lose a moment of</td>
+          </tr>
+          <tr>
+            <th scope="row"><code class="inline-code">local</code></th>
+            <td data-label="The Client Hears Success After">The WAL is flushed to the primary's own disk</td>
+            <td data-label="What You Can Lose">Anything not yet shipped if the primary is lost</td>
+            <td data-label="Typical Use">A single transaction that opts out of waiting for the standby</td>
+          </tr>
+          <tr>
+            <th scope="row"><code class="inline-code">remote_write</code></th>
+            <td data-label="The Client Hears Success After">The standby has received the record and handed it to its operating system</td>
+            <td data-label="What You Can Lose">The commit, only if the primary is lost and the standby's machine also crashes before flushing</td>
+            <td data-label="Typical Use">A cheaper wait when standby disks are slow</td>
+          </tr>
+          <tr>
+            <th scope="row"><code class="inline-code">on</code> (default)</th>
+            <td data-label="The Client Hears Success After">The standby has flushed the record to its disk</td>
+            <td data-label="What You Can Lose">Nothing on the loss of one node</td>
+            <td data-label="Typical Use">The normal setting for transactional data</td>
+          </tr>
+          <tr>
+            <th scope="row"><code class="inline-code">remote_apply</code></th>
+            <td data-label="The Client Hears Success After">The standby has replayed the record, so queries there can see it</td>
+            <td data-label="What You Can Lose">Nothing, and a read on that standby now sees the write</td>
+            <td data-label="Typical Use">Read-your-writes on a synchronous standby, at the price of waiting for replay</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Two details in that table matter in practice. First, the setting can be changed <strong class="text-[var(--foreground)]">per transaction</strong>. A service can run with <code class="inline-code">on</code> by default and issue <code class="inline-code">SET LOCAL synchronous_commit = off</code> inside the transaction that writes an audit breadcrumb, so only the writes that need the guarantee pay for it. Second, with no standby named in <code class="inline-code">synchronous_standby_names</code>, every level except <code class="inline-code">off</code> means the same thing: a local flush.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Choosing How Many Standbys Must Answer</h4>
+      <p>
+        <code class="inline-code">synchronous_standby_names</code> accepts two forms. <code class="inline-code">FIRST 1 (s1, s2)</code> is priority-based: the commit waits for <code class="inline-code">s1</code>, and <code class="inline-code">s2</code> only takes over if <code class="inline-code">s1</code> disconnects. <code class="inline-code">ANY 1 (s1, s2)</code> is quorum-based: the commit returns as soon as either one answers. The quorum form is what gives you the tail-latency benefit of Figure 13.1, because a single slow standby no longer sets the pace. <code class="inline-code">ANY 2 (s1, s2, s3)</code> keeps three copies on every commit and survives the loss of two machines.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">What Happens When the Synchronous Standby Disappears</h4>
+      <p>
+        Here two popular databases behave in opposite ways, and it is a favourite trap. <strong class="text-[var(--foreground)]">Postgres waits.</strong> If no listed standby is connected, commits hang until one returns. Durability is kept and availability is lost, so a single-standby setup is in practice less available than a lone primary. <strong class="text-[var(--foreground)]">MySQL semisynchronous replication gives up.</strong> After a timeout it quietly reverts to asynchronous replication and returns to semisynchronous when a replica catches up. Availability is kept and the zero-loss promise silently lapses for a while.
+      </p>
+      <p>
+        Neither default is wrong. They pick different sides of the same trade. The production answer for Postgres is to list at least two candidates with <code class="inline-code">ANY 1</code>, or to let the failover manager maintain the list for you. Patroni's synchronous mode does this: it rewrites <code class="inline-code">synchronous_standby_names</code> as standbys come and go, and it refuses to promote a standby that was not synchronous at the moment the primary failed. For MySQL, the answer is an alert on the status variable that reports whether semisynchronous replication is still active, because a silent fallback is a silent change in your recovery point.
+      </p>
+      <p>
+        One more precision point. A commit that is waiting for a standby has <strong class="text-[var(--foreground)]">already been written locally</strong>. If the client gives up and disconnects, the transaction is still committed on the primary and will replicate later. "The request timed out" therefore never means "the write did not happen", which is the reason idempotency keys (Day 8) remain necessary even with synchronous replication.
+      </p>
+    </div>
+  </section>
+
   <!-- SECTION 2 -->
   <section class="measure space-y-4 text-[var(--muted-foreground)]">
-    <h3 class="section-heading font-bold text-[var(--foreground)]">2. Replication Log Internals: Physical WAL vs. Logical CDC Streams</h3>
+    <h3 class="section-heading font-bold text-[var(--foreground)]">3. Replication Log Internals: Physical WAL vs. Logical CDC Streams</h3>
     <p>
       How do mutations physically travel from Leader to Followers? Understanding the three replication log formats separates teams who suffer 4-hour maintenance windows during major database upgrades from teams who execute <strong class="text-[var(--foreground)]">zero-downtime blue/green Postgres upgrades and real-time event pipelines</strong>:
     </p>
@@ -198,9 +276,48 @@
     <figcaption><strong>Figure 13.2.</strong> Operational caution on Postgres Logical Slots: if a downstream consumer crashes and stops acknowledging LSNs, the replication slot pins WAL files on the primary until disk hits 100%! Always set <code class="inline-code">max_slot_wal_keep_size</code> and alert on slot lag.</figcaption>
   </figure>
 
+  <!-- SECTION: LOGICAL IN PRACTICE -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">4. Logical Replication in Practice: Limits, Slots and the Upgrade Runbook</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Logical replication is the tool behind zero-downtime upgrades and change data capture, and its sharp edges are well documented. A design that names them is far more convincing than one that only says "we will use CDC".
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">What Does Not Travel</h4>
+      <ul class="list-disc pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]">Schema changes.</strong> DDL is not replicated. An <code class="inline-code">ALTER TABLE</code> must be applied on both sides by your migration tooling. Apply additive changes to the subscriber first, so that rows arriving with a new column always have somewhere to land.</li>
+        <li><strong class="text-[var(--foreground)]">Sequences.</strong> The values in an identity column are copied as part of each row, but the sequence that generates them does not advance on the subscriber. After a switchover, the new primary would hand out IDs that already exist. Current Postgres can resynchronize sequences with <code class="inline-code">ALTER SUBSCRIPTION ... REFRESH SEQUENCES</code> when the publisher is version 19 or later. On older publishers you set each sequence by hand to a value safely above the table's maximum. This step is the one most often forgotten in upgrade runbooks.</li>
+        <li><strong class="text-[var(--foreground)]">Rows without an identity.</strong> To replicate an <code class="inline-code">UPDATE</code> or <code class="inline-code">DELETE</code>, the subscriber must be able to find the row. That needs a primary key or another declared replica identity. A table with neither can replicate inserts only.</li>
+      </ul>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Replication Slots: The Bookmark That Can Fill a Disk</h4>
+      <p>
+        A <strong class="text-[var(--foreground)]">replication slot</strong> is a bookmark the primary keeps for each consumer. It records how far that consumer has read, and the primary keeps every WAL file after that point. This is what makes a consumer able to reconnect and resume without losing a change. It is also the outage in Figure 13.2: a consumer that stops reading pins WAL forever, because <code class="inline-code">max_slot_wal_keep_size</code> defaults to <code class="inline-code">-1</code>, which means unlimited.
+      </p>
+      <p>
+        Three guards belong in every deployment. Set <code class="inline-code">max_slot_wal_keep_size</code> to a size the disk can afford, and accept that a slot which falls further behind is invalidated and its consumer must take a fresh snapshot. Set <code class="inline-code">idle_replication_slot_timeout</code> so that slots nobody has connected to for a long time are invalidated on their own. Alert on the retained bytes per slot well before either limit, because rebuilding a large consumer from a snapshot can take hours.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Slots and Failover</h4>
+      <p>
+        For years a logical slot lived only on the primary. After a failover it was gone, and every CDC consumer had to start again from a full snapshot. Postgres now has <strong class="text-[var(--foreground)]">failover slots</strong>. A slot created with the <code class="inline-code">failover</code> option is copied to standbys that set <code class="inline-code">sync_replication_slots</code>, so a consumer can reconnect to the promoted node and continue. One more setting, <code class="inline-code">synchronized_standby_slots</code>, closes the remaining gap: it makes logical senders wait until the named physical standbys have received a change before handing it to consumers. Without it, a consumer could be ahead of the standby that is about to become primary, and would hold events the new primary has never seen.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">The Major-Version Upgrade Runbook</h4>
+      <ol class="list-decimal pl-5 space-y-2">
+        <li>Build the new cluster on the new version and load the schema only.</li>
+        <li>Create a publication on the old primary and a subscription on the new one. The initial table copy runs while production stays live.</li>
+        <li>Wait for lag to fall to near zero. Keep all DDL frozen, or apply it to both sides.</li>
+        <li>Rehearse. Run read traffic and the test suite against the new cluster, and compare row counts and checksums on the large tables.</li>
+        <li>Cut over: stop writes on the old primary, wait until the subscriber has replayed the final LSN, synchronize sequences, and point the application at the new cluster. Writes are paused for seconds.</li>
+        <li>Keep a way back. Reverse the direction of replication so the old cluster follows the new one until you are confident. Without this step a problem found an hour later has no rollback.</li>
+      </ol>
+      <p>
+        Managed services package this sequence as a "blue/green deployment". The mechanics underneath are the same, and so are the limits above. Knowing them is what lets you judge whether the managed button fits your schema.
+      </p>
+    </div>
+  </section>
+
   <!-- SECTION 3 -->
   <section class="space-y-4">
-    <h3 class="section-heading font-bold">3. The 3 Replication Lag Anomalies (And How to Eliminate Them in Production)</h3>
+    <h3 class="section-heading font-bold">5. The 3 Replication Lag Anomalies (And How to Eliminate Them in Production)</h3>
     <div class="measure space-y-3 text-[var(--muted-foreground)]">
       <p>
         In calm steady state, async read replicas lag behind the leader by 5–20 milliseconds—invisible to humans. During a bulk backfill, index creation, or traffic spike, lag stretches to 3–30 seconds. The moment read traffic hits lagging followers without application-level guarantees, users encounter three jarring anomalies that erode trust immediately:
@@ -256,7 +373,7 @@
 
     <div tabindex="0" role="region" aria-labelledby="t132-cap" class="table-wrapper">
       <table class="book-table">
-        <caption id="t132-cap">Table 13.2. Production Patterns for Implementing Read-Your-Writes Across Single and Multiple Devices.</caption>
+        <caption id="t132-cap">Table 13.3. Production Patterns for Implementing Read-Your-Writes Across Single and Multiple Devices.</caption>
         <thead>
           <tr>
             <th scope="col">RYW Strategy</th>
@@ -267,7 +384,7 @@
         <tbody>
           <tr>
             <th scope="row">Time-Window Primary Pinning</th>
-            <td data-label="How">Store <code class="inline-code">last_write_ts</code> in session/cookie; route reads to Primary for 5–10s after any write (Rails default multi-DB pattern)</td>
+            <td data-label="How">Store <code class="inline-code">last_write_ts</code> in session/cookie; route reads to Primary for a fixed window after any write (the Rails multi-database pattern; Rails defaults to 2 seconds and many teams raise it to 5–10s)</td>
             <td data-label="Trade-Offs">Trivial to implement; fails if replica lag spikes past 10s during a heavy batch job</td>
           </tr>
           <tr>
@@ -331,9 +448,71 @@ export class ReadYourWritesRouter {
     </div>
   </section>
 
+  <!-- SECTION: MEASURING LAG -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">6. Where Lag Comes From, How to Measure It and How to Wait It Out</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        "Replica lag" is a single word for three different delays. The primary's <code class="inline-code">pg_stat_replication</code> view reports them separately for every standby, and each points at a different cause.
+      </p>
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="tbl-13-lag" class="table-wrapper">
+      <table class="book-table">
+        <caption id="tbl-13-lag">Table 13.4. The three lag measurements in <code class="inline-code">pg_stat_replication</code> and what each one tells you.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Column</th>
+            <th scope="col">Time Until the Standby Has</th>
+            <th scope="col">When It Is the Large One, Suspect</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row"><code class="inline-code">write_lag</code></th>
+            <td data-label="Time Until the Standby Has">Received the WAL and written it to its operating system</td>
+            <td data-label="When It Is the Large One, Suspect">The network: a saturated link, a cross-region hop, or a primary generating WAL faster than the link carries it</td>
+          </tr>
+          <tr>
+            <th scope="row"><code class="inline-code">flush_lag</code></th>
+            <td data-label="Time Until the Standby Has">Flushed it to durable storage</td>
+            <td data-label="When It Is the Large One, Suspect">The standby's disk: slower volumes than the primary, or a noisy neighbour</td>
+          </tr>
+          <tr>
+            <th scope="row"><code class="inline-code">replay_lag</code></th>
+            <td data-label="Time Until the Standby Has">Applied it, so queries can see the change</td>
+            <td data-label="When It Is the Large One, Suspect">Replay itself: one process applies changes that many sessions produced in parallel, or a long query on the standby is blocking replay</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+
+      <p>
+        The last row deserves attention because it surprises people. A primary executes writes on many cores at once. A physical standby applies the resulting WAL <strong class="text-[var(--foreground)]">serially</strong>. Under a write-heavy burst, such as a backfill or a bulk delete, the standby can receive everything promptly and still fall seconds behind on replay.
+      </p>
+      <p>
+        Read queries on the standby can also hold replay back. If replay needs to remove a row version that a running query can still see, Postgres must choose. It pauses replay for up to <code class="inline-code">max_standby_streaming_delay</code> (30 seconds by default) and then cancels the query. A reporting query on a replica can therefore make every other reader of that replica stale. Turning on <code class="inline-code">hot_standby_feedback</code> avoids the cancellations by telling the primary which rows the standby still needs, and the cost moves to the primary, where vacuum is held back and tables bloat (Day 11). The clean answer is to give long analytical queries their own replica, so their conflicts never touch the replicas that serve users.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Measure in Bytes and in Time</h4>
+      <p>
+        Lag in bytes is the distance between the primary's current LSN and the standby's replayed LSN. Lag in time is what users feel. Track both. On an idle database, time-based lag computed from the last replayed transaction keeps growing even though the replica is fully caught up, simply because nothing new has arrived. Byte lag of zero settles that false alarm.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">A Third Option: Wait on the Replica</h4>
+      <p>
+        The router in Listing 13.1 makes a binary choice: the replica is fresh enough, or the read goes to the primary. Under a lag spike that choice sends <strong class="text-[var(--foreground)]">all</strong> recently-writing users to the primary at the same moment, which is exactly when the primary is busiest.
+      </p>
+      <p>
+        Postgres 19 adds a gentler option. On the standby, <code class="inline-code">WAIT FOR LSN '0/1A4F8B0' WITH (TIMEOUT '200ms', NO_THROW)</code> blocks until the standby has replayed that position, and returns a status of <code class="inline-code">success</code> or <code class="inline-code">timeout</code>. The read path becomes: take the user's watermark, wait briefly on the replica, read there on success, and fall back to the primary only on timeout. Most lag is a few tens of milliseconds, so most reads stay on replicas and the primary sees only the stragglers. On earlier versions the same idea is implemented in the application by polling <code class="inline-code">pg_last_wal_replay_lsn()</code>.
+      </p>
+      <p>
+        Whichever mechanism you choose, state the <strong class="text-[var(--foreground)]">fallback budget</strong> in the design: the share of reads allowed to reach the primary. If the primary cannot absorb that share during a lag spike, the replicas are not adding capacity. They are hiding a capacity problem until the worst possible moment.
+      </p>
+    </div>
+  </section>
+
   <!-- SECTION 4 -->
   <section class="measure space-y-4 text-[var(--muted-foreground)]">
-    <h3 class="section-heading font-bold text-[var(--foreground)]">4. Automated Leader Failover &amp; The Split-Brain Data Corruption Trap</h3>
+    <h3 class="section-heading font-bold text-[var(--foreground)]">7. Automated Leader Failover &amp; The Split-Brain Data Corruption Trap</h3>
     <p>
       Handling a follower outage is trivial: remove it from the read pool, repair disk, replay WAL from its last checkpoint, and re-admit it. Handling a <strong class="text-[var(--foreground)]">Leader failure</strong> is notoriously treacherous—and a classic Google/Amazon reliability probe: <em>"Your primary database stopped answering health checks for 15 seconds. What can go catastrophically wrong during automated failover?"</em>
     </p>
@@ -343,7 +522,7 @@ export class ReadYourWritesRouter {
       <li><strong class="text-[var(--foreground)]">Async Data Discard &amp; Auto-Increment Collision:</strong> If Follower B lacked the last 2 seconds of async WAL from old Leader A, promoting B discards those writes—and worse, if B reuses primary-key IDs (e.g., <code class="inline-code">order_id = 9001</code>) that were already cached in Redis or published to Stripe/Kafka under Leader A, downstream systems cross-wire two different customers' orders!</li>
     </ol>
     <p>
-      <strong class="text-[var(--foreground)]">How Big Tech prevents Split-Brain:</strong> Use a consensus-backed failover manager (Patroni + etcd/Consul, or Raft inside Aurora/CockroachDB) that enforces <strong class="text-[var(--foreground)]">strict lease timeouts</strong>, monotonic <strong class="inline-code">fencing epochs</strong> rejected by storage nodes (Day 23), and <strong class="text-[var(--foreground)]">STONITH ("Shoot The Other Node In The Head")</strong>—terminating or revoking network/storage access of the deposed primary <em>before</em> opening writes on the newly promoted leader.
+      <strong class="text-[var(--foreground)]">How Big Tech prevents Split-Brain:</strong> Use a consensus-backed failover manager (Patroni + etcd/Consul, or the Raft groups built into CockroachDB, TiDB and YugabyteDB; Aurora gets the same effect from storage-quorum epochs) that enforces <strong class="text-[var(--foreground)]">strict lease timeouts</strong>, monotonic <strong class="inline-code">fencing epochs</strong> rejected by storage nodes (Day 23), and <strong class="text-[var(--foreground)]">STONITH ("Shoot The Other Node In The Head")</strong>—terminating or revoking network/storage access of the deposed primary <em>before</em> opening writes on the newly promoted leader.
     </p>
   </section>
 
@@ -399,11 +578,53 @@ export class ReadYourWritesRouter {
     <figcaption><strong>Figure 13.4.</strong> Never trust a process to fence itself solely on local wall-clock timers; the downstream storage layer or proxy must enforce monotonic epochs (e.g., rejecting Epoch 4 once Epoch 5 exists).</figcaption>
   </figure>
 
+  <!-- SECTION: FAILOVER TIMELINE -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">8. The Failover Timeline: Where the Seconds Go</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        "Automatic failover" still means an outage. Its length is your <strong class="text-[var(--foreground)]">Recovery Time Objective (RTO)</strong>, and it is the sum of four phases you can reason about one by one. The numbers below use Patroni's documented defaults: a leader lease (<code class="inline-code">ttl</code>) of 30 seconds, a control loop (<code class="inline-code">loop_wait</code>) of 10 seconds and a <code class="inline-code">retry_timeout</code> of 10 seconds.
+      </p>
+      <ol class="list-decimal pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]">Detection.</strong> The primary holds a lease in the consensus store and renews it on every loop. When the primary dies, nothing happens until the lease runs out. That takes up to 30 seconds, and it is deliberate: a shorter lease turns every long checkpoint or brief network stall into a failover.</li>
+        <li><strong class="text-[var(--foreground)]">Election.</strong> The standbys see the lease is free on their next loop. Each compares its replayed LSN with the others, and the most advanced healthy one takes the lease. A standby further behind than <code class="inline-code">maximum_lag_on_failover</code> does not stand. This phase takes a few seconds.</li>
+        <li><strong class="text-[var(--foreground)]">Promotion.</strong> The winner finishes replaying the WAL it has received, starts a new timeline and begins accepting writes. Usually a few seconds, longer if there is a replay backlog.</li>
+        <li><strong class="text-[var(--foreground)]">Client reconnection.</strong> Applications must find the new primary. This phase is often the longest, and the database team does not own it.</li>
+      </ol>
+      <p>
+        Add these and an unplanned failover with default settings interrupts writes for roughly 30 to 60 seconds. A planned switchover is much faster because nobody waits for a lease to expire. The settings are tied together by a rule Patroni documents: <code class="inline-code">loop_wait + 2 × retry_timeout</code> must not exceed <code class="inline-code">ttl</code>. Shortening the lease to get a better RTO means shortening the other two as well, and accepting more false alarms.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">How the Old Primary Is Kept Out</h4>
+      <p>
+        The lease protects you only if the old primary stops writing when its lease expires. A healthy process demotes itself. A frozen one cannot, and when it thaws it may write before it notices the time. This is why Patroni can arm a <strong class="text-[var(--foreground)]">watchdog</strong>: a kernel or hardware timer that resets the whole machine if the agent stops feeding it, set by default to fire 5 seconds before the lease runs out. The node is guaranteed to be gone before anyone else can hold the lease.
+      </p>
+      <p>
+        Storage-level designs fence in a different place. Aurora keeps six copies of the data across three zones and needs four of them to accept a write. Each writer carries an epoch number, and storage nodes refuse a request stamped with an older epoch. A deposed writer can be alive and convinced it is the leader, and it still cannot change a byte. This is the strongest form of fencing because it does not depend on the old leader's cooperation or on its clock (Day 23 returns to fencing tokens).
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Getting Clients to the New Primary</h4>
+      <ul class="list-disc pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]">DNS.</strong> Simple, and limited by the record's time to live and by clients and connection pools that cache a resolved address for as long as a connection stays open.</li>
+        <li><strong class="text-[var(--foreground)]">A proxy that asks the cluster.</strong> HAProxy or a similar proxy health-checks each node's Patroni REST endpoint, which reports whether that node is currently the primary. Traffic moves within one health-check interval, and old connections are cut instead of lingering.</li>
+        <li><strong class="text-[var(--foreground)]">Multi-host connection strings.</strong> The driver is given every node and told to connect only to one that accepts writes (<code class="inline-code">target_session_attrs=read-write</code> in libpq). No extra infrastructure, and every client must be configured correctly.</li>
+      </ul>
+      <p>
+        In all three cases the application sees dropped connections and failed transactions during the gap. A service that retries with backoff and uses idempotency keys turns a failover into a brief latency spike. One that does not turns it into user-visible errors and duplicate writes.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Bringing the Old Primary Back</h4>
+      <p>
+        The deposed primary may hold transactions that never reached the new one. Its history has forked, so it cannot simply start following. <code class="inline-code">pg_rewind</code> finds the point where the two timelines diverged and copies back only the blocks that changed after it, which is far faster than rebuilding the node from a backup. It works only if the cluster runs with data checksums, which current Postgres enables by default at <code class="inline-code">initdb</code>, or with <code class="inline-code">wal_log_hints</code> turned on. Check this before the day you need it.
+      </p>
+      <p>
+        The transactions that existed only on the old primary are the realized cost of asynchronous replication. Before rewinding, save that divergent WAL. For a ledger or an order system someone must review what was acknowledged to customers and then lost. This is also the fix for the ID collision described above: generate identifiers that do not depend on a single node's counter, such as UUIDv7, or leave a deliberate gap in every sequence on promotion.
+      </p>
+    </div>
+  </section>
+
   <!-- SECTION 5: 20% CODING BLOCK -->
   <section class="space-y-5 pt-4 border-t border-[var(--border)]">
     <div class="measure space-y-2">
-      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~10 Minutes</p>
-      <h3 class="section-heading font-bold">5. Binary Search Mastery #2: Pivot-Boundary Invariant (<code class="inline-code">Find Minimum in Rotated Sorted Array</code>, LC #153)</h3>
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~12 Minutes</p>
+      <h3 class="section-heading font-bold">9. Binary Search Mastery #2: Pivot-Boundary Invariant (<code class="inline-code">Find Minimum in Rotated Sorted Array</code>, LC #153)</h3>
       <p class="text-[var(--muted-foreground)]">
         Yesterday you searched for an arbitrary <code class="inline-code">target</code> in a rotated array (LC #33). Today's companion problem—<strong class="text-[var(--foreground)]">Find Minimum in Rotated Sorted Array (LC #153)</strong>—teaches the cleanest <code class="inline-code">while lo &lt; hi</code> convergence template in binary search.
       </p>
@@ -414,6 +635,12 @@ export class ReadYourWritesRouter {
         <li>If <code class="inline-code">nums[mid] &gt; nums[hi]</code>: <code class="inline-code">mid</code> sits on the elevated left cliff, so the drop-off minimum MUST lie strictly to the right &rarr; <code class="inline-code">lo = mid + 1</code>.</li>
         <li>Otherwise (<code class="inline-code">nums[mid] &lt;= nums[hi]</code>): <code class="inline-code">mid</code> sits on the right sorted slope, so the minimum is <code class="inline-code">mid</code> itself or somewhere to its left &rarr; <code class="inline-code">hi = mid</code> (keep <code class="inline-code">mid</code> in bounds!).</li>
       </ul>
+      <p class="text-[var(--muted-foreground)]">
+        Read the loop as a <strong class="text-[var(--foreground)]">boundary search</strong>, the most reusable shape in binary search. Define the predicate "<code class="inline-code">nums[i] <= nums[-1]</code>". Across a rotated array it is false for the whole left run and true from the minimum onward, so the answer is the first index where it turns true. Comparing against <code class="inline-code">nums[hi]</code> is that predicate with a moving right edge. Seeing it this way means you can rebuild the code from the invariant instead of memorizing which side gets the <code class="inline-code">+ 1</code>.
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        Expect the follow-up: <strong class="text-[var(--foreground)]">what if duplicates are allowed?</strong> (LC #154). When <code class="inline-code">nums[mid] == nums[hi]</code> you can no longer tell which side the minimum is on: <code class="inline-code">[3, 3, 1, 3]</code> and <code class="inline-code">[3, 1, 3, 3]</code> look the same from those two positions. The only safe move is <code class="inline-code">hi -= 1</code>, which discards one copy of a value that still exists at <code class="inline-code">mid</code>. Correctness holds, and the worst case becomes O(n) on an array of equal values. Say that bound aloud before the interviewer asks.
+      </p>
     </div>
 
     <div>
@@ -481,12 +708,14 @@ export class ReadYourWritesRouter {
 
   <!-- SECTION 6: RAPID RETENTION CHECK -->
   <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
-    <h3 class="section-heading font-bold">6. 3-Minute Rapid Retention Check</h3>
+    <h3 class="section-heading font-bold">10. 3-Minute Rapid Retention Check</h3>
     <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Why does semi-synchronous replication (1 sync standby + async replicas) beat both fully sync and fully async for Tier-0 databases?</strong> Fully sync halts writes if any single replica stalls; fully async loses committed writes on leader crash; semi-sync guarantees RPO=0 across AZ failure for ~1ms RTT without letting slow read pools hurt write latency.</li>
       <li><strong class="text-[var(--foreground)]">What critical Postgres production outage can an abandoned Logical Replication Slot cause?</strong> Because Postgres retains WAL files until every active logical slot consumes them, a dead consumer fills the primary's disk to 100% unless protected by <code class="inline-code">max_slot_wal_keep_size</code> and slot-lag alerts.</li>
       <li><strong class="text-[var(--foreground)]">How does an LSN watermark beat a fixed 5-second primary-read window for Read-Your-Writes?</strong> If replica lag jumps to 18 seconds during an analytical burst, a 5-second cookie routes users back to stale followers prematurely; checking <code class="inline-code">replayed_lsn &gt;= user_min_lsn</code> stays 100% deterministic under any lag.</li>
       <li><strong class="text-[var(--foreground)]">In LC #153, why do we compare <code class="inline-code">nums[mid]</code> against <code class="inline-code">nums[hi]</code> instead of <code class="inline-code">nums[lo]</code>?</strong> On an unrotated array like <code class="inline-code">[1, 2, 3, 4]</code>, <code class="inline-code">nums[mid] &gt; nums[lo]</code> would mistakenly throw away the left half containing <code class="inline-code">1</code>; comparing against <code class="inline-code">nums[hi]</code> correctly moves <code class="inline-code">hi = mid</code>.</li>
+      <li><strong class="text-[var(--foreground)]">Your only synchronous standby loses power. What happens to writes on Postgres, and on MySQL semisynchronous replication?</strong> Postgres commits wait until a listed standby returns, so durability is kept and availability is lost unless you named several candidates with <code class="inline-code">ANY 1 (...)</code>. MySQL times out and silently continues asynchronously, so writes flow and the zero-loss guarantee is suspended until a replica catches up.</li>
+      <li><strong class="text-[var(--foreground)]">An unplanned failover took 50 seconds. Name the four phases that time was spent in.</strong> Detection (waiting for the leader lease to expire), election (the most advanced standby takes the lease), promotion (finish replay, new timeline) and client reconnection (DNS, proxy health checks or multi-host drivers).</li>
     </ol>
   </section>
 
