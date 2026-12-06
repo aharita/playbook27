@@ -1,18 +1,18 @@
-<article id="day-51" tabindex="-1" data-part="6" data-nav="Day 51 · PR Audit #1: Cache & Session Races" data-time="~30 min (18m read · 12m code)" class="space-y-10">
+<article id="day-51" tabindex="-1" data-part="6" data-nav="Day 51 · PR Audit #1: Cache & Session Races" data-time="~50 min (35m read · 13m code)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 51 of 90 · Part VI: Brownfield Reviews, Concurrency &amp; Intervals/Heaps · ~18 min reading + ~12 min coding (~30 min total)</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 51 of 90 · Part VI: Brownfield Reviews, Concurrency &amp; Intervals/Heaps · ~35 min reading + ~13 min coding (~50 min total)</p>
     <h2 class="day-heading font-bold">Live Code Review Workshop #1: Auditing a Distributed Cache &amp; Session Invalidation PR (Stale Reads, Races &amp; Memory Leaks)</h2>
     <p class="text-[var(--muted-foreground)]">
-      Master Google, Stripe, and Meta's high-signal Staff/EM Live PR Review round: dissecting a deceptively clean 45-line TypeScript caching PR hiding eight P0/P1 production disasters (cache-aside read/write interleaving, <code class="inline-code">KEYS *</code> Redis freezes, unbounded L1 Map leaks, stale session revocations, and cache stampedes) plus Interval Mastery (LC #56 &amp; LC #57).
+      Master Google, Stripe, and Meta's high-signal Staff/EM Live PR Review round: dissecting a deceptively clean 33-line TypeScript caching PR hiding ten P0/P1 production disasters (cache-aside read/write interleaving, <code class="inline-code">KEYS *</code> Redis freezes, unbounded L1 Map leaks, stale session revocations, and cache stampedes) plus Interval Mastery (LC #56 &amp; LC #57).
     </p>
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~18 Min Reading / ~12 Min Coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~35 Min Reading / ~13 Min Coding</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Never start a code review with formatting or naming nitpicks:</strong> In Google L6/L7 and EM PR-review loops, opening with variable renames while missing a P0 race condition or Redis O(N) freeze triggers an immediate down-level; sweep in strict severity order: <strong>Correctness/Races &rarr; Resource Leaks/Scale &rarr; Security/Privacy &rarr; Maintainability!</strong></li>
       <li><strong class="text-[var(--foreground)]">Cache-Aside writes create silent permanent stale poisons:</strong> If Thread A misses cache, reads DB v1, pauses during GC, while Thread B writes DB v2 and deletes the cache key, Thread A wakes up and overwrites Valkey with stale v1! Fix with versioned Lua compare-and-set (<code class="inline-code">v_new &gt; v_cached</code>) or bounded TTL + DB-first invalidation!</li>
-      <li><strong class="text-[var(--foreground)]">Spot the 3 AM Redis &amp; Node.js killers on sight:</strong> <code class="inline-code">redis.keys("sess:*")</code> blocks single-threaded Redis for seconds at 10M keys (use versioned user-epoch keys or <code class="inline-code">SCAN</code>!); an uncapped in-process <code class="inline-code">new Map()</code> L1 cache leaks heap until pods OOMKill every 6 hours; uniform TTLs cause synchronized thundering-herd DB collapses!</li>
+      <li><strong class="text-[var(--foreground)]">Spot the 3 AM Redis &amp; Node.js killers on sight:</strong> <code class="inline-code">redis.keys("sess:*")</code> blocks every other command on single-threaded Redis for about 0.4 s per call at 10M keys, going by the Redis docs' 40 ms per million keys (design keys so no search is needed, such as versioned user-epoch keys!); an uncapped in-process <code class="inline-code">new Map()</code> L1 cache leaks heap until pods OOMKill every 6 hours; uniform TTLs cause synchronized thundering-herd DB collapses!</li>
       <li><strong class="text-[var(--foreground)]">Session invalidation is a security boundary, not a convenience cache:</strong> Caching a user's <code class="inline-code">role: "ADMIN"</code> for 1 hour without checking a monotonic <code class="inline-code">user_auth_epoch</code> lets a terminated employee keep executing privileged API mutations for 59 minutes!</li>
       <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Intervals Mastery #1 — Sorting + Greedy Overlap Sweep (<em>Merge Intervals</em>, LC #56) and Single-Pass <code class="inline-code">O(n)</code> 3-Phase Insertion (<em>Insert Interval</em>, LC #57).</li>
     </ul>
@@ -82,16 +82,16 @@
 
   <!-- SECTION 2 -->
   <section class="space-y-5">
-    <h3 class="section-heading font-bold">2. Workshop Exercise: Audit This Flawed 45-Line Distributed Cache &amp; Session PR</h3>
+    <h3 class="section-heading font-bold">2. Workshop Exercise: Audit This Flawed 33-Line Distributed Cache &amp; Session PR</h3>
     <div class="measure space-y-3 text-[var(--muted-foreground)]">
       <p>
-        Before reading Table 51.1 below, spend <strong>4 quiet minutes reading Listing 51.1 line-by-line</strong> and see how many of the <strong class="text-[var(--foreground)]">8 real production defects</strong> you can spot independently! Every single bug in this diff has caused an actual Sev-1 outage in a major SaaS or Big Tech production environment.
+        Before reading Table 51.1 below, spend <strong>4 quiet minutes reading Listing 51.1 line-by-line</strong> and see how many of the <strong class="text-[var(--foreground)]">10 real production defects</strong> you can spot independently! Each one belongs to a class of bug that has caused real production incidents.
       </p>
     </div>
 
     <!-- Listing 51.1: The Flawed PR -->
     <div>
-      <p class="code-caption">Listing 51.1 · PR #4812 (FLAWED!) — src/auth/session-cache.ts — Spot All 8 Production Defects Before Reading the Audit Below!</p>
+      <p class="code-caption">Listing 51.1 · PR #4812 (FLAWED!) — src/auth/session-cache.ts — Spot All 10 Production Defects Before Reading the Audit Below!</p>
 <pre class="book-code"><code class="language-typescript">// PR #4812: "Add L1 + Redis session &amp; profile cache to cut Postgres load 80%"
 const localL1Cache = new Map&lt;string, { data: UserProfile; expiresAt: number }&gt;(); // BUG 1
 
@@ -142,7 +142,7 @@ export async function revokeUserSessionsAndRole(userId: string, newRole: string,
         <rect x="428" y="38" width="218" height="24" rx="4" fill="color-mix(in srgb, var(--error) 22%, var(--card))" stroke="var(--error)" stroke-width="1.6" /><text x="537" y="54" text-anchor="middle" fill="var(--error)" font-size="8" font-weight="700">4. SET v1 (STALE ADMIN 3600s!)</text>
 
         <text x="16" y="96" fill="var(--warning)" font-size="8.6" font-weight="700">Writer (T2):</text>
-        <rect x="234" y="80" width="96" height="24" rx="4" fill="color-mix(in srgb, var(--warning) 16%, var(--card))" stroke="var(--warning)" /><text x="282" y="96" text-anchor="middle" fill="var(--warning)" font-size="7.8" font-weight="700">2. DB v2 (USER)</text>
+        <rect x="234" y="80" width="96" height="24" rx="4" fill="color-mix(in srgb, var(--warning) 16%, var(--card))" stroke="var(--warning)" /><text x="282" y="96" text-anchor="middle" fill="var(--warning)" font-size="7.8" font-weight="700">2. DB v2 (VIEWER)</text>
         <rect x="334" y="80" width="88" height="24" rx="4" fill="color-mix(in srgb, var(--warning) 16%, var(--card))" stroke="var(--warning)" /><text x="378" y="96" text-anchor="middle" fill="var(--warning)" font-size="7.8" font-weight="700">3. DEL cache</text>
 
         <!-- Fix Banner -->
@@ -158,7 +158,7 @@ export async function revokeUserSessionsAndRole(userId: string, newRole: string,
     <figure class="book-figure">
       <svg viewBox="0 0 660 182" class="w-full h-auto" role="img" aria-labelledby="fig513-title fig513-desc">
         <title id="fig513-title">Figure 51.3: Unbounded L1 Map OOM Sawtooth &amp; Single-Pod Cache Invalidation Drift</title>
-        <desc id="fig513-desc">Left panel shows Node.js pod heap climbing linearly to 2 GB OOMKill every 6 hours because new Map() only checks expiresAt on read (never evicts cold expired keys!) -&gt; Fix: bounded LRU cache (max: 10,000 items, ttl: 15s). Right panel shows 20 stateless API pods: deleting localL1Cache on Pod #1 leaves Pods #2..#20 serving the fired admin's cached role for 5 full minutes!</desc>
+        <desc id="fig513-desc">Left panel shows Node.js pod heap climbing linearly to 2 GB OOMKill every 6 hours because new Map() only checks expiresAt on read (never evicts cold expired keys!) -&gt; Fix: bounded LRU cache (max: 10,000 items, ttl: 10s). Right panel shows 20 stateless API pods: deleting localL1Cache on Pod #1 leaves Pods #2..#20 serving the fired admin's cached role for 5 full minutes!</desc>
 
         <!-- Left: Unbounded Map OOM Sawtooth -->
         <rect x="10" y="14" width="312" height="154" rx="8" fill="color-mix(in srgb, var(--error) 8%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
@@ -203,7 +203,7 @@ export async function revokeUserSessionsAndRole(userId: string, newRole: string,
         <text x="161" y="58" text-anchor="middle" fill="var(--foreground)" font-size="8.2">Scans ALL 10,000,000 keys linearly</text>
         <text x="161" y="74" text-anchor="middle" fill="var(--foreground)" font-size="8.2">on Redis's single event thread!</text>
         <rect x="28" y="88" width="266" height="28" rx="4" fill="color-mix(in srgb, var(--error) 20%, var(--card))" stroke="var(--error)" />
-        <text x="161" y="106" text-anchor="middle" fill="var(--error)" font-size="8.2" font-weight="700">Freezes ENTIRE cluster 2–5 seconds!</text>
+        <text x="161" y="106" text-anchor="middle" fill="var(--error)" font-size="8.2" font-weight="700">Blocks ALL commands ~0.4 s per call!</text>
         <text x="161" y="140" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.9">Never allow KEYS * in production (disable via ACL!)</text>
 
         <rect x="330" y="14" width="320" height="146" rx="8" fill="color-mix(in srgb, var(--success) 9%, var(--card))" stroke="var(--success)" stroke-width="1.6" />
@@ -233,7 +233,7 @@ export async function revokeUserSessionsAndRole(userId: string, newRole: string,
           <tr>
             <th scope="row">#9 · <strong class="text-[var(--error)]">P0 Blocker</strong></th>
             <td data-label="Defect"><code class="inline-code">redis.keys("*:userId*")</code></td>
-            <td data-label="Blast Radius">Freezes single-threaded Redis 2–5s across entire company!</td>
+            <td data-label="Blast Radius">Blocks every command on that Redis for ~0.4 s per call at 10M keys, and in a cluster it only searches one node!</td>
             <td data-label="Fix">Use O(1) monotonic <code class="inline-code">INCR auth_epoch:{uid}</code> (or per-user session SET)</td>
           </tr>
           <tr>
@@ -283,11 +283,11 @@ export async function revokeUserSessionsAndRole(userId: string, newRole: string,
         <tbody>
           <tr>
             <td data-label="Anti-Pattern"><em>"Why on earth would you use <code class="inline-code">KEYS *</code>? Everyone knows that kills Redis. Fix this."</em></td>
-            <td data-label="High-Trust"><em>"<strong>[P0 Blocker]</strong> <code class="inline-code">redis.keys()</code> runs in O(N) on Redis's single thread—at our 10M-key prod volume this will pause the cluster for ~3s. Let's swap to an O(1) <code class="inline-code">INCR auth_epoch:{uid}</code> key suffix so revocation invalidates everything cleanly without scanning!"</em></td>
+            <td data-label="High-Trust"><em>"<strong>[P0 Blocker]</strong> <code class="inline-code">redis.keys()</code> runs in O(N) on Redis's single thread—at our 10M-key prod volume each call will hold up every other command for roughly 0.4 s. Let's swap to an O(1) <code class="inline-code">INCR auth_epoch:{uid}</code> key suffix so revocation invalidates everything cleanly without scanning!"</em></td>
           </tr>
           <tr>
             <td data-label="Anti-Pattern"><em>"Nit: rename <code class="inline-code">l1</code> to <code class="inline-code">localCacheEntry</code>. Also fix the race condition."</em></td>
-            <td data-label="High-Trust"><em>"Great initiative cutting Postgres read load! I flagged 3 P0 safety items (Redis <code class="inline-code">KEYS</code>, DB-before-cache order, and <code class="inline-code">SELECT *</code> PII projection) + 1 P1 bounded LRU fix. Happy to pair for 10 min on the Lua CAS helper if useful!"</em></td>
+            <td data-label="High-Trust"><em>"Great initiative cutting Postgres read load! I flagged 4 P0 safety items (Redis <code class="inline-code">KEYS</code>, DB-before-cache order, <code class="inline-code">SELECT *</code> PII projection, and the 5-minute L1 role cache that only one pod invalidates) + 2 P1 items (bounded LRU; tenant prefix, Redis timeout, singleflight and TTL jitter). Happy to pair for 10 min on the Lua CAS helper if useful!"</em></td>
           </tr>
         </tbody>
       </table>
@@ -304,21 +304,211 @@ export async function revokeUserSessionsAndRole(userId: string, newRole: string,
     </div>
   </section>
 
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">3. The Hardened Version, the Reasoning Behind Each Fix, and How to Deliver the Review</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Three Orders for the Write Path, and Why Only One Is Safe</h4>
+        <p>
+          Listing 51.1 deletes the cache entry and then updates the database. Any reader that arrives between the two steps misses the cache, reads the old row, and writes it back for an hour. The window is the full duration of the database write, so under load this happens routinely.
+        </p>
+
+        <p>
+          The common advice is to reverse the order: commit first, then delete. That narrows the window and does not close it. A reader can miss the cache and read the old row just before the commit, be delayed by a garbage-collection pause or a slow network hop, and write the old value after the delete has happened. Nothing removes it until the TTL expires. This is the interleaving in Figure 51.2, and it is rare enough to pass every manual test.
+        </p>
+
+        <p>
+          Closing it needs the cache to refuse old data. The paper in Further Reading describes one mechanism, a lease: on a miss the cache hands the reader a token, a delete invalidates outstanding tokens, and a set with an invalid token is rejected. The other mechanism, used below, is a version: every row carries a number that increases on each update, and the cache accepts a write only if its version is newer than what it holds. Both make the cache, not the callers, the judge of what is stale.
+        </p>
+
+    </div>
+    <div>
+      <p class="code-caption">Listing 51.2 · src/auth/session-cache.ts after review — Versioned Cache Writes, Explicit Columns, Timeouts and Singleflight (TypeScript)</p>
+<pre class="book-code"><code class="language-typescript">const PROFILE_COLUMNS = "id, tenant_id, email, role, version";
+const inflightLoads = new Map&lt;string, Promise&lt;UserProfile&gt;&gt;();
+
+const SET_IF_NEWER_LUA = `
+local cached = redis.call("GET", KEYS[1])
+if cached and cjson.decode(cached).version &gt;= tonumber(ARGV[2]) then return 0 end
+redis.call("SET", KEYS[1], ARGV[1], "EX", ARGV[3])
+return 1`;
+
+async function withTimeout&lt;T&gt;(work: Promise&lt;T&gt;, ms: number): Promise&lt;T&gt; {
+  let timer: ReturnType&lt;typeof setTimeout&gt; | undefined;
+  const expired = new Promise&lt;never&gt;((_, reject) =&gt; {
+    timer = setTimeout(() =&gt; reject(new Error("redis timeout")), ms);
+  });
+  try {
+    return await Promise.race([work, expired]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+const profileKey = (tenantId: string, userId: string) =&gt; `profile:{${tenantId}:${userId}}`;
+
+export async function getUserProfile(tenantId: string, userId: string, db: Db, redis: Redis): Promise&lt;UserProfile&gt; {
+  const cacheKey = profileKey(tenantId, userId);
+  const cached = await withTimeout(redis.get(cacheKey), 50).catch(() =&gt; null);
+  if (cached) return JSON.parse(cached);
+
+  const pending = inflightLoads.get(cacheKey);
+  if (pending) return pending;
+  const load = loadAndCache(tenantId, userId, cacheKey, db, redis).finally(() =&gt; inflightLoads.delete(cacheKey));
+  inflightLoads.set(cacheKey, load);
+  return load;
+}
+
+async function loadAndCache(tenantId: string, userId: string, cacheKey: string, db: Db, redis: Redis) {
+  const user: UserProfile = await db.queryOne(
+    `SELECT ${PROFILE_COLUMNS} FROM users WHERE tenant_id = $1 AND id = $2`,
+    [tenantId, userId]
+  );
+  const ttlSeconds = 3600 + Math.floor(Math.random() * 300);
+  await withTimeout(
+    redis.eval(SET_IF_NEWER_LUA, 1, cacheKey, JSON.stringify(user), user.version, ttlSeconds),
+    50
+  ).catch(() =&gt; undefined);
+  return user;
+}
+
+export async function revokeUserSessionsAndRole(
+  tenantId: string, userId: string, newRole: string, db: Db, redis: Redis
+) {
+  const updated: UserProfile = await db.queryOne(
+    `UPDATE users SET role = $1, version = version + 1 WHERE tenant_id = $2 AND id = $3 RETURNING ${PROFILE_COLUMNS}`,
+    [newRole, tenantId, userId]
+  );
+  const cacheKey = profileKey(tenantId, userId);
+  await redis.eval(SET_IF_NEWER_LUA, 1, cacheKey, JSON.stringify(updated), updated.version, 3600);
+  await redis.incr(`auth_epoch:{${tenantId}:${userId}}`);
+}</code></pre>
+    </div>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Reading the Hardened Version</h4>
+        <p>
+          The writer no longer deletes. After the database commit returns the new row, it writes that row to the cache through the same compare-and-set script the readers use. Replay the race: the paused reader holds version 1, the writer commits version 2 and stores it, and when the reader finally calls the script, it finds version 2 already cached and its write is refused. A test with a manual gate on the database query confirms the cache holds the VIEWER row at version 2 afterwards. The paused reader's own response still carries the old row, because it read before the commit; what the fix guarantees is that the old row is not kept.
+        </p>
+
+        <p>
+          The script decodes the cached JSON to compare versions, so the check and the write happen as one step inside Redis. The key puts the tenant and user in braces. In Redis Cluster the text inside braces decides which shard a key lives on, so the profile and the epoch counter for one user land together, and the tenant in the key means two organisations can never collide.
+        </p>
+
+        <p>
+          Reads fail open and the revocation fails loudly, on purpose. If Redis is slow or down, a read gives up after 50 ms and loads from the database, and a failed cache write is ignored, since the next reader will try again. The revocation is the opposite: if its cache write or its epoch increment fails, the function throws, because a revocation that silently left the old role in the cache has not happened. The caller retries, or the update is published through an outbox so a worker retries until it succeeds.
+        </p>
+
+        <p>
+          The in-flight map is the stampede guard. Fifty concurrent misses for one key share a single database query. It is per process, so with 20 pods a cold key still causes up to 20 queries, which is acceptable. The random 0 to 300 seconds added to the TTL handles the other stampede: a million entries written in the same minute would otherwise all expire in the same minute an hour later, and with the spread they expire at about 3,300 a second.
+        </p>
+
+        <p>
+          The local in-process cache is gone. It saved a sub-millisecond network read and cost a five-minute revocation delay on every pod that was not the one handling the revoke. For data that controls access, that trade is never worth it. The epoch counter covers sessions: each session records the epoch at login, each request compares it with the current value, and one increment invalidates all of a user's sessions without searching for them.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Timing the KEYS Call Honestly</h4>
+        <p>
+          Give a number you can defend. Redis's documentation says the command is O(N) in the number of keys, that an entry-level laptop scans a million keys in about 40 ms, and that it should be used in production with extreme care. Ten million keys is therefore about 0.4 seconds per call. That does not sound like an outage until you remember that Redis runs commands one at a time: for those 0.4 seconds every login, rate-limit check and cache read on that instance waits, and a bulk deactivation of a thousand users queues a thousand such calls.
+        </p>
+
+        <p>
+          There are two further problems. In a cluster, the command searches only the node it is sent to, so the invalidation silently misses keys on other shards. And the pattern matches the user ID anywhere in a key, so revoking user 42 also deletes keys for user 420. Replacing it with an incremental scan fixes the blocking and keeps the other two faults and the O(N) total cost. The right fix is to design keys so that nothing needs to be searched. As a guardrail, the command is in the dangerous category of Redis's access control lists, so the application's Redis user can be denied it outright.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">State the Revocation SLA, Then Check the Design Against It</h4>
+        <p>
+          Ask the author one question before discussing code: how quickly must a role change take effect? If the answer is within five seconds, every number in the PR can be tested against it. A one-hour TTL on the role means up to an hour if the invalidation is ever missed. A five-minute local cache on 20 pods means five minutes by design. The hardened version meets the target when Redis is healthy and relies on retries when it is not, so the role's cache TTL is still the worst case, and it should be set from the SLA and not from a wish to save database reads. Framing it this way turns ten separate comments into one requirement the author can reason about alone next time.
+        </p>
+
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="t51a-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t51a-cap">Table 51.3. Eight Patterns to Stop On in Any Diff, and the Question Each One Raises.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Pattern in the Diff</th>
+            <th scope="col">Question to Ask</th>
+            <th scope="col">What Goes Wrong If Nobody Asks</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">A read, an <code class="inline-code">await</code>, then a write based on the read</th>
+            <td data-label="Question to Ask">What if another request writes in between?</td>
+            <td data-label="What Goes Wrong If Nobody Asks">Lost updates and stale cache entries</td>
+          </tr>
+          <tr>
+            <th scope="row">A module-level <code class="inline-code">Map</code> or array</th>
+            <td data-label="Question to Ask">What removes entries, and what bounds its size?</td>
+            <td data-label="What Goes Wrong If Nobody Asks">Memory grows until the process is killed</td>
+          </tr>
+          <tr>
+            <th scope="row">A command whose cost depends on total data size</th>
+            <td data-label="Question to Ask">How long does this take at production size, and what waits behind it?</td>
+            <td data-label="What Goes Wrong If Nobody Asks">A pause for every client of that datastore</td>
+          </tr>
+          <tr>
+            <th scope="row"><code class="inline-code">SELECT *</code> or a whole object passed along</th>
+            <td data-label="Question to Ask">Which fields leave this function, and who can read them downstream?</td>
+            <td data-label="What Goes Wrong If Nobody Asks">Secrets in caches, logs and API responses</td>
+          </tr>
+          <tr>
+            <th scope="row">A log line that prints an object</th>
+            <td data-label="Question to Ask">Would I be comfortable seeing this line in a shared dashboard?</td>
+            <td data-label="What Goes Wrong If Nobody Asks">Personal data and credentials in log storage</td>
+          </tr>
+          <tr>
+            <th scope="row">A fixed TTL</th>
+            <td data-label="Question to Ask">What else expires at the same moment?</td>
+            <td data-label="What Goes Wrong If Nobody Asks">Synchronised misses that hit the database together</td>
+          </tr>
+          <tr>
+            <th scope="row">A cache delete next to a database write</th>
+            <td data-label="Question to Ask">In what order, and what if the second step fails?</td>
+            <td data-label="What Goes Wrong If Nobody Asks">Stale data served with no error anywhere</td>
+          </tr>
+          <tr>
+            <th scope="row">A network call with no timeout</th>
+            <td data-label="Question to Ask">What does the caller do while this hangs?</td>
+            <td data-label="What Goes Wrong If Nobody Asks">One slow dependency stalls every request</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Delivering the Review</h4>
+        <p>
+          Google's published review guidance sets the standard to argue from. A reviewer should approve a change once it clearly improves the overall health of the code, even if it is not perfect, should mark optional polish with a prefix such as Nit, and should compliment what the author did well. Its checklist of what to look for includes whether concurrent code is safe and whether tests are well designed. Under that standard this PR is not approvable. The reason is the four blockers, and style has nothing to do with it.
+        </p>
+
+        <p>
+          Structure the summary so the author knows what to do first. Open with what is right: the goal is sound and the read path is close. List the blockers, each with its consequence and a concrete fix. List the must-fix items separately. Then propose a path that gets value merged quickly: land the explicit column list and the removal of the log line today as a small safe PR, and bring the cache back behind a flag with the versioned write and the race test. Offer time to pair on the script. A review that only lists faults leaves the author to work out the order alone.
+        </p>
+
+        <p>
+          For an engineering manager the review is also evidence about the system around the code. Three of these defects could have been stopped before a human looked: a lint rule or the access-control denial for the search command, a logging helper that redacts by default, and a test fixture that makes the cache race easy to write. Raise those as follow-ups for the team, not as comments on this author. When a mistake is easy to make and hard to notice, fix the tooling.
+        </p>
+
+    </div>
+  </section>
+
   <!-- SECTION 3: 20% CODING BLOCK -->
   <section class="space-y-5 pt-4 border-t border-[var(--border)]">
     <div class="measure space-y-2">
-      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~12 Minutes</p>
-      <h3 class="section-heading font-bold">3. Intervals Mastery #1: Greedy Sweep Merge (<code class="inline-code">Merge Intervals</code> LC #56 &amp; <code class="inline-code">Insert Interval</code> LC #57)</h3>
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~13 Minutes</p>
+      <h3 class="section-heading font-bold">4. Intervals Mastery #1: Greedy Sweep Merge (<code class="inline-code">Merge Intervals</code> LC #56 &amp; <code class="inline-code">Insert Interval</code> LC #57)</h3>
       <p class="text-[var(--muted-foreground)]">
         Welcome to our 10-day <strong class="text-[var(--foreground)]">Intervals &amp; Heaps</strong> coding sprint (Meta &amp; Google's #1 most-frequent practical array/scheduling pattern!). Every interval problem starts with one question: <em>"Is the input already sorted by start time?"</em>
       </p>
       <p class="text-[var(--muted-foreground)]">
         On <strong class="text-[var(--foreground)]">LC #56 (Merge Intervals)</strong>, sort by <code class="inline-code">start</code> (<code class="inline-code">O(n log n)</code>) and sweep left-to-right: if <code class="inline-code">start &lt;= merged[-1][1]</code>, extend <code class="inline-code">merged[-1][1] = max(merged[-1][1], end)</code> (watch the nested interval trap: <code class="inline-code">[1, 10]</code> followed by <code class="inline-code">[2, 5]</code> MUST keep <code class="inline-code">10</code>, never blindly overwrite with <code class="inline-code">5</code>!). On <strong class="text-[var(--foreground)]">LC #57 (Insert Interval)</strong>, the input is <em>already sorted and non-overlapping</em>—so NEVER append and re-sort in <code class="inline-code">O(n log n)</code>! Run a crisp <strong class="text-[var(--foreground)]">single-pass <code class="inline-code">O(n)</code> 3-phase sweep</strong>: (1) copy all intervals ending strictly before <code class="inline-code">new_start</code>, (2) swallow all overlapping intervals updating <code class="inline-code">new_start = min(...)</code> and <code class="inline-code">new_end = max(...)</code>, and (3) append all remaining right-side intervals!
       </p>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">What to say while coding.</strong> Sorting by start means every interval that can overlap the current merged one arrives before any that cannot, so one comparison against the last merged end is enough. The sort dominates at O(n log n) and the sweep is O(n); the output needs O(n) space. Ask whether endpoints are closed: with closed intervals [1, 4] and [4, 5] touch and merge, with half-open ones they do not, and the comparison changes from <code class="inline-code"><=</code> to <code class="inline-code"><</code>. In the insert problem, name the three phases as you write them (entirely before, overlapping, entirely after), because the usual bug is extending the new interval's end without also lowering its start.
+      </p>
     </div>
 
     <div>
-      <p class="code-caption">Listing 51.2 · Python — LC #56 Merge Intervals (O(n log n)) &amp; LC #57 Insert Interval (True Single-Pass O(n))</p>
+      <p class="code-caption">Listing 51.3 · Python — LC #56 Merge Intervals (O(n log n)) &amp; LC #57 Insert Interval (True Single-Pass O(n))</p>
 <pre class="book-code"><code class="language-python">def merge_intervals(intervals: list[list[int]]) -&gt; list[list[int]]:
     """
     LC #56: Sort by start time, then greedily merge overlapping or touching endpoints.
@@ -396,12 +586,14 @@ def insert_interval(intervals: list[list[int]], new_iv: list[int]) -&gt; list[li
 
   <!-- SECTION 4: RAPID RETENTION CHECK -->
   <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
-    <h3 class="section-heading font-bold">4. 3-Minute Rapid Retention Check</h3>
+    <h3 class="section-heading font-bold">5. 3-Minute Rapid Retention Check</h3>
     <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Why does invalidating Redis BEFORE committing the SQL <code class="inline-code">UPDATE</code> cause permanent stale cache poisoning?</strong> A concurrent reader hitting cache-miss during the DB update window reads the old pre-commit row and writes it right back into Redis for the full TTL; commit DB first and guard cache writes with a monotonic version Lua CAS!</li>
-      <li><strong class="text-[var(--foreground)]">Why is <code class="inline-code">redis.keys("*:userId*")</code> an instant P0 blocker in code review, and what replaces it?</strong> <code class="inline-code">KEYS *</code> blocks single-threaded Redis in <code class="inline-code">O(N)</code> for seconds at millions of keys; replace it with an <code class="inline-code">O(1)</code> monotonic <code class="inline-code">INCR auth_epoch:{tenant}:{uid}</code> key suffix so every cached artifact invalidates instantaneously!</li>
+      <li><strong class="text-[var(--foreground)]">Why is <code class="inline-code">redis.keys("*:userId*")</code> an instant P0 blocker in code review, and what replaces it?</strong> <code class="inline-code">KEYS *</code> blocks single-threaded Redis in <code class="inline-code">O(N)</code>, about 0.4 s per call at 10 million keys, with every other command queued behind it; replace it with an <code class="inline-code">O(1)</code> monotonic <code class="inline-code">INCR auth_epoch:{tenant}:{uid}</code> key suffix so every cached artifact invalidates instantaneously!</li>
       <li><strong class="text-[var(--foreground)]">Why does a plain JavaScript <code class="inline-code">new Map()</code> checking <code class="inline-code">expiresAt</code> only on <code class="inline-code">.get()</code> cause 6-hour pod OOMKills?</strong> Cold users who never make a second request leave expired entries in the Map forever; always use a size-bounded LRU cache (<code class="inline-code">max: 10_000</code>) and never cache mutable security roles in L1 without Pub/Sub invalidation!</li>
       <li><strong class="text-[var(--foreground)]">In LC #57 (Insert Interval), why does the 3-phase sweep beat appending and calling LC #56?</strong> Exploiting the input's already-sorted non-overlapping invariant avoids an unnecessary <code class="inline-code">O(n log n)</code> sort, achieving optimal <code class="inline-code">O(n)</code> single-pass time!</li>
+      <li><strong class="text-[var(--foreground)]">Why is commit-then-delete still not enough to keep a cache correct?</strong> A reader can load the old row just before the commit, stall, and write it into the cache after the delete, where it stays for the full TTL. The cache has to refuse old data itself, through a lease token or a version check such as the compare-and-set in Listing 51.2.</li>
+      <li><strong class="text-[var(--foreground)]">In the hardened version, why do reads fail open while the revocation throws?</strong> A failed cache read or write on the read path only costs a database query, and the next reader retries. A revocation whose cache update failed has left the old role in place, so it must surface the error and be retried until it succeeds.</li>
     </ol>
   </section>
 
