@@ -1,6 +1,6 @@
-<article id="day-31" tabindex="-1" data-part="4" data-nav="Day 31 · Blueprint #1: Ticketmaster Flash Sale" data-time="~30 min (20m read · 10m code)" class="space-y-10">
+<article id="day-31" tabindex="-1" data-part="4" data-nav="Day 31 · Blueprint #1: Ticketmaster Flash Sale" data-time="~50 min (36m read · 12m code)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 31 of 90 · Part IV: Classic Scale Architectures &amp; Trees · ~20 min reading + ~10 min coding (~30 min total)</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 31 of 90 · Part IV: Classic Scale Architectures &amp; Trees · ~36 min reading + ~12 min coding (~50 min total)</p>
     <h2 class="day-heading font-bold">Blueprint #1: High-Contention Flash-Sale &amp; Ticket Booking Engine</h2>
     <p class="text-[var(--muted-foreground)]">
       Walk through a complete 45-minute Staff/EM system design for surviving a 10-million-fan stadium drop with zero double-bookings: Edge Virtual Waiting Rooms with signed admission JWTs, atomic multi-seat Redis Lua holds backed by PostgreSQL partial unique indexes, delayed expiry workers, FinOps burst elasticity, and Binary Tree fundamentals.
@@ -8,12 +8,12 @@
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~20 Min Reading / ~10 Min Coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~36 Min Reading / ~12 Min Coding</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Never let 10M flash-sale fans hit your origin DB:</strong> Intercept mega-drops at the CDN edge with a <strong>Virtual Waiting Room</strong> (Redis Sorted Set + leaky bucket) issuing short-lived signed JWT admission tokens matching downstream write capacity.</li>
       <li><strong class="text-[var(--foreground)]">Split Read Seat Maps from Write Seat Holds:</strong> Serve venue geometry from CDN + cached Redis availability bitmaps; reserve seats atomically via all-or-nothing Redis Lua scripts (<code class="inline-code">SET NX EX 600</code>).</li>
       <li><strong class="text-[var(--foreground)]">PostgreSQL Partial Unique Index is your ultimate safety net:</strong> Even if Redis fails over mid-sale, <code class="inline-code">UNIQUE(event_id, seat_id) WHERE status IN ('HELD','CONFIRMED')</code> makes double-booking physically impossible at storage.</li>
-      <li><strong class="text-[var(--foreground)]">Expire abandoned holds with delayed events, not full-table scans:</strong> Emit a T+10m delayed Kafka/SQS expiration event on every hold, and isolate mega-drops into dedicated elastic cells so ordinary venues stay 100% unaffected.</li>
+      <li><strong class="text-[var(--foreground)]">Expire abandoned holds with delayed events, not full-table scans:</strong> Schedule a T+10m expiration for every hold (an SQS delayed message or a durable timer; Kafka has no native delayed delivery), and isolate mega-drops into dedicated elastic cells so ordinary venues stay 100% unaffected.</li>
       <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Tree recursion foundations (<em>Invert Binary Tree</em>, LC #226 &amp; <em>Max Depth</em>, LC #104) plus iterative stack safety.</li>
     </ul>
   </section>
@@ -84,7 +84,7 @@
     <h3 class="section-heading font-bold">2. Deep Dive: Edge Waiting Room, Atomic Multi-Seat Holds &amp; Zero-Double-Booking Proof</h3>
     <div class="measure space-y-3 text-[var(--muted-foreground)]">
       <p>
-        <strong class="text-[var(--foreground)]">1. Edge Virtual Waiting Room (Turning a Stampede Into a Leaky Bucket):</strong> If 10 million browsers hit your origin servers simultaneously, even TLS handshakes and load balancer health checks collapse. Edge Workers (Cloudflare Workers / Fastly / CloudFront Functions) intercept requests to flagged hot events, run bot/Turnstile scoring, and enqueue verified sessions into a <strong class="text-[var(--foreground)]">Redis Sorted Set</strong> (<code class="inline-code">ZADD queue:{eventId} arrival_ms session_id</code>)—while returning a lightweight static waiting-room page polling queue position every 10–15s (using <code class="inline-code">ZRANK</code> cached in edge snapshots!). A background controller pops strictly <strong>5,000 users/minute</strong> and mints a short-lived Ed25519/RS256-signed <strong class="text-[var(--foreground)]">Admission JWT</strong> (<code class="inline-code">{ sub: userId, evt: eventId, exp: now + 15m }</code>). Your API Gateway verifies that signature locally in 20 microseconds—making it impossible for scalper scripts to bypass the waiting room!
+        <strong class="text-[var(--foreground)]">1. Edge Virtual Waiting Room (Turning a Stampede Into a Leaky Bucket):</strong> If 10 million browsers hit your origin servers simultaneously, even TLS handshakes and load balancer health checks collapse. Edge Workers (Cloudflare Workers / Fastly Compute / Lambda@Edge) intercept requests to flagged hot events, run bot/Turnstile scoring, and enqueue verified sessions into a <strong class="text-[var(--foreground)]">Redis Sorted Set</strong> (<code class="inline-code">ZADD queue:{eventId} arrival_ms session_id</code>)—while returning a lightweight static waiting-room page polling queue position every 10–15s (using <code class="inline-code">ZRANK</code> cached in edge snapshots!). A background controller pops strictly <strong>5,000 users/minute</strong> and mints a short-lived Ed25519/RS256-signed <strong class="text-[var(--foreground)]">Admission JWT</strong> (<code class="inline-code">{ sub: userId, evt: eventId, exp: now + 15m }</code>). Your API Gateway verifies that signature locally in 20 microseconds—making it impossible for scalper scripts to bypass the waiting room!
       </p>
       <p>
         <strong class="text-[var(--foreground)]">2. Two-Layer Locking — Why Redis Alone Isn't Safe &amp; Postgres Alone Isn't Fast:</strong> Once admitted, a group of friends selects four adjacent seats (<code class="inline-code">A12, A13, A14, A15</code>). What if someone else already grabbed <code class="inline-code">A14</code>? You must acquire all four seats <strong class="text-[var(--foreground)]">atomically (all-or-nothing)</strong> so nobody ends up holding 3 seats while losing the 4th!
@@ -94,7 +94,7 @@
         <li><strong class="text-[var(--foreground)]">Layer B — PostgreSQL Partial Unique Index (Durable Truth):</strong> What if Redis primary crashes 5ms after granting a hold and fails over to an async replica that lost that key? Without a database guardrail, User B grabs the exact same seat! Immediately after Redis succeeds, write a <code class="inline-code">HELD</code> row to PostgreSQL protected by a <strong class="text-[var(--foreground)]">Partial Unique Index</strong> covering strictly active states (<code class="inline-code">WHERE status IN ('HELD', 'CONFIRMED')</code>). Postgres guarantees <strong>mathematical zero double-booking</strong> even under total Redis failure, while allowing unlimited historical <code class="inline-code">EXPIRED</code> or <code class="inline-code">CANCELLED</code> rows for the same seat!</li>
       </ul>
       <p>
-        <strong class="text-[var(--foreground)]">3. Payment Settlement &amp; Delayed Expiry Cleanup:</strong> When the user submits payment, call Stripe using deterministic <code class="inline-code">idempotencyKey: "booking:" + reservationId</code> (Day 26), then run an atomic conditional update: <code class="inline-code">UPDATE reservations SET status = 'CONFIRMED' WHERE id = $1 AND user_id = $2 AND status = 'HELD' AND expires_at &gt; NOW()</code>. If the user's 10-minute timer expired 1 second before Stripe settled (0 rows updated!), automatically trigger an idempotent Stripe refund—never hand out an expired seat! Meanwhile, avoid hammering Postgres with periodic <code class="inline-code">SELECT * FROM reservations WHERE expires_at &lt; NOW()</code> full scans: emit a <strong>T+10m delayed message</strong> to SQS/Kafka on hold creation so a consumer lazily marks unpaid holds <code class="inline-code">EXPIRED</code> and updates the seat-map cache.
+        <strong class="text-[var(--foreground)]">3. Payment Settlement &amp; Delayed Expiry Cleanup:</strong> When the user submits payment, call Stripe using deterministic <code class="inline-code">idempotencyKey: "booking:" + reservationId</code> (Day 26), then run an atomic conditional update: <code class="inline-code">UPDATE reservations SET status = 'CONFIRMED' WHERE id = $1 AND user_id = $2 AND status = 'HELD' AND expires_at &gt; NOW()</code>. If the user's 10-minute timer expired 1 second before Stripe settled (0 rows updated!), automatically trigger an idempotent Stripe refund—never hand out an expired seat! Meanwhile, avoid hammering Postgres with periodic <code class="inline-code">SELECT * FROM reservations WHERE expires_at &lt; NOW()</code> full scans: emit a <strong>T+10m delayed message</strong> on hold creation (SQS <code class="inline-code">DelaySeconds</code>, or a durable timer; Kafka has no delayed delivery, so there a delay-topic consumer must wait until timestamp + 10 minutes) so a consumer lazily marks unpaid holds <code class="inline-code">EXPIRED</code> and updates the seat-map cache.
       </p>
     </div>
 
@@ -232,16 +232,107 @@ CREATE UNIQUE INDEX uq_active_event_seat
     </div>
   </section>
 
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">3. Design Decisions the Interviewer Will Push On</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Sizing the admission rate from the inventory</h4>
+      <p>
+        The waiting room's release rate is derived from what is for sale, and you should show the derivation. 50,000 seats at an average of 2.5 seats per order is 20,000 orders. If 60% of admitted users complete a purchase, the sale needs about 33,000 admissions. At 5,000 admissions per minute it sells out in under seven minutes. The other consequence is the one candidates miss: of 10 million people in the queue, fewer than 1 in 200 will ever be admitted. Leaving the rest to wait for a turn that cannot come wastes edge capacity and goodwill, so the controller broadcasts "sold out" (or "only resale remains") the moment inventory is exhausted and drains the queue.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Showing queue position without touching the origin</h4>
+      <p>
+        Ten million browsers polling every 15 seconds is about 667,000 requests per second for a number. Answering each one with <code class="inline-code">ZRANK</code> against a central sorted set would rebuild the stampede the waiting room exists to prevent. Managed waiting rooms avoid per-user lookups: Cloudflare's gives each visitor a cookie carrying their arrival time, has the page refresh every 20 seconds, and estimates the wait at the edge from aggregate counters. Build yours the same way: the edge holds the user's arrival timestamp in a signed cookie and a small, frequently refreshed snapshot ("now admitting arrivals up to 10:00:07.250"), and compares the two locally. The central queue state is touched once per admission batch, not once per poll.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">First come first served, or a lottery</h4>
+      <p>
+        Strict arrival order rewards whoever has the fastest script and the best network path at 10:00:00.000, which is rarely a human. For a sale with a known start time, open a pre-queue some minutes early, admit nobody, and at the start time assign everyone who is waiting a random position; arrivals after the start go to the back in order. Cloudflare's product offers both orderings, FIFO and random, plus pre-queueing for scheduled events. Random ordering removes the incentive to hammer the site at the opening second and is easier to defend as fair.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">What the admission token must bind</h4>
+      <p>
+        A signed token that says only "admitted to event 123" can be copied to a thousand bots. Bind it to the account and the session, give it a short expiry and a unique id, and have the booking service record that id on first use so one admission yields one checkout session. Verification stays local and fast; the single-use check is one key lookup on the write path, which is already limited to a few hundred requests per second.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">The read path in numbers</h4>
+      <p>
+        Availability for a 50,000-seat venue fits in a bitmap of 50,000 bits, about 6.25 KB, and compresses further because sold sections are runs of identical bits. Publish that bitmap to the CDN under a short lifetime of one or two seconds and every admitted user's map view is served from the edge; the origin regenerates it at most once per second per event, whatever the audience size. The seat geometry (coordinates, sections, price tiers) changes only when the event is set up, so it is cached for hours under a versioned URL. If you prefer push to polling, send changed seat ids over server-sent events to admitted users only: at roughly 150 seat changes per second during the peak, that is a small stream, and the unadmitted millions never open it.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Saying the consistency requirement precisely</h4>
+      <p>
+        "Strong consistency" is too loose for this design, and only one thing needs it. The invariant is per seat: at most one active reservation for a given event and seat. That is a uniqueness constraint in a single database, enforced by the partial index, and needs no distributed transaction because all of an event's seats live on one shard. Everything else is deliberately weaker. The seat map is eventually consistent within a second or two. Queue position is an estimate. The Redis hold is a fast filter that may be wrong in either direction after a failover, and the design is safe because nothing trusts it for the final answer. Stating which data is authoritative, and which is a cache of it, is the sentence interviewers are waiting for.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">An expired hold that nobody has reaped still blocks the seat</h4>
+      <p>
+        The partial unique index covers every row whose status is <code class="inline-code">HELD</code>, whatever its <code class="inline-code">expires_at</code> says. If the reaper is 90 seconds behind, a seat whose hold lapsed 90 seconds ago is still unsellable, and the Redis key that expired on time now disagrees with PostgreSQL. Close the gap in the write path: the transaction that inserts a new hold first marks any lapsed hold on the same seats as <code class="inline-code">EXPIRED</code> (<code class="inline-code">UPDATE ... WHERE event_id = $1 AND seat_id = ANY($2) AND status = 'HELD' AND expires_at &lt; NOW()</code>) and then inserts. Correctness no longer depends on how prompt the background job is; the job only keeps the seat map tidy.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">The two stores are written in sequence, so name every crash point</h4>
+      <ul class="list-disc pl-5 space-y-1.5">
+        <li><strong class="text-[var(--foreground)]">Redis grants, the PostgreSQL insert fails on the unique index.</strong> Someone else holds the seat durably. Delete the Redis keys you just set and tell the user the seats are gone.</li>
+        <li><strong class="text-[var(--foreground)]">Redis grants, the pod dies before the insert.</strong> No durable hold exists. The Redis keys expire on their own after the TTL and the seats return to sale; nothing needs repair.</li>
+        <li><strong class="text-[var(--foreground)]">Both succeed, the user abandons.</strong> The PostgreSQL row is expired by the mechanisms in Table 31.2, and the Redis keys lapse by TTL.</li>
+        <li><strong class="text-[var(--foreground)]">Releasing a hold early.</strong> Delete a Redis key only if its value is still your user id, in a Lua script, or a slow cancel can delete the next buyer's hold on the same seat.</li>
+      </ul>
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="tbl-31-expiry" class="table-wrapper">
+      <table class="book-table">
+        <caption id="tbl-31-expiry">Table 31.2. Four Ways to Expire an Unpaid Hold.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Mechanism</th>
+            <th scope="col">How It Fires</th>
+            <th scope="col">Weakness</th>
+            <th scope="col">Use It When</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Indexed reaper query</th>
+            <td data-label="How It Fires">A job runs every few seconds and updates rows where <code class="inline-code">status = 'HELD' AND expires_at &lt; NOW()</code>, served by a partial index on <code class="inline-code">expires_at</code></td>
+            <td data-label="Weakness">Expiry is late by up to one interval</td>
+            <td data-label="Use It When">Always, as the safety net; with the partial index it reads only due rows and is not a full scan</td>
+          </tr>
+          <tr>
+            <th scope="row">Delayed queue message</th>
+            <td data-label="How It Fires">A message becomes visible after the delay and the consumer expires that one hold</td>
+            <td data-label="Weakness">Maximum delay is bounded by the queue (15 minutes on SQS); the message can be lost if the enqueue is a dual write</td>
+            <td data-label="Use It When">You want per-hold timing and already run the queue</td>
+          </tr>
+          <tr>
+            <th scope="row">Durable timer in a workflow engine</th>
+            <td data-label="How It Fires">The booking workflow sleeps 10 minutes, then checks whether payment arrived</td>
+            <td data-label="Weakness">Requires running the engine</td>
+            <td data-label="Use It When">The booking is already a saga (Day 24)</td>
+          </tr>
+          <tr>
+            <th scope="row">Redis key-expiry notifications</th>
+            <td data-label="How It Fires">Redis publishes an event when the hold key expires</td>
+            <td data-label="Weakness">Delivered by fire-and-forget pub/sub: a subscriber that is disconnected at that moment never sees it</td>
+            <td data-label="Use It When">Never as the only mechanism; acceptable as a hint to refresh the seat map sooner</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">General admission is a counter, and a hot one</h4>
+      <p>
+        Standing tickets have no seat ids, so the invariant is a count: <code class="inline-code">UPDATE inventory SET remaining = remaining - $n WHERE event_id = $1 AND tier = $2 AND remaining &gt;= $n</code>, with zero rows meaning sold out. It can never oversell, and every buyer contends for the same row. Two common reliefs: decrement a Redis counter first so that most refusals never reach the database, with the SQL statement as the durable check; or split the tier into several rows of stock (ten buckets of 500) and send each request to a bucket by hash, falling through to the next when one is empty.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Letting the system choose the seats</h4>
+      <p>
+        Contention is highest when thousands of people click the same attractive seats on a map. A "best available" mode in which the server picks adjacent seats from a section removes most collisions, because the server can hand different requests different blocks. Many sales open in that mode for the first minutes and switch on seat-by-seat selection once demand has fallen. The seat map itself may be a few seconds stale without harm, since the hold, not the map, decides who gets the seat.
+      </p>
+    </div>
+  </section>
+
   <!-- SECTION 3: 3 AM OPS & FINOPS -->
   <section class="space-y-4">
-    <h3 class="section-heading font-bold">3. 3 AM High-Scale Ops, Cell Isolation &amp; FinOps Burst Economics</h3>
+    <h3 class="section-heading font-bold">4. 3 AM High-Scale Ops, Cell Isolation &amp; FinOps Burst Economics</h3>
     <div class="measure space-y-3 text-[var(--muted-foreground)]">
       <p>
         Close your system design like a Big Tech Staff Engineer or SDM by calling out operational isolation and cloud P&amp;L economics before the interviewer even asks:
       </p>
       <ul class="list-disc pl-5 space-y-1.5">
         <li><strong class="text-[var(--foreground)]">Mega-Drop Cell Isolation:</strong> Route flagged stadium on-sales into a dedicated ephemeral <strong class="text-[var(--foreground)]">Drop Cell</strong> (dedicated Valkey shard + Postgres primary + checkout workers) so a 10M-fan tour drop can NEVER degrade the 4,000 regular theater and sports events selling tickets simultaneously!</li>
-        <li><strong class="text-[var(--foreground)]">FinOps Scheduled Pre-Warm &amp; Tear-Down:</strong> Flash sales happen at known announced timestamps (10:00 AM Friday!). Pre-warm edge workers and booking pods at 09:45 AM (never rely on reactive CPU autoscaling at 10:00:01 AM!), then scale back down to 5% baseline at 10:45 AM—paying for 1 hour of mega-cluster compute instead of 720 hours/month (<strong>&gt; 95% cloud savings</strong>!).</li>
+        <li><strong class="text-[var(--foreground)]">FinOps Scheduled Pre-Warm &amp; Tear-Down:</strong> Flash sales happen at known announced timestamps (10:00 AM Friday!). Pre-warm edge workers and booking pods at 09:45 AM (never rely on reactive CPU autoscaling at 10:00:01 AM!), then scale back down to 5% baseline at 10:45 AM—paying for 1 hour of mega-cluster compute instead of 720 hours/month (<strong>about 95% cloud savings</strong>!).</li>
         <li><strong class="text-[var(--foreground)]">3 AM / Drop-Day SLO Alerts:</strong> Page strictly on (a) Waiting-Room admission drain stall, (b) Postgres partial-index conflict rate &gt; 0.1% (signals Redis lock split-brain!), (c) Stripe webhook confirmation lag &gt; 15s, and (d) expired-hold reaper lag.</li>
       </ul>
     </div>
@@ -285,7 +376,7 @@ CREATE UNIQUE INDEX uq_active_event_seat
 
     <div tabindex="0" role="region" aria-labelledby="t312-cap" class="table-wrapper">
       <table class="book-table">
-        <caption id="t312-cap">Table 31.2. Flash-Sale Operational Readiness &amp; Abuse Controls.</caption>
+        <caption id="t312-cap">Table 31.3. Flash-Sale Operational Readiness &amp; Abuse Controls.</caption>
         <thead>
           <tr>
             <th scope="col">Hazard</th>
@@ -314,16 +405,49 @@ CREATE UNIQUE INDEX uq_active_event_seat
     </div>
   </section>
 
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">5. Payment Edge Cases and What Happens After the Sale</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Payment succeeds after the hold has expired</h4>
+      <p>
+        The conditional update returns zero rows, and refunding at once is the safe default. A better sequence tries to keep the sale first: in one transaction, attempt to take the same seats again for this user (the insert succeeds if nobody else holds them) and confirm. Only when someone else now holds the seats do you refund and apologise. During a gateway slowdown this turns most "expired by a few seconds" cases into completed orders, which is also why Table 31.3 extends the hold when the gateway is slow instead of letting a wave of expiries collide with late payments.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Authorize at checkout, capture at confirmation</h4>
+      <p>
+        Placing an authorization when the user submits and capturing only after the seat is confirmed means a lost race releases an authorization and nothing has to be refunded. Refunds take days to reach a customer and generate support contacts; a voided authorization usually disappears from the statement. The saga from Day 24 applies directly: authorization is compensatable, confirmation of the seat is the pivot, and capture is retried until it succeeds.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">The payment result arrives twice, or not at all</h4>
+      <p>
+        The browser's redirect and the gateway's webhook both report the outcome, in either order, and the browser may never return. Treat the webhook as the source of truth, make the confirmation update idempotent on the reservation id, and run a reconciliation job that asks the gateway about every hold still unresolved a few minutes after its expiry. That job is what catches the payments whose webhooks were never delivered.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Tickets that are hard to copy</h4>
+      <p>
+        A static QR code can be photographed and sold many times. The ticket's code is therefore a signature over the ticket id and a short time window, regenerated by the app every few seconds, and the gate scanner checks the signature and marks the ticket used in a store that every gate at the venue reads. Scanners must keep working when the venue's connectivity fails, so they hold the event's ticket list locally and sync redemptions between gates; a duplicate scan at a second gate during a network partition is the residual risk you state openly.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Limits that make scalping expensive</h4>
+      <p>
+        Bot detection at the edge is one layer. The durable controls are purchase limits enforced on identity that is costly to multiply: tickets per account, per payment card fingerprint and per verified phone number, checked in the booking transaction. Named or transfer-restricted tickets, with resale only through the platform, remove much of the profit. None of this is absolute, and saying which abuse remains possible is part of a credible answer.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">After the sale</h4>
+      <p>
+        Scale the drop cell down on a schedule, keep its data, and run the same reconciliation used for payments across the whole event: every confirmed reservation has exactly one captured payment, every captured payment has a reservation, and the number of active rows per seat is at most one. Publish the three numbers that describe the day for the organiser and for your own review: peak queue length, time to sell out, and the count of holds that expired unpaid.
+      </p>
+    </div>
+  </section>
+
   <!-- SECTION 4: 20% CODING BLOCK -->
   <section class="space-y-5 pt-4 border-t border-[var(--border)]">
     <div class="measure space-y-2">
-      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~10 Minutes</p>
-      <h3 class="section-heading font-bold">4. Trees Mastery #1: Structural Recursion (<code class="inline-code">Invert Binary Tree</code>, LC #226 &amp; <code class="inline-code">Max Depth</code>, LC #104)</h3>
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~12 Minutes</p>
+      <h3 class="section-heading font-bold">6. Trees Mastery #1: Structural Recursion (<code class="inline-code">Invert Binary Tree</code>, LC #226 &amp; <code class="inline-code">Max Depth</code>, LC #104)</h3>
       <p class="text-[var(--muted-foreground)]">
         Part IV pairs our nine architecture blueprints with complete <strong class="text-[var(--foreground)]">Binary Tree &amp; BST Mastery</strong>. Almost every tree problem reduces to one crisp recursive contract: <em>"Assume the recursive call solves the left and right subtrees cleanly—what constant work do I perform at <code class="inline-code">root</code>, and what is my base case (<code class="inline-code">if not root</code>)?"</em>
       </p>
       <p class="text-[var(--muted-foreground)]">
         In <strong class="text-[var(--foreground)]">Invert Binary Tree (LC #226)</strong>, swap <code class="inline-code">root.left, root.right</code> and recurse on both children. In <strong class="text-[var(--foreground)]">Maximum Depth (LC #104)</strong>, return <code class="inline-code">0</code> for <code class="inline-code">None</code> and <code class="inline-code">1 + max(max_depth(root.left), max_depth(root.right))</code>. Always mention the Staff follow-up: <em>"If the tree can be a skewed linked list of 100,000 nodes, recursion overflows Python's 1,000-frame call stack—so use an explicit iterative stack or BFS deque!"</em>
+      </p>
+      <p>
+        <strong class="text-[var(--foreground)]">State the space cost as well as the time.</strong> Both functions visit every node once, so time is <code class="inline-code">O(n)</code>. Recursive depth-first search holds one frame per level, which is <code class="inline-code">O(h)</code>: about <code class="inline-code">log n</code> for a balanced tree and <code class="inline-code">n</code> for a skewed one. A breadth-first version with a queue holds one level at a time, which is at most about <code class="inline-code">n / 2</code> nodes for the bottom level of a full tree, so it is the worse choice for wide trees and the better one for deep, narrow ones. Interviewers ask for this trade when they say "which traversal would you use here, and why".
       </p>
     </div>
 
@@ -416,12 +540,14 @@ def max_depth_iterative(root: Optional[TreeNode]) -&gt; int:
 
   <!-- SECTION 5: RAPID RETENTION CHECK -->
   <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
-    <h3 class="section-heading font-bold">5. 3-Minute Rapid Retention Check</h3>
+    <h3 class="section-heading font-bold">7. 3-Minute Rapid Retention Check</h3>
     <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">How does the Edge Virtual Waiting Room prevent scalpers from calling <code class="inline-code">POST /bookings</code> directly?</strong> Only the Waiting Room gatekeeper can mint a short-lived asymmetrically signed Admission JWT; the API Gateway validates that signature locally and drops any un-tokened request with <code class="inline-code">403</code>.</li>
       <li><strong class="text-[var(--foreground)]">Why use a Postgres Partial Unique Index (<code class="inline-code">WHERE status IN ('HELD','CONFIRMED')</code>) instead of a regular <code class="inline-code">UNIQUE(event_id, seat_id)</code>?</strong> A regular unique index would block a second buyer from ever booking a seat after the first buyer's 10-minute hold expired or cancelled; the partial index enforces uniqueness strictly on active rows while keeping full audit history.</li>
       <li><strong class="text-[var(--foreground)]">Why must multi-seat Redis keys use curly-brace hash tags like <code class="inline-code">seat:{evt_99}:A12</code>?</strong> Redis Cluster forbids a single Lua script from touching keys across multiple hash slots; the <code class="inline-code">{evt_99}</code> tag forces all seats for that event onto one slot so all-or-nothing multi-seat holds execute atomically.</li>
       <li><strong class="text-[var(--foreground)]">In LC #104, why might a recursive DFS crash in production even though its time complexity is optimal <code class="inline-code">O(n)</code>?</strong> A degenerate skewed tree of 10,000 nodes creates 10,000 stack frames, overflowing Python's default 1,000-frame recursion limit—solved cleanly by an explicit iterative stack.</li>
+      <li><strong class="text-[var(--foreground)]">The reaper is 90 seconds behind. Why can a seat whose hold has lapsed still not be sold, and how do you remove that dependency?</strong> The partial unique index covers every <code class="inline-code">HELD</code> row regardless of <code class="inline-code">expires_at</code>. Have the transaction that creates a new hold first mark lapsed holds on those seats as <code class="inline-code">EXPIRED</code>, then insert.</li>
+      <li><strong class="text-[var(--foreground)]">Ten million users poll for their queue position every 15 seconds. Why must that not reach a central store?</strong> It is about 667,000 requests per second. Keep each user's arrival time in a signed cookie and compare it at the edge with a small snapshot of how far admission has progressed.</li>
     </ol>
   </section>
 
