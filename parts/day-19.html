@@ -1,6 +1,6 @@
-<article id="day-19" tabindex="-1" data-part="2" data-nav="Day 19 · Privacy, Residency &amp; Crypto-Shredding" data-time="~30 min (19m read · 11m code)" class="space-y-10">
+<article id="day-19" tabindex="-1" data-part="2" data-nav="Day 19 · Privacy, Residency &amp; Crypto-Shredding" data-time="~50 min (38m read · 12m code)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 19 of 90 · Part II: Storage, Replication, Sharding &amp; Systems · ~19 min reading + ~11 min coding (~30 min total)</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 19 of 90 · Part II: Storage, Replication, Sharding &amp; Systems · ~38 min reading + ~12 min coding (~50 min total)</p>
     <h2 class="day-heading font-bold">Privacy by Design (Apple/EU Bar): GDPR Data Residency, Envelope Encryption &amp; Crypto-Shredding</h2>
     <p class="text-[var(--muted-foreground)]">
       Engineer privacy and compliance straight into your storage architecture—the exact standard probed in Apple ICT5+/EM, enterprise B2B, and global SaaS loops: regional GDPR cell pinning, per-tenant envelope encryption, instant crypto-shredding across immutable backups, Postgres RLS isolation, and monotonic stacks.
@@ -8,12 +8,12 @@
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~19 Min Reading / ~11 Min Coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~38 Min Reading / ~12 Min Coding</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
-      <li><strong class="text-[var(--foreground)]">Never replicate EU PII across US borders during failover:</strong> Pair regional cells strictly inside the same legal perimeter (e.g., <code class="inline-code">eu-west-1</code> + <code class="inline-code">eu-central-1</code>) with regional KMS Customer-Managed Keys and regional logs.</li>
+      <li><strong class="text-[var(--foreground)]">Keep EU personal data inside the perimeter you promised, including during failover:</strong> GDPR permits transfers under specific mechanisms, but most enterprise contracts promise EU-only processing. Pair regional cells strictly inside the same legal perimeter (e.g., <code class="inline-code">eu-west-1</code> + <code class="inline-code">eu-central-1</code>) with regional KMS Customer-Managed Keys and regional logs.</li>
       <li><strong class="text-[var(--foreground)]">Envelope Encryption scales security without KMS bottlenecks:</strong> KMS encrypts only tiny per-tenant Data Encryption Keys (DEKs); your app encrypts payloads locally in sub-milliseconds with AES-256-GCM.</li>
-      <li><strong class="text-[var(--foreground)]">Crypto-Shredding solves "Right to Be Forgotten" on immutable backups:</strong> Destroying a user's/tenant's unique DEK renders terabytes of cold WAL archives, S3 snapshots, and Iceberg logs mathematically unreadable in seconds.</li>
-      <li><strong class="text-[var(--foreground)]">Apple's 4 Privacy-by-Design pillars are architectural, not legal checkboxes:</strong> Data minimization, on-device computation, unlinkable ephemeral IDs, and local differential privacy before telemetry ever leaves the client.</li>
+      <li><strong class="text-[var(--foreground)]">Crypto-Shredding solves "Right to Be Forgotten" on immutable backups:</strong> Destroying a user's/tenant's unique DEK renders terabytes of cold WAL archives, S3 snapshots, and Iceberg logs unreadable once every copy of the key is gone, which requires a key store that is not itself inside those backups.</li>
+      <li><strong class="text-[var(--foreground)]">Apple's four privacy pillars are architectural, not legal checkboxes:</strong> Data minimization, on-device processing, transparency and control, and security. Techniques such as rotating unlinkable identifiers and local differential privacy are how minimization is implemented before telemetry leaves the client.</li>
       <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Monotonic decreasing stack (<em>Daily Temperatures</em>, LC #739) in <code class="inline-code">O(n)</code> time.</li>
     </ul>
   </section>
@@ -25,7 +25,7 @@
       Yesterday you designed an Active-Active multi-region Cell Architecture for four-nines availability. Now add the real-world regulatory constraint that trips up 70% of candidates in global enterprise and Big Tech interviews: <strong class="text-[var(--foreground)]">Data Residency &amp; Sovereignty</strong> (EU GDPR, UK GDPR, Australian/Canadian healthcare &amp; public-sector mandates, and customer BYOK contracts).
     </p>
     <p>
-      If your system globally replicates all customer rows across <code class="inline-code">us-east-1</code> and <code class="inline-code">eu-central-1</code>—or fails over European tenants into Virginia when Frankfurt degrades—you have committed an immediate cross-border data transfer breach! Worse, accidental leaks rarely happen in the primary database alone; they happen silently through <strong class="text-[var(--foreground)]">secondary pipelines</strong>: US-hosted Datadog/Sentry log aggregators capturing European emails in stack traces, global AI inference endpoints shipping EU prompts to US GPUs, or centralized US Snowflake warehouses ingesting raw PII tables.
+      If your system globally replicates all customer rows across <code class="inline-code">us-east-1</code> and <code class="inline-code">eu-central-1</code>—or fails over European tenants into Virginia when Frankfurt degrades—you have made a restricted cross-border transfer. It is lawful only if a GDPR Chapter V mechanism covers it, and it breaks any contract in which you promised EU-only storage and processing. Worse, accidental leaks rarely happen in the primary database alone; they happen silently through <strong class="text-[var(--foreground)]">secondary pipelines</strong>: US-hosted Datadog/Sentry log aggregators capturing European emails in stack traces, global AI inference endpoints shipping EU prompts to US GPUs, or centralized US Snowflake warehouses ingesting raw PII tables.
     </p>
     <p>
       The clean Big Tech pattern merges yesterday's Cell Architecture with <strong class="text-[var(--foreground)]">Jurisdiction-Pinned Regional Silos</strong> (Figure 19.1):
@@ -86,16 +86,54 @@
     <figcaption><strong>Figure 19.1.</strong> Always audit observability, backups, and AI LLM vendor regions alongside your primary database—a single US-hosted error tracker capturing EU stack traces breaks GDPR residency.</figcaption>
   </figure>
 
+  <!-- SECTION: GDPR FOR ENGINEERS -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">2. What GDPR Asks of an Engineer: Roles, Transfers, Rights and Deadlines</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Engineers lose credibility in compliance discussions by stating rules the regulation does not contain. "GDPR forbids data leaving the EU" is the most common example. The following is the working model a staff engineer or manager should carry. It is not legal advice, and it is the vocabulary that makes a conversation with counsel productive.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Controller and Processor</h4>
+      <p>
+        The <strong class="text-[var(--foreground)]">controller</strong> decides why and how personal data is processed. The <strong class="text-[var(--foreground)]">processor</strong> processes it on the controller's behalf. A B2B SaaS company is normally the processor for its customers' data and the controller for its own account, billing and marketing data. The distinction decides who answers a user's request. When a customer's end user asks for deletion, the customer, as controller, decides, and your product must give them the means to carry it out. It also explains the data processing agreement and the list of <strong class="text-[var(--foreground)]">sub-processors</strong> that enterprise buyers ask for: every vendor that touches their data is on it, including your logging and AI providers.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Personal Data Is Broader Than a Name</h4>
+      <p>
+        Personal data is any information relating to an identifiable person. That includes device identifiers, IP addresses, location traces and free text in which a user typed someone's details. <strong class="text-[var(--foreground)]">Pseudonymized</strong> data, where the name is replaced by a token and the mapping is kept elsewhere, is still personal data, because it can be linked back. Only data that can no longer be attributed to anyone is anonymous and outside the regulation, and that bar is high: a few data points such as postcode, birth date and gender are often enough to single a person out.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Transfers Outside the EEA: Restricted, Not Forbidden</h4>
+      <p>
+        Chapter V of the regulation allows personal data to leave the European Economic Area through one of three routes:
+      </p>
+      <ul class="list-disc pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]">An adequacy decision.</strong> The European Commission has found that the destination protects data adequately. At the time of writing, one covers US companies certified under the EU–US Data Privacy Framework, adopted in July 2023. Two earlier arrangements for the United States, Safe Harbor and Privacy Shield, were struck down by the EU's Court of Justice, so a design should not assume this one is permanent.</li>
+        <li><strong class="text-[var(--foreground)]">Appropriate safeguards.</strong> The usual one is <strong class="text-[var(--foreground)]">Standard Contractual Clauses</strong>, contract terms adopted by the Commission, or binding corporate rules inside a company group, together with an assessment of the destination's laws.</li>
+        <li><strong class="text-[var(--foreground)]">Derogations</strong> for specific situations, such as explicit consent. They are narrow and unsuitable for routine replication.</li>
+      </ul>
+      <p>
+        So replicating EU data to a US region can be lawful. Three things make teams pin data to the EU anyway. <strong class="text-[var(--foreground)]">Contracts</strong>: enterprise and public-sector customers often require EU-only storage and processing in writing. <strong class="text-[var(--foreground)]">Sector rules</strong> in health, finance and government in individual countries. And <strong class="text-[var(--foreground)]">risk</strong>: if a transfer mechanism is invalidated, a system that never transferred the data needs no emergency migration. Remote access counts as well. An engineer outside the EEA reading EU production data is a transfer, which is why residency designs include access controls for support and on-call staff, and why encryption alone does not settle the question.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Rights That Become Features</h4>
+      <p>
+        Individuals can ask for a copy of their data, correction, deletion, and an export in a portable format. The controller must act <strong class="text-[var(--foreground)]">without undue delay and within one month</strong>, extendable by two further months for complex or numerous requests. The engineering consequence: you need to be able to find everything about one person across every store, and a deletion must reach all of them.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">The 72-Hour Clock</h4>
+      <p>
+        A controller must notify the supervisory authority of a personal data breach without undue delay and, where feasible, within <strong class="text-[var(--foreground)]">72 hours</strong> of becoming aware of it, unless the breach is unlikely to put people at risk. A processor must tell the controller without undue delay. The clock starts at awareness, so detection and an incident process that can establish what was accessed (Day 7) are compliance controls. This is also where encryption pays off in practice: stolen ciphertext without its keys is far less likely to be a notifiable risk.
+      </p>
+    </div>
+  </section>
+
   <!-- SECTION 2 -->
   <section class="space-y-4">
-    <h3 class="section-heading font-bold">2. Envelope Encryption, Crypto-Shredding &amp; Multi-Tenant Isolation</h3>
+    <h3 class="section-heading font-bold">3. Envelope Encryption, Crypto-Shredding &amp; Multi-Tenant Isolation</h3>
     <div class="measure space-y-3 text-[var(--muted-foreground)]">
       <p>
         Standard cloud disk encryption (EBS/RDS encryption at rest) protects only against someone physically stealing a hard drive from an AWS datacenter—it does <em>nothing</em> against SQL injection, misconfigured S3 snapshots, cross-tenant query bugs, or GDPR deletion deadlines! Enterprise-grade data protection uses <strong class="text-[var(--foreground)]">Application-Level Envelope Encryption</strong> paired with <strong class="text-[var(--foreground)]">Crypto-Shredding</strong>:
       </p>
       <ol class="list-decimal pl-5 space-y-2">
-        <li><strong class="text-[var(--foreground)]">Two-Tier Envelope Encryption (KEK &rarr; DEK):</strong> AWS KMS / GCP KMS enforces strict API rate limits (~1,200–10,000 req/s) and adds ~5–15ms network latency, so you <em>never</em> call KMS on every database row. Instead, KMS holds the regional <strong class="text-[var(--foreground)]">Key Encryption Key (KEK)</strong> (which never leaves the HSM hardware). Each tenant (or individual user for consumer GDPR) gets a unique 256-bit <strong class="text-[var(--foreground)]">Data Encryption Key (DEK)</strong> stored encrypted alongside metadata. Your app unwraps a tenant's DEK via KMS once, caches the plaintext DEK in RAM for 5 minutes (with strict memory zeroing on eviction), and encrypts/decrypts rows locally using authenticated <strong class="text-[var(--foreground)]">AES-256-GCM</strong> with unique random 96-bit nonces in microseconds!</li>
-        <li><strong class="text-[var(--foreground)]">Instant GDPR Deletion via Crypto-Shredding:</strong> Imagine a European customer exercises GDPR Article 17 ("Right to Erasure"), and you must purge their PII from 90 days of immutable Postgres WAL backups, encrypted S3 point-in-time recovery snapshots, and petabyte Iceberg cold archives! Rewriting 90 days of immutable backups is operationally impossible. With per-subject Envelope Encryption, you delete their rows in the live database AND <strong class="text-[var(--foreground)]">permanently destroy their DEK</strong> in your Key Table / KMS! Every byte of their PII across every historical backup and cold snapshot becomes cryptographically indistinguishable from random noise instantly.</li>
+        <li><strong class="text-[var(--foreground)]">Two-Tier Envelope Encryption (KEK &rarr; DEK):</strong> A cloud KMS enforces per-account request quotas and adds a network round trip of several milliseconds to every call, so you <em>never</em> call KMS on every database row. Instead, KMS holds the regional <strong class="text-[var(--foreground)]">Key Encryption Key (KEK)</strong> (which never leaves the HSM hardware). Each tenant (or individual user for consumer GDPR) gets a unique 256-bit <strong class="text-[var(--foreground)]">Data Encryption Key (DEK)</strong> stored only in wrapped (encrypted) form, in a key store kept separate from the data it protects. Your app unwraps a tenant's DEK via KMS once, caches the plaintext DEK in RAM for 5 minutes (with strict memory zeroing on eviction), and encrypts/decrypts rows locally using authenticated <strong class="text-[var(--foreground)]">AES-256-GCM</strong> with unique random 96-bit nonces in microseconds!</li>
+        <li><strong class="text-[var(--foreground)]">GDPR Deletion via Crypto-Shredding:</strong> Imagine a European customer exercises GDPR Article 17 ("Right to Erasure"), and you must purge their PII from 90 days of immutable Postgres WAL backups, encrypted S3 point-in-time recovery snapshots, and petabyte Iceberg cold archives! Rewriting 90 days of immutable backups is operationally impossible. With per-subject Envelope Encryption, you delete their rows in the live database AND <strong class="text-[var(--foreground)]">permanently destroy their DEK</strong> The wrapped DEKs must live in a key store that is not part of those immutable backups: a separate key service whose own backups expire inside the erasure deadline, or a per-tenant KMS key that you disable at once and schedule for deletion. Otherwise a restored backup brings the key back together with the data. Once every copy of the key is gone, their PII in every historical backup and cold snapshot is unreadable, and no backup had to be rewritten.</li>
         <li><strong class="text-[var(--foreground)]">Defense-in-Depth Postgres Row-Level Security (RLS):</strong> On shared multi-tenant Postgres tables, never rely solely on developers remembering <code class="inline-code">WHERE org_id = $1</code> in every query (remember Day 8's IDOR bug!). Enable Postgres <code class="inline-code">ROW LEVEL SECURITY</code> with <code class="inline-code">FORCE ROW LEVEL SECURITY</code> reading <code class="inline-code">current_setting('app.org_id')</code> inside each transaction so the database engine itself refuses cross-tenant leakage even if an application query omits the filter!</li>
       </ol>
     </div>
@@ -142,7 +180,7 @@
         <title id="fig193-title">Figure 19.3: GDPR Right to Erasure via Crypto-Shredding Across Immutable Backups</title>
         <desc id="fig193-desc">Left box shows GDPR Erasure Request for Subject #88 triggering DEK_88 permanent destruction in the Key Table. Right side shows 3 immutable historical stores (Live Postgres, 90-Day WAL/PITR Snapshots, Cold S3/Iceberg Archives): every ciphertext encrypted under DEK_88 instantly becomes irreversible random noise with zero backup rewrites.</desc>
 
-        <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">CRYPTO-SHREDDING: ERASING PII ACROSS 90 DAYS OF IMMUTABLE BACKUPS IN &lt; 1 SECOND</text>
+        <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">CRYPTO-SHREDDING: ERASING PII ACROSS 90 DAYS OF IMMUTABLE BACKUPS WITHOUT REWRITING THEM</text>
 
         <rect x="14" y="36" width="212" height="114" rx="8" fill="color-mix(in srgb, var(--error) 12%, var(--card))" stroke="var(--error)" stroke-width="1.6" />
         <text x="120" y="60" text-anchor="middle" fill="var(--error)" font-size="10.5" font-weight="700">DELETE SUBJECT #88</text>
@@ -155,7 +193,7 @@
         <line x1="226" y1="93" x2="264" y2="132" stroke="var(--error)" stroke-width="1.5" stroke-dasharray="3 2" />
 
         <rect x="266" y="34" width="380" height="32" rx="6" fill="var(--content)" stroke="var(--border)" />
-        <text x="456" y="54" text-anchor="middle" fill="var(--foreground)" font-size="10">30-Day Postgres WAL / PITR Backups &rarr; <tspan fill="var(--success)" font-weight="700">Unreadable noise!</tspan></text>
+        <text x="456" y="54" text-anchor="middle" fill="var(--foreground)" font-size="10">90-Day Postgres WAL / PITR Backups &rarr; <tspan fill="var(--success)" font-weight="700">Unreadable noise!</tspan></text>
 
         <rect x="266" y="76" width="380" height="32" rx="6" fill="var(--content)" stroke="var(--border)" />
         <text x="456" y="96" text-anchor="middle" fill="var(--foreground)" font-size="10">Cold S3 / Parquet / Iceberg Archives &rarr; <tspan fill="var(--success)" font-weight="700">Unreadable noise!</tspan></text>
@@ -235,9 +273,13 @@ export function decryptField(
   dek32Bytes: Buffer,
   aadContext: string
 ): string {
-  const decipher = createDecipheriv("aes-256-gcm", dek32Bytes, Buffer.from(blob.ivB64, "base64"));
+  const iv = Buffer.from(blob.ivB64, "base64");
+  const tag = Buffer.from(blob.tagB64, "base64");
+  if (iv.length !== 12 || tag.length !== 16) throw new Error("Malformed ciphertext envelope");
+
+  const decipher = createDecipheriv("aes-256-gcm", dek32Bytes, iv, { authTagLength: 16 });
   decipher.setAAD(Buffer.from(aadContext, "utf8"));
-  decipher.setAuthTag(Buffer.from(blob.tagB64, "base64"));
+  decipher.setAuthTag(tag);
 
   const decrypted = Buffer.concat([
     decipher.update(Buffer.from(blob.ciphertextB64, "base64")),
@@ -248,15 +290,60 @@ export function decryptField(
     </div>
   </section>
 
+  <!-- SECTION: KEY MANAGEMENT -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">4. Key Management in Depth: Rotation, Limits, Searchability and Row-Level Security Pitfalls</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Listing 19.1 is the easy half of field encryption. The questions that separate a working system from a liability are about the keys, and a few of them have counter-intuitive answers.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Rotation Means Two Different Things</h4>
+      <ul class="list-disc pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]">Rotating the KEK</strong> is cheap. Each DEK is unwrapped with the old key and wrapped again with the new one. No row of customer data is touched. A managed KMS does this for you and keeps old key versions available for decryption.</li>
+        <li><strong class="text-[var(--foreground)]">Rotating a DEK</strong> is expensive, because every value encrypted under it must be decrypted and encrypted again. This is why the envelope stores <code class="inline-code">keyVersion</code>: new writes use the newest DEK, reads pick the version named in the row, and a background job re-encrypts old rows at its own pace. Without a version in every ciphertext, rotation requires downtime.</li>
+      </ul>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">One Key Has a Usage Limit</h4>
+      <p>
+        AES-GCM fails badly if the same nonce is ever used twice with the same key: an attacker can recover the authentication key and forge messages. With random 96-bit nonces, a repeat becomes likely enough to matter after about 2<sup>32</sup> encryptions, roughly four billion, which is the limit NIST sets for one key. A per-tenant DEK rarely gets there. A single global key in a busy system does within months. Per-tenant keys plus rotation keep every key far below the limit.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Encrypted Columns Cannot Be Searched</h4>
+      <p>
+        Each encryption of the same email produces different ciphertext, by design. The database therefore cannot index the column, test equality, sort it or run <code class="inline-code">LIKE</code> on it. Three ways to live with that:
+      </p>
+      <ul class="list-disc pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]">A blind index.</strong> Store a keyed hash, <code class="inline-code">HMAC(index_key, normalized_email)</code>, in a second column and index that. Equality lookup works. The hash reveals which rows share a value, so use a separate key per tenant and avoid it for fields with few possible values.</li>
+        <li><strong class="text-[var(--foreground)]">Encrypt less.</strong> Field encryption is for the sensitive columns: identifiers, health or financial details, free-text notes. Columns you filter and join on stay in clear, protected by access control and disk encryption.</li>
+        <li><strong class="text-[var(--foreground)]">Search elsewhere</strong>, in a search index that applies its own access rules, accepting that it is one more place a deletion must reach.</li>
+      </ul>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">The Key Service Is Now on the Critical Path</h4>
+      <p>
+        If the application cannot unwrap a DEK, it cannot read its data, so the KMS and the key store are hard dependencies, with the availability arithmetic of Day 18. Caching plaintext DEKs in memory for a few minutes removes most calls and rides out short outages, and it also sets how long a revoked key keeps working. That window is the figure a customer who brings their own key will ask about, because their reason for holding the key is the ability to cut off access. State it, and keep it short for tenants who need the switch.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Making Crypto-Shredding True</h4>
+      <p>
+        Shredding erases data only if <strong class="text-[var(--foreground)]">every copy of the key</strong> is destroyed. Check four places: the key store's own backups and replicas, plaintext keys cached in running processes, keys or decrypted values written to logs, and data that was decrypted and copied onward, for example into a warehouse, a search index or an exported file. Managed KMS services also impose a waiting period of days before a key is truly deleted. Disable the key immediately, which stops all use, and let the scheduled deletion follow. Record the erasure itself in an audit log that contains no personal data, since you will be asked to prove it happened.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Row-Level Security: Three Ways It Silently Does Nothing</h4>
+      <ul class="list-disc pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]">The application connects as the table owner or a superuser.</strong> The Postgres documentation is explicit: superusers and roles with <code class="inline-code">BYPASSRLS</code> always bypass row security, and table owners normally do too unless the table has <code class="inline-code">FORCE ROW LEVEL SECURITY</code>. Give the application its own role with neither privilege, and keep migrations on a different role.</li>
+        <li><strong class="text-[var(--foreground)]">The tenant setting leaks between requests.</strong> With a pooler in transaction mode, a session-level <code class="inline-code">SET</code> stays on the connection and is seen by the next request that borrows it. Use <code class="inline-code">SET LOCAL</code> inside the transaction, or <code class="inline-code">set_config(..., true)</code>, so the value ends with the transaction.</li>
+        <li><strong class="text-[var(--foreground)]">The setting is missing.</strong> Write the policy so that an unset tenant matches no rows, never all rows. With row security enabled and no applicable policy, Postgres already denies by default. Keep that behaviour when you write your own.</li>
+      </ul>
+      <p>
+        Policies run on every row a query touches, so index the tenant column and keep policy expressions simple. Then test from the outside, as on Day 17: connect as the application role with tenant A set, and assert that a query for tenant B's rows returns nothing.
+      </p>
+    </div>
+  </section>
+
   <!-- SECTION 3: APPLE PRIVACY BY DESIGN -->
   <section class="space-y-4">
-    <h3 class="section-heading font-bold">3. Apple's "Privacy by Design" Engineering Bar (What ICT5+ &amp; EM Loops Probe)</h3>
+    <h3 class="section-heading font-bold">5. Apple's "Privacy by Design" Engineering Bar (What ICT5+ &amp; EM Loops Probe)</h3>
     <div class="measure space-y-3 text-[var(--muted-foreground)]">
       <p>
         At Apple (and increasingly across AI labs and regulated enterprise platforms), privacy is evaluated in system-design rounds with the same mathematical seriousness as throughput and latency. If you design a mobile analytics feature, voice assistant, or offline field-inspection platform by saying <em>"Upload raw user events to Kafka and figure out permissions later,"</em> you fail the bar immediately.
       </p>
       <p>
-        Demonstrate fluency in all four <strong class="text-[var(--foreground)]">Privacy-by-Design architectural primitives</strong>:
+        Apple names four privacy pillars: data minimization, on-device processing, transparency and control, and security. Demonstrate fluency in four <strong class="text-[var(--foreground)]">engineering techniques</strong> that implement the first two:
       </p>
       <ol class="list-decimal pl-5 space-y-1.5">
         <li><strong class="text-[var(--foreground)]">Data Minimization &amp; Purpose Limitation:</strong> Collect the strict minimum schema needed—truncate GPS precision if city-level suffices, drop IP addresses at the edge proxy before ingestion, and attach automatic TTL expiration to every temporary dataset.</li>
@@ -337,16 +424,60 @@ export function decryptField(
     </div>
   </section>
 
+  <!-- SECTION: DATA LIFECYCLE -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">6. The Data Lifecycle: Inventory, Retention, Deletion That Reaches Everywhere, and How Differential Privacy Works</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">You Cannot Protect or Delete What You Have Not Mapped</h4>
+      <p>
+        Every obligation in this chapter rests on knowing where personal data is. Keep an <strong class="text-[var(--foreground)]">inventory</strong>: for each store and each field, what category of data it holds, why it is collected, how long it is kept and which vendors receive it. The durable way to maintain one is to make it part of the schema. Tag columns with a classification when they are created, fail the migration review when a new column has none, and generate the inventory from the tags. A spreadsheet maintained by hand is out of date within a quarter.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Logs Are the Usual Leak</h4>
+      <p>
+        The primary database is rarely where residency and deletion fail. Request logs with query strings, error reports with payloads, traces with user attributes, prompts sent to a model provider and analytics events all carry personal data into systems with long retention and wide access. Three controls help: structured logging with an <strong class="text-[var(--foreground)]">allowlist</strong> of fields instead of whole objects, redaction at the collector before data leaves the region, and short default retention for anything that might contain user content.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Retention Is a Schedule, Not a Hope</h4>
+      <p>
+        "Keep only as long as necessary" becomes a table: each data category, its retention period and the job that enforces it. Partitioning by time (Day 15) makes enforcement cheap, since expiry is dropping a partition. Some records must be <strong class="text-[var(--foreground)]">kept</strong>, such as invoices under tax law or audit logs under security frameworks, so deletion requests are filtered by legal holds. The right answer to "delete everything about me" is everything with no legal basis to stay, and a record of what was retained and why.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">A Deletion Pipeline</h4>
+      <p>
+        One user's data lives in the database, the cache, the search index, object storage, the warehouse, backups and third-party tools. Treat erasure as a workflow:
+      </p>
+      <ol class="list-decimal pl-5 space-y-2">
+        <li>Record the request and mark the subject as pending deletion, so no new processing starts.</li>
+        <li>Publish a deletion event. Every system that holds personal data subscribes and confirms completion.</li>
+        <li>Destroy the subject's key, which covers backups and anything missed that was encrypted.</li>
+        <li>Call the deletion APIs of sub-processors.</li>
+        <li>Verify: a scheduled job searches for the subject's identifiers across stores and alerts if any are found.</li>
+        <li>Keep the deletion log, and replay it after any restore from backup so that erased users stay erased.</li>
+      </ol>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">How Local Differential Privacy Hides One Person</h4>
+      <p>
+        The oldest version is <strong class="text-[var(--foreground)]">randomized response</strong>, and it makes the idea concrete. Each device is asked a yes-or-no question, such as whether a feature was used today. It flips a coin. On heads it answers truthfully. On tails it flips again and reports yes or no at random. No single answer can be trusted, so any individual can deny theirs. The fleet-wide rate is still recoverable: if the true rate is p, the reported yes rate is 0.5p + 0.25, so p = 2 × (reported rate − 0.25). With a million devices the estimate is accurate to a fraction of a percent.
+      </p>
+      <p>
+        The parameter <strong class="text-[var(--foreground)]">ε (epsilon)</strong> measures how much one answer can reveal: smaller means more noise and stronger deniability. The coin scheme above has ε = ln 3, about 1.1. Two properties matter in a design. Privacy loss <strong class="text-[var(--foreground)]">adds up</strong>: every further question about the same person spends more of the budget, so systems cap what a device reports per day. And noise needs <strong class="text-[var(--foreground)]">scale</strong>: the technique gives useful aggregates across hundreds of thousands of devices and nearly useless ones across a few hundred, so it suits consumer telemetry and does not suit a B2B product with forty customers.
+      </p>
+    </div>
+  </section>
+
   <!-- SECTION 4: 20% CODING BLOCK -->
   <section class="space-y-5 pt-4 border-t border-[var(--border)]">
     <div class="measure space-y-2">
-      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~11 Minutes</p>
-      <h3 class="section-heading font-bold">4. Monotonic Stack Mastery #2: Next Greater Element (<code class="inline-code">Daily Temperatures</code>, LC #739)</h3>
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~12 Minutes</p>
+      <h3 class="section-heading font-bold">7. Monotonic Stack Mastery #2: Next Greater Element (<code class="inline-code">Daily Temperatures</code>, LC #739)</h3>
       <p class="text-[var(--muted-foreground)]">
         Yesterday you used a monotonic <em>deque</em> for rolling window maxima. Today's staple interview pattern—<strong class="text-[var(--foreground)]">Daily Temperatures (LC #739)</strong>—is the canonical <strong class="text-[var(--foreground)]">Monotonic Decreasing Stack</strong> template answering <em>"for every element <code class="inline-code">i</code>, how far away is the Next Greater Element to the right?"</em>
       </p>
       <p class="text-[var(--muted-foreground)]">
         Keep a stack of <em>unresolved</em> day indices whose temperatures are monotonically non-increasing from bottom to top. When day <code class="inline-code">i</code> arrives with temperature <code class="inline-code">t</code>, <strong class="text-[var(--foreground)]">pop every cooler waiting day <code class="inline-code">prev</code> off the top of the stack</strong> and immediately record <code class="inline-code">ans[prev] = i - prev</code>—because day <code class="inline-code">i</code> is guaranteed to be the <em>first</em> warmer day <code class="inline-code">prev</code> ever saw! Then push <code class="inline-code">i</code>. Each index pushes once and pops at most once &rarr; strict <strong class="text-[var(--foreground)]"><code class="inline-code">O(n)</code> time and <code class="inline-code">O(n)</code> space</strong>.
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">The stack holds questions that have no answer yet.</strong> Every index on it is a day still waiting for a warmer one, and because any warmer day would already have resolved it, the waiting temperatures can only fall or stay level from bottom to top. A new day answers as many of them as it can, from the top down, and stops at the first one it cannot beat. That picture carries over to the whole family: next smaller element, previous greater element (scan from the right, or read the stack top before pushing), stock span, and the largest rectangle in a histogram.
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        The usual follow-up is a constant-space version. It walks from the right and uses the answers already computed as jump pointers: to find the next warmer day for <code class="inline-code">i</code>, start at <code class="inline-code">i + 1</code> and hop forward by that day's own answer until a warmer day or a dead end appears. Mention it as an option and write the stack version, which is easier to get right.
       </p>
     </div>
 
@@ -410,12 +541,14 @@ export function decryptField(
 
   <!-- SECTION 5: RAPID RETENTION CHECK -->
   <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
-    <h3 class="section-heading font-bold">5. 3-Minute Rapid Retention Check</h3>
+    <h3 class="section-heading font-bold">8. 3-Minute Rapid Retention Check</h3>
     <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
-      <li><strong class="text-[var(--foreground)]">Why does multi-region failover across US-East and EU-Central violate GDPR even if both regions are encrypted?</strong> Under GDPR, personal data of EEA residents cannot cross into non-adequate legal jurisdictions; pair EU cells strictly with another EU region (e.g., Dublin &harr; Frankfurt) plus EU-resident KMS keys and logs.</li>
+      <li><strong class="text-[var(--foreground)]">Is failing EU tenants over to a US region a GDPR breach?</strong> Not automatically. GDPR allows a transfer under an adequacy decision, safeguards such as Standard Contractual Clauses, or a narrow derogation. It is unlawful when no mechanism covers it, and it breaks the EU-only commitments most enterprise and public-sector contracts contain. Encryption does not change where the data is processed. Pair EU cells with another EU region (e.g., Dublin &harr; Frankfurt) and keep keys and logs in the EU.</li>
       <li><strong class="text-[var(--foreground)]">Why must you bind <code class="inline-code">AAD = "${orgId}:${recordId}"</code> inside AES-256-GCM envelope encryption?</strong> Without AAD binding, an attacker with write access to the database could transplant valid ciphertext from another row or column and have the app decrypt it as if it belonged there; GCM authentication rejects any AAD mismatch.</li>
-      <li><strong class="text-[var(--foreground)]">How does Crypto-Shredding satisfy GDPR "Right to Be Forgotten" without rewriting 90 days of S3/WAL backups?</strong> Destroying the subject's unique DEK renders every historical backup copy of their ciphertext permanently unrecoverable in under a second and prevents backup restores from resurrecting erased PII.</li>
+      <li><strong class="text-[var(--foreground)]">How does Crypto-Shredding satisfy GDPR "Right to Be Forgotten" without rewriting 90 days of S3/WAL backups?</strong> Destroying the subject's unique DEK renders every historical backup copy of their ciphertext permanently unrecoverable, provided no copy of the key survives in those same backups, and it prevents a restore from resurrecting erased PII.</li>
       <li><strong class="text-[var(--foreground)]">In LC #739, what changes if the prompt asks for "days until a strictly COOLER temperature" instead?</strong> Simply flip the pop condition from <code class="inline-code">temp &gt; temperatures[stack[-1]]</code> to <code class="inline-code">temp &lt; temperatures[stack[-1]]</code> (switching from a monotonic decreasing stack to a monotonic increasing stack).</li>
+      <li><strong class="text-[var(--foreground)]">Your application uses Postgres row-level security, yet a test shows tenant A reading tenant B's rows. Name two likely causes.</strong> The application connects as the table owner, a superuser or a role with <code class="inline-code">BYPASSRLS</code>, all of which skip policies unless <code class="inline-code">FORCE ROW LEVEL SECURITY</code> is set for the owner; or the tenant setting was applied with a session-level <code class="inline-code">SET</code> and leaked through the connection pool instead of <code class="inline-code">SET LOCAL</code>.</li>
+      <li><strong class="text-[var(--foreground)]">How long does a controller have to act on an erasure request, and to report a breach?</strong> One month for the request, extendable by two more for complex cases. For a breach, notify the authority without undue delay and where feasible within 72 hours of becoming aware, unless it is unlikely to put people at risk.</li>
     </ol>
   </section>
 
