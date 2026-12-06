@@ -1,6 +1,6 @@
-<article id="day-55" tabindex="-1" data-part="6" data-nav="Day 55 · Concurrency #2: Deadlocks, Locks & K-Merge" data-time="~30 min (20m read · 10m code)" class="space-y-10">
+<article id="day-55" tabindex="-1" data-part="6" data-nav="Day 55 · Concurrency #2: Deadlocks, Locks & K-Merge" data-time="~50 min (36m read · 12m code)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 55 of 90 · Part VI: Brownfield Reviews, Concurrency &amp; Intervals/Heaps · ~20 min reading + ~10 min coding (~30 min total)</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 55 of 90 · Part VI: Brownfield Reviews, Concurrency &amp; Intervals/Heaps · ~36 min reading + ~12 min coding (~50 min total)</p>
     <h2 class="day-heading font-bold">Concurrency Deep Dive #2: Deadlocks, Livelocks, Priority Inversion, Reader-Writer Locks &amp; Thread-Safe Rate Limiters</h2>
     <p class="text-[var(--muted-foreground)]">
       Master Apple, Google, NVIDIA, and Uber's classic multi-threaded concurrency coding &amp; debugging round: breaking Coffman's deadlock conditions, distinguishing livelock and Mars-Pathfinder priority inversion, eliminating RWLock writer starvation via sharded striped locks, coding a monotonic thread-safe token bucket, and K-Way Merging (LC #23).
@@ -8,7 +8,7 @@
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~20 Min Reading / ~10 Min Coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~36 Min Reading / ~12 Min Coding</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Deadlocks require all four Coffman conditions simultaneously:</strong> Mutual Exclusion, Hold-and-Wait, No Preemption, and Circular Wait—break <strong class="text-[var(--foreground)]">Circular Wait</strong> via strict deterministic lock ordering (<code class="inline-code">if a.id &lt; b.id: lock(a), lock(b)</code>) and AB-BA deadlocks become mathematically impossible!</li>
       <li><strong class="text-[var(--foreground)]">Know all four distinct concurrency pathologies cold:</strong> <strong class="text-[var(--foreground)]">Deadlock</strong> (threads frozen forever at 0% CPU), <strong class="text-[var(--foreground)]">Livelock</strong> (threads spinning at 100% CPU endlessly yielding/retrying in lockstep—fix with randomized jitter!), <strong class="text-[var(--foreground)]">Starvation</strong> (reader-heavy RWLock locks out writers indefinitely), and <strong class="text-[var(--foreground)]">Priority Inversion</strong> (medium-priority CPU work preempts a low-priority mutex holder blocking a high-priority realtime thread—fix with <em>Priority Inheritance</em>!).</li>
@@ -28,7 +28,7 @@
       Start with <strong class="text-[var(--foreground)]">Coffman's Four Deadlock Conditions</strong> (Figure 55.1): a deadlock occurs if and only if ALL four hold simultaneously: (1) <em>Mutual Exclusion</em> (only one thread owns the resource), (2) <em>Hold-and-Wait</em> (holding Lock A while blocking for Lock B), (3) <em>No Preemption</em> (the OS cannot yank Lock A away forcefully), and (4) <em>Circular Wait</em> (Thread 1 holds A waiting for B; Thread 2 holds B waiting for A). Because breaking Mutual Exclusion is impossible for mutable shared balances, production systems break <strong class="text-[var(--foreground)]">Circular Wait</strong> via strict <strong class="text-[var(--foreground)]">Global Lock Ordering</strong> (sort every lock pointer or integer <code class="inline-code">account_id</code> ascending before acquiring!), OR break <em>Hold-and-Wait</em> via non-blocking <code class="inline-code">try_lock()</code> with randomized backoff—which leads directly to the next subtle trap!
     </p>
     <p>
-      If two threads both call <code class="inline-code">try_lock(B)</code>, fail simultaneously, release Lock A, sleep for the <em>exact same fixed 5 ms</em>, and retry together forever, your service hits <strong class="text-[var(--foreground)]">Livelock</strong>: CPU pegs at 100%, logs flood with retries, yet zero work completes (like two polite people stepping left-right-left-right in a narrow hallway!). Fix livelock immediately with <strong class="text-[var(--foreground)]">randomized exponential backoff jitter</strong>! Finally, remember the legendary Mars Pathfinder bug—<strong class="text-[var(--foreground)]">Priority Inversion</strong> (Figure 55.2): a Low-Priority background telemetry thread acquires a shared Mutex, gets preempted by Medium-Priority CPU threads, and leaves a High-Priority realtime watchdog thread blocked indefinitely until the watchdog reboots the entire spacecraft! Operating systems and realtime runtimes solve this via <strong class="text-[var(--foreground)]">Priority Inheritance</strong>: while Low holds a lock needed by High, the scheduler temporarily boosts Low's priority up to High so Medium cannot preempt it!
+      If two threads both call <code class="inline-code">try_lock(B)</code>, fail simultaneously, release Lock A, sleep for the <em>exact same fixed 5 ms</em>, and retry together forever, your service hits <strong class="text-[var(--foreground)]">Livelock</strong>: CPU pegs at 100%, logs flood with retries, yet zero work completes (like two polite people stepping left-right-left-right in a narrow hallway!). Fix livelock immediately with <strong class="text-[var(--foreground)]">randomized exponential backoff jitter</strong>! Finally, remember the legendary Mars Pathfinder bug—<strong class="text-[var(--foreground)]">Priority Inversion</strong> (Figure 55.2): a low-priority meteorological-data task acquires a shared mutex, a medium-priority communications task then runs ahead of it, and the high-priority information-bus task stays blocked on that mutex until a watchdog timer notices the bus task has not run and resets the entire spacecraft! Operating systems and realtime runtimes solve this via <strong class="text-[var(--foreground)]">Priority Inheritance</strong>: while Low holds a lock needed by High, the scheduler temporarily boosts Low's priority up to High so Medium cannot preempt it!
     </p>
   </section>
 
@@ -97,7 +97,7 @@
       </p>
       <ul class="list-disc pl-5 space-y-2">
         <li><strong class="text-[var(--foreground)]">Reader-Writer Lock (<code class="inline-code">RWLock</code>) Writer Starvation (Figure 55.3):</strong> A naive <code class="inline-code">RWLock</code> lets new readers enter whenever <code class="inline-code">active_readers &gt; 0</code>. Under a heavy 95%-read workload (say routing-table lookups), overlapping readers keep <code class="inline-code">active_readers</code> permanently &gt; 0 so a waiting Writer updating a revoked TLS cert or routing table starves for minutes! Fix with a <strong class="text-[var(--foreground)]">Writer-Preference / Fair Queueing RWLock</strong>: track <code class="inline-code">waiting_writers &gt; 0</code> and block newly arriving readers behind queued writers (just like Rust's <code class="inline-code">parking_lot::RwLock</code> and Go's <code class="inline-code">sync.RWMutex</code> do automatically!).</li>
-        <li><strong class="text-[var(--foreground)]">Lock Striping &amp; Monotonic Thread-Safe Rate Limiter (Figure 55.4):</strong> Suppose an interviewer asks: <em>"Design and code a thread-safe in-process per-user Token Bucket Rate Limiter handling 500,000 QPS across 64 cores."</em> Putting ONE <code class="inline-code">threading.Lock()</code> around a shared <code class="inline-code">buckets</code> dict turns 64 cores into a single-core bottleneck! Putting one <code class="inline-code">Lock</code> inside every user bucket works until 10M users allocate 10M OS mutexes! The production sweet spot (used by Java <code class="inline-code">ConcurrentHashMap</code> and Guava <code class="inline-code">Striped</code>) is <strong class="text-[var(--foreground)]">Fixed-Width Lock Striping (e.g., 64 or 256 independent Shard buckets)</strong>: hash <code class="inline-code">user_id</code> to shard <code class="inline-code">h % 64</code>, lock strictly that 1 shard's mutex for ~200 nanoseconds, compute refill lazily via <code class="inline-code">time.monotonic()</code> (immune to NTP backward jumps!), and cap per-shard memory via LRU eviction so cold bot IPs never leak RAM!</li>
+        <li><strong class="text-[var(--foreground)]">Lock Striping &amp; Monotonic Thread-Safe Rate Limiter (Figure 55.4):</strong> Suppose an interviewer asks: <em>"Design and code a thread-safe in-process per-user Token Bucket Rate Limiter handling 500,000 QPS across 64 cores."</em> Putting ONE <code class="inline-code">threading.Lock()</code> around a shared <code class="inline-code">buckets</code> dict turns 64 cores into a single-core bottleneck! Putting one <code class="inline-code">Lock</code> inside every user bucket works until 10M users allocate 10M OS mutexes! The production sweet spot (the design of Java 7's <code class="inline-code">ConcurrentHashMap</code> segments and of Guava <code class="inline-code">Striped</code>; Java 8 and later went finer still, to compare-and-swap plus a lock per bin) is <strong class="text-[var(--foreground)]">Fixed-Width Lock Striping (e.g., 64 or 256 independent Shard buckets)</strong>: hash <code class="inline-code">user_id</code> to shard <code class="inline-code">h % 64</code>, lock strictly that 1 shard's mutex for ~200 nanoseconds, compute refill lazily via <code class="inline-code">time.monotonic()</code> (immune to NTP backward jumps!), and cap per-shard memory via LRU eviction so cold bot IPs never leak RAM!</li>
       </ul>
     </div>
 
@@ -244,8 +244,8 @@ class StripedTokenBucketLimiter:
 
     def allow(self, key: str, cost: float = 1.0) -&gt; bool:
         idx = hash(key) % len(self._locks)
-        now = time.monotonic()
         with self._locks[idx]:
+            now = time.monotonic()
             shard = self._maps[idx]
             tokens, last_ts = shard.get(key, (self.capacity, now))
             tokens = min(self.capacity, tokens + max(0.0, now - last_ts) * self.refill_per_sec)
@@ -269,16 +269,166 @@ class StripedTokenBucketLimiter:
     </div>
   </section>
 
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">3. Arguing That a Lock Design Is Correct, and Counting What It Costs</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Lock Ordering Is a Proof, and It Has Preconditions</h4>
+        <p>
+          The argument for lock ordering is short enough to give in an interview. Give every lock a rank and require that a thread only waits for a lock ranked higher than every lock it holds. Suppose a cycle of waiting threads existed. Following the cycle, each thread waits for a lock ranked above the one it holds, so the ranks rise at every step and can never return to the start. No cycle can exist, so no deadlock can. The proof needs every acquisition in the program to follow the rule, which is where real code breaks it. A callback invoked while a lock is held can take any lock at all. A method that locks its own object and then calls a method on another object has ordered two locks by call direction, and the reverse call somewhere else orders them the other way. The review rule that follows is to call no code you do not control while holding a lock.
+        </p>
+
+        <p>
+          Table 55.3 lists the other three conditions, because ordering is not always available. When the second lock is known only after reading data under the first, the usual answer is try-lock with full release, and the release must be followed by a randomised wait. Databases take the third route. PostgreSQL waits for <code class="inline-code">deadlock_timeout</code>, one second by default, before it runs its deadlock check, then aborts one transaction, which the client is expected to retry. That works because a transaction can be rolled back. A mutex guarding a half-updated structure in memory cannot, which is why in-process code relies on prevention.
+        </p>
+        <p>
+          Finding a deadlock that has already happened depends on the runtime. A JVM thread dump names the cycle itself, listing each thread, the lock it holds and the lock it waits for. Go's runtime reports a deadlock only when every goroutine is blocked, so a service with one live goroutine, such as a metrics server, never triggers it; a deadlock between two handlers there shows up as goroutines parked on the same mutexes for minutes in the goroutine profile. Python has no detector, and <code class="inline-code">faulthandler.dump_traceback</code> prints where every thread is stopped. In all three the evidence is the same: threads at 0% CPU, each stopped on a lock, and a cycle when you draw who holds what. Capture two dumps a few seconds apart, because a thread that is merely slow will have moved.
+        </p>
+
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="t55a-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t55a-cap">Table 55.3. Each Coffman Condition, Who Breaks It, and What That Costs.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Condition</th>
+            <th scope="col">How it is broken</th>
+            <th scope="col">Where you see it</th>
+            <th scope="col">Cost</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Mutual exclusion</th>
+            <td data-label="How it is broken">Make the data immutable and swap a pointer, or use an atomic operation</td>
+            <td data-label="Where you see it">Configuration snapshots, counters</td>
+            <td data-label="Cost">Works only when the invariant fits in one word or one reference</td>
+          </tr>
+          <tr>
+            <th scope="row">Hold and wait</th>
+            <td data-label="How it is broken">Take every lock at once, or try-lock and release everything on failure</td>
+            <td data-label="Where you see it">Transfer between two accounts when both are known up front</td>
+            <td data-label="Cost">Retries, and livelock unless the back-off is randomised</td>
+          </tr>
+          <tr>
+            <th scope="row">No preemption</th>
+            <td data-label="How it is broken">A detector aborts one participant and it retries</td>
+            <td data-label="Where you see it">Database transactions</td>
+            <td data-label="Cost">The application must be able to retry; a mutex in memory has no undo</td>
+          </tr>
+          <tr>
+            <th scope="row">Circular wait</th>
+            <td data-label="How it is broken">One global order for acquiring locks</td>
+            <td data-label="Where you see it">Almost all in-process code</td>
+            <td data-label="Cost">Every code path must know the order, including callbacks</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">What Happened on Mars Pathfinder</h4>
+        <p>
+          The account usually cited is Mike Jones's 1997 summary of a talk by the engineers involved, linked in the further reading. A high-priority task managed the spacecraft's information bus. A low-priority task that gathered meteorological data published to the bus under a mutex. If the bus task was scheduled while the low-priority task held the mutex, it blocked, which is ordinary and brief. The failure needed a third party: a medium-priority communications task that became runnable in that window. It outranked the meteorological task, so the mutex holder did not run, and the bus task waited for as long as the communications task kept the CPU. A watchdog timer saw that the bus task had not run, concluded something was badly wrong, and reset the system. The fix was to enable priority inheritance on that mutex, so the holder ran at the priority of the task waiting for it.
+        </p>
+
+        <p>
+          Two details carry over to services. The inversion is called unbounded because its length is set by the medium task, which knows nothing about the lock. And the three parties need not be threads. A batch job holding a row lock, a burst of mid-priority requests filling the connection pool, and a checkout request waiting for the row have the same shape, and no scheduler will apply priority inheritance to a connection pool. There the fixes are a lock timeout, a statement timeout on the batch job, and a separate pool per priority class.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">How Much a Global Lock Costs, in Numbers</h4>
+        <p>
+          Amdahl's law gives the ceiling. If 5% of each request runs under one global lock, 64 cores can deliver at most <code class="inline-code">1 ÷ (0.05 + 0.95 ÷ 64)</code>, about 15 times the single-core throughput. The contention behind that figure can be estimated directly. With 64 threads each spending 5% of their time in the critical section, the chance that at least one of the other 63 is inside it when a thread arrives is <code class="inline-code">1 − 0.95⁶³</code>, about 96%. Split the lock into 64 stripes with keys spread evenly, and another thread is a problem only if it is inside a critical section on the same stripe. That chance is about 5%. The work under the lock is the same in both cases.
+        </p>
+
+        <p>
+          The estimate assumes evenly spread keys. Traffic is usually skewed, and one hot key sends a large share of requests to one stripe, where striping does nothing. Guava's documentation states the other limit: two unequal keys may map to the same stripe, more often with fewer stripes, so a stripe lock must never be treated as private to one key. An operation over two keys takes both stripe locks in index order and must handle the case where they are the same lock.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Reader-Writer Locks: Read the Policy Before Trusting the Name</h4>
+        <p>
+          Writer starvation is a property of a particular lock's policy, and the policies differ. Table 55.4 quotes four from their documentation. The Go and <code class="inline-code">parking_lot</code> rows show the price of writer preference. Once a writer is waiting, new readers queue behind it. A function that holds a read lock and calls a helper that takes the same read lock then waits behind the writer, the writer waits for the first read lock, and nothing moves. Both libraries document this and tell callers not to take read locks recursively. In review, a read lock held across a call into other code is the pattern to question.
+        </p>
+
+        <p>
+          A reader-writer lock is also not free for readers. Taking a read lock writes to shared state, the reader count, so every reader pulls the same cache line to its core. When the protected read is a few nanoseconds, that transfer costs more than the read, and a plain mutex or a snapshot swap is faster. The lock earns its place when reads hold it long enough for parallel readers to matter.
+        </p>
+
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="t55b-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t55b-cap">Table 55.4. What Four Reader-Writer Locks Document About Waiting Writers.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Lock</th>
+            <th scope="col">Documented policy</th>
+            <th scope="col">Consequence to check in review</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row"><code class="inline-code">sync.RWMutex</code> (Go)</th>
+            <td data-label="Documented policy">Once a writer calls Lock, new RLock calls block until the writer has acquired and released the lock</td>
+            <td data-label="Consequence to check in review">Recursive read locking is prohibited: a reader that re-enters behind a waiting writer deadlocks</td>
+          </tr>
+          <tr>
+            <th scope="row"><code class="inline-code">ReentrantReadWriteLock</code> (Java)</th>
+            <td data-label="Documented policy">Non-fair by default; order is unspecified and a continuously contended lock may postpone a thread indefinitely. Fair mode uses approximately arrival order</td>
+            <td data-label="Consequence to check in review">The default can starve a writer; fair mode trades throughput for a bound</td>
+          </tr>
+          <tr>
+            <th scope="row"><code class="inline-code">std::sync::RwLock</code> (Rust)</th>
+            <td data-label="Documented policy">Priority policy depends on the operating system; no policy is guaranteed</td>
+            <td data-label="Consequence to check in review">Do not rely on either behaviour</td>
+          </tr>
+          <tr>
+            <th scope="row"><code class="inline-code">parking_lot::RwLock</code> (Rust)</th>
+            <td data-label="Documented policy">Task-fair; generally gives waiting writers priority over new readers</td>
+            <td data-label="Consequence to check in review">Recursive read locks may deadlock; a separate recursive read method exists</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Three Details in Listing 55.1</h4>
+        <p>
+          The clock is read inside the lock. Read outside it, a thread can take a timestamp, lose the race for the lock to a thread with a later timestamp, and then store its older one. The stored time moves backwards, and the interval between the two readings is refilled twice on the next call. The <code class="inline-code">max(0.0, ...)</code> guard hides the negative interval without preventing the second refill. Python's documentation says <code class="inline-code">time.monotonic</code> cannot go backwards and is unaffected by system clock updates. That holds for the clock, and the stored value needs the lock.
+        </p>
+
+        <p>
+          Eviction changes what the limiter guarantees. A key that is evicted and returns is given a full bucket. In a test with capacity 5 and room for three keys, a client spent its 5 tokens, three other keys arrived, and the same client was admitted 5 more times at once. With 64 shards of 4,096 keys the limiter holds 262,144 buckets, so a caller who can produce more distinct keys than that can reset its own. The repair is to evict only what is safe to forget. A bucket idle for <code class="inline-code">capacity ÷ refill_per_sec</code> seconds has refilled completely and is identical to a new one, so dropping it loses nothing. If the oldest entry is younger than that, the shard is full of live buckets, and the choice is to grow or to refuse new keys.
+        </p>
+
+        <p>
+          The limit is per process. Six replicas each allowing 100 requests a second allow 600 between them, and the total moves when the autoscaler does. An in-process limiter protects the process's own CPU and memory. A limit promised to a customer needs shared state or a quota divided across replicas.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Condition Variables and Snapshot Swaps, More Exactly</h4>
+        <p>
+          Python's documentation gives the reason for the <code class="inline-code">while</code> loop without mentioning spurious wake-ups: <code class="inline-code">wait</code> can return after an arbitrarily long time, and the condition that prompted the notification may no longer hold. It also provides <code class="inline-code">wait_for(predicate)</code>, which writes the loop for you. The second classic bug is one condition variable serving two predicates. In a bounded queue where producers wait for space and consumers wait for items on the same condition, <code class="inline-code">notify</code> can wake a producer when only a consumer could make progress, and the queue stalls with threads waiting on both sides. Use one condition per predicate, or <code class="inline-code">notify_all</code>.
+        </p>
+
+        <p>
+          A snapshot swap has one rule for readers: load the reference once per request and use that snapshot throughout. A handler that reads the current configuration twice can see two versions and make half a decision from each. In a garbage-collected runtime the old snapshot is freed when the last reader drops it. Without a collector, the hard part of read-copy-update is knowing when no reader still holds the old version, which is what reference counts, epochs and hazard pointers are for.
+        </p>
+
+    </div>
+  </section>
+
   <!-- SECTION 3: 20% CODING BLOCK -->
   <section class="space-y-5 pt-4 border-t border-[var(--border)]">
     <div class="measure space-y-2">
-      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~10 Minutes</p>
-      <h3 class="section-heading font-bold">3. Heaps Mastery #3: K-Way Stream Merging (<code class="inline-code">Merge K Sorted Lists</code> LC #23)</h3>
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~12 Minutes</p>
+      <h3 class="section-heading font-bold">4. Heaps Mastery #3: K-Way Stream Merging (<code class="inline-code">Merge K Sorted Lists</code> LC #23)</h3>
       <p class="text-[var(--muted-foreground)]">
         <strong class="text-[var(--foreground)]">LC #23 (Merge K Sorted Lists)</strong> is one of the highest-signal Hard coding problems in all of software engineering—because it is literally the core loop inside LSM-tree SSTable compaction (Day 11), external merge sort, and celebrity hybrid news feeds (Day 32)!
       </p>
       <p class="text-[var(--foreground)] text-sm">
         Merging lists one-by-one sequentially costs <code class="inline-code">O(N &times; K)</code> (re-walking the growing list <code class="inline-code">K</code> times!). Putting the current head of each non-empty list into a <strong class="text-[var(--foreground)]">Size-K Min-Heap</strong> reduces total runtime straight to <code class="inline-code">O(N log K)</code> and auxiliary heap memory to strictly <code class="inline-code">O(K)</code>! Watch the notorious Python-specific crash trap: pushing <code class="inline-code">(node.val, node)</code> raises <code class="inline-code">TypeError: '&lt;' not supported between instances of 'ListNode'</code> the instant two nodes share equal values! Always push a 3-tuple <code class="inline-code">(node.val, list_idx, node)</code> where unique integer <code class="inline-code">list_idx</code> breaks ties deterministically in <code class="inline-code">O(1)</code>!
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">The gap in numbers.</strong> Take 1,000 lists of 1,000 nodes, a million nodes in all. Merging the lists into one result one after another walks the growing result each time, about <code class="inline-code">N × K ÷ 2</code> node visits, or 500 million. The heap does one push and one pop per node at <code class="inline-code">log₂ K</code>, about 10 comparisons each, or 10 million. Pairwise merging in rounds reaches the same bound a different way: each of the 10 rounds touches every node once. The heap needs all K heads at once, and pairwise needs only two lists at a time, which is why the caption of Figure 55.5 calls it the constant-space answer.
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">Where K comes from in a real system.</strong> External sort makes the same choice with files. Sorting 100 GB with 1 GB of memory produces 100 sorted runs, and one 100-way merge finishes the job with a 10 MB read buffer per run. When there are more runs than buffers that fit, merge in passes with fan-in F, and the pass count is the logarithm of the run count to base F: 10,000 runs at fan-in 100 take two passes. Python's standard library has this iterator as <code class="inline-code">heapq.merge</code>, which is lazy and keeps one item per input in memory. Use it in production code, and write the heap by hand when asked to show the mechanism.
       </p>
     </div>
 
@@ -357,12 +507,14 @@ def merge_k_lists(lists: list[Optional[ListNode]]) -&gt; Optional[ListNode]:
 
   <!-- SECTION 4: RAPID RETENTION CHECK -->
   <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
-    <h3 class="section-heading font-bold">4. 3-Minute Rapid Retention Check</h3>
+    <h3 class="section-heading font-bold">5. 3-Minute Rapid Retention Check</h3>
     <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">How does Global Lock Ordering eliminate deadlocks mathematically, and what edge case still requires a guard?</strong> Acquiring locks strictly in ascending ID order turns the lock dependency graph into a cycle-free DAG (breaking Coffman's Circular Wait); still short-circuit <code class="inline-code">if a.id == b.id</code> so a thread never self-deadlocks on a non-reentrant mutex!</li>
       <li><strong class="text-[var(--foreground)]">What distinguishes Deadlock, Livelock, and Priority Inversion in production?</strong> Deadlock = frozen at 0% CPU in a lock cycle; Livelock = 100% CPU retrying in lockstep without progress (fixed by jitter); Priority Inversion = Medium-priority CPU work preempting a Low-priority lock holder while High waits (fixed by Priority Inheritance)!</li>
       <li><strong class="text-[var(--foreground)]">Why does a 64-way striped monotonic rate limiter beat both a single global mutex and <code class="inline-code">time.time()</code>?</strong> 64 striped shards slash multi-core lock contention 64&times; at fixed O(64) mutex memory, while <code class="inline-code">time.monotonic()</code> is strictly non-decreasing and immune to NTP backward clock jumps!</li>
       <li><strong class="text-[var(--foreground)]">In Python's <code class="inline-code">heapq</code> for LC #23 (Merge K Sorted Lists), why push <code class="inline-code">(node.val, idx, node)</code> instead of <code class="inline-code">(node.val, node)</code>?</strong> Whenever two list heads share an equal integer value, Python falls back to comparing the second tuple element—which crashes with <code class="inline-code">TypeError</code> on <code class="inline-code">ListNode</code> unless a unique integer <code class="inline-code">idx</code> breaks the tie first!</li>
+      <li><strong class="text-[var(--foreground)]">A Go handler holds RLock and calls a helper that also takes RLock on the same RWMutex. When does this hang?</strong> When a writer calls Lock between the two. Go blocks new readers once a writer is waiting, so the inner RLock queues behind the writer and the writer waits for the outer RLock. The documentation prohibits recursive read locking for this reason.</li>
+      <li><strong class="text-[var(--foreground)]">A token-bucket limiter evicts its least recently used key when a shard is full. What guarantee is lost, and how is it kept?</strong> An evicted key comes back with a full bucket, so a caller with enough distinct keys can reset its own limit. Evict only buckets idle for at least capacity divided by refill rate, since those have refilled completely and are identical to new ones.</li>
     </ol>
   </section>
 
@@ -370,7 +522,7 @@ def merge_k_lists(lists: list[Optional[ListNode]]) -&gt; Optional[ListNode]:
     <h3 class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">Optional Further Reading</h3>
     <ul class="list-disc pl-5 space-y-1">
       <li><a href="https://pages.cs.wisc.edu/~remzi/OSTEP/" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">OSTEP (Arpaci-Dusseau) — Concurrency: Locks, Condition Variables &amp; Deadlock Avoidance</a> — Crystal-clear classic reference on Coffman conditions, striped locks, and priority inheritance.</li>
-      <li><a href="https://google.github.io/eng-practices/review/" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Mike Jones (Microsoft Research) — What Really Happened on Mars Pathfinder?</a> — The famous real-world postmortem of unbounded priority inversion and priority inheritance.</li>
+      <li><a href="https://www.cs.cornell.edu/courses/cs614/1999sp/papers/pathfinder.html" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Mike Jones (Microsoft Research) — What Really Happened on Mars Pathfinder?</a> — The famous real-world postmortem of unbounded priority inversion and priority inheritance.</li>
     </ul>
   </section>
 
