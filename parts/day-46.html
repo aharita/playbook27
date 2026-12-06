@@ -1,6 +1,6 @@
-<article id="day-46" tabindex="-1" data-part="5" data-nav="Day 46 · AI #6: Two-Tower RecSys & Feature Stores" data-time="~25 min (17m read · 8m code)" class="space-y-10">
+<article id="day-46" tabindex="-1" data-part="5" data-nav="Day 46 · AI #6: Two-Tower RecSys & Feature Stores" data-time="~50 min (38m read · 10m code)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 46 of 90 · Part V: AI/ML Infrastructure &amp; Graphs · ~17 min reading + ~8 min coding (~25 min total)</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 46 of 90 · Part V: AI/ML Infrastructure &amp; Graphs · ~38 min reading + ~10 min coding (~50 min total)</p>
     <h2 class="day-heading font-bold">AI Blueprint #6: Real-Time Personalization, Two-Tower Retrieval &amp; Feature Stores (Online/Offline Parity, Feast/Valkey &amp; Feedback Loops)</h2>
     <p class="text-[var(--muted-foreground)]">
       Master TikTok, YouTube, Meta Reels, and Amazon's highest-revenue ML systems round: narrowing 100M items to 20 ranked cards inside an 80 ms budget via the 4-stage RecSys funnel, Two-Tower ANN candidate generation, defeating training-serving skew with Point-in-Time Feature Stores, sub-5-second streaming session feedback, and Dijkstra's Shortest Path (LC #743).
@@ -8,7 +8,7 @@
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~17 Min Reading / ~8 Min Coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~38 Min Reading / ~10 Min Coding</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Never run a heavy Deep Ranker over 100M items:</strong> Score 100M candidates with a 4-stage funnel (<strong class="text-[var(--foreground)]">Retrieval 100M &rarr; 1,000</strong> via Two-Tower ANN &rarr; <strong class="text-[var(--foreground)]">Pre-Rank 200</strong> &rarr; <strong class="text-[var(--foreground)]">Heavy Ranker 200 &rarr; 50</strong> with rich cross-features &rarr; <strong class="text-[var(--foreground)]">Re-Ranker Top-20</strong> enforcing diversity, freshness &amp; business rules) all inside <strong>&lt; 80 ms p99!</strong></li>
       <li><strong class="text-[var(--foreground)]">Two-Tower decoupling unlocks O(log N) retrieval:</strong> Train a User Tower and Item Tower jointly with contrastive softmax loss so dot-product similarity predicts engagement—then pre-compute all 100M item vectors offline into ScaNN/HNSW so online serving runs ONLY the User Tower once per request!</li>
@@ -29,9 +29,10 @@
       <li><strong class="text-[var(--foreground)]">Latency Budget (&lt; 80 ms Server-Side p99):</strong>
         Online User Feature fetch (Valkey): <strong>5 ms</strong> &rarr;
         Parallel Candidate Retrieval (Two-Tower ANN + Social/Trending + Cold-Start Bandit = 1,000 IDs): <strong>18 ms</strong> &rarr;
+        Light Pre-Ranker (1,000 &rarr; 200, distilled MLP on CPU): <strong>8 ms</strong> &rarr;
         Batch Item Feature Hydration (L1 + Valkey MGET): <strong>10 ms</strong> &rarr;
         Heavy GPU/ONNX Ranker (200 candidates &times; multi-task heads: <code class="inline-code">P(click), P(watch_complete), P(purchase), P(hide)</code>): <strong>32 ms</strong> &rarr;
-        Re-Ranking (MMR diversity, creator caps, ad interleaving): <strong>6 ms</strong> &rarr; <strong>Total ~71 ms!</strong>
+        Re-Ranking (MMR diversity, creator caps, ad interleaving): <strong>6 ms</strong> &rarr; <strong>Total ~79 ms</strong>, which leaves 1 ms of slack against 80 ms, so every stage needs its own timeout and a fallback!
       </li>
       <li><strong class="text-[var(--foreground)]">Freshness SLA:</strong> Newly uploaded videos/products must enter candidate indexes in <strong>&lt; 60 seconds</strong>, and live user clicks/skips must update online session features in <strong>&lt; 5 seconds</strong>!</li>
     </ul>
@@ -324,7 +325,7 @@
 
     <!-- Listing 46.1 -->
     <div>
-      <p class="code-caption">Listing 46.1 · sql/point_in_time_features.sql — Zero-Leakage AS-OF Point-in-Time Feature Join (DuckDB / Spark / Snowflake SQL)</p>
+      <p class="code-caption">Listing 46.1 · sql/point_in_time_features.sql — Zero-Leakage AS-OF Point-in-Time Feature Join (DuckDB syntax; Snowflake writes the inequality in a MATCH_CONDITION clause)</p>
 <pre class="book-code"><code class="language-sql">-- Reconstruct EXACT feature values visible BEFORE each impression_ts (zero future leakage!)
 SELECT
   imp.request_id,
@@ -347,16 +348,153 @@ LEFT JOIN engagement_labels lbl
     </div>
   </section>
 
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">3. Training the Towers, Sizing the Read Path, and Proving the Model Helps</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">In-Batch Negatives and the Popularity Correction</h4>
+        <p>
+          A two-tower model is trained on positive pairs: a user and an item that user engaged with. It also needs negatives, items the user would not choose, and nobody logs those. The standard trick is in-batch negatives: in a batch of 1,024 positive pairs, each user's positive item is scored against the other 1,023 items in the batch, and a softmax over those scores is trained to pick the true one. It costs almost nothing, because the item vectors are already computed.
+        </p>
+
+        <p>
+          The trick has a bias. An item appears in a batch in proportion to how often it is engaged with, so popular items are used as negatives far more often than rare ones, and the model learns to score them too low. The correction from the paper in Further Reading is to subtract the log of each item's sampling probability from its logit during training: <code class="inline-code">s(u, i) - log(p_i)</code>. An item that makes up 1 in 1,000 training examples has log(p) of about -6.9, and one at 1 in a million about -13.8, so during training the popular item's logit ends up 6.9 lower than a rare item's with the same raw score. To fit the data the model must learn a higher raw score for the popular item, and that cancels the over-penalty. The correction is applied in training only, never at serving. The paper's own contribution is estimating those probabilities from a stream, since item popularity changes while the model trains.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Sizing and Refreshing the Item Index</h4>
+        <p>
+          100 million items at 128 dimensions and 4 bytes per value is 51.2 GB of raw vectors. That fits in memory on a large machine, but is expensive to replicate across every retrieval shard, so production indexes compress. Product quantisation at 32 bytes per vector brings the index to 3.2 GB plus about 0.8 GB of IDs, a 16-fold reduction. Compression costs recall, and the usual repair is to retrieve more candidates than needed from the compressed index (say 2,000) and re-score them with the full vectors before returning 500.
+        </p>
+
+        <p>
+          The freshness target of 60 seconds does not fit a large compressed index, which is rebuilt or merged in the background over minutes or hours. The usual design is two indexes. New items go into a small exact index that covers the last hour or so and is searched by brute force; the main index is rebuilt periodically and absorbs them. A query searches both and merges the results. At 500 uploads a second the fresh index holds 1.8 million vectors, about 0.9 GB uncompressed, which a few cores can scan within the retrieval budget.
+        </p>
+
+        <p>
+          One rule catches teams out: user vectors and item vectors are only comparable if they come from the same trained model. Deploying a new user tower against an index built with the old item tower returns confident nonsense with no error. So a model release rebuilds the whole item index, the two are versioned together, and during rollout the service keeps both pairs and routes each request to one consistent pair.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">The Feature Read Path in Bytes</h4>
+        <p>
+          Section 1 counted 40 million feature-row lookups a second. Converting to bytes shows why the answer is a cache and not a faster store. Fifty features at about 8 bytes each is 400 bytes per item. Two hundred items per request is 80 KB, and at 200,000 requests a second that is 16 GB of feature data a second arriving at the rankers. No network round trip per request survives that.
+        </p>
+
+        <p>
+          Now size the alternative. All 100 million items at 400 bytes is 40 GB, and the hottest 10 million are 4 GB. Item features change slowly compared with user features, so each ranking pod can hold the hot set in process memory, refresh it from a change stream, and go to the online store only for the long tail. If the cache answers 90% of lookups, the store sees 4 million rows a second in batched reads instead of 40 million. User features are the opposite case: one row per request, changing within seconds, so they are read live. Say this split aloud: slow-changing item features are cached close to the model, fast-changing user features are fetched fresh.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">What Point-in-Time Correct Means Exactly</h4>
+        <p>
+          For each impression, the training row must contain the feature values that were available when the impression was served. Listing 46.1 expresses that as a join that picks, for each impression, the latest feature row whose timestamp is not after the impression. Take an item whose 7-day like count was written as 1,200 at 09:00 and 1,900 at 10:00. An impression at 09:40 must be joined to 1,200. A plain join on item ID picks 1,900 or the current value, and the model learns from a number that did not exist yet.
+        </p>
+
+        <p>
+          Two details decide whether the join is truly correct. The first is which timestamp the feature row carries. If it is the event time of the data, but the pipeline took four minutes to publish the value, the offline join will hand the model values four minutes before serving could have read them. The feature timestamp should be the time the value became readable online. The second is how far back to look. Feast attaches a time-to-live to each feature view, and its point-in-time join ignores values older than that, returning nothing instead of a stale number. Serving must apply the same rule, or training sees missing values where serving sees old ones.
+        </p>
+
+        <p>
+          Logging the served features, as Figure 46.3 shows, avoids both problems for existing features, because the logged row is by definition what the model saw. The join is still needed for a new feature that was not being logged yet: it is backfilled from history, and that backfill is where leakage returns if the timestamps are wrong.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Exploration Has a Budget, and It Is Small</h4>
+        <p>
+          Cold start is an allocation problem, and the numbers are unkind. Suppose users see 100 items a day each, 30 billion impressions, and 2% is reserved for items with no history: 600 million exploration impressions. At 500 uploads a second there are 43 million new items a day, so an even split gives each about 14 impressions. That is not enough to learn anything. The standard error of a measured click rate is sqrt(p × (1 - p) / n): for a true rate of 5% it is 2.2 percentage points after 100 impressions and 0.7 after 1,000, so 14 impressions cannot separate a good item from a bad one.
+        </p>
+        <p>
+          So exploration is staged. Content features alone (the item tower needs no engagement history) give every new item a starting score. Items above a threshold get a first tranche of about 100 impressions; the better half of those get 1,000; and so on, with the bandit in Stage 1 deciding who advances. Most of the budget goes to items that have already shown promise, and an item that fails its first tranche can still be found through search or a creator's followers. State the budget as a percentage and say who pays for it: exploration lowers engagement today in exchange for a catalogue that keeps renewing.
+        </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">The Seen-Item Filter in Bytes</h4>
+        <p>
+          Table 46.2 lists a stale seen-item filter as a failure mode, and the filter can be sized. A Bloom filter needs about 9.6 bits per element for a 1% false-positive rate. A user who sees 2,000 items in a day needs 19,200 bits, 2.4 KB. Across 300 million daily users that is 720 GB if held centrally, which is why the filter is commonly kept on the client and sent with the request, or held server-side only for the active session. A false positive here hides an item the user has not seen, so 1% costs a little recall and never shows a duplicate. Being wrong in that direction is the acceptable one.
+        </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">When the Session Stream Falls Behind</h4>
+        <p>
+          The 5-second target for session features is a property of a pipeline, and pipelines lag. If the stream job falls two minutes behind, the user tower still gets an answer; it is simply built from clicks that are two minutes old, and nothing errors. Write the time of the newest event into each user's feature row, measure its age when the row is read, and alert on the 99th percentile of that age. When it passes a limit, fall back on purpose: let the client send its last few interactions with the request, so the freshest signal does not depend on the stream at all.
+        </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Labels Arrive Late</h4>
+        <p>
+          An impression has no label when it is served. A click may follow in seconds, a purchase in days. Training therefore waits for an attribution window, and the window is a trade. A short window, such as 5 minutes, gives fresh training data and marks slow conversions as negatives. A long one is accurate and leaves the model a day behind. Teams that train continuously often emit the example as a negative when the short window closes and send a correction if the positive arrives later. Whatever the choice, state it, because a model's measured conversion rate depends on it.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">From Several Predictions to One Score</h4>
+        <p>
+          The heavy ranker predicts several outcomes per item, and the feed needs one ordering. The usual combination is a weighted sum, for example <code class="inline-code">score = 1.0 × P(click) + 4.0 × P(watch_complete) + 20 × P(purchase) - 50 × P(hide)</code>, with weights chosen by the product team and tuned in experiments. This makes calibration a correctness requirement. AUC only checks that items are ordered well within one head. If the completion head predicts 0.30 where the true rate is 0.15, its term is doubled and the combined ranking is distorted even though that head's AUC is unchanged. So track the ratio of predicted to observed rates per head, and recalibrate when it drifts from 1.
+        </p>
+
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="t46a-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t46a-cap">Table 46.3. What to Measure at Each Stage, and What a Bad Number Means.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Stage</th>
+            <th scope="col">Offline Metric</th>
+            <th scope="col">Online Signal</th>
+            <th scope="col">A Bad Number Means</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Retrieval</th>
+            <td data-label="Offline Metric">Recall@1,000 against items the user later engaged with</td>
+            <td data-label="Online Signal">Share of final top 20 that came from each source</td>
+            <td data-label="A Bad Number Means">The ranker never sees the right items, and no ranker change can fix it</td>
+          </tr>
+          <tr>
+            <th scope="row">Pre-ranking</th>
+            <td data-label="Offline Metric">How many of the heavy ranker's top 50 survive the cut to 200</td>
+            <td data-label="Online Signal">Stage latency at p99</td>
+            <td data-label="A Bad Number Means">The cheap model disagrees with the expensive one and discards winners</td>
+          </tr>
+          <tr>
+            <th scope="row">Heavy ranking</th>
+            <td data-label="Offline Metric">AUC and calibration per head</td>
+            <td data-label="Online Signal">Predicted against observed click and completion rates</td>
+            <td data-label="A Bad Number Means">Scores are mis-ordered, or probabilities are off and the combined score is skewed</td>
+          </tr>
+          <tr>
+            <th scope="row">Re-ranking</th>
+            <td data-label="Offline Metric">Diversity and creator share of the final list</td>
+            <td data-label="Online Signal">Session length, hides, repeat impressions</td>
+            <td data-label="A Bad Number Means">Relevant but repetitive feeds, or rules overriding relevance too often</td>
+          </tr>
+          <tr>
+            <th scope="row">Feature store</th>
+            <td data-label="Offline Metric">Offline and online values compared for sampled keys</td>
+            <td data-label="Online Signal">Staleness at p99 and share of default values served</td>
+            <td data-label="A Bad Number Means">The model is scoring on features it was not trained on</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Offline Gains Are a Hypothesis</h4>
+        <p>
+          Every training example was produced by the previous model: users could only click what it chose to show. A new model that would show different items is being evaluated on data that barely covers them, so an offline improvement predicts an online one only loosely. The exploration traffic in Figure 46.4 has a second purpose here, beyond cold start: items shown at random give examples that are free of the old model's choices.
+        </p>
+
+        <p>
+          The decision is made by an A/B test, and its size can be estimated before it starts. A common rule for 80% power at 5% significance is about <code class="inline-code">16 × p × (1 - p) / d²</code> users per arm, where <code class="inline-code">p</code> is the baseline rate and <code class="inline-code">d</code> the absolute change to detect. For a 5% click-through rate and a 1% relative lift (0.05 percentage points), that is 16 × 0.05 × 0.95 / 0.0005² = about 3 million users per arm. At 300 million daily users, 1% of traffic per arm reaches that in a day; a product with 1 million users cannot detect that lift at all and must test larger changes. Randomise by user, not by request, or one person sees both models and the arms contaminate each other. Watch guardrails with the target metric: hides, session length and latency.
+        </p>
+
+    </div>
+  </section>
+
   <!-- SECTION 3: 20% CODING BLOCK -->
   <section class="space-y-5 pt-4 border-t border-[var(--border)]">
     <div class="measure space-y-2">
-      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~8 Minutes</p>
-      <h3 class="section-heading font-bold">3. Graph Mastery #6: Weighted Shortest Path (<code class="inline-code">Network Delay Time</code> LC #743 — Dijkstra's Algorithm)</h3>
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~10 Minutes</p>
+      <h3 class="section-heading font-bold">4. Graph Mastery #6: Weighted Shortest Path (<code class="inline-code">Network Delay Time</code> LC #743 — Dijkstra's Algorithm)</h3>
       <p class="text-[var(--muted-foreground)]">
         BFS finds shortest paths strictly when every edge weight equals 1. The instant edge weights vary (network latencies, road driving ETAs, inference RPC hops) and remain <strong class="text-[var(--foreground)]">non-negative (&ge; 0)</strong>, reach immediately for <strong class="text-[var(--foreground)]">Dijkstra's Algorithm</strong> (<strong class="text-[var(--foreground)]">LC #743 Network Delay Time</strong>)!
       </p>
       <p class="text-[var(--muted-foreground)]">
         Maintain a min-heap storing <code class="inline-code">(elapsed_dist, node)</code> seeded with <code class="inline-code">(0, k)</code> and a <code class="inline-code">dist</code> map. Because Python's <code class="inline-code">heapq</code> lacks decrease-key, simply push improved distances and apply the crucial <strong>lazy stale-entry skip</strong>: <code class="inline-code">if d &gt; dist[u]: continue</code>! The very first time a node pops with <code class="inline-code">d == dist[u]</code>, its shortest path is mathematically finalized (because all remaining edge weights are &ge; 0, no future detour can ever beat it!). Time complexity: <code class="inline-code">O((V + E) log V)</code>!
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">Why the first pop is final.</strong> Suppose node <code class="inline-code">u</code> is popped with distance <code class="inline-code">d</code> and a shorter path to it existed. That path would have to leave the set of finished nodes through some node still in the heap with a distance below <code class="inline-code">d</code>, and the heap would have popped that node first. The argument needs every edge weight to be zero or more, because only then can a path not get shorter by going further. With one negative edge it fails, and the algorithm to use is Bellman-Ford at O(V × E).
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">Cost and neighbours of the algorithm.</strong> With lazy deletion the heap holds at most one entry per edge relaxation, so the cost is O(E log E), which equals O(E log V) because E is at most V squared. If all weights are 1, use plain BFS at O(V + E). If weights are only 0 or 1, use a deque and push 0-weight edges to the front. If you need the distance to one target, return as soon as that node is popped. For LC #743 the answer is the largest finalized distance, and the check that every node was reached must come before taking the maximum.
       </p>
     </div>
 
@@ -434,12 +572,14 @@ def network_delay_time(times: list[list[int]], n: int, k: int) -&gt; int:
 
   <!-- SECTION 4: RAPID RETENTION CHECK -->
   <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
-    <h3 class="section-heading font-bold">4. 3-Minute Rapid Retention Check</h3>
+    <h3 class="section-heading font-bold">5. 3-Minute Rapid Retention Check</h3>
     <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Why does Two-Tower Retrieval scale effortlessly to 100M items, and why do you still need a Stage 3 Heavy Ranker?</strong> Decoupling user and item towers lets you pre-index 100M item vectors offline and run just ONE User Tower inference + O(log N) ANN lookup; Stage 3 is still needed to capture fine-grained user-item cross-features over the top 200 candidates.</li>
       <li><strong class="text-[var(--foreground)]">What causes Training-Serving Skew and Temporal Label Leakage in RecSys, and how do Feature Stores stop both?</strong> Joining historical clicks against current tables leaks future engagement stats, and mismatched offline/online preprocessing distorts predictions; enforce Point-in-Time <code class="inline-code">AS-OF</code> joins + log exact served feature snapshots at impression time!</li>
       <li><strong class="text-[var(--foreground)]">How do you prevent Position Bias from locking Slot #1 items permanently at the top of a feed?</strong> Include <code class="inline-code">slot_position</code> as an explicit auxiliary side-tower feature during training so the main relevance tower learns true utility, then freeze/zero out position at serving time!</li>
       <li><strong class="text-[var(--foreground)]">In Dijkstra's Algorithm (LC #743), why does <code class="inline-code">if d &gt; dist[u]: continue</code> replace decrease-key cleanly?</strong> Pushing shorter distances leaves older higher-cost entries in Python's min-heap; skipping popped entries strictly greater than <code class="inline-code">dist[u]</code> preserves <code class="inline-code">O((V + E) log V)</code> time in 2 lines of code!</li>
+      <li><strong class="text-[var(--foreground)]">Why are item features cached inside the ranking pods while user features are fetched live?</strong> 200 items of about 400 bytes each is 80 KB per request, 16 GB a second at 200,000 requests a second, which no per-request network read can carry. Item features change slowly and the hottest 10 million fit in 4 GB of process memory. A user needs one row per request, and it changes within seconds.</li>
+      <li><strong class="text-[var(--foreground)]">A feature row carries the event time, and the pipeline publishes four minutes later. What goes wrong in a point-in-time join?</strong> The join gives training rows values up to four minutes before serving could have read them, a small leak that inflates offline metrics. Stamp each row with the time it became readable online, and apply the same time-to-live offline and online.</li>
     </ol>
   </section>
 
