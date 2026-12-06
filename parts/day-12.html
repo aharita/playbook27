@@ -1,6 +1,6 @@
-<article id="day-12" tabindex="-1" data-part="2" data-nav="Day 12 · CPU Caches, Lock-Free &amp; io_uring" data-time="~30 min (18m read · 12m code)" class="space-y-10">
+<article id="day-12" tabindex="-1" data-part="2" data-nav="Day 12 · CPU Caches, Lock-Free &amp; io_uring" data-time="~50 min (37m read · 13m code)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 12 of 90 · Part II: Storage, Replication, Sharding &amp; Systems · ~18 min reading + ~12 min coding (~30 min total)</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 12 of 90 · Part II: Storage, Replication, Sharding &amp; Systems · ~37 min reading + ~13 min coding (~50 min total)</p>
     <h2 class="day-heading font-bold">Low-Level Systems Fluency: CPU Caches, False Sharing, Memory Layout, Lock-Free Rings &amp; <code class="inline-code">io_uring</code></h2>
     <p class="text-[var(--muted-foreground)]">
       Build the hardware-sympathetic engineering intuition probed in NVIDIA, Apple, and Google Core Infrastructure loops—understanding cache-line coherence, false sharing, struct alignment, weak-memory atomics, and zero-syscall <code class="inline-code">io_uring</code>—then launch Binary Search mastery with rotated sorted arrays.
@@ -8,7 +8,7 @@
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~18 Min Reading / ~12 Min Coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~37 Min Reading / ~13 Min Coding</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Memory access dominates CPU math:</strong> An L1 cache hit costs ~0.5 ns while a main DRAM miss costs ~80–100 ns (160&times; slower); contiguous arrays beat pointer-chasing linked lists by an order of magnitude.</li>
       <li><strong class="text-[var(--foreground)]">False sharing silently destroys multi-core scaling:</strong> Two threads writing separate variables on the same 64B (x86) or 128B (Apple Silicon) cache line trigger MESI cache ping-pong; fix with <code class="inline-code">alignas</code> padding or thread-local aggregation.</li>
@@ -33,7 +33,7 @@
   <figure class="book-figure">
     <svg viewBox="0 0 660 226" class="w-full h-auto" role="img" aria-labelledby="fig121-title fig121-desc">
       <title id="fig121-title">Figure 12.1: Modern Systems Latency Hierarchy (Log-Scale With Human Analogies)</title>
-      <desc id="fig121-desc">Horizontal logarithmic bar chart comparing latency across 7 hardware tiers. L1 Cache: 0.5 ns (1 heartbeat). L2 Cache: 4 ns (8s). L3 Shared Cache: 15 ns (30s). Main DRAM: 80 ns (2.5 min). Local NVMe SSD Read: 20 microseconds (11 hours). Same-Region Cross-AZ Network: 500 microseconds (11 days). Cross-Continent Network RTT: 80 milliseconds (5 years).</desc>
+      <desc id="fig121-desc">Horizontal logarithmic bar chart comparing latency across 7 hardware tiers. L1 Cache: 0.5 ns (1 heartbeat). L2 Cache: 4 ns (8s). L3 Shared Cache: 15 ns (30s). Main DRAM: 80 ns (2.7 min). Local NVMe SSD Read: 20 microseconds (11 hours). Same-Region Cross-AZ Network: 500 microseconds (11.5 days). Cross-Continent Network RTT: 80 milliseconds (5 years).</desc>
 
       <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">NUMBERS EVERY STAFF / SYSTEMS EM KNOWS COLD (LOG SCALE, 1 ns &rarr; 2 SEC ANALOGY)</text>
 
@@ -92,10 +92,10 @@
       <strong class="text-[var(--foreground)]">The False Sharing Trap:</strong> Suppose Thread A on Core 0 increments <code class="inline-code">stats.requests_core0++</code> while Thread B on Core 1 increments <code class="inline-code">stats.requests_core1++</code>. Logically, the two threads share <em>zero</em> data and hold <em>zero</em> locks! Yet because those two 8-byte integers sit adjacent in memory on the <strong>exact same 64-byte cache line</strong>, every time Core 0 writes to <code class="inline-code">requests_core0</code>, hardware coherence invalidates the entire line in Core 1's L1 cache. Core 1 stalls waiting to reload the modified line across the interconnect, writes <code class="inline-code">requests_core1</code>, and invalidates Core 0 right back. This <strong class="text-[var(--foreground)]">cache ping-pong</strong> can degrade a 16-core server to run <em>slower than a single core</em>.
     </p>
     <p>
-      How do systems engineers diagnose and fix false sharing in production? On Linux, run <code class="inline-code">perf c2c record</code> / <code class="inline-code">perf c2c report</code> and hunt high <strong>Remote/Local HitM</strong> (Hit Modified) stalls; on macOS/Apple Silicon, use Instruments CPU Counters. Fix it in code either by accumulating into <code class="inline-code">thread_local</code> registers (flushing once at the end) or forcing hot atomics onto separate cache lines via <code class="inline-code">alignas(std::hardware_destructive_interference_size)</code> (64B on x86, 128B on Apple Silicon).
+      How do systems engineers diagnose and fix false sharing in production? On Linux, run <code class="inline-code">perf c2c record</code> / <code class="inline-code">perf c2c report</code> and hunt high <strong>Remote/Local HitM</strong> (Hit Modified) stalls; on macOS/Apple Silicon, use Instruments CPU Counters. Fix it in code either by accumulating into <code class="inline-code">thread_local</code> registers (flushing once at the end) or forcing hot atomics onto separate cache lines via <code class="inline-code">alignas(std::hardware_destructive_interference_size)</code> (64 on x86-64; GCC and Clang report 256 on ARM64, which safely covers Apple Silicon's 128-byte lines).
     </p>
     <p>
-      <strong class="text-[var(--foreground)]">Struct Alignment &amp; Hot/Cold Splitting:</strong> Compilers align every primitive field to an address divisible by its size (an 8-byte <code class="inline-code">uint64_t</code> must begin on an 8-byte boundary), silently inserting invisible <strong class="text-[var(--foreground)]">padding bytes</strong> when small fields sit between large ones. Reordering fields descending by size (8B &rarr; 4B &rarr; 2B &rarr; 1B) shrinks a 32-byte struct to 16 or 24 bytes instantly—packing 33–100% more objects into every L1 cache line! For performance-critical services, also apply <strong class="text-[var(--foreground)]">Hot/Cold Splitting</strong>: keep fields touched on every request (ID, state flag, timestamp) densely packed together and move rarely read metadata (error message strings, audit tags) behind a cold pointer.
+      <strong class="text-[var(--foreground)]">Struct Alignment &amp; Hot/Cold Splitting:</strong> Compilers align every primitive field to an address divisible by its size (an 8-byte <code class="inline-code">uint64_t</code> must begin on an 8-byte boundary), silently inserting invisible <strong class="text-[var(--foreground)]">padding bytes</strong> when small fields sit between large ones. Reordering fields descending by size (8B &rarr; 4B &rarr; 2B &rarr; 1B) shrinks a 24-byte struct to 16 bytes with no change in behaviour—packing 33–100% more objects into every L1 cache line! For performance-critical services, also apply <strong class="text-[var(--foreground)]">Hot/Cold Splitting</strong>: keep fields touched on every request (ID, state flag, timestamp) densely packed together and move rarely read metadata (error message strings, audit tags) behind a cold pointer.
     </p>
   </section>
 
@@ -168,14 +168,14 @@
   <!-- Figure 12.3: Struct Byte Alignment Layout -->
   <figure class="book-figure">
     <svg viewBox="0 0 660 184" class="w-full h-auto" role="img" aria-labelledby="fig123-title fig123-desc">
-      <title id="fig123-title">Figure 12.3: Struct Field Alignment — 32 Bytes Wasted Padding vs. 16 Bytes Packed Descending</title>
-      <desc id="fig123-desc">Two memory strips showing exact byte layout on a 64-bit CPU. Top strip (Naive layout: bool active, uint64 ts, char flag, uint32 id): occupies 32 bytes total because compiler inserts 7 bytes padding after active, 7 bytes after flag, and 4 bytes trailing padding (14 bytes wasted). Bottom strip (Reordered descending: uint64 ts, uint32 id, bool active, char flag): fits cleanly in 16 bytes with only 2 trailing bytes—doubling objects per 64B cache line from 2 to 4.</desc>
+      <title id="fig123-title">Figure 12.3: Struct Field Alignment — 24 Bytes With Padding vs. 16 Bytes Packed Descending</title>
+      <desc id="fig123-desc">Two memory strips showing exact byte layout on a 64-bit CPU. Top strip (Naive layout: bool active, uint64 ts, char flag, uint32 id): occupies 24 bytes because the compiler inserts 7 bytes of padding after active and 3 bytes after flag (10 bytes wasted). Bottom strip (Reordered descending: uint64 ts, uint32 id, bool active, char flag): fits in 16 bytes with only 2 trailing bytes, raising whole structs per 64B cache line from 2 to 4.</desc>
 
-      <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">STRUCT MEMORY LAYOUT ON 64-BIT CPUS (100% FREE 2&times; CACHE DENSITY WIN)</text>
+      <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">STRUCT MEMORY LAYOUT ON 64-BIT CPUS (FREE WIN: 2 &rarr; 4 STRUCTS PER CACHE LINE)</text>
 
       <!-- Bad Layout: 32 bytes (scale: 18px/byte = 576px, start x=64) -->
       <text x="14" y="58" fill="var(--error)" font-size="10" font-weight="700">NAIVE</text>
-      <text x="14" y="72" fill="var(--error)" font-size="9.5" font-family="monospace">32 bytes</text>
+      <text x="14" y="72" fill="var(--error)" font-size="9.5" font-family="monospace">24 bytes</text>
 
       <!-- 1B bool -->
       <rect x="68" y="42" width="18" height="34" fill="color-mix(in srgb, var(--chart-2) 24%, var(--card))" stroke="var(--chart-2)" />
@@ -224,9 +224,64 @@
     <figcaption><strong>Figure 12.3.</strong> Reordering four identical fields drops struct size from 24 bytes (10 bytes wasted internal padding) to 16 bytes—cutting RAM footprint by 33% and boosting L1 cache hit rate across millions of in-memory records.</figcaption>
   </figure>
 
+  <!-- SECTION: PREFETCH, TLB, NUMA, BRANCHES -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">3. What Else the Hardware Does Behind Your Back: Prefetching, the TLB, NUMA and Branch Prediction</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Cache lines explain why layout matters. Four more mechanisms decide how much of the latency pyramid a real program pays, and each has a matching design habit.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">The Prefetcher Rewards Predictable Access</h4>
+      <p>
+        A modern core watches the addresses a program touches. When it sees a steady stride, such as walking an array, it fetches the next lines before they are asked for, so a sequential scan pays almost nothing for memory beyond the first miss. A linked list or a tree of heap objects gives the prefetcher nothing to predict, because the next address is only known once the current node has arrived. The two loops have the same Big-O and differ by ten times or more in practice.
+      </p>
+      <p>
+        The habit that follows is <strong class="text-[var(--foreground)]">data-oriented layout</strong>. An array of structs stores each record together, which suits code that needs all fields of one record. A <strong class="text-[var(--foreground)]">struct of arrays</strong> stores each field in its own contiguous array, which suits loops that read one or two fields across many records: every cache line fetched is full of useful values, and the compiler can process them with SIMD instructions, several per instruction. This is the same idea as the column store from Day 11, applied in memory.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">The TLB and Huge Pages</h4>
+      <p>
+        Every memory access first translates a virtual address to a physical one. The <strong class="text-[var(--foreground)]">translation lookaside buffer (TLB)</strong> caches recent translations, and it is small, on the order of a couple of thousand entries. With 4 KB pages that covers only a few megabytes. A process that wanders across tens of gigabytes misses the TLB constantly, and each miss costs a walk through the page tables, which is several more memory reads.
+      </p>
+      <p>
+        <strong class="text-[var(--foreground)]">Huge pages</strong> of 2 MB make one TLB entry cover 512 times more memory. Databases and JVMs with large heaps gain measurably from them. Linux can supply them automatically through transparent huge pages, but assembling one in the background can stall an allocation, which is why Table 12.2 lists them under tail-latency pauses. The usual production setting is to enable them only for memory the application explicitly requests with <code class="inline-code">madvise</code>.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">NUMA: Memory Has a Location</h4>
+      <p>
+        A server with two CPU sockets has two banks of memory, each attached to one socket. Reaching the other socket's memory takes noticeably longer than reaching your own. Linux places a page on the node of the thread that <strong class="text-[var(--foreground)]">first writes</strong> to it, so a service that initializes a large table on one thread and then reads it from threads on the other socket pays the remote cost on every access. The fixes are to initialize data on the threads that will use it, pin threads and their memory to one node, or run one process per socket. In the cloud, the same effect appears when a large instance spans sockets.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Branch Prediction</h4>
+      <p>
+        A CPU starts executing instructions long before it knows which way a branch will go, by guessing. A correct guess is free. A wrong one discards the speculative work, which costs about 15–20 cycles. Predictors are very good at patterns, so a branch taken 99% of the time is nearly free, while a branch that depends on random data is wrong half the time. This is why filtering a sorted array runs several times faster than filtering the same values unsorted, and why hot loops are sometimes rewritten without branches, using arithmetic or conditional moves.
+      </p>
+      <p>
+        One number summarizes all of these effects: <strong class="text-[var(--foreground)]">instructions per cycle (IPC)</strong>, reported by <code class="inline-code">perf stat</code>. A modern core can retire four or more instructions per cycle. An IPC below 1 means the processor is mostly waiting, on memory, on a mispredicted branch or on the TLB, and no amount of algorithmic cleverness in the instructions themselves will help until the waiting is fixed.
+      </p>
+    </div>
+  </section>
+
+  <!-- SECTION: SCALABILITY LAW -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">4. Why Sixteen Threads Can Be Slower Than Four: Contention and Coherence</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        The opening question of this chapter, why adding threads reduced throughput, has a general answer that goes beyond false sharing. Day 1 introduced Amdahl's law, which says that the serial part of a job caps the speed-up: if 5% of the work must run on one thread, no number of cores gives more than 20 times. Amdahl's curve flattens, but it never turns downward. Real systems do turn downward, and the <strong class="text-[var(--foreground)]">Universal Scalability Law</strong> explains why by adding a second term.
+      </p>
+      <ul class="list-disc pl-5 space-y-1.5">
+        <li><strong class="text-[var(--foreground)]">Contention</strong> is Amdahl's serial fraction: threads queueing for one lock, one connection or one core. It limits the gain.</li>
+        <li><strong class="text-[var(--foreground)]">Coherence</strong> is the cost of keeping threads' views of shared state consistent, and it grows with the number of <strong class="text-[var(--foreground)]">pairs</strong> of threads. Cache lines bouncing between cores, lock hand-offs that wake sleeping threads, and coordination messages all belong here. Because pairs grow with the square of the thread count, this term eventually outweighs the gain from adding a worker, and throughput falls.</li>
+      </ul>
+      <p>
+        The practical reading is that a throughput curve has a peak, and running beyond it wastes hardware and adds latency. Three design responses follow, and they recur through the rest of this guide. <strong class="text-[var(--foreground)]">Share nothing</strong> where you can: give each core its own data and combine results at the end, as per-thread counters do. <strong class="text-[var(--foreground)]">Shard what must be shared</strong>: sixteen locks over sixteen partitions of a map contend far less than one lock over the whole map. And <strong class="text-[var(--foreground)]">measure the curve</strong>: run the load test at 1, 2, 4, 8 and 16 threads and plot throughput. If doubling the threads gives much less than double, find the shared resource before buying a bigger machine.
+      </p>
+      <p>
+        The same law applies above the level of one machine. A database with a single write leader, a team waiting on one reviewer, and a service that takes a global lock all have a contention term, and a system that needs every node to agree before it acts has a coherence term. Part III returns to that second case.
+      </p>
+    </div>
+  </section>
+
   <!-- SECTION 3 -->
   <section class="space-y-4">
-    <h3 class="section-heading font-bold">3. Lock-Free Atomics, Memory Ordering &amp; Zero-Syscall <code class="inline-code">io_uring</code></h3>
+    <h3 class="section-heading font-bold">5. Lock-Free Atomics, Memory Ordering &amp; Zero-Syscall <code class="inline-code">io_uring</code></h3>
     <div class="measure space-y-3 text-[var(--muted-foreground)]">
       <p>
         Standard mutexes (<code class="inline-code">std::mutex</code>, Java <code class="inline-code">synchronized</code>) are completely fine for 95% of application code. On ultra-low-latency hot paths—GPU telemetry pipelines, trading/matching engines, audio/video frames, or high-QPS proxies—putting a thread to sleep in the kernel via a contended <code class="inline-code">futex</code> costs microseconds and destroys tail latency. That is where <strong class="text-[var(--foreground)]">lock-free ring buffers</strong> and <strong class="text-[var(--foreground)]">explicit memory ordering</strong> appear in NVIDIA, Apple, and Google Infra interviews.
@@ -243,7 +298,7 @@
           <tr>
             <th scope="col">Memory Order</th>
             <th scope="col">Guarantee Provided</th>
-            <th scope="col">ARM64 / Apple Silicon Cost</th>
+            <th scope="col">Cost (ARM64 vs. x86-64)</th>
             <th scope="col">Canonical Use Case</th>
           </tr>
         </thead>
@@ -263,7 +318,7 @@
           <tr>
             <th scope="row"><code class="inline-code">memory_order_seq_cst</code></th>
             <td data-label="Guarantee">Single global total order observed identically by every CPU core</td>
-            <td data-label="Cost">Highest (full memory fence drains store buffers)</td>
+            <td data-label="Cost">ARM64: about the same as acquire/release (<code class="inline-code">stlr</code> / <code class="inline-code">ldar</code>, no extra fence). x86-64: stores become <code class="inline-code">xchg</code>, a full barrier that drains the store buffer</td>
             <td data-label="Use Case">Safe default; rare multi-variable lock-free protocols (Dekker's)</td>
           </tr>
         </tbody>
@@ -313,11 +368,43 @@ public:
     </div>
 
     <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Why Reordering Happens: The Store Buffer</h4>
+      <p>
+        The orderings in Table 12.1 are easier to remember once you know what they control. A core does not write to its cache directly. Each store first goes into a private <strong class="text-[var(--foreground)]">store buffer</strong> and drains to the cache a little later, so that the core need not wait for exclusive ownership of the line. The core can read its own buffered stores, but other cores cannot see them yet. That window is the origin of most surprising behaviour in concurrent code.
+      </p>
+      <p>
+        x86 allows only this one kind of reordering, a store followed by a load of a different address. The model is called total store order, and it is why much incorrect lock-free code appears to work on Intel and AMD machines. ARM permits loads and stores to be reordered far more freely, so the same code fails on Apple Silicon and on ARM servers. The standard's memory orders let you state the guarantee you need, and the compiler emits whatever each architecture requires.
+      </p>
+      <p>
+        In the ring buffer of Listing 12.1 the reasoning is short. The producer writes the item into its slot and then stores the new <code class="inline-code">head_</code> with <code class="inline-code">release</code>. The consumer loads <code class="inline-code">head_</code> with <code class="inline-code">acquire</code>. That pair guarantees that when the consumer sees the new index, it also sees the item written before it. Each side reads its own index with <code class="inline-code">relaxed</code>, since no other thread writes it.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Vocabulary Interviewers Check</h4>
+      <ul class="list-disc pl-5 space-y-1.5">
+        <li><strong class="text-[var(--foreground)]">Lock-free</strong> means that some thread always makes progress, although an individual thread may retry indefinitely. <strong class="text-[var(--foreground)]">Wait-free</strong> means every thread finishes in a bounded number of steps. The single-producer, single-consumer ring is wait-free, since neither side ever loops.</li>
+        <li><strong class="text-[var(--foreground)]">The ABA problem.</strong> A compare-and-swap succeeds if the value equals what the thread read earlier. If the value changed from A to B and back to A in between, perhaps because a node was freed and its address reused, the swap succeeds on stale assumptions. The usual remedies are a version counter packed beside the pointer, or never reusing memory while a reader may hold it.</li>
+        <li><strong class="text-[var(--foreground)]">Safe memory reclamation.</strong> A lock-free structure cannot free a node as soon as it is unlinked, because another thread may still be reading it. Hazard pointers and epoch-based reclamation both defer the free until no reader can hold a reference. Garbage-collected languages get this for nothing, which is one reason lock-free structures are easier to write in Java or Go than in C++.</li>
+      </ul>
+      <p>
+        Keep the judgment that opened this section. A mutex with no contention costs a few tens of nanoseconds and is easy to reason about. Lock-free code is justified when a profiler shows contention on a hot path, and it should arrive with a stress test run under a thread sanitizer on an ARM machine, not on x86 alone.
+      </p>
+    </div>
+
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
       <p>
         Notice the beauty of Listing 12.1: zero mutexes, zero CAS retry loops, zero false sharing between <code class="inline-code">head_</code> and <code class="inline-code">tail_</code>, and fast bitmask wraparound (<code class="inline-code">&amp; kMask</code>) instead of slow integer modulo! And if an interviewer asks <em>"What breaks if we have Multiple Producers (MPMC)?"</em>—answer immediately: two producers could both load the same <code class="inline-code">head_</code> and overwrite the same slot, forcing a <code class="inline-code">compare_exchange_weak</code> (CAS) loop plus per-slot sequence numbers (Dmitry Vyukov's bounded MPMC queue).
       </p>
       <p>
-        <strong class="text-[var(--foreground)]">Zero-Syscall Asynchronous I/O with Linux <code class="inline-code">io_uring</code>:</strong> That exact same SPSC ring-buffer trick is what powers modern Linux <code class="inline-code">io_uring</code> (used inside RocksDB, ScyllaDB, TigerBeetle, and modern high-speed storage/networking stacks). Traditional <code class="inline-code">epoll</code> still requires separate user-to-kernel syscalls (<code class="inline-code">epoll_wait</code>, <code class="inline-code">read</code>, <code class="inline-code">write</code>) and buffer copies on every I/O event—expensive after Meltdown/Spectre page-table isolation. <code class="inline-code">io_uring</code> maps <strong>two lock-free ring buffers directly into shared memory</strong> between your process and the kernel: the <strong class="text-[var(--foreground)]">Submission Queue (SQ)</strong> and <strong class="text-[var(--foreground)]">Completion Queue (CQ)</strong>. Your app enqueues dozens of disk or socket operations into the SQ in pure user space and submits them in a single batched call—or enables <code class="inline-code">IORING_SETUP_SQPOLL</code> so a dedicated kernel thread polls the ring continuously for <em>true zero-syscall I/O</em>.
+        <strong class="text-[var(--foreground)]">Zero-Syscall Asynchronous I/O with Linux <code class="inline-code">io_uring</code>:</strong> That exact same SPSC ring-buffer trick is what powers modern Linux <code class="inline-code">io_uring</code> (used inside RocksDB, ScyllaDB, TigerBeetle, and modern high-speed storage/networking stacks). Traditional <code class="inline-code">epoll</code> still requires separate user-to-kernel syscalls (<code class="inline-code">epoll_wait</code>, <code class="inline-code">read</code>, <code class="inline-code">write</code>) on every I/O event—expensive after Meltdown/Spectre page-table isolation. <code class="inline-code">io_uring</code> maps <strong>two lock-free ring buffers directly into shared memory</strong> between your process and the kernel: the <strong class="text-[var(--foreground)]">Submission Queue (SQ)</strong> and <strong class="text-[var(--foreground)]">Completion Queue (CQ)</strong>. Your app enqueues dozens of disk or socket operations into the SQ in pure user space and submits them in a single batched call—or enables <code class="inline-code">IORING_SETUP_SQPOLL</code> so a dedicated kernel thread polls the ring continuously for <em>true zero-syscall I/O</em>.
+      </p>
+    </div>
+
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Using io_uring in Practice</h4>
+      <p>
+        Three facts keep an answer about <code class="inline-code">io_uring</code> accurate. First, what the shared rings remove is the system call and the context switch per operation. An ordinary read or send still copies the payload between kernel and user memory. The copies go away only with opt-in features: buffers registered with the kernel in advance, and the zero-copy send and receive operations. Second, with submission-queue polling a kernel thread watches the ring and no system call is needed at all, at the price of a core that spins while idle. Third, the interface is large and has been a repeated source of kernel vulnerabilities. Docker's default seccomp profile blocks the <code class="inline-code">io_uring</code> system calls for that reason, so a container that wants them needs an explicit exception, and a security review will ask why.
+      </p>
+      <p>
+        For most services none of this is a decision you make directly. Runtimes hide the event loop: Go's network poller, Node's libuv and Java's virtual threads all sit on <code class="inline-code">epoll</code> or its equivalents, and they are fast enough for request rates in the tens of thousands per core. The gain from <code class="inline-code">io_uring</code> is largest where the work per operation is tiny and the operation count is enormous, which means storage engines and proxies. That is the context to give when an interviewer asks whether you would adopt it: measure the share of CPU spent in system calls first, as Table 12.2 suggests, and change the I/O model only if that share is large.
       </p>
     </div>
 
@@ -428,13 +515,26 @@ public:
   <!-- SECTION 4: 20% CODING BLOCK -->
   <section class="space-y-5 pt-4 border-t border-[var(--border)]">
     <div class="measure space-y-2">
-      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~12 Minutes</p>
-      <h3 class="section-heading font-bold">4. Binary Search Mastery #1: Sorted-Half Invariant (<code class="inline-code">Search in Rotated Sorted Array</code>, LC #33)</h3>
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~13 Minutes</p>
+      <h3 class="section-heading font-bold">6. Binary Search Mastery #1: Sorted-Half Invariant (<code class="inline-code">Search in Rotated Sorted Array</code>, LC #33)</h3>
       <p class="text-[var(--muted-foreground)]">
         Today begins our 6-day Binary Search mastery block—one of the highest-ROI patterns across Meta, Google, and Apple. In <strong class="text-[var(--foreground)]">Search in Rotated Sorted Array (LC #33)</strong>, a strictly sorted distinct array has been rotated at an unknown pivot (e.g., <code class="inline-code">[4, 5, 6, 7, 0, 1, 2]</code>).
       </p>
       <p class="text-[var(--muted-foreground)]">
         Here is the single invariant that kills every off-by-one bug: <strong class="text-[var(--foreground)]">at any midpoint <code class="inline-code">mid</code>, AT LEAST ONE of the two halves <code class="inline-code">[lo..mid]</code> or <code class="inline-code">[mid..hi]</code> is guaranteed to be strictly sorted!</strong> Check <code class="inline-code">if nums[lo] &lt;= nums[mid]</code> (note the <code class="inline-code">&lt;=</code> for the 2-element case where <code class="inline-code">lo == mid</code>!): if true, the left half is sorted, so test cleanly whether <code class="inline-code">nums[lo] &lt;= target &lt; nums[mid]</code>; otherwise the right half is sorted, so test whether <code class="inline-code">nums[mid] &lt; target &lt;= nums[hi]</code>. Discard half the array every iteration for strict <code class="inline-code">O(log n)</code> time!
+      </p>
+    </div>
+
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Three Follow-Ups to Expect</h4>
+      <p>
+        <strong class="text-[var(--foreground)]">Duplicates.</strong> If values may repeat (LC #81), the test <code class="inline-code">nums[lo] &lt;= nums[mid]</code> can no longer tell which half is sorted when <code class="inline-code">nums[lo] == nums[mid] == nums[hi]</code>. The only safe move is to shrink the range by one from each end, and the worst case becomes <code class="inline-code">O(n)</code>, for example an array of equal values with one different element. Say so before the interviewer asks.
+      </p>
+      <p>
+        <strong class="text-[var(--foreground)]">Midpoint overflow.</strong> Python integers do not overflow, but in Java, C++ or Go, <code class="inline-code">(lo + hi) / 2</code> can exceed the integer range for very large arrays. Write <code class="inline-code">lo + (hi - lo) / 2</code>. This bug sat in widely used library code for years.
+      </p>
+      <p>
+        <strong class="text-[var(--foreground)]">Termination.</strong> Every binary search needs an argument that the range shrinks on each iteration. Here both branches move a bound past <code class="inline-code">mid</code>, so the range loses at least one element each time and the loop ends when <code class="inline-code">lo</code> passes <code class="inline-code">hi</code>. State which convention you are using, an inclusive <code class="inline-code">[lo, hi]</code> range with <code class="inline-code">while lo &lt;= hi</code>, and keep it for the whole solution; mixing conventions is where off-by-one errors come from.
       </p>
     </div>
 
@@ -516,11 +616,11 @@ public:
 
   <!-- SECTION 5: RAPID RETENTION CHECK -->
   <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
-    <h3 class="section-heading font-bold">5. 3-Minute Rapid Retention Check</h3>
+    <h3 class="section-heading font-bold">7. 3-Minute Rapid Retention Check</h3>
     <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">How can two lock-free threads writing completely separate variables slow each other down by 5–10&times;?</strong> False sharing: both variables sit on the same 64B (x86) or 128B (Apple Silicon) cache line, causing continuous hardware MESI invalidations across cores; separate them with <code class="inline-code">alignas</code> padding or thread-local accumulators.</li>
       <li><strong class="text-[var(--foreground)]">Why does a lock-free SPSC ring buffer use <code class="inline-code">release</code> on <code class="inline-code">head_.store()</code> and <code class="inline-code">acquire</code> on the consumer's <code class="inline-code">head_.load()</code> instead of <code class="inline-code">relaxed</code>?</strong> On weakly ordered CPUs (ARM64 / Apple Silicon), <code class="inline-code">relaxed</code> allows the CPU to publish the updated <code class="inline-code">head_</code> index <em>before</em> the payload write to <code class="inline-code">buf_[h]</code> is visible, causing the consumer to read garbage!</li>
-      <li><strong class="text-[var(--foreground)]">Why does <code class="inline-code">io_uring</code> beat <code class="inline-code">epoll</code> at ultra-high I/O rates?</strong> <code class="inline-code">io_uring</code> batches submissions and completions through lock-free shared-memory rings between user space and the kernel (and supports <code class="inline-code">SQPOLL</code>), eliminating per-operation syscall context switches and copies.</li>
+      <li><strong class="text-[var(--foreground)]">Why does <code class="inline-code">io_uring</code> beat <code class="inline-code">epoll</code> at ultra-high I/O rates?</strong> <code class="inline-code">io_uring</code> batches submissions and completions through lock-free shared-memory rings between user space and the kernel (and supports <code class="inline-code">SQPOLL</code>), eliminating per-operation syscalls and context switches (payload copies only go away with registered buffers or the zero-copy operations).</li>
       <li><strong class="text-[var(--foreground)]">In LC #33, what subtle edge case breaks if you write <code class="inline-code">if nums[lo] &lt; nums[mid]</code> instead of <code class="inline-code">&lt;=</code>?</strong> Any 2-element window where <code class="inline-code">lo == mid</code> (e.g., <code class="inline-code">[3, 1]</code> looking for <code class="inline-code">1</code>) falls into the <code class="inline-code">else</code> branch and checks <code class="inline-code">3 &lt; 1 &lt;= 1</code> (false), moving <code class="inline-code">hi = -1</code> instead of advancing <code class="inline-code">lo = 1</code>!</li>
     </ol>
   </section>
