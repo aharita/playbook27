@@ -1,6 +1,6 @@
-<article id="day-30" tabindex="-1" data-part="3" data-nav="Day 30 · Part III Synthesis &amp; Consistency Trees" data-time="~25 min (17m read · 8m code)" class="space-y-10">
+<article id="day-30" tabindex="-1" data-part="3" data-nav="Day 30 · Part III Synthesis &amp; Consistency Trees" data-time="~50 min (37m read · 11m code)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 30 of 90 · Part III Milestone Synthesis · ~17 min reading + ~8 min coding (~25 min total)</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 30 of 90 · Part III Milestone Synthesis · ~37 min reading + ~11 min coding (~50 min total)</p>
     <h2 class="day-heading font-bold">Part III Synthesis: Consistency &amp; Async Reliability Decision Trees + Stateful Design Capstone</h2>
     <p class="text-[var(--muted-foreground)]">
       Consolidate one-third of Playbook27: synthesize transactions, Raft fencing, Temporal Sagas, Outbox CDC, double-entry ledgers, Kafka 4.0, Redis Lua limiters, and clocks into rapid whiteboard decision trees, master the 10 hardest Part III probes, and cap off Stateful Designs with the Two-Heap Median Stream (LC #295).
@@ -8,7 +8,7 @@
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~17 Min Reading / ~8 Min Coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~37 Min Reading / ~11 Min Coding</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">You have completed 30 of 90 days (Parts I–III):</strong> You now command the full bedrock of AI-native engineering, Big Tech SRE/FinOps, storage engines, replication, sharding, transactions, consensus, and async reliability.</li>
       <li><strong class="text-[var(--foreground)]">Never guess coordination primitives—walk the decision tree:</strong> Single DB invariant &rarr; SSI / <code class="inline-code">FOR UPDATE</code>; multi-service workflow &rarr; Temporal Durable Saga; domain event broadcast &rarr; Outbox + Debezium CDC + Inbox; distributed lock correctness &rarr; Raft + Storage Fencing Token.</li>
@@ -171,12 +171,108 @@
     </div>
   </section>
 
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">3. One Worked Design That Uses Every Part III Primitive: Marketplace Checkout</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Decision trees are easier to remember once you have walked a single request through all of them. Take a marketplace checkout at a peak of 2,000 orders per second, with a 300ms budget for the synchronous response.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">The synchronous part: one local transaction</h4>
+      <p>
+        The client sends <code class="inline-code">POST /orders</code> with an idempotency key it generated when the buyer pressed Pay. The order service opens one PostgreSQL transaction and writes four things: the idempotency key with a hash of the request, the order in state <code class="inline-code">PENDING</code>, a pending ledger hold of three entries that sum to zero (buyer, merchant, platform fee), and an outbox row for <code class="inline-code">OrderPlaced</code>. Either all four exist or none does. A duplicate request waits on the key's unique index and then replays the stored response. Nothing outside the database has been called yet, so this step needs no saga and fits easily in the budget. The response says "order received", not "order paid".
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">The asynchronous part: a durable saga with a pivot</h4>
+      <p>
+        A workflow started from the outbox event runs the cross-service steps. Reserving inventory and authorizing the card are compensatable: each registers its undo (release the hold, void the authorization) before it runs. Capturing the payment is the pivot. Before it, any failure unwinds in reverse order and the order becomes <code class="inline-code">CANCELLED</code>. After it, the remaining steps (post the ledger hold, mark the order <code class="inline-code">CONFIRMED</code>, notify fulfilment) are retried until they succeed, because money has moved and there is no going back. Every call to the gateway carries an idempotency key derived from the order's key and the step name, so a retried activity cannot charge twice.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Fan-out: outbox, log and idempotent consumers</h4>
+      <p>
+        State changes leave the order service only through the outbox. CDC publishes them to a topic keyed by order id, so each order's events stay in sequence. Sizing follows Day 27: at 2,000 events per second and 2ms per event in the slowest consumer, one consumer handles 500 per second, the group needs four, and the topic gets 12 partitions to leave room for growth and catch-up. Search indexing, notifications and analytics each read with their own consumer group and their own inbox or version check. The ledger writes 6,000 entry rows per second at peak, which is the number that decides whether the cached balance of the platform fee account must be maintained asynchronously.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Protection at the edge</h4>
+      <p>
+        A token bucket per API key guards the endpoint, with a concurrency cap per merchant so that one merchant's slow integration cannot hold the connection pool. If the limiter's store is unreachable, checkout fails open to a small per-pod limit, while login fails closed. Every outbound call carries the remaining deadline, and the confirmation page's optional widgets are cut off at their own budget instead of delaying the order status.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Why the boundaries sit where they do</h4>
+      <p>
+        Three choices in this design are the ones an interviewer will push on, and each has a defensible alternative.
+      </p>
+      <ul class="list-disc pl-5 space-y-1.5">
+        <li><strong class="text-[var(--foreground)]">Answering before the card is charged.</strong> Charging inside the request would give the buyer a final answer at once, and it would also tie checkout availability and latency to the payment gateway. Accepting the order first keeps the synchronous path inside one database. The cost is a product one: the interface needs a "processing" state and a way to tell the buyer that payment failed a few seconds later. For low-volume, high-value purchases the synchronous charge can be the better trade, and saying so shows judgement.</li>
+        <li><strong class="text-[var(--foreground)]">Keeping the order, the ledger hold and the outbox in one database.</strong> This buys a real transaction across the three and removes a saga step. It also couples the order service's schema to the ledger's. When the ledger becomes its own service with its own database, the hold turns into a compensatable saga step with a semantic lock, and the invariant "no order without a hold" changes from guaranteed to eventually true.</li>
+        <li><strong class="text-[var(--foreground)]">Keying events by order id.</strong> Per-order sequence is what fulfilment needs. A consumer that maintains a per-merchant total sees interleaved events from many partitions and must not assume any order between two different orders.</li>
+      </ul>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">What the buyer and the on-call engineer each see</h4>
+      <p>
+        The buyer must see their own order immediately after placing it, so the order-status read goes to the primary or to a replica that has caught up to the write (read-your-writes, Day 13); other users' views can lag. The on-call engineer watches five numbers, one per mechanism: the age of the oldest unpublished outbox row, the count of workflows that have been retrying for longer than a few minutes, the rate of dead-lettered events, the result of the last ledger reconciliation, and the share of requests refused by the limiter. Each number turns a silent correctness failure into a page, and naming them is how you show that the design can be operated and not only drawn.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">What changes at ten times the load</h4>
+      <p>
+        At 20,000 orders per second the single primary is the first limit (Day 20's write ceiling), so orders are sharded by buyer or merchant, the idempotency key and outbox move with the order onto its shard, and each shard runs its own CDC stream into the same topics. Nothing in the consistency design changes, because every guarantee above was scoped to one order: that is the practical payoff of drawing the transaction boundary narrowly at the start.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Now break it</h4>
+      <p>
+        The design is only as good as its answers to failure. Table 30.1 lists seven, each of which the corresponding chapter was written to survive. Being able to recite this table for your own design, unprompted, is the strongest signal in a consistency interview.
+      </p>
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="tbl-30-failures" class="table-wrapper">
+      <table class="book-table">
+        <caption id="tbl-30-failures">Table 30.1. Seven Failures in the Checkout Path and the Primitive That Absorbs Each.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Failure</th>
+            <th scope="col">Without the Primitive</th>
+            <th scope="col">What Absorbs It (Day)</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">The client times out after the server committed, then retries</th>
+            <td data-label="Without the Primitive">A second order and a second charge</td>
+            <td data-label="What Absorbs It (Day)">Idempotency key stored in the same transaction as the order; the retry replays the stored response (26)</td>
+          </tr>
+          <tr>
+            <th scope="row">The pod dies between "reserve stock" and "authorize card"</th>
+            <td data-label="Without the Primitive">Stock held forever, order stuck in PENDING</td>
+            <td data-label="What Absorbs It (Day)">Durable workflow resumes from its event history on another worker (24)</td>
+          </tr>
+          <tr>
+            <th scope="row">The payment gateway call times out with the outcome unknown</th>
+            <td data-label="Without the Primitive">Either a lost sale or a double charge</td>
+            <td data-label="What Absorbs It (Day)">Retry with the same downstream idempotency key; the gateway returns the first result (26)</td>
+          </tr>
+          <tr>
+            <th scope="row">The order row commits and the broker publish fails</th>
+            <td data-label="Without the Primitive">Fulfilment never hears about the order</td>
+            <td data-label="What Absorbs It (Day)">Outbox row written in the same transaction, relayed by CDC (25)</td>
+          </tr>
+          <tr>
+            <th scope="row">A consumer processes an event and crashes before committing its offset</th>
+            <td data-label="Without the Primitive">Loyalty points credited twice</td>
+            <td data-label="What Absorbs It (Day)">Inbox row, or a version check, in the consumer's own transaction (25)</td>
+          </tr>
+          <tr>
+            <th scope="row">One malformed event reaches the fulfilment topic</th>
+            <td data-label="Without the Primitive">The partition stops and every later order waits</td>
+            <td data-label="What Absorbs It (Day)">Non-retryable errors go straight to the dead-letter topic and the offset advances (27)</td>
+          </tr>
+          <tr>
+            <th scope="row">The nightly payout job pauses for 40 seconds and another instance takes over</th>
+            <td data-label="Without the Primitive">Two instances pay the same merchants</td>
+            <td data-label="What Absorbs It (Day)">Lease from a consensus store plus a fencing token checked by the ledger write (23)</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+  </section>
+
   <!-- SECTION 3: 10 HARDEST PROBES & STATEFUL DESIGN MAP -->
   <section class="space-y-4">
-    <h3 class="section-heading font-bold">3. The 10 Hardest Part III Probes &amp; Complete 10-Pattern Stateful Design Map</h3>
+    <h3 class="section-heading font-bold">4. The 10 Hardest Part III Probes &amp; Complete 10-Pattern Stateful Design Map</h3>
     <div tabindex="0" role="region" aria-labelledby="t301-cap" class="table-wrapper">
       <table class="book-table">
-        <caption id="t301-cap">Table 30.1. High-Signal Staff / EM Answers to Part III's Toughest Consistency &amp; Reliability Probes.</caption>
+        <caption id="t301-cap">Table 30.2. High-Signal Staff / EM Answers to Part III's Toughest Consistency &amp; Reliability Probes.</caption>
         <thead>
           <tr>
             <th scope="col">Interviewer Probe</th>
@@ -218,7 +314,7 @@
           </tr>
           <tr>
             <th scope="row">Why is <code class="inline-code">UUIDv7</code> replacing both <code class="inline-code">UUIDv4</code> and <code class="inline-code">Snowflake</code> as the 2026 default ID?</th>
-            <td data-label="Answer">UUIDv7 embeds a 48-bit ms timestamp prefix (fixing UUIDv4's B-Tree page splits) plus 74 bits of monotonicity/randomness—needing zero worker-ID registry and working offline natively!</td>
+            <td data-label="Answer">UUIDv7 embeds a 48-bit ms timestamp prefix (fixing UUIDv4's B-Tree page splits) plus 74 bits of monotonicity/randomness—needing zero worker-ID registry and working offline natively! Two caveats: Snowflake still wins where 8-byte keys matter, and on range-sharded stores (Spanner, CockroachDB) any time-ordered key concentrates inserts on one range.</td>
           </tr>
           <tr>
             <th scope="row">Every microservice has a 10ms p99, yet our composite homepage p99 is 220ms. Why?</th>
@@ -261,7 +357,7 @@
 
     <div tabindex="0" role="region" aria-labelledby="t302-cap" class="table-wrapper">
       <table class="book-table">
-        <caption id="t302-cap">Table 30.2. Quick Complexity Verification Reference for Stateful Data Structure Interviews.</caption>
+        <caption id="t302-cap">Table 30.3. Quick Complexity Verification Reference for Stateful Data Structure Interviews.</caption>
         <thead>
           <tr>
             <th scope="col">Data Structure</th>
@@ -294,11 +390,105 @@
     </div>
   </section>
 
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">5. What Each Guarantee Leaves Open, and Fourteen Statements to Get Exactly Right</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Most wrong answers in this area come from crediting a mechanism with more than it provides. Table 30.4 states the boundary of each guarantee from Days 21–29. Read the third column as the list of follow-up questions an interviewer will ask.
+      </p>
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="tbl-30-gaps" class="table-wrapper">
+      <table class="book-table">
+        <caption id="tbl-30-gaps">Table 30.4. What Each Guarantee Leaves Open.</caption>
+        <thead>
+          <tr>
+            <th scope="col">You Have</th>
+            <th scope="col">It Guarantees</th>
+            <th scope="col">It Does Not Guarantee</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Snapshot isolation (PostgreSQL REPEATABLE READ)</th>
+            <td data-label="It Guarantees">Each transaction reads one consistent snapshot; no lost update on the same row</td>
+            <td data-label="It Does Not Guarantee">Freedom from write skew across different rows</td>
+          </tr>
+          <tr>
+            <th scope="row">Serializable isolation</th>
+            <td data-label="It Guarantees">The result matches some serial order</td>
+            <td data-label="It Does Not Guarantee">That the order matches real time across nodes, or that your transaction commits without a retry</td>
+          </tr>
+          <tr>
+            <th scope="row">Linearizable store (etcd)</th>
+            <td data-label="It Guarantees">Each read sees the latest completed write to that key</td>
+            <td data-label="It Does Not Guarantee">Anything about a client that paused after reading</td>
+          </tr>
+          <tr>
+            <th scope="row">A lease or distributed lock</th>
+            <td data-label="It Guarantees">At most one holder according to the lock service</td>
+            <td data-label="It Does Not Guarantee">At most one writer at the storage layer, unless storage checks a fencing token</td>
+          </tr>
+          <tr>
+            <th scope="row">Transactional outbox with CDC</th>
+            <td data-label="It Guarantees">Every committed change is eventually published, in commit order per key</td>
+            <td data-label="It Does Not Guarantee">Exactly one delivery, or ordering across different keys</td>
+          </tr>
+          <tr>
+            <th scope="row">Idempotent Kafka producer</th>
+            <td data-label="It Guarantees">No duplicates from the producer's own retries within a session</td>
+            <td data-label="It Does Not Guarantee">Deduplication of two separate sends of the same business event</td>
+          </tr>
+          <tr>
+            <th scope="row">Idempotency key</th>
+            <td data-label="It Guarantees">One execution per key while the key is retained</td>
+            <td data-label="It Does Not Guarantee">Protection once the key has expired, or when the client mints a new key per attempt</td>
+          </tr>
+          <tr>
+            <th scope="row">Rate limit</th>
+            <td data-label="It Guarantees">Each caller stays within its quota</td>
+            <td data-label="It Does Not Guarantee">That the sum of all callers fits your capacity</td>
+          </tr>
+          <tr>
+            <th scope="row">Monotonic clock</th>
+            <td data-label="It Guarantees">Durations are never negative</td>
+            <td data-label="It Does Not Guarantee">That your code ran during the interval it measured</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        The statements below are the short forms worth being able to say without hesitation. Each one is worded to be defensible as it stands, including the corrections made to earlier chapters during review.
+      </p>
+      <ol class="list-decimal pl-5 space-y-1.5">
+        <li><strong class="text-[var(--foreground)]">Isolation levels.</strong> PostgreSQL REPEATABLE READ is snapshot isolation. It stops lost updates on one row and still allows write skew across rows. Fix write skew with a constraint first, then SERIALIZABLE with retries, then an explicit lock on a row both transactions must touch.</li>
+        <li><strong class="text-[var(--foreground)]">Retries.</strong> A serialization failure or deadlock is retried by re-running the whole transaction on a fresh snapshot, after the connection has gone back to the pool and a jittered delay has passed.</li>
+        <li><strong class="text-[var(--foreground)]">Queues in SQL.</strong> Workers claim jobs with FOR UPDATE SKIP LOCKED. Without it they queue behind one row lock and the fleet processes one job at a time.</li>
+        <li><strong class="text-[var(--foreground)]">Linearizable versus serializable.</strong> Linearizability is about one object and real time. Serializability is about transactions and some serial order. Spanner and FoundationDB provide both together; CockroachDB is serializable without the real-time guarantee across unrelated keys.</li>
+        <li><strong class="text-[var(--foreground)]">Raft.</strong> A write is committed when a majority has it, and a leader commits entries from earlier terms only by committing one from its own. A read from the leader is linearizable only after a quorum check or under a valid lease.</li>
+        <li><strong class="text-[var(--foreground)]">Locks.</strong> A lease tells you who should be writing. Only a fencing token compared by the storage layer stops a paused former holder from writing.</li>
+        <li><strong class="text-[var(--foreground)]">Two-phase commit.</strong> It blocks when the coordinator fails after participants have prepared. It works inside one distributed database because the coordinator's decision is itself replicated by consensus.</li>
+        <li><strong class="text-[var(--foreground)]">Sagas.</strong> A saga gives atomicity over time and no isolation. Use semantic locks for in-flight state, identify the pivot, make everything after it retryable and everything before it compensatable.</li>
+        <li><strong class="text-[var(--foreground)]">Outbox.</strong> It converts a dual write into one local transaction and gives at-least-once delivery. A polling relay must account for ids that commit out of order; log-based CDC reads in commit order.</li>
+        <li><strong class="text-[var(--foreground)]">Idempotency.</strong> When all work is local, claim, work and response share one transaction and no caller ever sees an in-progress key. When the work calls another system, the claim is committed first, protected by a lease, and the downstream call carries its own key.</li>
+        <li><strong class="text-[var(--foreground)]">Kafka.</strong> Order holds within a partition only. Durability needs acks=all with min.insync.replicas of at least 2. The idempotent producer removes duplicates from its own retries, and consumers still deduplicate. The KIP-848 rebalance protocol is opt-in through group.protocol=consumer.</li>
+        <li><strong class="text-[var(--foreground)]">Rate limiting.</strong> A token bucket admits at most B + R × T over an interval T, so burst and sustained rate are chosen separately. A rate limiter bounds each caller; a load shedder protects the system when all callers are within bounds.</li>
+        <li><strong class="text-[var(--foreground)]">Time.</strong> Measure durations with a monotonic clock, take order from sequences or logical clocks, and pass remaining time, not an absolute timestamp, between services.</li>
+        <li><strong class="text-[var(--foreground)]">Tail latency.</strong> With fan-out N and a 1% slow rate per call, 1 − 0.99ᴺ of requests see a slow call. Hedging helps when slowness is independent and harms under overload unless it is budgeted.</li>
+      </ol>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">How to use these in a design round</h4>
+      <p>
+        Pick the two or three that your design depends on and say them at the moment you introduce the component, with the boundary attached: "the lock service gives me one holder, and the ledger checks the fencing token because the holder can pause". An answer in that form shows that you know the mechanism and where it stops, which is what the consistency portion of a Staff or EM loop is testing.
+      </p>
+    </div>
+  </section>
+
   <!-- SECTION 4: 20% CODING BLOCK -->
   <section class="space-y-5 pt-4 border-t border-[var(--border)]">
     <div class="measure space-y-2">
-      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~8 Minutes</p>
-      <h3 class="section-heading font-bold">4. Stateful Design Capstone: Balanced Two-Heaps (<code class="inline-code">Find Median from Data Stream</code>, LC #295)</h3>
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~11 Minutes</p>
+      <h3 class="section-heading font-bold">6. Stateful Design Capstone: Balanced Two-Heaps (<code class="inline-code">Find Median from Data Stream</code>, LC #295)</h3>
       <p class="text-[var(--muted-foreground)]">
         <strong class="text-[var(--foreground)]">Find Median from Data Stream (LC #295)</strong> is a beloved Google/Meta/Amazon hard design prompt—and the exact streaming intuition behind real-time p50 latency trackers! Maintaining a sorted array makes <code class="inline-code">addNum</code> <code class="inline-code">O(n)</code>. Instead, split all numbers seen so far across <strong class="text-[var(--foreground)]">two heaps facing each other at the median boundary</strong>:
       </p>
@@ -307,6 +497,9 @@
         <li><strong class="text-[var(--foreground)]"><code class="inline-code">large</code> (Min-Heap):</strong> Holds the larger half of numbers so its top is the smallest element of the upper half.</li>
         <li><strong class="text-[var(--foreground)]">Two Clean Invariants:</strong> (1) Every value in <code class="inline-code">small</code> &le; every value in <code class="inline-code">large</code>, and (2) <code class="inline-code">len(small) == len(large)</code> OR <code class="inline-code">len(small) == len(large) + 1</code>. Clean 3-line <code class="inline-code">addNum</code> trick: push <code class="inline-code">num</code> to <code class="inline-code">small</code>, immediately move <code class="inline-code">max(small)</code> over to <code class="inline-code">large</code> (guarantees ordering!), then if <code class="inline-code">len(large) &gt; len(small)</code> move <code class="inline-code">min(large)</code> back to <code class="inline-code">small</code> (guarantees size balance!). Zero brittle <code class="inline-code">if/elif</code> branches!</li>
       </ul>
+      <p>
+        <strong class="text-[var(--foreground)]">The follow-ups, answered.</strong> If every value lies in <code class="inline-code">[0, 100]</code>, replace the heaps with 101 counters: insertion is one increment and the median is a walk across at most 101 buckets, constant in the number of values. If 99% lie in that range, keep the 101 counters and add two more, one for values below 0 and one for values above 100; the median still falls inside the buckets, but its rank must be computed against the true total, so the outliers have to be counted even though their values are not stored. For a sliding-window median, a heap cannot remove an arbitrary element, so mark departed values in a hash map and discard them lazily when they reach the top, tracking each heap's count of live elements for the balance check. And for a percentile over an unbounded stream in production, exact answers are not worth the memory: latency trackers keep fixed histogram buckets or a sketch such as a t-digest and report an approximate p95 or p99.
+      </p>
     </div>
 
     <div>
@@ -371,7 +564,7 @@ class MedianFinder:
         <rect x="542" y="90" width="84" height="34" rx="5" fill="var(--content)" stroke="var(--border)" />
         <text x="584" y="111" text-anchor="middle" fill="var(--muted-foreground)" font-size="11" font-family="monospace">10</text>
 
-        <text x="330" y="168" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Follow-up: If 99% of numbers lie in [0..100], use a 101-bucket counting array (O(1) insert &amp; O(1) median)!</text>
+        <text x="330" y="168" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Follow-up: 99% in [0..100]? Use 101 buckets + two overflow counters (O(1) insert &amp; median)!</text>
         <text x="330" y="184" text-anchor="middle" fill="var(--primary)" font-size="9.5" font-weight="600">Next up in Part IV (Day 31): Blueprint #1 — High-Contention Flash-Sale &amp; Ticketmaster Booking Engine!</text>
       </svg>
       <figcaption><strong>Figure 30.5.</strong> Always bouncing each incoming number through <code class="inline-code">small &rarr; large</code> (and pulling back if <code class="inline-code">len(large) &gt; len(small)</code>) guarantees both the ordering invariant and size invariant in 3 bug-free lines!</figcaption>
@@ -380,12 +573,14 @@ class MedianFinder:
 
   <!-- SECTION 5: RAPID RETENTION CHECK -->
   <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
-    <h3 class="section-heading font-bold">5. 3-Minute Rapid Retention Check (Part III Milestone)</h3>
+    <h3 class="section-heading font-bold">7. 3-Minute Rapid Retention Check (Part III Milestone)</h3>
     <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">When designing a cross-service checkout flow, why pick Temporal Durable Sagas over XA Two-Phase Commit?</strong> XA 2PC holds blocking row locks across unrelated services and freezes indefinitely if the coordinator crashes; Temporal persists workflow history so ordinary code survives crashes and runs LIFO compensating rollbacks cleanly.</li>
       <li><strong class="text-[var(--foreground)]">What two mechanisms combine to eliminate dual-write corruption AND duplicate side effects in event-driven systems?</strong> The <strong>Transactional Outbox + Debezium CDC</strong> on the producer side (eliminating dual-writes) paired with the <strong>Consumer Inbox / Idempotency Key</strong> on the receiver side (eliminating at-least-once duplicates).</li>
       <li><strong class="text-[var(--foreground)]">Why is a single Raft fencing token checked at storage safer than tuning lock TTLs longer?</strong> No TTL length can outwait an arbitrary GC pause or network partition; checking <code class="inline-code">token &gt; last_seen_token</code> at the storage engine makes stale writes from zombies mathematically impossible regardless of delay.</li>
       <li><strong class="text-[var(--foreground)]">In LC #295, how do you adapt <code class="inline-code">MedianFinder</code> to compute a streaming 95th percentile (p95) instead of p50?</strong> Maintain the exact same two-heap split, changing only the balance invariant from <code class="inline-code">50/50</code> to <code class="inline-code">len(small) == ceil(0.95 * total)</code>!</li>
+      <li><strong class="text-[var(--foreground)]">A lock service guarantees one holder at a time. Why can two processes still write?</strong> The guarantee is about the lock service's view. A holder that pauses past its lease does not know it has lost the lock, so the storage layer must compare a fencing token and reject the older one.</li>
+      <li><strong class="text-[var(--foreground)]">In the worked checkout, which step is the pivot and what changes after it?</strong> Capturing the payment. Before it, failures unwind through registered compensations; after it, the remaining steps are retried until they succeed, because the money has moved.</li>
     </ol>
   </section>
 
