@@ -1,6 +1,6 @@
-<article id="day-38" tabindex="-1" data-part="4" data-nav="Day 38 · Blueprint #8: Geospatial Dispatch & H3" data-time="~35 min (20m read · 15m code)" class="space-y-10">
+<article id="day-38" tabindex="-1" data-part="4" data-nav="Day 38 · Blueprint #8: Geospatial Dispatch & H3" data-time="~50 min (35m read · 16m code)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 38 of 90 · Part IV: Classic Scale Architectures &amp; Trees · ~20 min reading + ~15 min coding (~35 min total)</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 38 of 90 · Part IV: Classic Scale Architectures &amp; Trees · ~35 min reading + ~16 min coding (~50 min total)</p>
     <h2 class="day-heading font-bold">Blueprint #8: Geospatial Dispatch &amp; Proximity Matching (Uber H3 Hexagons, Geohash, PostGIS &amp; Moving-Object Updates)</h2>
     <p class="text-[var(--muted-foreground)]">
       Master Uber, Lyft, DoorDash, and Instacart's flagship architecture round: ingesting 1.25M moving GPS pings/sec without melting PostGIS MVCC, why Uber H3 hexagons beat Geohash squares for spatial indexing and surge heatmaps, road-network ETA reranking, batched bipartite dispatch with atomic driver locks, and lossless Binary Tree Serialization (LC #297).
@@ -8,12 +8,12 @@
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~20 Min Reading / ~15 Min Coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~35 Min Reading / ~16 Min Coding</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Never write 1M+ moving GPS pings/sec into PostGIS:</strong> Updating a PostgreSQL GiST/R-Tree spatial index at 1.25M writes/sec triggers catastrophic MVCC dead-tuple bloat and WAL write amplification; keep live moving vehicles in an <strong class="text-[var(--foreground)]">in-memory H3-sharded spatial store</strong> (Valkey/Go/Ringpop) and reserve PostGIS strictly for slow-changing complex geofence polygons (airports, toll zones, delivery zones)!</li>
       <li><strong class="text-[var(--foreground)]">Why Uber H3 Hexagons beat Geohash &amp; Quadtrees:</strong> Geohash squares suffer from severe latitude distortion and 2 unequal neighbor distances (4 edges at 1.0<em>d</em>, 4 diagonal corners at 1.414<em>d</em>); H3's 16-resolution hexagonal grid gives <strong>6 strictly equidistant neighbors</strong>, fast integer 64-bit <code class="inline-code">gridDisk(k)</code> lookups, and seamless integration into ClickHouse (<code class="inline-code">geoToH3</code>) for real-time surge pricing!</li>
       <li><strong class="text-[var(--foreground)]">Straight-line proximity is only Stage 1:</strong> Haversine distance ignores rivers, one-way streets, and highway dividers; fetch the top 25–40 nearby candidates via sub-2ms H3 <code class="inline-code">gridDisk</code> expansion, then rerank by true driving ETA via a Contraction Hierarchies road-graph router (OSRM / Valhalla).</li>
-      <li><strong class="text-[var(--foreground)]">Batch matching + Atomic Offer Locks beat greedy FCFS:</strong> Pooling dispatch requests in 2–5 second micro-batches enables global min-ETA bipartite matching (cutting fleet deadhead miles 10–18%), while atomic fenced locks prevent offering two riders to the exact same driver concurrently!</li>
+      <li><strong class="text-[var(--foreground)]">Batch matching + Atomic Offer Locks beat greedy FCFS:</strong> Pooling dispatch requests in 2–5 second micro-batches enables global min-ETA bipartite matching (fewer empty miles across the fleet; how much depends on density), while atomic fenced locks prevent offering two riders to the exact same driver concurrently!</li>
       <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Serialize and Deserialize Binary Tree (LC #297) in crisp <code class="inline-code">O(n)</code> time using preorder DFS + explicit <code class="inline-code">#</code> null sentinels and a zero-index-shifting Python <code class="inline-code">iter()</code> stream decoder.</li>
     </ul>
   </section>
@@ -28,7 +28,7 @@
       <li><strong class="text-[var(--foreground)]">Write Ingestion Math (Hot Moving Objects):</strong> <strong>5,000,000 concurrently online drivers/couriers</strong> globally, each emitting a compact GPS telemetry packet (<code class="inline-code">driver_id, lat, lng, heading, speed, status, ts</code> = ~64 bytes) every <strong>4 seconds</strong> while moving (and every 30 seconds while stationary to save battery and bandwidth!). That produces <strong>~1,250,000 location writes/sec</strong> (~80 MB/sec raw payload).</li>
       <li><strong class="text-[var(--foreground)]">Memory Footprint (Fits Entirely in RAM!):</strong> Storing live state for 5,000,000 active drivers at ~128 bytes/driver (including H3 cell membership index overhead) requires strictly <code class="inline-code">5M &times; 128 B = ~640 MB</code> of RAM globally—less than a single medium cloud server! Even with 3&times; replication, regional city-cell sharding, and historical 60-second trail buffers, the entire live global fleet fits effortlessly inside a small <strong>16–32 GB Valkey/Go in-memory spatial cluster</strong>!</li>
       <li><strong class="text-[var(--foreground)]">Read &amp; Matching Latency Budgets:</strong> Riders opening the app generate <strong>~100,000 map-preview QPS</strong> (tolerates 3–5s stale read replicas showing nearby car icons). Active ride requests generate <strong>~20,000 dispatch matches/sec peak</strong>, demanding <strong>&lt; 200 ms</strong> from request to candidate ETA scoring and <strong>zero double-assignment</strong> of any driver!</li>
-      <li><strong class="text-[var(--foreground)]">Spatial Resolution Sizing (Uber H3):</strong> At <strong class="text-[var(--foreground)]">H3 Resolution 8</strong>, each hexagon spans ~0.74 km<sup>2</sup> (~460 m edge length)—ideal for city-wide surge pricing, supply/demand heatmaps, and coarse sharding. At <strong class="text-[var(--foreground)]">H3 Resolution 9</strong> (~0.105 km<sup>2</sup>, ~174 m edge), a single <code class="inline-code">gridDisk(k=3)</code> expands 37 contiguous hexagons covering a ~1.2 km urban pickup radius in <strong>sub-millisecond O(1) hash lookups</strong>!</li>
+      <li><strong class="text-[var(--foreground)]">Spatial Resolution Sizing (Uber H3):</strong> At <strong class="text-[var(--foreground)]">H3 Resolution 8</strong>, each hexagon spans ~0.74 km<sup>2</sup> (~530 m edge length)—ideal for city-wide surge pricing, supply/demand heatmaps, and coarse sharding. At <strong class="text-[var(--foreground)]">H3 Resolution 9</strong> (~0.105 km<sup>2</sup>, ~200 m edge), a single <code class="inline-code">gridDisk(k=3)</code> expands 37 contiguous hexagons covering a ~1.2 km urban pickup radius in <strong>sub-millisecond O(1) hash lookups</strong>!</li>
     </ul>
   </section>
 
@@ -236,7 +236,7 @@
         Next comes the <strong class="text-[var(--foreground)]">River / Highway Divider Trap</strong>: Driver A sits 300 meters across the Hudson River (18 minutes driving via bridge!), while Driver B sits 900 meters straight down the same avenue (2 minutes driving!). Straight-line Haversine distance picks Driver A every time! Always pass the Top-30 H3 candidates in one batched RPC to a <strong class="text-[var(--foreground)]">Road-Network ETA Service</strong> (OSRM or Valhalla running <strong class="text-[var(--foreground)]">Contraction Hierarchies</strong> over OpenStreetMap graphs enriched with live traffic speed segments from recent driver GPS pings!), returning a many-to-one driving ETA matrix in ~15–25 ms!
       </p>
       <p>
-        Finally, explain <strong class="text-[var(--foreground)]">Batched Bipartite Dispatch &amp; Atomic Offer Locking</strong> (Figure 38.4): matching riders immediately one-by-one (Greedy FCFS) traps the global fleet in locally suboptimal matches—assigning Driver 1 to Rider A (3 min) forces Rider B (arriving 1 second later!) to wait 11 minutes for Driver 2, whereas swapping them gives 4 min + 4 min! Pooling pending riders and free drivers inside a city shard every <strong>2–5 seconds</strong> and solving a lightweight <strong class="text-[var(--foreground)]">Min-Weight Bipartite Assignment (Hungarian / Min-Cost Flow)</strong> slashes average fleet wait times by 10–18%! Before pushing the ride offer to Driver B's phone, acquire an atomic <strong class="text-[var(--foreground)]">15-second fenced reservation lease</strong> (<code class="inline-code">SET driver_lock:{driver_id} {offer_id} NX PX 15000</code>)—guaranteeing two overlapping dispatch batches can <em>never</em> assign the same driver to two riders simultaneously!
+        Finally, explain <strong class="text-[var(--foreground)]">Batched Bipartite Dispatch &amp; Atomic Offer Locking</strong> (Figure 38.4): matching riders immediately one-by-one (Greedy FCFS) traps the global fleet in locally suboptimal matches—assigning Driver 1 to Rider A (3 min) forces Rider B (arriving 1 second later!) to wait 11 minutes for Driver 2, whereas swapping them gives 4 min + 4 min! Pooling pending riders and free drivers inside a city shard every <strong>2–5 seconds</strong> and solving a lightweight <strong class="text-[var(--foreground)]">Min-Weight Bipartite Assignment (Hungarian / Min-Cost Flow)</strong> lowers the total pickup time of the batch; the size of the gain depends on how dense supply and demand are, so present any percentage as an assumption to measure. Before pushing the ride offer to Driver B's phone, acquire an atomic <strong class="text-[var(--foreground)]">15-second fenced reservation lease</strong> (<code class="inline-code">SET driver_lock:{driver_id} {offer_id} NX PX 15000</code>)—guaranteeing two overlapping dispatch batches can <em>never</em> assign the same driver to two riders simultaneously!
       </p>
     </div>
 
@@ -358,39 +358,34 @@
 
     <!-- Listing 38.1 -->
     <div>
-      <p class="code-caption">Listing 38.1 · src/geo/h3-index.ts — Atomic H3 Cell Migration on Driver Ping &amp; Fenced Dispatch Offer Lock (TypeScript + Redis Lua)</p>
+      <p class="code-caption">Listing 38.1 · src/geo/h3-index.ts — H3 Cell Index Update on Driver Ping &amp; Candidate Lookup That Filters Stale Entries (TypeScript + Redis Lua)</p>
 <pre class="book-code"><code class="language-typescript">import { latLngToCell, gridDisk } from "h3-js";
 
-// Atomic Redis Lua script: move driver between H3 Res-9 sets ONLY if cell changed!
-const UPDATE_DRIVER_CELL_LUA = `
-  local driverKey = KEYS[1]       -- "drv:{driverId}"
-  local newCellKey = KEYS[2]      -- "h3:9:{newCell}"
-  local driverId, newCell, payload, ttlSec = ARGV[1], ARGV[2], ARGV[3], tonumber(ARGV[4])
-
-  local prevCell = redis.call("HGET", driverKey, "cell")
-  if prevCell and prevCell ~= newCell then
-    redis.call("SREM", "h3:9:" .. prevCell, driverId)
-  end
-  redis.call("HSET", driverKey, "cell", newCell, "meta", payload)
-  redis.call("EXPIRE", driverKey, ttlSec)
-  redis.call("SADD", newCellKey, driverId)
-  return 1
+const SWAP_DRIVER_CELL_LUA = `
+  local prevCell = redis.call("HGET", KEYS[1], "cell")
+  redis.call("HSET", KEYS[1], "cell", ARGV[1], "meta", ARGV[2])
+  redis.call("EXPIRE", KEYS[1], tonumber(ARGV[3]))
+  return prevCell
 `;
+
+const DRIVER_TTL_SECONDS = 15;
 
 export async function ingestDriverPing(
   valkey: ValkeyClient,
   ping: { driverId: string; lat: number; lng: number; heading: number; status: "FREE" | "BUSY" }
 ) {
-  const cell = latLngToCell(ping.lat, ping.lng, 9); // ~174m edge hexagon in ~150ns
+  const driverKey = `drv:${ping.driverId}`;
   if (ping.status !== "FREE") {
-    await valkey.removeFromActiveCell(ping.driverId);
+    const prevCell = await valkey.hget(driverKey, "cell");
+    await valkey.del(driverKey);
+    if (prevCell) await valkey.srem(`h3:9:${prevCell}`, ping.driverId);
     return;
   }
-  await valkey.eval(
-    UPDATE_DRIVER_CELL_LUA,
-    [`drv:${ping.driverId}`, `h3:9:${cell}`],
-    [ping.driverId, cell, JSON.stringify({ lat: ping.lat, lng: ping.lng, h: ping.heading }), "15"]
-  );
+  const cell = latLngToCell(ping.lat, ping.lng, 9);
+  const meta = JSON.stringify({ lat: ping.lat, lng: ping.lng, h: ping.heading });
+  const prevCell = await valkey.eval(SWAP_DRIVER_CELL_LUA, [driverKey], [cell, meta, String(DRIVER_TTL_SECONDS)]);
+  await valkey.sadd(`h3:9:${cell}`, ping.driverId);
+  if (prevCell &amp;&amp; prevCell !== cell) await valkey.srem(`h3:9:${prevCell}`, ping.driverId);
 }
 
 export async function findNearbyCandidates(
@@ -400,29 +395,134 @@ export async function findNearbyCandidates(
   minCandidates = 30
 ): Promise&lt;string[]&gt; {
   const origin = latLngToCell(lat, lng, 9);
-  const found = new Set&lt;string&gt;();
-  for (let k = 1; k &lt;= 5 &amp;&amp; found.size &lt; minCandidates; k++) {
-    const cells = gridDisk(origin, k);
-    const results = await valkey.pipelineSmembers(cells.map((c) =&gt; `h3:9:${c}`));
-    for (const batch of results) {
-      for (const drvId of batch) found.add(drvId);
+  const visited = new Set&lt;string&gt;();
+  const found: string[] = [];
+  for (let k = 1; k &lt;= 5 &amp;&amp; found.length &lt; minCandidates; k++) {
+    const ring = gridDisk(origin, k).filter((cell) =&gt; !visited.has(cell));
+    for (const cell of ring) visited.add(cell);
+    const members = await valkey.pipelineSmembers(ring.map((cell) =&gt; `h3:9:${cell}`));
+    const listed = members.flatMap((ids, i) =&gt; ids.map((driverId) =&gt; ({ driverId, cell: ring[i] })));
+    const liveCells = await valkey.pipelineHget(listed.map((entry) =&gt; `drv:${entry.driverId}`), "cell");
+    const ghosts = listed.filter((entry, i) =&gt; liveCells[i] !== entry.cell);
+    for (const [i, entry] of listed.entries()) {
+      if (liveCells[i] === entry.cell) found.push(entry.driverId);
+    }
+    if (ghosts.length &gt; 0) {
+      await valkey.pipelineSrem(ghosts.map((entry) =&gt; [`h3:9:${entry.cell}`, entry.driverId]));
     }
   }
-  return [...found].slice(0, minCandidates);
+  return found.slice(0, minCandidates);
 }</code></pre>
+    </div>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+        <p>
+          Listing 38.1 keeps two structures with different jobs. The driver hash, with its 15-second expiry, is the truth: a driver who stops pinging disappears on its own. The cell sets are an index that can be wrong, because a set member has no expiry and a driver who goes offline stays listed. So the lookup never trusts a set: it reads each listed driver's hash, keeps only those whose current cell matches the set they were found in, and removes the rest. The script touches one key, which keeps it legal on a cluster, where every key a script uses must be passed in and must hash to the same slot; the set updates that follow are separate commands and are safe to repeat. The ping adds the driver to its cell set every time, not only when the cell changes, so a shard that loses its sets is repopulated by the next round of pings.
+        </p>
+
+  </section>
+
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">3. H3 in Practice, the Offer Lifecycle and the Parts That Break First</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">H3 Details an Interviewer May Check</h4>
+        <p>
+          The sizes are worth knowing to one significant figure, from H3's own resolution table: an average resolution-8 hexagon is 0.737 km<sup>2</sup>, resolution 9 is 0.105 km<sup>2</sup>, and each step down divides the area by about seven. That gives edges of roughly 530 m and 200 m, and a centre-to-centre spacing at resolution 9 of about 350 m, which is where the 1.2 km radius of a three-ring disk comes from. Choose the resolution from occupancy, not from the map: you want a handful of drivers per cell in a dense city, so that one ring answers most requests, and a cap on how many cells a sparse-area search may read.
+        </p>
+
+        <p>
+          Three properties are easy to state wrongly. <strong class="text-[var(--foreground)]">First</strong>, the grid is not all hexagons: every resolution contains exactly 12 pentagons, placed over oceans where possible. A pentagon has five neighbours, and the fast traversal functions can fail near one, so production code uses the safe <code class="inline-code">gridDisk</code> and does not assume a disk of radius <code class="inline-code">k</code> has exactly <code class="inline-code">3k(k+1)+1</code> cells. <strong class="text-[var(--foreground)]">Second</strong>, hexagons do not subdivide exactly into seven smaller hexagons. A cell's parent is exact as an index operation and only approximate as geography, so a point inside a resolution-9 cell can lie slightly outside that cell's resolution-7 parent. Coarse parents are fine for sharding and heatmaps and wrong for deciding whether a pickup is inside an airport boundary, which is the polygon test's job. <strong class="text-[var(--foreground)]">Third</strong>, neighbours are equidistant only approximately on a sphere; the practical claim is that all six share an edge and none is a diagonal, which is what makes ring expansion and smoothing simpler than on squares.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Sharding a Moving Index</h4>
+        <p>
+          The whole fleet fits in memory, so sharding is for write throughput and blast radius, not capacity. Shard by a coarse cell or by city, so that a request and its candidates are nearly always on one shard, and expect two awkward cases. A search near a shard boundary reads from two or three shards; because ring expansion already issues a batch of reads, this is a routing detail and not a new algorithm. A driver who crosses a boundary is written to the new shard and simply expires from the old one, which is another reason the index must tolerate stale entries. Size shards by peak drivers per city and not by area: one metropolitan area can hold more drivers than a whole sparsely populated country.
+        </p>
+
+        <p>
+          The write path should drop work under pressure, because location data ages in seconds. If ingestion falls behind, a queue of old positions has no value: keep only the latest ping per driver and discard the rest, and have the phone do the same when the network returns after a tunnel. The durable history used for fares, disputes and model training is a separate stream from the same collectors into the log and object storage, where being a minute late does not matter.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">The Offer Is a Small State Machine</h4>
+        <p>
+          Matching proposes; the offer protocol decides. Table 38.3 follows one offer through its states. The lock in memory prevents the common race, two batches offering one driver, and it is allowed to be wrong in the safe direction: if the store loses the lock, the worst case is a second offer to the same driver, and the transactional database still accepts only one trip per driver, through a conditional update or a unique constraint on the driver's active trip. Say which layer is the guarantee. The lock is an optimisation that keeps the guarantee from being exercised often.
+        </p>
+
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="t38a-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t38a-cap">Table 38.3. One Ride Offer From Match to Trip: Where Each State Lives and What Guards the Transition.</caption>
+        <thead>
+          <tr>
+            <th scope="col">State</th>
+            <th scope="col">Stored In</th>
+            <th scope="col">Leaves This State When</th>
+            <th scope="col">Guard</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Driver free, indexed</th>
+            <td data-label="Stored In">Driver hash and cell set (memory, 15 s TTL)</td>
+            <td data-label="Leaves This State When">A batch selects the driver</td>
+            <td data-label="Guard">None; the index is only a candidate source</td>
+          </tr>
+          <tr>
+            <th scope="row">Offer outstanding</th>
+            <td data-label="Stored In"><code class="inline-code">driver_lock:{driver_id}</code> holding the offer ID, 15 s expiry</td>
+            <td data-label="Leaves This State When">Driver accepts, declines, or the lock expires</td>
+            <td data-label="Guard"><code class="inline-code">SET NX</code>: a second batch cannot offer the same driver</td>
+          </tr>
+          <tr>
+            <th scope="row">Accepted</th>
+            <td data-label="Stored In">Trip row in the transactional database</td>
+            <td data-label="Leaves This State When">Pickup, or cancellation by either side</td>
+            <td data-label="Guard">Compare the offer ID in the lock, then a conditional update on the trip row</td>
+          </tr>
+          <tr>
+            <th scope="row">Declined or timed out</th>
+            <td data-label="Stored In">Nothing; the lock is deleted or expires</td>
+            <td data-label="Leaves This State When">The rider re-enters the next batch</td>
+            <td data-label="Guard">The driver is excluded from this rider's candidates</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+        <p>
+          Acceptance has to be checked against the offer and not just the driver. A tap that arrives after the lock expired and the rider was offered to someone else carries an old offer ID; the accept handler compares it with the lock's current value in one atomic step and rejects the mismatch. Releasing the lock on decline uses the same compare-then-delete, so a slow decline cannot delete a newer offer's lock. The timeout is a product decision with a system cost: 15 seconds per offer and three declines in a row is 45 seconds of rider waiting, which is why real dispatchers rank candidates by expected acceptance as well as ETA, and sometimes offer to more than one driver at once and accept the first.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Batch Matching Within a Budget</h4>
+        <p>
+          The batch window trades waiting for match quality: every rider waits up to the window before matching starts, so a 2-second window adds 1 second on average to every request in exchange for better assignments when demand is heavy. In a quiet area there is nothing to optimise, so the window shrinks to zero when a shard has few open requests. The cost matrix is not only ETA. It includes a penalty for making a driver wait long without a ride, a term for acceptance likelihood, and hard exclusions (vehicle type, a driver who just declined this rider). An exact assignment solver is cubic in the batch size, which is fine for a few hundred requests in one shard and not for a whole metropolitan area in one problem, so the area is cut into zones solved independently and requests near a zone edge are allowed into both. Give the solver a deadline and keep the greedy assignment as the fallback when it is missed; a late optimal answer is worse than a prompt good one.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">The ETA Service Is the Likely Bottleneck</h4>
+        <p>
+          At 20,000 matches a second with 30 candidates each, the router answers 600,000 point-to-point estimates a second, far more work than the spatial lookup. Three things keep it affordable. The request is batched as one many-to-one query per rider, which a contraction-hierarchy router answers much faster than 30 separate routes. Estimates are cached by origin cell, destination cell and a time bucket of a minute or so, because nearby pairs repeat. And the candidate list is trimmed before routing: anything whose straight-line distance already exceeds the best plausible road ETA is dropped. Contraction hierarchies get their speed from preprocessing the road graph, which is why live traffic is usually applied as a re-weighting step on a prepared graph and not as a rebuild. When the router is slow or down, dispatch degrades to straight-line distance times a per-city factor and keeps matching; the matches are worse and the service stays up.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Location Is Sensitive Data</h4>
+        <p>
+          A trail of precise positions identifies where someone lives and works, for drivers and riders alike. Keep precise live positions only in the expiring in-memory index. Store the durable history with access controls and an audit log, with a retention period set by the purposes that need it (fare disputes, safety investigations). Give analytics the coarse form: a resolution-8 cell and a time bucket are enough for surge and supply planning. Show riders only nearby cars at reduced precision before a match and the assigned driver's exact position after it.
+        </p>
+
     </div>
   </section>
 
   <!-- SECTION 3: 20% CODING BLOCK -->
   <section class="space-y-5 pt-4 border-t border-[var(--border)]">
     <div class="measure space-y-2">
-      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~15 Minutes</p>
-      <h3 class="section-heading font-bold">3. Trees Mastery #8: Lossless Wire Codec (<code class="inline-code">Serialize &amp; Deserialize Binary Tree</code> LC #297)</h3>
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~16 Minutes</p>
+      <h3 class="section-heading font-bold">4. Trees Mastery #8: Lossless Wire Codec (<code class="inline-code">Serialize &amp; Deserialize Binary Tree</code> LC #297)</h3>
       <p class="text-[var(--muted-foreground)]">
         <strong class="text-[var(--foreground)]">LC #297 (Serialize and Deserialize Binary Tree)</strong> is a Meta/Google/Amazon Staff staple because it fuses clean DFS recursion with wire-protocol thinking. Recall from Day 36 (LC #105) that an ordinary preorder traversal without null markers is ambiguous (two different trees can share identical preorder lists!). Adding a single explicit <strong class="text-[var(--foreground)]">null sentinel (<code class="inline-code">"#"</code>)</strong> makes preorder output a <strong>bijection</strong>—every binary tree (even with duplicate or negative values!) maps 1-to-1 to a unique comma-delimited string!
       </p>
       <p class="text-[var(--muted-foreground)]">
         On <code class="inline-code">deserialize</code>, avoid popping from index 0 of a Python list (<code class="inline-code">tokens.pop(0)</code> costs <code class="inline-code">O(n<sup>2</sup>)</code>!). Instead, wrap <code class="inline-code">data.split(",")</code> in a native Python <code class="inline-code">iter()</code> cursor and call <code class="inline-code">next(tokens)</code> inside a 6-line recursive builder—guaranteeing strict <code class="inline-code">O(n)</code> time and <code class="inline-code">O(n)</code> space!
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        Two follow-ups are worth preparing. The recursive codec is as deep as the tree, so a 100,000-node chain exceeds Python's default recursion limit; the level-order version with a queue has no such limit and produces the format LeetCode itself prints. And the comma-separated format assumes values contain no comma: if nodes hold arbitrary strings, write each token with a length prefix (as in <code class="inline-code">5:hello</code>) so that no escaping is needed and decoding stays a single pass.
       </p>
     </div>
 
@@ -513,12 +613,14 @@ export async function findNearbyCandidates(
 
   <!-- SECTION 4: RAPID RETENTION CHECK -->
   <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
-    <h3 class="section-heading font-bold">4. 3-Minute Rapid Retention Check</h3>
+    <h3 class="section-heading font-bold">5. 3-Minute Rapid Retention Check</h3>
     <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Why shouldn't you store 1.25M/sec live driver GPS updates directly in PostGIS?</strong> Every update rewrites MVCC tuples and mutates GiST spatial trees, causing massive dead-tuple bloat and WAL saturation; store ephemeral live positions in an in-memory H3-indexed store (~640 MB global RAM!) and reserve PostGIS strictly for slow-changing complex geofence polygons.</li>
       <li><strong class="text-[var(--foreground)]">What geometric advantage makes Uber H3 hexagons superior to square Geohash cells for dispatch and surge heatmaps?</strong> Every hexagon has 6 strictly equidistant neighbors (eliminating Geohash's 1.414&times; corner distortion and pole stretching), producing uniform circular <code class="inline-code">gridDisk(k)</code> rings and smooth cross-cell surge interpolation.</li>
       <li><strong class="text-[var(--foreground)]">How does an in-memory spatial city shard recover if it crashes unexpectedly?</strong> Because every active vehicle emits GPS telemetry every 4 seconds, booting a clean replacement shard self-heals 100% of live fleet positions in ~4–8 seconds without needing slow snapshot recovery!</li>
       <li><strong class="text-[var(--foreground)]">In LC #297, why do explicit <code class="inline-code">#</code> null sentinels eliminate the need for a second traversal array (unlike LC #105)?</strong> Each null leaf terminates recursion unambiguously via <code class="inline-code">n + 1</code> sentinel markers, creating a 1-to-1 bijection that works even with duplicate values and decodes in strict <code class="inline-code">O(n)</code> via <code class="inline-code">iter()</code>.</li>
+      <li><strong class="text-[var(--foreground)]">A driver's phone dies. What removes the driver from nearby-driver results?</strong> The driver hash expires after 15 seconds without a ping. The cell set still lists the driver, so every lookup checks each listed driver's hash, returns only those whose current cell matches, and deletes the stale set members it finds.</li>
+      <li><strong class="text-[var(--foreground)]">The in-memory offer lock is lost in a failover. Can two riders be assigned the same driver?</strong> No, if the trip row is the guarantee: the transactional database accepts one active trip per driver through a conditional update or unique constraint. The lock only makes that collision rare; the accept handler also compares the offer ID so a late tap on an old offer is rejected.</li>
     </ol>
   </section>
 
