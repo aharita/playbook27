@@ -1,6 +1,6 @@
-<article id="day-41" tabindex="-1" data-part="5" data-nav="Day 41 · AI #1: Permissioned Enterprise RAG" data-time="~35 min (17m read · 18m code)" class="space-y-10">
+<article id="day-41" tabindex="-1" data-part="5" data-nav="Day 41 · AI #1: Permissioned Enterprise RAG" data-time="~50 min (33m read · 19m code)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 41 of 90 · Part V: AI/ML Infrastructure &amp; Graphs · ~17 min reading + ~18 min coding (~35 min total)</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 41 of 90 · Part V: AI/ML Infrastructure &amp; Graphs · ~33 min reading + ~19 min coding (~50 min total)</p>
     <h2 class="day-heading font-bold">AI Blueprint #1: Enterprise Permissioned Hybrid RAG Platform (Ingestion Chunking, Incremental Indexing, Zanzibar ACL Sync &amp; Citation Grounding)</h2>
     <p class="text-[var(--muted-foreground)]">
       Master Anthropic, OpenAI, Google, and Glean's flagship enterprise AI system design round: scaling permission-aware hybrid search across 100M+ corporate documents without leaking confidential HR or M&amp;A chunks, OpenFGA/Zanzibar relationship graphs, sub-second ACL revocation sync, layout-aware parent-child chunking, grounded citation verification, and Grid Graph traversal (LC #200 &amp; LC #695).
@@ -8,11 +8,11 @@
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~17 Min Reading / ~18 Min Coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~33 Min Reading / ~19 Min Coding</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Naive RAG is a corporate data-breach engine:</strong> Vector databases optimize purely for semantic similarity and are completely permission-blind; without deterministic authorization middleware outside the LLM, an intern asking <em>"What are Q4 executive bonuses?"</em> gets confidential board slides fed straight into the prompt!</li>
-      <li><strong class="text-[var(--foreground)]">Never rely on pure Post-Filtering:</strong> Retrieving top-50 global chunks and dropping unauthorized ones yields 0–2 usable chunks for restricted users (destroying recall!); use <strong class="text-[var(--foreground)]">Hybrid Pre-Filtering</strong> (flattened ACL security tokens indexed on every chunk for fast HNSW/DiskANN pre-filtering) PLUS a fast <strong class="text-[var(--foreground)]">OpenFGA / Zanzibar final verification</strong> on the winning top-20 chunks to close any CDC sync race!</li>
-      <li><strong class="text-[var(--foreground)]">Incremental CDC beats full re-embedding jobs:</strong> Hash every parsed section (<code class="inline-code">SHA-256</code>) and decouple <em>content vectors</em> from <em>mutable ACL metadata payloads</em> so revoking Alice's Finance group updates metadata in &lt; 2 seconds without re-embedding 50M chunks!</li>
+      <li><strong class="text-[var(--foreground)]">Never rely on pure Post-Filtering:</strong> Retrieving top-50 global chunks and dropping unauthorized ones yields 0–2 usable chunks for restricted users (destroying recall!); use <strong class="text-[var(--foreground)]">Hybrid Pre-Filtering</strong> (flattened ACL security tokens indexed on every chunk for fast HNSW/DiskANN pre-filtering) PLUS a fast <strong class="text-[var(--foreground)]">OpenFGA / Zanzibar final verification</strong> on the winning top-8 chunks to close any CDC sync race!</li>
+      <li><strong class="text-[var(--foreground)]">Incremental CDC beats full re-embedding jobs:</strong> Hash every parsed section (<code class="inline-code">SHA-256</code>) and decouple <em>content vectors</em> from <em>mutable ACL metadata payloads</em> so revoking a folder share from the Finance group updates chunk metadata in &lt; 2 seconds without re-embedding 50M chunks (and removing one person from a group touches no chunk at all)!</li>
       <li><strong class="text-[var(--foreground)]">Separate Indexing Chunks from Generation Context (Small-to-Big):</strong> Embed focused 256–400 token child chunks prefixed with contextual document headers for razor-sharp retrieval, then expand winning hits into their 1,000-token parent section + strict <code class="inline-code">[doc_id:chunk_id]</code> inline citations!</li>
       <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Graph Mastery #1 — Grid Connected Components (<em>Number of Islands</em>, LC #200 &amp; <em>Max Area of Island</em>, LC #695) in <code class="inline-code">O(M &times; N)</code> time using stack-safe iterative BFS and clean 4-directional DFS.</li>
     </ul>
@@ -27,7 +27,7 @@
     <ul class="list-disc pl-5 space-y-1.5">
       <li><strong class="text-[var(--foreground)]">Corpus &amp; Embedding Storage Math:</strong> 10,000 enterprise tenants averaging 10,000 documents each = <strong>100,000,000 documents</strong>. Average document yields 15 chunks (~350 tokens each) &rarr; <strong>1.5 billion chunks</strong> globally! Storing 1,536-dim FP32 embeddings naively takes <code class="inline-code">1.5B &times; 6 KB = 9 TB</code> of pure vectors (~18 TB with HNSW graph overhead in RAM!). Switching to <strong>int8 Scalar Quantization / Binary Quantization + DiskANN (Day 11)</strong> with <strong>Matryoshka 512–1024 dim truncation</strong> slashes hot memory by <strong>8–16&times; (~1.1 TB RAM/NVMe)</strong> with &lt; 1% recall loss once paired with a second-stage Cross-Encoder reranker!</li>
       <li><strong class="text-[var(--foreground)]">Ingestion &amp; ACL Churn Math:</strong> 5M document creates/edits/day (~60 avg, <strong>500 peak docs/sec</strong> = 7,500 chunk embeds/sec during bulk initial tenant onboarding) PLUS <strong>5,000 ACL/group membership mutations/sec</strong> (employee offboarding, Slack channel adds, Google Drive folder shares). Hard Security SLA: <strong>permission revocation must take effect in &lt; 5 seconds</strong> (ideally &lt; 1 second via live Zanzibar check!).</li>
-      <li><strong class="text-[var(--foreground)]">Interactive Query Latency Budget (&lt; 1.8s Time-to-First-Token):</strong>
+      <li><strong class="text-[var(--foreground)]">Interactive Query Latency Budget (&lt; 1.2s Time-to-First-Token):</strong>
         Authz context resolution (Valkey/OpenFGA): <strong>15 ms</strong> &rarr;
         Query embedding + HyDE/expansion: <strong>45 ms</strong> &rarr;
         Parallel pre-filtered BM25 + ANN vector search (top 100 each): <strong>60 ms</strong> &rarr;
@@ -133,7 +133,7 @@
       <ol class="list-decimal pl-5 space-y-2">
         <li><strong class="text-[var(--foreground)]">Pure Post-Filtering (Recall Killer):</strong> Retrieve global Top-50 vector matches, then call OpenFGA to discard unauthorized chunks. All 40 top hits belong to executive folders; after filtering, the engineer gets 0–2 weakly relevant chunks and the LLM answers <em>"I couldn't find a 2027 hiring plan"</em>—even though their own VP published one yesterday!</li>
         <li><strong class="text-[var(--foreground)]">Naive Zanzibar <code class="inline-code">ListObjects</code> Pre-Filter (Scale Cliff):</strong> Ask OpenFGA for every <code class="inline-code">doc_id</code> Alice can view, then pass <code class="inline-code">WHERE doc_id IN (...)</code> to the vector store. Works wonderfully when Alice can view 500 docs; collapses completely when an executive can view <strong>4,000,000 docs</strong> (shipping a 64 MB filter list over gRPC on every search kills p99!).</li>
-        <li><strong class="text-[var(--foreground)]">2026 Enterprise Gold Standard — Principal-Token Pre-Filtering + Live OpenFGA Post-Verify:</strong> Instead of listing 4 million <em>documents</em>, expand the <strong>user's principal set</strong> (typically just 15–80 IDs: <code class="inline-code">["user:alice", "team:eng", "role:staff", "org:acme#public"]</code>!), while tagging each indexed vector chunk with the compact list of <em>principals</em> allowed to read its document (e.g., <code class="inline-code">acl_allow: ["team:eng", "folder:f_92#viewer"]</code>). The vector/BM25 engine evaluates a tiny 50-element intersection filter <em>during</em> HNSW/DiskANN graph traversal (100% authorized recall in 35 ms!). Then, right before passing the winning Top-8 chunks into the LLM prompt, run one 10 ms live <code class="inline-code">OpenFGA.BatchCheck(user:alice, can_view, top_8_doc_ids)</code>! If Alice was removed from Finance 400 milliseconds ago before the async vector metadata update finished, the live Zanzibar check blocks the chunk with <strong>zero ghost-data leaks!</strong></li>
+        <li><strong class="text-[var(--foreground)]">2026 Enterprise Gold Standard — Principal-Token Pre-Filtering + Live OpenFGA Post-Verify:</strong> Instead of listing 4 million <em>documents</em>, expand the <strong>user's principal set</strong> (typically just 15–80 IDs: <code class="inline-code">["user:alice", "team:eng", "role:staff", "org:acme#public"]</code>!), while tagging each indexed vector chunk with the compact list of <em>principals</em> allowed to read its document (e.g., <code class="inline-code">acl_allow: ["team:eng", "folder:f_92#viewer"]</code>). The vector/BM25 engine evaluates a tiny 50-element intersection filter <em>during</em> HNSW/DiskANN graph traversal (100% authorized recall in 35 ms!). Then, right before passing the winning Top-8 chunks into the LLM prompt, run one 10 ms live <code class="inline-code">OpenFGA.BatchCheck(user:alice, can_view, top_8_doc_ids)</code>! If the Finance folder was unshared from Alice's team 400 milliseconds ago and the async chunk-ACL patch has not landed yet, or Alice's cached principal list is stale, the live Zanzibar check still blocks the chunk.</li>
       </ol>
       <p>
         <strong class="text-[var(--foreground)]">Hard Security Rule:</strong> NEVER rely on LLM instructions (<em>"Only quote documents Alice can access"</em>) or agent self-checks for access control—indirect prompt injection hidden inside an untrusted PDF or email will trivially hijack the agent into exfiltrating restricted chunks! Authorization MUST execute in deterministic backend code before context assembly.
@@ -220,8 +220,8 @@
         Most RAG quality failures happen during <strong class="text-[var(--foreground)]">ingestion</strong>, not inside the LLM! Splitting a 40-page SEC 10-K filing blindly every 500 characters slices revenue tables straight in half—leaving row numbers orphaned from their column headers and year labels. Fix retrieval precision structurally across three layers (Figures 41.3 &amp; 41.4):
       </p>
       <ul class="list-disc pl-5 space-y-1.5">
-        <li><strong class="text-[var(--foreground)]">Layout-Aware Parsing &amp; Contextual Headers (Anthropic Contextual Retrieval):</strong> Parse PDFs/DOCX/Slides using layout models preserving headings, Markdown tables, and code fences intact. Prepend a short immutable breadcrumb header onto every chunk <em>before</em> embedding (e.g., <code class="inline-code">[Doc: Q4 FY26 Board Deck | Section: APAC Margin | Author: CFO | Date: 2026-10-12]</code>)—cutting top-20 retrieval failure rates by 35–49% (Day 17)!</li>
-        <li><strong class="text-[var(--foreground)]">Small-to-Big Parent-Child Indexing &amp; Incremental Diffing:</strong> Embed concise <strong>300-token child chunks</strong> (so embeddings stay semantically crisp instead of diluting 5 unrelated topics into one blurry vector!), storing a pointer to the enclosing <strong>1,000-token parent section</strong> in Postgres/S3. On edit, compute <code class="inline-code">SHA-256</code> per section and re-embed <em>only</em> the 1 modified paragraph—slashing embedding API bills by 90%!</li>
+        <li><strong class="text-[var(--foreground)]">Layout-Aware Parsing &amp; Contextual Headers (Anthropic Contextual Retrieval):</strong> Parse PDFs/DOCX/Slides using layout models preserving headings, Markdown tables, and code fences intact. Prepend a short chunk-specific context to every chunk <em>before</em> embedding and before BM25 indexing. In Anthropic's technique an LLM writes that context (a sentence or two that situates the chunk in its document); Anthropic reports 49% fewer failed retrievals with contextual embeddings plus contextual BM25, and 67% fewer with a reranker added (Day 17). A static breadcrumb such as <code class="inline-code">[Doc: Q4 FY26 Board Deck | Section: APAC Margin | Author: CFO | Date: 2026-10-12]</code> is the cheap fallback and should not be credited with those numbers.</li>
+        <li><strong class="text-[var(--foreground)]">Small-to-Big Parent-Child Indexing &amp; Incremental Diffing:</strong> Embed concise <strong>~350-token child chunks</strong> (so embeddings stay semantically crisp instead of diluting 5 unrelated topics into one blurry vector!), storing a pointer to the enclosing <strong>1,000-token parent section</strong> in Postgres/S3. On edit, compute <code class="inline-code">SHA-256</code> per section and re-embed <em>only</em> the 1 modified paragraph—slashing embedding API bills by 90%!</li>
         <li><strong class="text-[var(--foreground)]">Citation Grounding &amp; Calibrated Abstention Gate (Figure 41.4):</strong> Pass each retrieved parent chunk wrapped in XML tags (<code class="inline-code">&lt;source id="S3" url="..."&gt;...&lt;/source&gt;</code>) and instruct the model to cite <code class="inline-code">[S3]</code> inline after every factual claim. Even better: enforce a deterministic <strong class="text-[var(--foreground)]">Pre-Generation Confidence Gate</strong>—if the Cross-Encoder reranker's top score falls below calibrated threshold <code class="inline-code">&tau;</code> (e.g., 0.35), refuse cleanly (<em>"No authorized internal documents cover this topic"</em>) rather than letting the LLM hallucinate plausible-sounding corporate policy!</li>
       </ul>
     </div>
@@ -254,8 +254,8 @@
 
         <rect x="508" y="38" width="140" height="84" rx="7" fill="var(--content)" stroke="var(--chart-2)" stroke-width="1.4" />
         <text x="578" y="57" text-anchor="middle" fill="var(--chart-2)" font-size="8.8" font-weight="700">T + 1.5 sec (Async)</text>
-        <text x="578" y="74" text-anchor="middle" fill="var(--foreground)" font-size="8.2">CDC patches chunk</text>
-        <text x="578" y="88" text-anchor="middle" fill="var(--foreground)" font-size="8.2">ACL metadata payload</text>
+        <text x="578" y="74" text-anchor="middle" fill="var(--foreground)" font-size="8.2">CDC patches chunk ACL</text>
+        <text x="578" y="88" text-anchor="middle" fill="var(--foreground)" font-size="8.2">(sharing changes only)</text>
         <text x="578" y="106" text-anchor="middle" fill="var(--chart-2)" font-size="7.8" font-weight="700">0 vectors re-embedded</text>
 
         <line x1="148" y1="80" x2="171" y2="80" stroke="var(--primary)" stroke-width="1.6" />
@@ -372,35 +372,128 @@ export async function secureHybridRetrieve(
   });
   if (candidates.length === 0) return { abstain: true as const, sources: [] };
 
-  // 3. Cross-Encoder Rerank Top-50 -&gt; Top-12 &amp; enforce calibrated Abstention Gate
+  // 3. Cross-Encoder Rerank Top-50 -&gt; Top-12
   const ranked = await deps.reranker.score(query, candidates, { topK: 12 });
-  if (ranked[0].rerankScore &lt; 0.35) {
-    return { abstain: true as const, sources: [] };
-  }
 
   // 4. Defense-in-Depth: Live OpenFGA BatchCheck on final distinct doc IDs (&lt;10ms)
   // Closes any sub-second CDC revocation window if user was just offboarded!
   const uniqueDocIds = [...new Set(ranked.map((c) =&gt; c.docId))];
   const allowedDocs = new Set(await deps.fga.batchCheckCanView(tenantId, userId, uniqueDocIds));
   const verified = ranked.filter((c) =&gt; allowedDocs.has(c.docId)).slice(0, 8);
+  if (verified.length === 0 || verified[0].rerankScore &lt; 0.35) {
+    return { abstain: true as const, sources: [] };
+  }
 
   // 5. Small-to-Big Parent Expansion for full table/section context + citation URLs
-  const sources = await deps.docs.mgetParentSections(verified.map((c) =&gt; c.parentSectionId));
+  const parentIds = [...new Set(verified.map((c) =&gt; c.parentSectionId))];
+  const sources = await deps.docs.mgetParentSections(parentIds);
   return { abstain: false as const, sources };
 }</code></pre>
+    </div>
+  </section>
+
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">3. Authorization Freshness, Filtered Search and How to Evaluate the System</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Exactly What Is Stale, and for How Long</h4>
+        <p>
+          "Sub-second revocation" is only meaningful if you can say which copy of the permission is being revoked. The design has four copies, listed in Table 41.3, and the live check on the final documents is what bounds three of them. That makes the check's own freshness the thing to get right. OpenFGA documents two consistency modes: the default, which minimises latency and may answer from a cache, so a tuple written a moment ago might not be considered, and a higher-consistency mode that reads current state at a latency cost, with a warning that using it for every request has a significant performance impact. The design uses each where it fits: principal expansion at the start of the query can use the fast mode, because a stale answer there is caught later, and the final check on about eight documents asks for higher consistency, because nothing comes after it.
+        </p>
+
+        <p>
+          Google's Zanzibar paper describes the same problem as the "new enemy" problem and solves it with a consistency token (a zookie) that is stored with each version of a document's content: a check evaluated with that token is guaranteed to reflect every permission change made before the content was saved. If the interviewer asks how to get the guarantee without paying for full consistency on each check, that token is the answer. One practical note from OpenFGA's guidance: for fewer than about ten checks, parallel single checks can be faster than one batch call, so measure before assuming the batch is the quick path for eight documents.
+        </p>
+
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="t41a-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t41a-cap">Table 41.3. What Can Be Stale in the Authorization Path and What Catches It.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Stale Item</th>
+            <th scope="col">How It Goes Stale</th>
+            <th scope="col">Typical Bound</th>
+            <th scope="col">Caught By</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">User's cached principal list</th>
+            <td data-label="How It Goes Stale">User removed from a group; the cache entry has not been invalidated yet</td>
+            <td data-label="Typical Bound">Milliseconds to the cache TTL</td>
+            <td data-label="Caught By">The live check on the final documents</td>
+          </tr>
+          <tr>
+            <th scope="row">ACL tokens on a chunk</th>
+            <td data-label="How It Goes Stale">A document or folder was unshared; the metadata patch is still in the queue</td>
+            <td data-label="Typical Bound">Seconds</td>
+            <td data-label="Caught By">The live check on the final documents</td>
+          </tr>
+          <tr>
+            <th scope="row">The authorization service's own cache</th>
+            <td data-label="How It Goes Stale">A relationship tuple was just written; a cached check result is served</td>
+            <td data-label="Typical Bound">The check-cache TTL</td>
+            <td data-label="Caught By">Asking for the higher-consistency mode on the final check</td>
+          </tr>
+          <tr>
+            <th scope="row">A chunk for a deleted document</th>
+            <td data-label="How It Goes Stale">The delete event was missed or failed</td>
+            <td data-label="Typical Bound">Until reconciliation</td>
+            <td data-label="Caught By">The live check (the object no longer exists) and the periodic sweep</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Where Principal Tokens Stop Working</h4>
+        <p>
+          Tagging chunks with group tokens is the right default, and it has three limits worth naming before the interviewer finds them. <strong class="text-[var(--foreground)]">Nested groups.</strong> A document is shared with <code class="inline-code">team:eng</code> and Alice belongs to <code class="inline-code">team:eng-platform</code>, a child of it. Either the user's principal list is expanded through the hierarchy at query time, which is the usual choice and the reason the list holds dozens of entries and not three, or each chunk carries every descendant group, which makes one reorganisation rewrite millions of chunks. <strong class="text-[var(--foreground)]">Long share lists.</strong> A document shared with 3,000 named individuals carries 3,000 tokens. Cap the list and replace the overflow with a single synthetic token for that document's ACL, and add the token to the principal list of each of those users. <strong class="text-[var(--foreground)]">Denials.</strong> An any-of filter can express "shared with one of my groups" and cannot express "shared with engineering except contractors". Exclusions are evaluated by the live check, so documents with deny rules are over-fetched and then filtered, and you should say that recall for those documents depends on the over-fetch margin.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Filtered Vector Search Is Its Own Problem</h4>
+        <p>
+          A graph index such as HNSW finds neighbours by walking edges, and a filter removes nodes from that walk. With a mild filter the walk barely notices. With a strict one, where a user can see 0.1% of the corpus, most neighbours of every node are forbidden, the walk stalls or returns too few results, and recall drops without any error. Engines handle this in three ways, and you should know which one yours uses: filter during traversal while still walking through forbidden nodes to keep the graph connected, switch to an exact scan when the permitted set is small enough (scanning 50,000 permitted vectors exactly is fast and has perfect recall), or build separate indexes per partition. Tenant is the strongest filter of all, so it is applied physically: large tenants get their own index or shard, and small tenants share one with the tenant ID as a mandatory filter. The ACL filter then operates inside a tenant's data, where selectivity is far less extreme.
+        </p>
+
+        <p>
+          Quantisation changes the memory arithmetic and adds a step. Storing each of the 1,536 dimensions in one byte instead of four cuts the 9 TB of raw vectors to about 2.3 TB, and one bit per dimension is 192 bytes per vector, about 290 GB for 1.5B chunks. The compressed vectors are used to find candidates, and the top few hundred are rescored against full-precision vectors read from disk, which recovers most of the lost recall. The design statement is: compressed vectors in memory, full vectors on SSD, rescoring before fusion.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Why Hybrid, and What Fusion Does</h4>
+        <p>
+          Dense retrieval matches meaning and misses exact strings: an error code, a ticket number, a product SKU, a surname. Lexical retrieval (BM25) does the opposite. Enterprise questions are full of exact strings, so both run in parallel under the same tenant and ACL filter. Reciprocal Rank Fusion combines them without needing comparable scores: each document's fused score is the sum over the result lists of <code class="inline-code">1 / (k + rank)</code>, with <code class="inline-code">k</code> commonly 60, so a document ranked 3rd by BM25 and 10th by the vector search scores <code class="inline-code">1/63 + 1/70</code>. The cross-encoder reranker then reads the query and each candidate together, which is far more accurate than comparing two separately computed embeddings and far more expensive, and that is why it sees 50 candidates and not 5,000.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Evaluation Has Two Halves</h4>
+        <p>
+          Measure retrieval and generation separately, or you will tune the prompt to compensate for a retrieval fault. For retrieval, build a set of questions with known relevant chunks and track recall at the cut-off you actually pass to the model, per tenant size and per permission profile, since a restricted user is the case that degrades first. For generation, measure whether each cited source supports the sentence that cites it, and how often the system abstains when the answer is absent and when it is present. A rising abstention rate on answerable questions usually means the retrieval threshold is wrong for a new document type, not that the model changed.
+        </p>
+
+        <p>
+          Permission correctness needs its own test, because quality metrics cannot see a leak. Plant canary documents with unique strings in restricted folders of a test tenant, run queries for them as users without access, and alert if a canary string ever appears in retrieved context or in an answer. Run the same test immediately after revoking access to check the revocation path end to end, and record the time from revocation to the first blocked query. That number is the one the security review will ask for.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Connectors Decide Freshness</h4>
+        <p>
+          The platform is only as current as its crawl of each source. Every source system has API rate limits, so a new tenant's backfill of millions of documents is paced by the source and can take days; report progress and make partial results searchable. Permissions are a second crawl with their own change feed, and they change more often than content. Prefer change notifications where the source offers them, and keep a periodic full comparison of document IDs and ACLs regardless, because webhooks are missed. Give each tenant its own ingestion queue or a fair scheduler, or one tenant's backfill delays every other tenant's edits.
+        </p>
+
     </div>
   </section>
 
   <!-- SECTION 3: 20% CODING BLOCK -->
   <section class="space-y-5 pt-4 border-t border-[var(--border)]">
     <div class="measure space-y-2">
-      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~18 Minutes</p>
-      <h3 class="section-heading font-bold">3. Graph Mastery #1: Grid Flood-Fill Components (<code class="inline-code">Number of Islands</code> LC #200 &amp; <code class="inline-code">Max Area of Island</code> LC #695)</h3>
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~19 Minutes</p>
+      <h3 class="section-heading font-bold">4. Graph Mastery #1: Grid Flood-Fill Components (<code class="inline-code">Number of Islands</code> LC #200 &amp; <code class="inline-code">Max Area of Island</code> LC #695)</h3>
       <p class="text-[var(--muted-foreground)]">
         Welcome to our 10-day <strong class="text-[var(--foreground)]">Graph Mastery</strong> track! Graphs are simply trees that can contain cycles and disconnected components—meaning one rule rules them all: <strong class="text-[var(--foreground)]">ALWAYS track visited state immediately upon enqueueing/entering a node</strong> so you never loop infinitely or re-enqueue the same cell exponentially!
       </p>
       <p class="text-[var(--foreground)] text-sm">
         On <strong class="text-[var(--foreground)]">LC #200 (Number of Islands)</strong> and <strong class="text-[var(--foreground)]">LC #695 (Max Area of Island)</strong>, treat every <code class="inline-code">(r, c)</code> cell as a graph vertex with 4 orthogonal neighbors. Two quick habits earn instant Senior/Staff polish: (1) Ask your interviewer upfront whether mutating the input <code class="inline-code">grid</code> in-place (<code class="inline-code">grid[r][c] = "0"</code> for <code class="inline-code">O(1)</code> extra visited space) is permitted or if you should maintain a separate <code class="inline-code">visited</code> set; and (2) prefer <strong class="text-[var(--foreground)]">iterative BFS (<code class="inline-code">deque</code>)</strong> on huge grids (e.g., 500 &times; 500 snake-shaped islands) where recursive DFS can hit Python's 1,000-frame recursion stack limit!
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        Two follow-ups extend the same skeleton. If the grid is too large to hold in memory, or arrives as a stream of "add land" operations (LC #305), flood fill no longer fits and a union-find over cells does: each new land cell is united with its land neighbours and the island count is adjusted by the number of successful unions. If the question allows eight directions or wraps around the edges, only the neighbour list changes, which is why it is worth keeping the directions in one tuple and not spread through the code.
       </p>
     </div>
 
@@ -414,7 +507,7 @@ def num_islands(grid: list[list[str]]) -&gt; int:
     LC #200: Stack-safe iterative BFS flood-fill (avoids RecursionError on huge grids!).
     Key invariant: Mark cell visited ("0") IMMEDIATELY when pushing onto queue,
     NOT when popping, to prevent duplicate queue entries!
-    Time: O(M * N) | Space: O(min(M, N)) BFS frontier queue
+    Time: O(M * N) | Space: O(M * N) worst case for the BFS queue (O(min(M, N)) on a solid block of land)
     """
     if not grid:
         return 0
@@ -441,7 +534,7 @@ def num_islands(grid: list[list[str]]) -&gt; int:
 def max_area_of_island(grid: list[list[int]]) -&gt; int:
     """
     LC #695: Same flood-fill skeleton accumulating exact component cell count!
-    Time: O(M * N) | Space: O(min(M, N)) iterative BFS
+    Time: O(M * N) | Space: O(M * N) worst case for the BFS queue
     """
     rows, cols = len(grid), len(grid[0])
     best = 0
@@ -508,20 +601,22 @@ def max_area_of_island(grid: list[list[int]]) -&gt; int:
         <text x="252" y="98" fill="var(--foreground)" font-size="8.4">&bull; LC #200 returns <tspan font-family="monospace" font-weight="700">2</tspan> | LC #695 returns <tspan font-family="monospace" font-weight="700">5</tspan> (diagonal cells DO NOT connect!)</text>
         <text x="252" y="120" fill="var(--error)" font-size="8.4" font-weight="700">&bull; Classic BFS Bug: marking visited ON POP pushes (1,1) twice from (0,1) &amp; (1,0)!</text>
         <text x="252" y="139" fill="var(--success)" font-size="8.4" font-weight="700">&bull; Fix: Mark <tspan font-family="monospace">grid[nr][nc] = 0</tspan> ON ENQUEUE &rarr; every cell queued &le; 1&times;!</text>
-        <text x="252" y="162" fill="var(--muted-foreground)" font-size="8">&bull; Iterative BFS frontier holds at most O(min(M, N)) cells (never blows stack!)</text>
+        <text x="252" y="162" fill="var(--muted-foreground)" font-size="8">&bull; BFS frontier: O(min(M, N)) on full land, O(M &times; N) worst case (never blows stack!)</text>
       </svg>
-      <figcaption><strong>Figure 41.5.</strong> Always state the space complexity precisely: recursive DFS uses <code class="inline-code">O(M &times; N)</code> stack space on a full-land grid, while iterative BFS uses strictly <code class="inline-code">O(min(M, N))</code> maximum diagonal frontier memory!</figcaption>
+      <figcaption><strong>Figure 41.5.</strong> Always state the space complexity precisely: recursive DFS uses <code class="inline-code">O(M &times; N)</code> stack space on a full-land grid, while iterative BFS keeps only an <code class="inline-code">O(min(M, N))</code> diagonal frontier on that grid. Over all island shapes its worst case is still <code class="inline-code">O(M &times; N)</code> (a branching island of one-cell corridors puts many tips in the queue at once), but the queue lives on the heap, so it cannot overflow the call stack.</figcaption>
     </figure>
   </section>
 
   <!-- SECTION 4: RAPID RETENTION CHECK -->
   <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
-    <h3 class="section-heading font-bold">4. 3-Minute Rapid Retention Check</h3>
+    <h3 class="section-heading font-bold">5. 3-Minute Rapid Retention Check</h3>
     <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Why does pure Post-Filtering fail for enterprise RAG, and how does Principal-Token Pre-Filtering + Live OpenFGA Verification solve it?</strong> Post-filtering drops 95%+ of global vector hits for restricted roles (destroying recall); passing the user's ~30 group/principal tokens into vector pre-filtering guarantees 100% authorized recall while a 10 ms live OpenFGA <code class="inline-code">BatchCheck</code> on the final Top-8 closes any sub-second CDC offboarding lag!</li>
       <li><strong class="text-[var(--foreground)]">Why tag vector chunks with group/folder tokens (<code class="inline-code">team:finance</code>) instead of exploding every individual <code class="inline-code">user_id</code>?</strong> When an employee joins or leaves a 10,000-person department, you update one single OpenFGA tuple instead of patching millions of vector metadata records!</li>
       <li><strong class="text-[var(--foreground)]">What is Small-to-Big Parent-Child retrieval, and why pair it with an abstention score gate?</strong> Embedding focused 350-token child chunks gives sharper semantic matching while feeding the full 1,000-token parent section preserves surrounding table headers; refusing queries below calibrated rerank threshold <code class="inline-code">&tau;</code> stops hallucinated answers on undocumented topics.</li>
       <li><strong class="text-[var(--foreground)]">In BFS grid traversal (LC #200 / #695), why must you mark a neighbor visited <em>on enqueue</em> rather than <em>on pop</em>?</strong> Two neighbors at the same BFS wave can both discover the same unvisited diagonal cell simultaneously; marking on pop enqueues duplicates exponentially, whereas marking on enqueue guarantees every cell enters the queue at most once.</li>
+      <li><strong class="text-[var(--foreground)]">Which check in the query path must ask the authorization service for its higher-consistency mode, and why only that one?</strong> The final check on the handful of documents about to enter the prompt, because nothing downstream can catch a stale answer. Earlier steps can use cached answers, since the final check bounds their staleness.</li>
+      <li><strong class="text-[var(--foreground)]">A user can see 0.1% of a tenant's chunks. Why can a filtered graph search return poor results without any error?</strong> Most neighbours on every hop are forbidden, so the walk runs out of permitted candidates and recall falls. Engines keep traversing through forbidden nodes, or switch to an exact scan of the small permitted set.</li>
     </ol>
   </section>
 
