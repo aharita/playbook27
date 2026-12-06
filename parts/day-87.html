@@ -135,7 +135,7 @@
       Meta's traditional coding round demands <strong>two complete, optimal, bug-free solutions in 40 net minutes</strong> (leaving 5 minutes for questions). Do not spend 10 minutes chatting before writing code. For this mock, execute both prompts back-to-back with a hard 20-minute ceiling per problem:
     </p>
     <ul class="list-disc pl-6 space-y-2 leading-relaxed">
-      <li><strong>Prompt 1A (20 min) — Lowest Common Ancestor with Parent Pointers &amp; Missing-Node Guard:</strong> Given two nodes <code class="inline-code">p</code> and <code class="inline-code">q</code> in a binary tree where every node has a <code class="inline-code">parent</code> pointer (but NO root reference is passed), return their Lowest Common Ancestor in <code class="inline-code">O(h)</code> time and <code class="inline-code">O(1)</code> extra space. <em>Follow-up curveball:</em> What if <code class="inline-code">p</code> and <code class="inline-code">q</code> might belong to disconnected trees? (Strong-Hire answer: run the two-pointer intersection trick <code class="inline-code">a = a.parent if a else q</code> capped at <code class="inline-code">2 * max_depth</code> OR compute both depths and roots explicitly in one pass to detect disjoint trees cleanly without infinite looping!)</li>
+      <li><strong>Prompt 1A (20 min) — Lowest Common Ancestor with Parent Pointers &amp; Missing-Node Guard:</strong> Given two nodes <code class="inline-code">p</code> and <code class="inline-code">q</code> in a binary tree where every node has a <code class="inline-code">parent</code> pointer (but NO root reference is passed), return their Lowest Common Ancestor in <code class="inline-code">O(h)</code> time and <code class="inline-code">O(1)</code> extra space. <em>Follow-up curveball:</em> What if <code class="inline-code">p</code> and <code class="inline-code">q</code> might belong to disconnected trees? (Strong-Hire answer: the standard two-pointer trick, <code class="inline-code">a = a.parent if a else q</code> and <code class="inline-code">b = b.parent if b else p</code>, already covers it. In disjoint trees both pointers run off the second root and become <code class="inline-code">None</code> on the same step, so the loop ends and returning <code class="inline-code">None</code> means there is no common ancestor. Say that aloud, or compute both roots explicitly and compare them.)</li>
       <li><strong>Prompt 1B (20 min) — Top-K Heavy Hitters Over Sliding Timestamp Windows:</strong> Given a stream of <code class="inline-code">(timestamp_sec, entity_id)</code> events arriving mostly in order, design a class supporting <code class="inline-code">record(ts, entity_id)</code> and <code class="inline-code">top_k(ts, k)</code> over the trailing 300-second window. Clarify expected QPS, eviction semantics, and tie-breaking immediately, then implement an <code class="inline-code">O(1)</code> amortized deque + counter ingestion path with a bounded <code class="inline-code">heapq.nlargest</code> / bucket query. Always finish both prompts by stepping line-by-line through a non-trivial test case aloud (empty input, tie, boundary expiry at <code class="inline-code">ts - 300</code>).</li>
     </ul>
 
@@ -240,6 +240,8 @@ class QuotaEnforcer:
     ) -&gt; None:
         if default_limit &lt;= 0 or window_sec &lt;= 0:
             raise ValueError("default_limit and window_sec must be positive")
+        if idle_ttl_sec &lt; window_sec:
+            raise ValueError("idle_ttl_sec must be &gt;= window_sec")
         self._default_limit = default_limit
         self._window_sec = window_sec
         self._idle_ttl_sec = idle_ttl_sec
@@ -259,10 +261,9 @@ class QuotaEnforcer:
         if cost &lt;= 0:
             raise ValueError("request cost must be positive")
 
-        now = self._clock()
-        cutoff = now - self._window_sec
-
         with self._lock:
+            now = self._clock()
+            cutoff = now - self._window_sec
             limit = self._overrides.get(tenant_id, self._default_limit)
             bucket = self._buckets.get(tenant_id)
             if bucket is None:
@@ -395,7 +396,7 @@ if __name__ == "__main__":
         <text x="424" y="133" text-anchor="middle" fill="var(--success)" font-size="10" font-weight="700">HYBRID FAN-OUT &amp; RX</text>
         <text x="424" y="150" text-anchor="middle" fill="var(--foreground)" font-size="9">Push &lt;10k · Pull Celebrities</text>
         <text x="424" y="166" text-anchor="middle" fill="var(--foreground)" font-size="9">Sharded Reaction Rollups</text>
-        <text x="424" y="182" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">1s micro-batch &rarr; PubSub</text>
+        <text x="424" y="182" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">250ms micro-batch &rarr; PubSub</text>
         <text x="424" y="198" text-anchor="middle" fill="var(--muted-foreground)" font-size="8.5">User own-reaction sync</text>
 
         <!-- Arrow C3->C4 -->
@@ -673,7 +674,7 @@ if __name__ == "__main__":
       </div>
       <div class="border-l-2 border-[var(--primary)] pl-4 space-y-1">
         <p class="font-semibold text-[var(--foreground)]">Q3. How should you architect live reaction counts on a viral post receiving 100k likes per second without melting databases or mobile batteries?</p>
-        <p class="text-[var(--muted-foreground)]">Decouple the viewer's own reaction (strong read-your-writes optimistic state persisted via unique <code class="inline-code">(post_id, user_id)</code>) from global reaction totals (sharded stream aggregators coalescing deltas into 250ms–1s batches pushed only for posts currently inside the client's viewport).</p>
+        <p class="text-[var(--muted-foreground)]">Decouple the viewer's own reaction (strong read-your-writes optimistic state persisted via unique <code class="inline-code">(post_id, user_id)</code>) from global reaction totals (sharded stream aggregators coalescing deltas into 250ms batches pushed only for posts currently inside the client's viewport).</p>
       </div>
       <div class="border-l-2 border-[var(--primary)] pl-4 space-y-1">
         <p class="font-semibold text-[var(--foreground)]">Q4. During Meta's Project Retrospective, why do interviewers relentlessly probe rejected alternatives and counterfactual regrets?</p>
