@@ -1,6 +1,6 @@
-<article id="day-68" tabindex="-1" data-part="7" data-nav="Day 68 · Core Web Vitals, Offline PWA & Stock DP" data-time="~30 min (19m read · 11m code)" class="space-y-10">
+<article id="day-68" tabindex="-1" data-part="7" data-nav="Day 68 · Core Web Vitals, Offline PWA & Stock DP" data-time="~50 min (36m read · 13m code)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 68 of 90 · Part VII: Production Debugging, API Craft, Testing &amp; Dynamic Programming · ~19 min reading + ~11 min coding (~30 min total)</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 68 of 90 · Part VII: Production Debugging, API Craft, Testing &amp; Dynamic Programming · ~36 min reading + ~13 min coding (~50 min total)</p>
     <h2 class="day-heading font-bold">High-Performance Frontend &amp; Offline PWA Architecture: Core Web Vitals (INP/LCP), SQLite WASM + OPFS, Optimistic UI &amp; Conflict UX</h2>
     <p class="text-[var(--muted-foreground)]">
       Design browser applications that feel as instantaneous as native software even on congested cellular links or inside subterranean dead zones: passing Core Web Vitals (INP &le; 200 ms, LCP &le; 2.5 s, CLS &le; 0.1), running SQLite WASM + OPFS inside dedicated Web Workers, bulletproof Service Worker outbox sync, honest conflict resolution UX, and State-Machine DP (LC #309).
@@ -8,13 +8,13 @@
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~19 Min Reading / ~11 Min Coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~36 Min Reading / ~13 Min Coding</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Win INP (&le; 200 ms at p75) by treating the Main Thread as sacred UI paint real estate:</strong> Never run heavy JSON parsing, fuzzy search, crypto, or SQL on the main thread! Yield long handlers with <code class="inline-code">scheduler.yield()</code>, defer non-urgent renders, and push storage/sync into a dedicated <strong>Web Worker</strong>!</li>
       <li><strong class="text-[var(--foreground)]">SQLite WASM + OPFS is the 2026–2027 gold standard for complex offline PWAs:</strong> Running SQLite inside a Web Worker over <code class="inline-code">FileSystemSyncAccessHandle</code> (OPFS) unlocks real SQL indexes, transactions, and sub-millisecond reads with zero main-thread jank (falling back cleanly to IndexedDB when needed)!</li>
       <li><strong class="text-[var(--foreground)]">Pair Optimistic UI with a Persistent FIFO Outbox &amp; Idempotency Keys:</strong> Write user edits locally in 0 ms, enqueue a durable mutation record tagged with client UUIDv7 + <code class="inline-code">base_version</code>, and drain idempotently in order once connectivity returns!</li>
       <li><strong class="text-[var(--foreground)]">Never hide sync conflicts behind silent "last write wins" data loss:</strong> Surface clear pending/synced/conflict badges, auto-merge disjoint fields safely, and present a crisp side-by-side resolver whenever two offline editors modify the same critical field!</li>
-      <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Dynamic Programming #7 — Explicit Finite State-Machine DP (<em>Best Time to Buy and Sell Stock With Cooldown</em>, LC #309) in <code class="inline-code">O(N)</code> time and <code class="inline-code">O(1)</code> space!</li>
+      <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Dynamic Programming #8 — Explicit Finite State-Machine DP (<em>Best Time to Buy and Sell Stock With Cooldown</em>, LC #309) in <code class="inline-code">O(N)</code> time and <code class="inline-code">O(1)</code> space!</li>
     </ul>
   </section>
 
@@ -36,7 +36,7 @@
     <figure class="book-figure">
       <svg viewBox="0 0 660 198" class="w-full h-auto" role="img" aria-labelledby="fig681-title fig681-desc">
         <title id="fig681-title">Figure 68.1: Anatomy of Interaction to Next Paint (INP &le; 200ms) — Main-Thread Stall vs. Worker Architecture</title>
-        <desc id="fig681-desc">Two-track browser timeline comparing a sluggish 480ms INP (blocked by a 210ms background sync task + 180ms synchronous React tree re-render + 90ms forced layout thrash) against a crisp 42ms INP where SQLite WASM + sync run inside a Web Worker and React renders an optimistic update immediately.</desc>
+        <desc id="fig681-desc">Two-track browser timeline comparing a sluggish 480ms INP (blocked by a 210ms background sync task + 180ms synchronous React tree re-render + 90ms forced layout thrash) against a crisp 38ms INP where SQLite WASM + sync run inside a Web Worker and React renders an optimistic update immediately.</desc>
 
         <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">INP &le; 200ms ANATOMY · INPUT DELAY + PROCESSING + PRESENTATION DELAY</text>
 
@@ -181,7 +181,7 @@
 
     <!-- Listing 68.1: Local-First Optimistic Outbox + Multi-Tab Web Lock Sync Worker -->
     <div>
-      <p class="code-caption">Listing 68.1 · TypeScript — Multi-Tab Safe Offline Outbox Drain (Web Locks Leader + Idempotent Versioned Sync)</p>
+      <p class="code-caption">Listing 68.1 · TypeScript — Multi-Tab Safe Offline Outbox Drain (Web Locks Leader, Idempotent Versioned Sync, Per-Record Rebase and Error Classes)</p>
 <pre class="book-code"><code class="language-typescript">export interface OutboxMutation {
   mutationId: string;           // Client UUIDv7 used directly as HTTP Idempotency-Key!
   entityId: string;
@@ -189,36 +189,63 @@
   patch: Record&lt;string, unknown&gt;;
 }
 
+const PENDING_FOR_UNBLOCKED_ENTITIES = `
+  SELECT * FROM sync_outbox
+  WHERE state = 'PENDING'
+    AND entity_id NOT IN (SELECT entity_id FROM sync_outbox WHERE state IN ('CONFLICT', 'FAILED'))
+  ORDER BY created_at ASC
+  LIMIT 20`;
+
+const isTransient = (status: number): boolean =&gt; status === 408 || status === 429 || status &gt;= 500;
+
 // Acquire a non-blocking exclusive Web Lock so ONLY ONE browser tab drains the outbox!
 export async function drainOutboxSafely(db: LocalSqliteProxy, notifyTabs: BroadcastChannel): Promise&lt;void&gt; {
   await navigator.locks.request("pwa_outbox_sync_leader", { ifAvailable: true }, async (lock) =&gt; {
     if (!lock || !navigator.onLine) return;
 
-    const batch: OutboxMutation[] = await db.query(
-      "SELECT * FROM sync_outbox WHERE state = 'PENDING' ORDER BY created_at ASC LIMIT 20"
-    );
+    const batch: OutboxMutation[] = await db.query(PENDING_FOR_UNBLOCKED_ENTITIES);
+    const latestVersion = new Map&lt;string, number&gt;();
+    const blocked = new Set&lt;string&gt;();
 
     for (const mut of batch) {
-      const res = await fetch(`/api/v1/tasks/${mut.entityId}`, {
-        method: "PATCH",
-        headers: {
-          "Content-Type": "application/json",
-          "Idempotency-Key": mut.mutationId,
-        },
-        body: JSON.stringify({ baseVersion: mut.baseVersion, patch: mut.patch }),
-      });
+      if (blocked.has(mut.entityId)) continue;
+      const baseVersion = latestVersion.get(mut.entityId) ?? mut.baseVersion;
+
+      let res: Response;
+      try {
+        res = await fetch(`/api/v1/tasks/${mut.entityId}`, {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+            "Idempotency-Key": mut.mutationId,
+          },
+          body: JSON.stringify({ baseVersion, patch: mut.patch }),
+        });
+      } catch {
+        break;
+      }
 
       if (res.ok) {
         const updated = await res.json();
+        latestVersion.set(mut.entityId, updated.version);
         await db.markSynced(mut.mutationId, updated.version);
+        await db.rebasePending(mut.entityId, updated.version);
         notifyTabs.postMessage({ type: "SYNCED", entityId: mut.entityId });
       } else if (res.status === 409) {
         // NEVER silently drop user offline edits: surface explicit conflict snapshot to UI!
         const serverSnapshot = await res.json();
         await db.markConflict(mut.mutationId, serverSnapshot);
+        blocked.add(mut.entityId);
         notifyTabs.postMessage({ type: "CONFLICT", entityId: mut.entityId });
+      } else if (res.status === 401) {
+        notifyTabs.postMessage({ type: "AUTH_REQUIRED" });
+        break;
+      } else if (isTransient(res.status)) {
+        break;
       } else {
-        break;                  // Transient 5xx/network drop -&gt; stop FIFO batch &amp; backoff!
+        await db.markFailed(mut.mutationId, res.status);
+        blocked.add(mut.entityId);
+        notifyTabs.postMessage({ type: "FAILED", entityId: mut.entityId });
       }
     }
   });
@@ -240,7 +267,7 @@ export async function drainOutboxSafely(db: LocalSqliteProxy, notifyTabs: Broadc
           <tr>
             <td data-label="Conflict Pattern"><strong>Field-Level Patch Merge</strong></td>
             <td data-label="How It Works">Send ONLY dirty fields + <code class="inline-code">base_version</code>; auto-merge non-overlapping fields</td>
-            <td data-label="When Safe vs. Dangerous">Safe for independent attributes; eliminates ~85% of false whole-row conflicts!</td>
+            <td data-label="When Safe vs. Dangerous">Safe for independent attributes; removes most false whole-row conflicts!</td>
           </tr>
           <tr>
             <td data-label="Conflict Pattern"><strong>CRDTs (Yjs / Automerge)</strong></td>
@@ -289,11 +316,153 @@ export async function drainOutboxSafely(db: LocalSqliteProxy, notifyTabs: Broadc
     </figure>
   </section>
 
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">3. Budgets and Failure Modes: How the Vitals Are Measured, What OPFS Requires and What an Outbox Must Decide</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">How the Numbers Are Defined</h4>
+        <p>
+          The thresholds are easy to quote and easy to misapply, so know what they measure. For INP, web.dev gives three bands: 200 ms or less is good, above 500 ms is poor, and in between needs improvement. The value to compare is the 75th percentile of page loads recorded in the field, segmented across mobile and desktop. Three consequences follow. A p75 target allows one visit in four to be worse, so a site can pass while its slowest quarter of users, usually the cheapest phones, has a bad experience. Segment by device class before declaring victory. Second, INP is a per-page value built from the slowest interactions seen during the visit, so a single slow filter panel that most users open sets the number for the whole page. Third, it counts clicks, taps and key presses, not scrolling or hovering, and it needs real interactions. A lab run that only loads the page cannot produce it, which is why lab tools report total blocking time as a stand-in and why field data is the source of truth.
+        </p>
+
+        <p>
+          An interaction's time has three parts, and each has a different fix. <strong class="text-[var(--foreground)]">Input delay</strong> is the wait before your handler starts, because the main thread is busy with something else. A task longer than 50 ms is called a long task for this reason: an input arriving during it waits for it to end. <strong class="text-[var(--foreground)]">Processing</strong> is your handlers. <strong class="text-[var(--foreground)]">Presentation delay</strong> is style, layout and paint until the next frame is shown. At 60 frames a second a frame is 16.7 ms, so a 200 ms budget is twelve frames. The order of work inside a handler matters more than its total. Update the visible state first, let the browser paint, then do the expensive part. A handler that does 180 ms of work before changing the screen scores 180 ms or more. The same work done after a paint scores about one frame, and the user sees the response at once.
+        </p>
+
+        <p>
+          Yielding is how a long piece of work lets the browser paint and take input in the middle. <code class="inline-code">scheduler.yield()</code> returns a promise, and the rest of the function continues as a prioritised task after the browser has had a turn. MDN lists it as limited availability, not yet supported in every major browser, so detect it and fall back to a zero-delay timer. Yielding does not make work cheaper. Work that takes 400 ms in total still delays whatever depends on its result. It belongs in a worker, where it cannot block input at all. The cost of rendering is the other half: a list of 5,000 rows makes every style and layout pass slower, whatever the handler does, which is the case for rendering only the rows on screen.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Where an LCP Budget Goes</h4>
+        <p>
+          Table 68.3 splits the load of the largest element into the four parts that browser tools report. The example shows where teams look in the wrong place. Image compression only affects the third row. If the image is discovered late because a script inserts it, the second row dominates and a smaller file changes little. The first row has a floor set by the network. A new connection needs a DNS lookup, a TCP handshake and a TLS handshake before the request is sent, about three round trips, and on a mobile link with a 150 ms round trip that is 450 ms before the server has seen anything. This is why redirects are so expensive, since each one can repeat the sequence, and why preconnecting to the image host helps when it is a different origin.
+        </p>
+
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="t68a-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t68a-cap">Table 68.3. The Four Parts of LCP, with an Example That Adds Up to 2.2 Seconds.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Part</th>
+            <th scope="col">What it covers</th>
+            <th scope="col">Example</th>
+            <th scope="col">Main lever</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Time to first byte</th>
+            <td data-label="What it covers">Redirects, DNS, connection setup, server time</td>
+            <td data-label="Example">600 ms</td>
+            <td data-label="Main lever">CDN caching, streaming server rendering, fewer redirects</td>
+          </tr>
+          <tr>
+            <th scope="row">Resource load delay</th>
+            <td data-label="What it covers">From first byte until the browser starts fetching the LCP resource</td>
+            <td data-label="Example">400 ms</td>
+            <td data-label="Main lever">Put the image in the HTML with <code class="inline-code">fetchpriority="high"</code>; never discover it from script</td>
+          </tr>
+          <tr>
+            <th scope="row">Resource load duration</th>
+            <td data-label="What it covers">Downloading the image or font</td>
+            <td data-label="Example">900 ms</td>
+            <td data-label="Main lever">Right-sized modern formats, responsive sizes, a nearby CDN</td>
+          </tr>
+          <tr>
+            <th scope="row">Element render delay</th>
+            <td data-label="What it covers">From download complete until it is painted</td>
+            <td data-label="Example">300 ms</td>
+            <td data-label="Main lever">Less render-blocking script and style; no client-side rendering of the hero</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">What SQLite on OPFS Requires</h4>
+        <p>
+          The origin private file system is storage that belongs to one origin and is not visible to the user as files. MDN describes the fast path: inside a web worker, a synchronous access handle gives read and write calls that do not go through promises, which is what a database engine compiled from C expects. The method that creates the handle is itself asynchronous despite its name. This is the reason the database must live in a worker: the synchronous calls exist only there.
+        </p>
+
+        <p>
+          SQLite's own documentation adds a deployment requirement that surprises teams late. Its main OPFS storage layer needs <code class="inline-code">SharedArrayBuffer</code> to coordinate its synchronous and asynchronous halves, and browsers expose that type only when the page is served with two response headers, <code class="inline-code">Cross-Origin-Opener-Policy: same-origin</code> and <code class="inline-code">Cross-Origin-Embedder-Policy: require-corp</code>. Those headers isolate the page. Every cross-origin script, image and frame it loads must then opt in to being embedded, and pop-up flows that pass messages between windows, such as some sign-in and payment widgets, can stop working. Check every third-party embed before committing to the design. The documentation describes an alternative storage layer built on a pool of pre-opened access handles that does not need the headers and works in Safari from version 16.4, at the cost of allowing only one connection to the database, which fits the single-writer design of Figure 68.2 anyway.
+        </p>
+
+        <p>
+          Browser storage is also not durable in the way a server disk is. By default an origin's storage is best effort and can be evicted under pressure. Calling <code class="inline-code">navigator.storage.persist()</code> asks for it to be kept, and the browser may refuse. Users clear site data, switch devices and lose phones. The local database is therefore a cache of server state plus an outbox of work not yet sent, and only the outbox is irreplaceable. Show the count of unsynced changes, warn before a sign-out or reset that would discard them, and drain as soon as a connection is available.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">What the Outbox Has to Decide</h4>
+        <p>
+          A drain loop has a small number of outcomes for each send, and each needs a decision made in advance. Table 68.4 lists the ones Listing 68.1 implements. Two of them are bugs in most first versions. A network failure does not arrive as a status code: <code class="inline-code">fetch</code> rejects, so without a <code class="inline-code">try</code> the error escapes the loop and the lock callback, and the caller sees an unhandled rejection. And a permanent error left at the head of a first-in, first-out queue is retried for ever, with every later edit stuck behind it. The listing separates stop and retry (network errors, 408, 429, 5xx, and 401 with a prompt to sign in) from park and continue (409 and other 4xx).
+        </p>
+
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="t68b-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t68b-cap">Table 68.4. What the Outbox Does With Each Outcome of One Send.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Outcome</th>
+            <th scope="col">Action in Listing 68.1</th>
+            <th scope="col">Reason</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">2xx</th>
+            <td data-label="Action in Listing 68.1">Mark synced; remember the new version; rebase later edits to the same record</td>
+            <td data-label="Reason">The next queued edit to that record must be sent against the version this one produced</td>
+          </tr>
+          <tr>
+            <th scope="row">Network error (<code class="inline-code">fetch</code> rejects)</th>
+            <td data-label="Action in Listing 68.1">Stop the batch; retry later with backoff</td>
+            <td data-label="Reason">Nothing can be sent; everything stays pending and in order</td>
+          </tr>
+          <tr>
+            <th scope="row">408, 429, 5xx</th>
+            <td data-label="Action in Listing 68.1">Stop the batch; retry later</td>
+            <td data-label="Reason">The server may recover; the same request may succeed</td>
+          </tr>
+          <tr>
+            <th scope="row">401</th>
+            <td data-label="Action in Listing 68.1">Stop the batch; ask the user to sign in</td>
+            <td data-label="Reason">The edits are fine; the session is not. Nothing is discarded</td>
+          </tr>
+          <tr>
+            <th scope="row">409</th>
+            <td data-label="Action in Listing 68.1">Mark this edit as a conflict; hold later edits to the same record; continue with other records</td>
+            <td data-label="Reason">A person must choose; other records are unaffected</td>
+          </tr>
+          <tr>
+            <th scope="row">Other 4xx</th>
+            <td data-label="Action in Listing 68.1">Mark this edit as failed and show it; hold the same record; continue with others</td>
+            <td data-label="Reason">Retrying will never succeed, and it must not block the queue</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+        <p>
+          Ordering is needed per record, not across the whole queue. Two edits to the same task must arrive in order, while edits to different tasks are independent. So a conflict or a permanent failure holds back only later edits to that record, in the current batch through the <code class="inline-code">blocked</code> set and in later batches through the query, which skips records that have an unresolved conflict or failure. The rebase handles the most common offline pattern, one person editing the same record twice. Both edits were made against version 7, so both carry 7. The first succeeds and the server moves to 8. Sent as recorded, the second would be rejected as a conflict with the user's own first edit. The loop therefore sends each later edit against the version returned by the one before it, and writes that version to the edits still waiting on disk.
+        </p>
+
+        <p>
+          Three details complete the design. The mutation id is the idempotency key (Day 64), so a send whose response was lost can be repeated safely. Triggers should be several and cheap: the browser's online event, the tab becoming visible, and a timer with backoff, because <code class="inline-code">navigator.onLine</code> reports only that a network interface exists and says nothing about whether your server is reachable through it. The outcome of the request is the only reliable signal. And the lock is requested with <code class="inline-code">ifAvailable</code>, which hands the callback a null lock when another tab holds it, so a second tab returns at once instead of queueing. When the tab holding the lock closes, the browser releases it and the next trigger in any tab takes over.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Three Problems That Arrive Later</h4>
+        <p>
+          <strong class="text-[var(--foreground)]">Old clients.</strong> A device that was offline for three weeks returns with an outbox written by a version of the app from three weeks ago. Give each mutation a format version and keep the server able to accept the previous format for as long as a device may plausibly stay offline. <strong class="text-[var(--foreground)]">Deletes.</strong> If one user deletes a record that another edited offline, there is nothing left to apply the edit to, so deletions are kept as markers, with their own version, long enough for late edits to be recognised as conflicts and not as errors. <strong class="text-[var(--foreground)]">Clocks.</strong> Never decide which edit wins by comparing timestamps from devices, because a phone's clock can be wrong by hours. Order by the server's version numbers, and use device time only for display.
+        </p>
+
+    </div>
+  </section>
+
   <!-- SECTION 3: 20% CODING BLOCK -->
   <section class="space-y-5 pt-4 border-t border-[var(--border)]">
     <div class="measure space-y-2">
-      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · Dynamic Programming #7 · ~12 Minutes</p>
-      <h3 class="section-heading font-bold">3. Finite State-Machine DP (<code class="inline-code">LC #309 Stock With Cooldown</code>)</h3>
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~13 Minutes</p>
+      <h3 class="section-heading font-bold">4. Finite State-Machine DP (<code class="inline-code">LC #309 Stock With Cooldown</code>)</h3>
       <p class="text-[var(--muted-foreground)]">
         <strong class="text-[var(--foreground)]">LC #309 (Best Time to Buy and Sell Stock With Cooldown)</strong> introduces one of the cleanest, most versatile patterns in all of Dynamic Programming: <strong class="text-[var(--foreground)]">State-Machine DP</strong>! You may complete unlimited stock transactions (holding at most 1 share), EXCEPT after selling on day <code class="inline-code">i</code> you MUST wait one cooldown day before buying again.
       </p>
@@ -332,6 +501,15 @@ export async function drainOutboxSafely(db: LocalSqliteProxy, notifyTabs: Broadc
         rest = max(prev_rest, prev_sold)           # Stay idle OR exit cooldown!
 
     return max(sold, rest)          # Never optimal to finish still holding a share</code></pre>
+    </div>
+
+    <div class="measure space-y-3">
+      <p class="text-[var(--muted-foreground)]">
+        Two questions test whether the state machine is understood. First, why three states and not two. With only holding and not holding, the rule that you may not buy the day after a sale has nowhere to live, because not holding does not say whether yesterday was a sale. Splitting it into just sold and free to buy puts the rule into the shape of the graph: there is no arrow from sold to held. Second, the starting values. Before the first day it is impossible to hold a share, so <code class="inline-code">held</code> starts at negative infinity, and after the first day <code class="inline-code">sold</code> is also negative infinity, since nothing was held the day before. A zero there would let the code sell a share it never bought. Figure 68.5 shows that value in the first row. The listing was checked against an exhaustive search over all buy and sell schedules on 3,000 random price lists.
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        The same method covers the rest of the family by changing the graph. A fee per transaction (LC #714) subtracts the fee on the sell arrow and needs only two states. A limit of k transactions (LC #188) keeps a held and a not-held state for each count of completed transactions, which gives 2k values per day. In each case draw the states, write one line per incoming arrow, and compute the new values from yesterday's only, which the tuple of previous values in the listing guarantees.
+      </p>
     </div>
 
     <!-- Figure 68.4 & 68.5: 3-State Machine Diagram + Trace on [1, 2, 3, 0, 2] -->
@@ -378,13 +556,13 @@ export async function drainOutboxSafely(db: LocalSqliteProxy, notifyTabs: Broadc
     <figure class="book-figure">
       <svg viewBox="0 0 660 156" class="w-full h-auto" role="img" aria-labelledby="fig685-title fig685-desc">
         <title id="fig685-title">Figure 68.5: LC #309 Day-by-Day Trace on prices = [1, 2, 3, 0, 2]</title>
-        <desc id="fig685-desc">Step-by-step state table for prices [1, 2, 3, 0, 2]: Day 0 (p=1) held=-1, sold=0, rest=0; Day 1 (p=2) held=-1, sold=1, rest=0; Day 2 (p=3) held=-1, sold=2, rest=1; Day 3 (p=0) held=1 (buy at 0 from rest=1!), sold=-1, rest=2; Day 4 (p=2) held=1, sold=3, rest=2 -&gt; max(3, 2) = 3!</desc>
+        <desc id="fig685-desc">Step-by-step state table for prices [1, 2, 3, 0, 2]: Day 0 (p=1) held=-1, sold=-inf (nothing was held yesterday), rest=0; Day 1 (p=2) held=-1, sold=1, rest=0; Day 2 (p=3) held=-1, sold=2, rest=1; Day 3 (p=0) held=1 (buy at 0 from rest=1!), sold=-1, rest=2; Day 4 (p=2) held=1, sold=3, rest=2 -&gt; max(3, 2) = 3!</desc>
 
         <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">LC #309 TRACE · prices = [1, 2, 3, 0, 2] &rarr; BUY@1, SELL@2, COOLDOWN@3, BUY@0, SELL@2 = 3!</text>
 
         <rect x="14" y="34" width="632" height="108" rx="8" fill="var(--content)" stroke="var(--primary)" stroke-width="1.4" />
         <text x="28" y="54" fill="var(--primary)" font-size="8.2" font-family="monospace" font-weight="700">Day | Price |   held   |   sold   |   rest   | Action Highlight</text>
-        <text x="28" y="72" fill="var(--foreground)" font-size="8.1" font-family="monospace"> 0  |   1   |   -1     |    0     |    0     | Buy at 1 (0 - 1 = -1)</text>
+        <text x="28" y="72" fill="var(--foreground)" font-size="8.1" font-family="monospace"> 0  |   1   |   -1     |   -inf   |    0     | Buy at 1 (0 - 1 = -1); no sale possible</text>
         <text x="28" y="88" fill="var(--foreground)" font-size="8.1" font-family="monospace"> 1  |   2   |   -1     |    1     |    0     | Sell at 2 (profit +1)</text>
         <text x="28" y="104" fill="var(--foreground)" font-size="8.1" font-family="monospace"> 2  |   3   |   -1     |    2     |    1     | Rest exits Day 1's cooldown (rest=1)</text>
         <text x="28" y="120" fill="var(--warning)" font-size="8.1" font-family="monospace"> 3  |   0   |   +1     |   -1     |    2     | Buy at 0 using rest=1 &rarr; held = 1 - 0!</text>
@@ -396,7 +574,7 @@ export async function drainOutboxSafely(db: LocalSqliteProxy, notifyTabs: Broadc
 
   <!-- RAPID RETENTION CHECK -->
   <section class="space-y-4 pt-4 border-t border-[var(--border)] measure">
-    <h3 class="section-heading font-bold">4. 3-Minute Rapid Retention Check</h3>
+    <h3 class="section-heading font-bold">5. 3-Minute Rapid Retention Check</h3>
     <div class="space-y-3 text-sm text-[var(--muted-foreground)]">
       <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
         <p class="font-semibold text-[var(--foreground)]">Q1: What are the three components of INP (&le; 200 ms), and why did moving SQLite WASM + OPFS into a Web Worker fix INP dramatically?</p>
@@ -413,6 +591,14 @@ export async function drainOutboxSafely(db: LocalSqliteProxy, notifyTabs: Broadc
       <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
         <p class="font-semibold text-[var(--foreground)]">Q4: In LC #309 (Stock With Cooldown), why MUST <code class="inline-code">held</code> initialize to <code class="inline-code">-inf</code> instead of <code class="inline-code">0</code>?</p>
         <p>Before Day 0 you cannot hold a share without having paid for it! Initializing <code class="inline-code">held = 0</code> would falsely allow "selling a free share" on Day 0 for <code class="inline-code">+prices[0]</code> phantom profit!</p>
+      </div>
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q5: A user edits the same record twice while offline. Why would a naive outbox report a conflict, and how does the drain avoid it?</p>
+        <p>Both edits carry the version they were made against. After the first succeeds the server's version has moved, so the second would be rejected. The drain sends each later edit against the version returned by the previous one and updates the edits still waiting on disk.</p>
+      </div>
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q6: Which outcomes should stop an outbox drain, and which should park one edit and continue?</p>
+        <p>Stop and retry later on a network error, 408, 429, 5xx and 401 (after asking the user to sign in). Park and continue on 409 and other 4xx, holding back only later edits to the same record.</p>
       </div>
     </div>
   </section>
