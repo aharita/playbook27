@@ -1,6 +1,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { execFileSync } = require("node:child_process");
+const { createHash } = require("node:crypto");
 const hljs = require("highlight.js");
 
 const root = __dirname;
@@ -478,6 +479,13 @@ execFileSync(twBin, ["-i", cssInputPath, "-o", cssOutputPath, "--minify"], {
   cwd: root,
   stdio: "pipe",
 });
+
+const cssVersion = createHash("sha256").update(fs.readFileSync(cssOutputPath)).digest("hex").slice(0, 10);
+for (const file of fs.readdirSync(outDir).filter((name) => name.endsWith(".html"))) {
+  const pagePath = path.join(outDir, file);
+  const page = fs.readFileSync(pagePath, "utf8");
+  fs.writeFileSync(pagePath, page.replace('href="./styles.css"', `href="./styles.css?v=${cssVersion}"`), "utf8");
+}
 
 // 4. Write .nojekyll for clean GitHub Pages static publishing
 fs.writeFileSync(path.join(outDir, ".nojekyll"), "", "utf8");
