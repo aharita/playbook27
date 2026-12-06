@@ -1,17 +1,17 @@
-<article id="day-36" tabindex="-1" data-part="4" data-nav="Day 36 · Blueprint #6: Collab Editing & Presence" data-time="~35 min (19m read · 16m code)" class="space-y-10">
+<article id="day-36" tabindex="-1" data-part="4" data-nav="Day 36 · Blueprint #6: Collab Editing & Presence" data-time="~55 min (38m read · 17m code)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 36 of 90 · Part IV: Classic Scale Architectures &amp; Trees · ~19 min reading + ~16 min coding (~35 min total)</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 36 of 90 · Part IV: Classic Scale Architectures &amp; Trees · ~38 min reading + ~17 min coding (~55 min total)</p>
     <h2 class="day-heading font-bold">Blueprint #6: Real-Time Collaborative Editing &amp; Presence (WebSockets, Sticky Gateways, CRDT/OT Sync &amp; Heartbeat Storms)</h2>
     <p class="text-[var(--muted-foreground)]">
-      Master Figma, Google Docs, Slack, and Discord's iconic real-time architecture round: sustaining 50M concurrent WebSockets across stateless edge gateways, consistent-hashed stateful Document Actors, OT vs. CRDT conflict convergence, preventing O(N<sup>2</sup>) presence fan-out and reconnect thundering herds, and strict O(n) tree reconstruction from traversals.
+      Master Figma, Google Docs, Slack, and Discord's iconic real-time architecture round: sustaining 10M concurrent WebSockets (50M daily users) across stateless edge gateways, consistent-hashed stateful Document Actors, OT vs. CRDT conflict convergence, preventing O(N<sup>2</sup>) presence fan-out and reconnect thundering herds, and strict O(n) tree reconstruction from traversals.
     </p>
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~19 Min Reading / ~16 Min Coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~38 Min Reading / ~17 Min Coding</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Separate dumb WebSocket termination from smart stateful Document Actors:</strong> Terminate millions of long-lived TLS/WebSocket connections on thin edge Gateway pods (100K–500K conns/node via <code class="inline-code">epoll</code>/<code class="inline-code">io_uring</code>), and route all operations for a given <code class="inline-code">doc_id</code> via consistent hashing to a single authoritative in-memory Room/Actor worker!</li>
-      <li><strong class="text-[var(--foreground)]">OT vs. CRDT (2026 Industry Verdict):</strong> Centralized <strong class="text-[var(--foreground)]">Operational Transformation (OT)</strong> needs one server to define total order (Google Docs) and breaks cleanly offline; modern collaborative engines (Figma's LWW tree + fractional indexing; Notion/Linear/Yjs/Automerge sequence <strong class="text-[var(--foreground)]">CRDTs</strong>) converge mathematically without central serialization—unlocking instant local offline edits!</li>
+      <li><strong class="text-[var(--foreground)]">OT vs. CRDT (2026 Industry Verdict):</strong> Centralized <strong class="text-[var(--foreground)]">Operational Transformation (OT)</strong> needs one server to define total order (Google Docs) and breaks cleanly offline; modern collaborative engines (Figma's server-ordered last-writer-wins tree with fractional indexing; Yjs and Automerge sequence <strong class="text-[var(--foreground)]">CRDTs</strong>) converge without transforming operations against each other—unlocking instant local offline edits!</li>
       <li><strong class="text-[var(--foreground)]">Never broadcast presence O(N<sup>2</sup>) in mega-channels:</strong> Broadcasting every user's online/typing heartbeat to 50,000 workspace members triggers catastrophic fan-out storms; use lazy viewport-scoped subscriptions, 100–250 ms cursor coalescing, and sharded Redis/Actor TTL presence buckets.</li>
       <li><strong class="text-[var(--foreground)]">Engineer for Graceful Gateway Drains on Day 1:</strong> Deploying a new build kills 500,000 WebSockets simultaneously unless you stagger pod drains over 10–15 minutes and enforce client-side randomized exponential jitter on reconnects!</li>
       <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Construct Binary Tree from Preorder &amp; Inorder Traversal (LC #105) in strict <code class="inline-code">O(n)</code> time using an <code class="inline-code">O(1)</code> index lookup map and zero-copy subarray indices.</li>
@@ -97,7 +97,7 @@
       <!-- Viewer Fanout Tier -->
       <rect x="508" y="152" width="142" height="84" rx="8" fill="color-mix(in srgb, var(--chart-3) 10%, var(--card))" stroke="var(--chart-3)" stroke-width="1.4" />
       <text x="579" y="172" text-anchor="middle" fill="var(--chart-3)" font-size="9.3" font-weight="700">Read-Only Fanout</text>
-      <text x="579" y="190" text-anchor="middle" fill="var(--foreground)" font-size="8.2">Mega-Docs (&gt;500 users)</text>
+      <text x="579" y="190" text-anchor="middle" fill="var(--foreground)" font-size="8.2">Mega-Docs (&gt;100 users)</text>
       <text x="579" y="205" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">Edge Fanout Relays</text>
       <text x="579" y="220" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">Disable live cursors!</text>
 
@@ -124,7 +124,7 @@
       </p>
       <ul class="list-disc pl-5 space-y-2">
         <li><strong class="text-[var(--foreground)]">Operational Transformation (OT — Google Docs Classic):</strong> Operations remain lightweight integer offsets (<code class="inline-code">del(2)</code>), but a central server establishes a single global revision number and transforms incoming operations against all intervening committed operations: <code class="inline-code">transform(del(2), ins(0, 'S')) &rarr; del(3)</code>! While memory-compact on the wire, writing bug-free transform matrices across rich-text formatting, tables, and nested comments requires notoriously brittle <code class="inline-code">O(op_types<sup>2</sup>)</code> proofs (Wave/Jupiter invariants), and long-running offline mobile edits pile up massive transform queues upon reconnect.</li>
-        <li><strong class="text-[var(--foreground)]">CRDTs &amp; Fractional Indexing (Yjs, Automerge, Figma, Linear — 2026 Default):</strong> Instead of mutable array positions (<code class="inline-code">index 2</code>), every character or canvas node receives a <strong class="text-[var(--foreground)]">globally unique, immutable causal ID</strong> (e.g., <code class="inline-code">(client_id, lamport_clock)</code> or a fractional key between neighbors). Deleting <code class="inline-code">'T'</code> targets <code class="inline-code">node_id(T)</code> directly via a tombstone—never an integer index! Because CRDT merge operations are strictly <strong class="text-[var(--foreground)]">Commutative, Associative, and Idempotent (ACI)</strong>, any two devices receiving the same set of deltas in <em>any</em> order—even after 8 hours on an airplane—converge bit-for-bit identically! Modern 2026 libraries like <strong>Yjs (YATA)</strong> and <strong>Automerge 2/3 (columnar compression)</strong> store contiguous text runs compactly, cutting historical tombstone bloat by 10–50&times;, while <strong>Figma</strong> uses an even simpler <strong>Property-Level LWW-Map CRDT + Fractional Indexing</strong> for canvas objects where a central Rust/C++ Multiplayer Server strictly resolves server-timestamp ties and validates permissions!</li>
+        <li><strong class="text-[var(--foreground)]">CRDTs &amp; Fractional Indexing (Yjs, Automerge, Figma):</strong> Instead of mutable array positions (<code class="inline-code">index 2</code>), every character or canvas node receives a <strong class="text-[var(--foreground)]">globally unique, immutable causal ID</strong> (e.g., <code class="inline-code">(client_id, lamport_clock)</code> or a fractional key between neighbors). Deleting <code class="inline-code">'T'</code> targets <code class="inline-code">node_id(T)</code> directly via a tombstone—never an integer index! Because CRDT merge operations are strictly <strong class="text-[var(--foreground)]">Commutative, Associative, and Idempotent (ACI)</strong>, any two devices receiving the same set of deltas in <em>any</em> order—even after 8 hours on an airplane—converge bit-for-bit identically! Modern 2026 libraries like <strong>Yjs (YATA)</strong> and <strong>Automerge 2/3 (columnar compression)</strong> store contiguous text runs compactly, cutting historical tombstone bloat by 10–50&times;, while <strong>Figma</strong> uses an even simpler <strong>Property-Level LWW-Map CRDT + Fractional Indexing</strong> for canvas objects. Figma's own description is that it is inspired by CRDTs and is not a true one: its server is the central authority, so the order in which the server receives two writes to the same property decides the winner and no timestamps are needed, and the same server validates permissions.</li>
       </ul>
     </div>
 
@@ -200,7 +200,7 @@
             <th scope="row">Sequence CRDT (Yjs / Automerge)</th>
             <td data-label="Conflict">Guaranteed ACI convergence; first-class offline PWA</td>
             <td data-label="Bottleneck">Deleted char tombstones grow RAM until compacted safely</td>
-            <td data-label="Users">Notion blocks, Linear, JupyterLab, Zed</td>
+            <td data-label="Users">Yjs lists AFFiNE, GitBook and Evernote among its users</td>
           </tr>
           <tr>
             <th scope="row">LWW-Map + Fractional Index</th>
@@ -211,7 +211,7 @@
           <tr>
             <th scope="row">WebSockets vs. WebTransport</th>
             <td data-label="Conflict">WS runs over TCP (HOL blocking on lossy mobile); WebTransport runs QUIC</td>
-            <td data-label="Bottleneck">WebSocket still 99% universal across corporate proxies/firewalls</td>
+            <td data-label="Bottleneck">WebSocket passes almost every proxy and firewall; WebTransport became available across the major browsers only in 2026</td>
             <td data-label="Users">WS primary + QUIC/WebTransport for low-latency gaming/cursors</td>
           </tr>
         </tbody>
@@ -229,7 +229,7 @@
       <ol class="list-decimal pl-5 space-y-1.5">
         <li><strong class="text-[var(--foreground)]">Lazy Viewport-Only Presence Subscriptions (Discord Member List Pattern):</strong> Never push presence for all 50,000 workspace members! Clients send their currently visible sidebar range (e.g., <code class="inline-code">rows 0..99</code>) and subscribe strictly to those ~100 visible users plus their active DM list—slashing presence fan-out by <strong>500&times;</strong>!</li>
         <li><strong class="text-[var(--foreground)]">Ephemeral Coalescing &amp; Degradation Thresholds:</strong> Mouse cursors fire at 60 Hz locally; throttle client emission to 10–15 Hz and batch outgoing cursor frames inside the Document Actor every <strong>100–250 ms</strong> into a single binary packet. Once a document crosses <strong>100 simultaneous users</strong> (e.g., an all-hands announcement), automatically switch non-editing viewers into <strong>Read-Only Fan-Out Relays</strong> and suppress live cursor broadcasting completely!</li>
-        <li><strong class="text-[var(--foreground)]">Sharded TTL Presence + Hysteresis Grace Windows:</strong> Clients send tiny 2-byte WebSocket <code class="inline-code">PING</code> frames every 30 seconds; the Edge Gateway tracks connection liveness locally and updates a sharded Valkey key (<code class="inline-code">presence:{uid}</code> TTL 75s) only on state transitions or every 45s. When a socket drops (e.g., switching Wi-Fi to 5G), hold the user's status as <code class="inline-code">online</code> for a <strong>15–30 second grace period</strong> before broadcasting <code class="inline-code">offline</code>—eliminating 80% of transient mobile flapping!</li>
+        <li><strong class="text-[var(--foreground)]">Sharded TTL Presence + Hysteresis Grace Windows:</strong> The Edge Gateway sends a 2-byte WebSocket <code class="inline-code">PING</code> every 30 seconds (a browser answers with a <code class="inline-code">PONG</code> automatically; page JavaScript has no API to send a <code class="inline-code">PING</code> itself, so a browser-originated heartbeat has to be a small data frame), tracks connection liveness locally, and updates a sharded Valkey key (<code class="inline-code">presence:{uid}</code> TTL 75s) only on state transitions or every 45s. When a socket drops (e.g., switching Wi-Fi to 5G), hold the user's status as <code class="inline-code">online</code> for a <strong>15–30 second grace period</strong> before broadcasting <code class="inline-code">offline</code>—eliminating 80% of transient mobile flapping!</li>
         <li><strong class="text-[var(--foreground)]">Jittered Reconnects &amp; Slow-Consumer Circuit Breakers:</strong> During a rolling Gateway deploy or AZ brownout, never drop 200,000 sockets instantaneously—send a graceful <code class="inline-code">GOAWAY(jitter_ms=random(0, 60000))</code> frame spreading reconnects smoothly across 60 seconds so your JWT Auth and Document Actors don't melt under a thundering herd. Simultaneously, enforce a strict <strong>per-socket outbound write buffer cap</strong> (e.g., 256 KB): if a user on a 3G train stops draining TCP frames, disconnect that single slow socket immediately rather than letting one consumer exhaust Gateway heap RAM for the other 199,999 users!</li>
       </ol>
     </div>
@@ -302,7 +302,7 @@
         <rect x="12" y="18" width="174" height="68" rx="7" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
         <text x="99" y="39" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="700">Hot Actor RAM (Epoch #9)</text>
         <text x="99" y="56" text-anchor="middle" fill="var(--foreground)" font-size="8.3">Apply CRDT &amp; Broadcast &lt;5ms</text>
-        <text x="99" y="72" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">Ack seq# back to clients</text>
+        <text x="99" y="72" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">Ack seq# after batch commit</text>
 
         <rect x="224" y="18" width="194" height="68" rx="7" fill="color-mix(in srgb, var(--primary) 10%, var(--card))" stroke="var(--primary)" stroke-width="1.4" />
         <text x="321" y="39" text-anchor="middle" fill="var(--primary)" font-size="9.5" font-weight="700">Durable Op-Log (PG / DDB)</text>
@@ -355,7 +355,7 @@
           <tr>
             <th scope="row">Actor Node Crash Mid-Edit</th>
             <td data-label="Blast Radius">&lt; 500 ms unflushed RAM ops lost on server</td>
-            <td data-label="Mitigation">Clients hold un-acked ops locally and re-submit automatically upon actor failover (zero data loss!)</td>
+            <td data-label="Mitigation">Clients keep every op until the durable ack that follows the batch commit, and re-submit the rest after failover, so nothing the server acknowledged is lost</td>
           </tr>
         </tbody>
       </table>
@@ -365,6 +365,7 @@
     <div>
       <p class="code-caption">Listing 36.1 · src/collab/room-actor.ts — Stateful Document Actor With 250ms Cursor Coalescing, Fencing Check &amp; Slow-Socket Eviction (TypeScript)</p>
 <pre class="book-code"><code class="language-typescript">export interface ClientSession {
+  connectionId: string;
   userId: string;
   send(frame: Uint8Array): void;
   bufferedBytes(): number;
@@ -373,57 +374,87 @@
 
 export class DocumentRoomActor {
   private readonly sessions = new Map&lt;string, ClientSession&gt;();
-  private readonly dirtyCursors = new Map&lt;string, { x: number; y: number }&gt;();
-  private readonly pendingOps: Uint8Array[] = [];
+  private readonly dirtyCursors = new Map&lt;string, { userId: string; x: number; y: number }&gt;();
+  private readonly pendingOps: { seq: number; delta: Uint8Array }[] = [];
+  private readonly timers: ReturnType&lt;typeof setInterval&gt;[];
   private seq = 0;
+  private flushing = false;
 
   constructor(
     private readonly docId: string,
-    private readonly epoch: number, // Monotonic fencing token from etcd/Consul!
+    private readonly epoch: number,
     private readonly opLog: OpLogStore
   ) {
-    // Coalesce volatile cursor frames every 250ms &amp; flush durable ops every 500ms
-    setInterval(() =&gt; this.flushCursors(), 250);
-    setInterval(() =&gt; void this.flushOpLog(), 500);
+    this.timers = [
+      setInterval(() =&gt; this.flushCursors(), 250),
+      setInterval(() =&gt; void this.flushOpLog(), 500),
+    ];
   }
 
-  onEdit(senderId: string, crdtDelta: Uint8Array) {
+  join(session: ClientSession) {
+    this.sessions.set(session.connectionId, session);
+  }
+
+  leave(connectionId: string) {
+    this.sessions.delete(connectionId);
+    this.dirtyCursors.delete(connectionId);
+  }
+
+  onEdit(connectionId: string, crdtDelta: Uint8Array) {
+    const sender = this.sessions.get(connectionId);
+    if (!sender) return;
     if (crdtDelta.byteLength &gt; 512 * 1024) {
-      throw new Error("Frame exceeds 512KB safety cap");
+      sender.close(1009, "Frame exceeds 512KB safety cap");
+      this.leave(connectionId);
+      return;
     }
     this.seq += 1;
-    this.pendingOps.push(crdtDelta);
-    const frame = encodeEditFrame(this.seq, senderId, crdtDelta);
-    this.broadcast(frame, senderId);
+    this.pendingOps.push({ seq: this.seq, delta: crdtDelta });
+    this.broadcast(encodeEditFrame(this.seq, sender.userId, crdtDelta), connectionId);
   }
 
-  onCursorMove(userId: string, x: number, y: number) {
-    // Auto-degrade ephemeral cursor fan-out in mega-rooms (&gt;100 active users)
-    if (this.sessions.size &gt; 100) return;
-    this.dirtyCursors.set(userId, { x, y });
+  onCursorMove(connectionId: string, x: number, y: number) {
+    const sender = this.sessions.get(connectionId);
+    if (!sender || this.sessions.size &gt; 100) return;
+    this.dirtyCursors.set(connectionId, { userId: sender.userId, x, y });
   }
 
   private flushCursors() {
     if (this.dirtyCursors.size === 0) return;
-    const packed = encodeCursorBatch([...this.dirtyCursors.entries()]);
+    const packed = encodeCursorBatch([...this.dirtyCursors.values()]);
     this.dirtyCursors.clear();
     this.broadcast(packed);
   }
 
   private async flushOpLog() {
-    if (this.pendingOps.length === 0) return;
-    const batch = this.pendingOps.splice(0, this.pendingOps.length);
-    // Rejects write cleanly if a newer actor holds epoch &gt; this.epoch!
-    await this.opLog.appendFenced(this.docId, this.epoch, this.seq, batch);
+    if (this.flushing || this.pendingOps.length === 0) return;
+    this.flushing = true;
+    const batch = this.pendingOps.slice();
+    const lastSeq = batch[batch.length - 1].seq;
+    try {
+      await this.opLog.appendFenced(this.docId, this.epoch, batch);
+      this.pendingOps.splice(0, batch.length);
+      this.broadcast(encodeDurableAck(lastSeq));
+    } catch (err) {
+      if (err instanceof StaleEpochError) this.shutdown("Lease lost — reconnect to the new owner");
+    } finally {
+      this.flushing = false;
+    }
   }
 
-  private broadcast(frame: Uint8Array, excludeUserId?: string) {
+  private shutdown(reason: string) {
+    for (const timer of this.timers) clearInterval(timer);
+    for (const sess of this.sessions.values()) sess.close(4009, reason);
+    this.sessions.clear();
+  }
+
+  private broadcast(frame: Uint8Array, excludeConnectionId?: string) {
     const MAX_OUTBOUND_BYTES = 256 * 1024;
-    for (const [uid, sess] of this.sessions) {
-      if (uid === excludeUserId) continue;
+    for (const [connectionId, sess] of this.sessions) {
+      if (connectionId === excludeConnectionId) continue;
       if (sess.bufferedBytes() &gt; MAX_OUTBOUND_BYTES) {
         sess.close(4008, "Slow consumer — reconnect to resync delta");
-        this.sessions.delete(uid);
+        this.leave(connectionId);
         continue;
       }
       sess.send(frame);
@@ -431,18 +462,124 @@ export class DocumentRoomActor {
   }
 }</code></pre>
     </div>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+        <p>
+          Four choices in Listing 36.1 are the ones an interviewer checks. Sessions are keyed by connection, not by user, because one person with a laptop and a phone has two sockets and each must receive the other's edits. The flush copies the pending batch and removes it only after the durable append returns, so a timeout leaves the edits queued for the next tick, and a <code class="inline-code">flushing</code> flag stops a slow append from overlapping the next one. Clients receive a durable acknowledgement only after the batch commits. A stale fencing epoch is the one error that is not retried: the actor closes every session and stops its timers, because another pod now owns the document.
+        </p>
+
+  </section>
+
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">3. Acknowledgements, Reconnects, Routing and Permissions</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">What an Acknowledgement Promises</h4>
+        <p>
+          The design applies an edit in memory, broadcasts it within milliseconds and writes it to the op-log up to half a second later. That is safe only if every party agrees on what has been promised at each step. A broadcast promises nothing: it is a preview of an edit that may still be lost. The durable acknowledgement is the promise. The client keeps each local op in a pending queue until it sees an acknowledgement whose sequence covers it, and it re-submits whatever is still pending after a reconnect. The user never waits for this, because the local apply is immediate; the acknowledgement only decides when the client may forget.
+        </p>
+
+        <p>
+          Re-submission makes duplicates certain, so both writes must be idempotent. The op-log is keyed by <code class="inline-code">(doc_id, seq)</code>, so a batch that was written but whose response timed out is rejected as a duplicate on the retry and treated as success. Client ops carry their own identity (in a CRDT, the <code class="inline-code">(client_id, clock)</code> pair every element already has), so an op that arrives twice is applied once. If a peer saw a broadcast edit that the crashed actor never wrote, the peer still has it in its local document and sends it back during resync, which is why the crash row in the failure table says nothing acknowledged is lost and does not say nothing is lost.
+        </p>
+
+        <p>
+          The alternative is to write every op synchronously before broadcasting. It removes the window and costs a storage round trip on every keystroke path, multiplied by 4M frames a second. Batching at 250&ndash;500 ms turns that into a few writes per active document per second. Say which one you chose and what the window is; the interviewer is listening for the sentence "acknowledged means durable".
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Reconnect and Resync</h4>
+        <p>
+          A client that reconnects after ten seconds on a train must not download the document again. It sends what it already has, and the server sends the difference. With a server-ordered log, what the client has is one number: the last sequence it applied. With a CRDT it is a state vector, a map from client ID to the highest clock seen from that client, and the server answers with exactly the missing structures; Yjs exposes this as an encoded state vector and an update computed against it. Both sides do this, so the client's offline edits flow up in the same exchange.
+        </p>
+
+        <p>
+          Two limits keep resync cheap. The actor keeps only the tail of ops since the last snapshot in memory, so a client whose position is older than <code class="inline-code">base_seq</code> gets the snapshot plus the tail, the same path as a cold open. And resync is rate limited per document: after a gateway drain, thousands of clients resync against the same actors within a minute, which is the thundering herd again, one layer down.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">How a Gateway Finds the Actor</h4>
+        <p>
+          Consistent hashing on <code class="inline-code">doc_id</code> gives every gateway the same answer without a lookup, and it is wrong for a moment whenever the set of actor pods changes: two gateways with different views of the ring send the same document to two pods. The lease is what makes that harmless. A pod serves a document only while it holds the lease; a pod that receives traffic for a document it does not own answers "not the owner" with the current owner's address, and the gateway corrects its cache. Hashing chooses the likely owner; the lease decides the real one.
+        </p>
+
+        <p>
+          Because the socket ends at the gateway, moving an actor does not disconnect anyone. On a deploy the old pod stops accepting edits for the document, flushes its pending ops, writes a snapshot if the tail is long and releases the lease. The new pod acquires the lease with a higher epoch, loads the snapshot and the tail, and gateways re-resolve on the next frame. Clients see a pause of a few hundred milliseconds and then a resync. Hot documents are the placement problem that hashing cannot solve: a 50,000-viewer room needs a pod mostly to itself, so mega-rooms are placed explicitly through a small override table, as hot tenants were in earlier designs.
+        </p>
+
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="t36a-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t36a-cap">Table 36.3. Three Kinds of Data on One Socket and What Each Needs.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Data</th>
+            <th scope="col">Durability</th>
+            <th scope="col">Ordering</th>
+            <th scope="col">When It Is Lost or Late</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Document edits</th>
+            <td data-label="Durability">Durable op-log, acknowledged after commit</td>
+            <td data-label="Ordering">Per-document sequence assigned by the actor</td>
+            <td data-label="When It Is Lost or Late">Client re-submits everything after its last durable ack</td>
+          </tr>
+          <tr>
+            <th scope="row">Cursors, selections, typing</th>
+            <td data-label="Durability">None; RAM only</td>
+            <td data-label="Ordering">Latest value wins; older frames can be dropped</td>
+            <td data-label="When It Is Lost or Late">Nothing to repair: the next frame replaces it</td>
+          </tr>
+          <tr>
+            <th scope="row">Presence (online, away)</th>
+            <td data-label="Durability">Short TTL key</td>
+            <td data-label="Ordering">Latest state per user</td>
+            <td data-label="When It Is Lost or Late">State expires on its own; a grace window hides brief drops</td>
+          </tr>
+          <tr>
+            <th scope="row">Comments, permissions, titles</th>
+            <td data-label="Durability">Ordinary database transaction</td>
+            <td data-label="Ordering">Database commit order</td>
+            <td data-label="When It Is Lost or Late">Normal request retry with an idempotency key (Day 26)</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Separate the Traffic Classes</h4>
+        <p>
+          Table 36.3 is the summary to draw when asked why cursors do not go through the op-log. Each class has a different cost of loss, so each gets a different path. The practical consequence is in overload: when an actor falls behind, it drops cursor frames first, then slows presence, and never drops edits. A design with a single queue for all three loses edits when cursors spike.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Permissions, Validation and Abuse</h4>
+        <p>
+          Authentication happens once, at the WebSocket upgrade, with a short-lived token; authorization has to keep happening. A user removed from a document at 10:02 must not keep an editing session opened at 10:00, so the actor holds each session's role, subscribes to permission changes for its document, and downgrades or closes sessions when they arrive. This is the practical argument for a server in the middle even when the merge logic is a CRDT that could run peer to peer: someone has to refuse an op. The server also validates what it relays: size caps, schema checks on the decoded op, a per-connection rate limit, and for comment-only roles a rule that the op touches only comment structures. An unvalidated relay lets one modified client corrupt the document for everyone, and the corruption then lives in the op-log.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">What Convergence Does Not Give You</h4>
+        <p>
+          A CRDT guarantees that all replicas end in the same state. It does not guarantee the state is what either user meant. Two people who each fix the same typo produce a doubled letter. Two concurrent insertions at the same position can interleave character by character in older sequence algorithms, which is why current ones keep each user's run together. A last-writer-wins property keeps one of two concurrent renames and silently discards the other. Undo must be per user: it reverses that user's last op, not the last op in the document, so it is implemented as a new op that compensates and not as a rollback. Fractional indexing has its own edge cases: two clients that insert between the same neighbours can choose the same key, so ties are broken by client ID, and repeated insertion at one spot makes keys longer until they are rewritten. Naming two of these, and saying the product decides which outcome is acceptable, is a stronger answer than stating that CRDTs solve conflicts.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Connections in Practice</h4>
+        <p>
+          Three protocol facts come up as follow-ups. Frames from client to server are masked with a 4-byte key and frames from server to client are not, so a client frame is at least 6 bytes and the smallest server frame is 2. Load balancers and corporate proxies close connections they consider idle, often after about a minute, so the heartbeat interval is set below the shortest idle timeout on the path and not by what presence needs. And the 65,535-port limit applies to one source address connecting to one destination address and port: a gateway accepting connections from millions of distinct clients is limited by memory and file descriptors, while a proxy in front of it that opens connections to a single gateway address does hit the limit and needs several source or destination addresses.
+        </p>
+
+    </div>
   </section>
 
   <!-- SECTION 3: 20% CODING BLOCK -->
   <section class="space-y-5 pt-4 border-t border-[var(--border)]">
     <div class="measure space-y-2">
-      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~16 Minutes</p>
-      <h3 class="section-heading font-bold">3. Trees Mastery #6: Exact Tree Reconstruction (<code class="inline-code">Construct Binary Tree from Preorder &amp; Inorder</code> LC #105)</h3>
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~17 Minutes</p>
+      <h3 class="section-heading font-bold">4. Trees Mastery #6: Exact Tree Reconstruction (<code class="inline-code">Construct Binary Tree from Preorder &amp; Inorder</code> LC #105)</h3>
       <p class="text-[var(--muted-foreground)]">
         <strong class="text-[var(--foreground)]">LC #105 (Construct Binary Tree from Preorder and Inorder Traversal)</strong> tests two core interview skills at once: spotting recursive decomposition invariants and eliminating hidden <code class="inline-code">O(n<sup>2</sup>)</code> time/space leaks.
       </p>
       <p class="text-[var(--muted-foreground)]">
         Recall the complementary superpowers of both traversals (assuming unique node values): <strong class="text-[var(--foreground)]">Preorder</strong> (<code class="inline-code">Root, Left, Right</code>) always reveals the exact root of the current subtree first; <strong class="text-[var(--foreground)]">Inorder</strong> (<code class="inline-code">Left, Root, Right</code>) splits around that root's position <code class="inline-code">mid</code> into everything belonging to the left subtree (<code class="inline-code">in_lo .. mid - 1</code>) and everything belonging to the right subtree (<code class="inline-code">mid + 1 .. in_hi</code>). Two traps sink naive solutions: (1) calling <code class="inline-code">inorder.index(root_val)</code> inside every recursive call costs <code class="inline-code">O(n)</code> per node &rarr; <code class="inline-code">O(n<sup>2</sup>)</code> on skewed trees; (2) slicing Python lists like <code class="inline-code">preorder[1:1+left_size]</code> allocates <code class="inline-code">O(n<sup>2</sup>)</code> total copied elements! Pre-build one <code class="inline-code">inorder_idx</code> dictionary in <code class="inline-code">O(n)</code> and advance a single monotonic <code class="inline-code">pre_idx</code> cursor while passing strictly integer bounds <code class="inline-code">(in_lo, in_hi)</code> for crisp <code class="inline-code">O(n)</code> time and <code class="inline-code">O(n)</code> space!
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        Expect two follow-ups. First, what the construction assumes: values must be unique, because with duplicates the root's position in the inorder array is ambiguous and several trees fit. Preorder with postorder does not determine a tree at all unless every node has zero or two children, since a single child could be on either side. Second, depth: the recursion is as deep as the tree, so a 100,000-node chain overflows Python's default recursion limit. Either raise the limit and say so, or use the iterative version, which keeps a stack of nodes whose right child is still unknown and advances an inorder pointer whenever the top of the stack matches it.
       </p>
     </div>
 
@@ -536,12 +673,14 @@ export class DocumentRoomActor {
 
   <!-- SECTION 4: RAPID RETENTION CHECK -->
   <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
-    <h3 class="section-heading font-bold">4. 3-Minute Rapid Retention Check</h3>
+    <h3 class="section-heading font-bold">5. 3-Minute Rapid Retention Check</h3>
     <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Why decouple Edge WebSocket Gateways from Document Room Actors instead of holding sockets and CRDT state in the same process?</strong> Keeping Gateways stateless lets you scale TCP connection termination independently (200K conns/pod) and perform rolling Gateway deploys without resetting authoritative in-memory document state or lease fencing.</li>
       <li><strong class="text-[var(--foreground)]">Why have modern collaborative apps shifted from Operational Transformation (OT) toward CRDTs or LWW-Maps?</strong> CRDTs replace mutable array offsets with globally unique causal IDs whose merge operations are commutative, associative, and idempotent—eliminating brittle O(ops<sup>2</sup>) transform matrices and unlocking true offline-first editing!</li>
       <li><strong class="text-[var(--foreground)]">How does Discord/Slack prevent a 50,000-user workspace from melting under O(N<sup>2</sup>) presence traffic?</strong> Clients subscribe lazily strictly to the ~100 users currently visible in their sidebar viewport + active DMs, combined with a 15–30s offline grace window absorbing mobile network flaps.</li>
       <li><strong class="text-[var(--foreground)]">In LC #105, why must you build <code class="inline-code">node.left</code> before <code class="inline-code">node.right</code> when using a shared <code class="inline-code">pre_idx</code> pointer?</strong> Because preorder visits <code class="inline-code">Root &rarr; entire Left subtree &rarr; entire Right subtree</code> consecutively; recursing right first would consume left-subtree values out of order and corrupt the tree.</li>
+      <li><strong class="text-[var(--foreground)]">An edit was broadcast to peers and the actor crashed before the op-log flush. Is it lost?</strong> Not if acknowledgements mean durable. The sender never received a durable ack for it, so it is still in the sender's pending queue and is re-submitted after reconnect; op identity makes the re-submission idempotent, and the op-log key makes a retried batch a no-op.</li>
+      <li><strong class="text-[var(--foreground)]">Two gateways disagree about which actor pod owns a document. What prevents two authoritative copies?</strong> The lease with its fencing epoch. Hashing only proposes an owner; a pod serves the document only while it holds the lease, the op-log rejects appends from an older epoch, and a pod that is not the owner redirects the gateway.</li>
     </ol>
   </section>
 
