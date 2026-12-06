@@ -1,6 +1,6 @@
-<article id="day-29" tabindex="-1" data-part="3" data-nav="Day 29 · Snowflake/UUIDv7, Clocks &amp; Tail Budgets" data-time="~35 min (20m read · 15m code)" class="space-y-10">
+<article id="day-29" tabindex="-1" data-part="3" data-nav="Day 29 · Snowflake/UUIDv7, Clocks &amp; Tail Budgets" data-time="~50 min (35m read · 15m code)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 29 of 90 · Part III: Transactions, Consensus &amp; Stateful Design · ~20 min reading + ~15 min coding (~35 min total)</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 29 of 90 · Part III: Transactions, Consensus &amp; Stateful Design · ~35 min reading + ~15 min coding (~50 min total)</p>
     <h2 class="day-heading font-bold">Distributed Unique IDs (Snowflake &amp; UUIDv7), Clock Skew &amp; Tail-Latency Budgets</h2>
     <p class="text-[var(--muted-foreground)]">
       Master the silent foundations of large-scale services: bit-level Snowflake vs. RFC 9562 UUIDv7 generation, why wall clocks lie (NTP jumps vs. monotonic clocks, HLC, and TrueTime), Jeff Dean's <em>The Tail at Scale</em> fan-out math with hedged requests and deadline propagation, plus O(1) Min Stack and Circular Queue rings.
@@ -8,7 +8,7 @@
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~20 Min Reading / ~15 Min Coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~35 Min Reading / ~15 Min Coding</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Stop using random UUIDv4 for high-write B-Tree primary keys:</strong> Random keys shatter index locality; choose <strong>UUIDv7 (RFC 9562)</strong> for zero-coordination 128-bit time-ordered IDs, or <strong>64-bit Snowflake</strong> when compact <code class="inline-code">BIGINT</code> index density matters most.</li>
       <li><strong class="text-[var(--foreground)]">Never measure elapsed time or lease TTLs with wall-clock time:</strong> NTP can step <code class="inline-code">CLOCK_REALTIME</code> backward by hundreds of milliseconds—always use <code class="inline-code">CLOCK_MONOTONIC</code> for durations and guard Snowflake against backward clock jumps.</li>
@@ -128,15 +128,47 @@
     </div>
   </section>
 
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">2. ID Design Decisions Beyond the Bit Layout</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Snowflake: the worker id is the part that fails</h4>
+      <p>
+        The arithmetic is comfortable: 41 bits of milliseconds last about 69.7 years, and 12 sequence bits give each worker 4,096 ids per millisecond, about 4 million per second. The weak point is the 10-bit worker id, because the scheme is unique only while no two live generators share one. Hand ids out from something that enforces exclusivity: an <code class="inline-code">etcd</code> lease per id (Day 23), a StatefulSet ordinal, or a row claimed in a database at boot. A generator that loses its lease must stop minting, since another pod may already hold its number. Two pods with the same worker id produce duplicates with no error anywhere, and the first symptom is a primary-key violation in a table far from the cause.
+      </p>
+      <p>
+        Restarts need the same care as backward clock steps. Listing 29.1 remembers <code class="inline-code">lastMs</code> in memory, so a process that restarts after the clock was set back has nothing to compare against. Either persist a recent timestamp and refuse to start while the clock is behind it, or wait at boot for longer than the largest step you tolerate.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">UUIDv7: ordered per generator, approximately ordered overall</h4>
+      <p>
+        RFC 9562 fixes the 48-bit millisecond prefix and leaves the 12 bits after the version field to the implementer: they may be random, a counter, or a sub-millisecond fraction of the timestamp. PostgreSQL's <code class="inline-code">uuidv7()</code> takes the last option, combining the millisecond timestamp, a sub-millisecond part and random bits, so values from one backend increase even within one millisecond. Across machines the order is only as good as the clocks, to within a few milliseconds. That is enough for index locality and for "newest first" listings. It is not a causal order: never conclude that one row was written before another on a different host because its id is smaller.
+      </p>
+      <p>
+        Collisions are not a practical concern. With 74 random bits per millisecond in the plain layout, a million ids minted in the same millisecond collide with probability about <code class="inline-code">n² / 2⁷⁵ ≈ 2.6 × 10⁻¹¹</code>.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Storage cost is paid once per index</h4>
+      <p>
+        Store a UUID in a native 16-byte type (<code class="inline-code">uuid</code> in PostgreSQL, <code class="inline-code">BINARY(16)</code> in MySQL). As 36-character text it is more than twice the size and compares more slowly. The difference between 8 and 16 bytes also multiplies: in InnoDB every secondary index entry carries the primary key, so a table of 100 million rows with four secondary indexes stores the key five times, about 4 GB for a <code class="inline-code">BIGINT</code> and 8 GB for a UUID before any other column. That is the honest argument for Snowflake when the table is very large and index memory is the constraint.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Time-ordered keys are the wrong default on range-sharded databases</h4>
+      <p>
+        "Sequential keys are good" is a statement about one B-Tree on one machine. A database that splits tables into contiguous key ranges across nodes (Spanner, CockroachDB, HBase and similar) sends every insert of an increasing key to the one range that holds the end of the keyspace. That range's node takes the whole write load while the others idle, and splitting does not help because the new writes always land in the last piece. On those systems, lead the key with something well distributed (a hash of the id, a shard number, a tenant id, or a random UUID) and keep the timestamp later in the key. State which kind of database you are on before recommending an id scheme.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">What an id reveals</h4>
+      <p>
+        A time-ordered id tells anyone who sees it when the row was created, and a pair of auto-increment ids tells a competitor how many orders you took in between. Neither is a secret, so never use an id as a password-reset or share-link token; generate a separate random value for that. For public identifiers, a type prefix (as in <code class="inline-code">ord_…</code>) costs nothing and prevents an entire class of support and logging mistakes where one kind of id is pasted where another was expected.
+      </p>
+    </div>
+  </section>
+
   <!-- SECTION 2: CLOCKS ARE LIES -->
   <section class="space-y-4">
-    <h3 class="section-heading font-bold">2. Clocks Are Lies in Distributed Systems: NTP, Monotonic Clocks, HLC &amp; TrueTime</h3>
+    <h3 class="section-heading font-bold">3. Clocks Are Lies in Distributed Systems: NTP, Monotonic Clocks, HLC &amp; TrueTime</h3>
     <div class="measure space-y-3 text-[var(--muted-foreground)]">
       <p>
         Every computer server carries a cheap quartz crystal oscillator that drifts by 10–50 parts per million—roughly <strong>1 to 4 seconds per day</strong>! To keep servers roughly aligned, daemons run NTP (Network Time Protocol) to synchronize against external time servers. Here is the physical trap that creates notorious production bugs: <strong class="text-[var(--foreground)]">if NTP discovers your server's wall clock (<code class="inline-code">CLOCK_REALTIME</code>) is running 250ms fast, it can jump the wall clock BACKWARD by 250ms in one step!</strong>
       </p>
       <p>
-        That single backward jump breaks three common engineering assumptions simultaneously: (1) computing <code class="inline-code">elapsed = Date.now() - startMs</code> produces negative latency or silently extends a 5-second distributed lease lock to 255 seconds! (2) a naive Snowflake ID generator mints colliding duplicate IDs for 250ms, and (3) comparing raw wall-clock timestamps across two servers for Last-Write-Wins (Day 14) lets a server running 80ms fast silently overwrite newer transactions!
+        That single backward jump breaks three common engineering assumptions simultaneously: (1) computing <code class="inline-code">elapsed = Date.now() - startMs</code> produces negative latency or silently extends a 5-second distributed lease lock to 5.25 seconds (a 250-second step, for example after a VM resume, would stretch it past four minutes)! (2) a naive Snowflake ID generator mints colliding duplicate IDs for 250ms, and (3) comparing raw wall-clock timestamps across two servers for Last-Write-Wins (Day 14) lets a server running 80ms fast silently overwrite newer transactions!
       </p>
       <p>
         Staff Engineers handle time cleanly using four specialized clock primitives (Table 29.2): <strong class="text-[var(--foreground)]">Monotonic Clocks</strong> (<code class="inline-code">CLOCK_MONOTONIC</code> / <code class="inline-code">performance.now()</code>) strictly for measuring local elapsed durations and timeouts (guaranteed never to jump backward); <strong class="text-[var(--foreground)]">Hybrid Logical Clocks (HLC)</strong> (CockroachDB, MongoDB) combining physical time with a logical tick counter to guarantee causality without special hardware; <strong class="text-[var(--foreground)]">Google TrueTime</strong> (GPS + atomic clocks returning an explicit uncertainty interval <code class="inline-code">[earliest, latest]</code> where <code class="inline-code">&epsilon; &lt; 7ms</code>, paired with commit-wait for global strict serializability); and <strong class="text-[var(--foreground)]">AWS Time Sync PTP Hardware Clocks</strong> delivering sub-100-microsecond sync on Nitro EC2 instances!
@@ -262,9 +294,42 @@
     </div>
   </section>
 
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">4. Clocks in Practice: Slew and Step, Pauses, Leap Seconds and Client Time</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Slew versus step</h4>
+      <p>
+        Time daemons correct a clock in two ways. For a small error they <strong class="text-[var(--foreground)]">slew</strong>: the clock runs very slightly fast or slow until it converges, and it never moves backward. For a large error they <strong class="text-[var(--foreground)]">step</strong>: the clock is set to the right value at once, and a backward step is the event the previous section warns about. The classic <code class="inline-code">ntpd</code> steps when the offset exceeds 128ms; other daemons can be configured to step only at startup. Steps are rare on a healthy host and common exactly when things are already wrong: after a VM is resumed or live-migrated, after a long network partition from the time source, or on a machine whose clock hardware is failing.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">A monotonic clock does not save you from a pause</h4>
+      <p>
+        A monotonic clock guarantees that measured durations are not negative. It does not guarantee that your code was running. If the process is paused for eight seconds by a garbage collector or the hypervisor, the monotonic clock advances by eight seconds and the code resumes on the line after its lease check, still believing the check is fresh. Measuring with the right clock fixes the arithmetic; only a fencing token checked by the storage layer (Day 23) fixes the pause.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Leap seconds</h4>
+      <p>
+        UTC occasionally inserts a second, and software has crashed on the repeated or 61st second more than once. Large operators avoid the discontinuity by <strong class="text-[var(--foreground)]">smearing</strong>: their time servers spread the extra second across many hours, so clocks are fractionally wrong for a day and never jump. The consequence for a design is that two fleets using different smear policies disagree by up to a second during that day, another reason not to compare timestamps across organisations. Metrology bodies have resolved to stop inserting leap seconds by 2035.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Never order events by timestamps from different machines</h4>
+      <p>
+        Well-run servers agree to within a few milliseconds, and a misconfigured one can be seconds out. Two writes one millisecond apart on different hosts can therefore carry timestamps in the wrong order, and last-writer-wins by wall clock silently discards the newer one (Day 14). When order matters, take it from a single authority: a database sequence, a log offset, a version column incremented under a row lock, or a hybrid logical clock that carries causality with the message.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Client clocks are input, not time</h4>
+      <p>
+        A phone's clock can be minutes or years wrong, by accident or on purpose. Record both the client's event time, which is needed to order a user's own offline actions, and the server's receive time, which is the only one you trust for expiry, rate limits, billing periods and audit. Reject or flag events whose client time is far from the receive time, and never let a client-supplied timestamp decide whether a token or an offer is still valid.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Four rules to state in an interview</h4>
+      <ul class="list-disc pl-5 space-y-1.5">
+        <li>Measure durations and timeouts with a monotonic clock.</li>
+        <li>Store instants in UTC from the server's wall clock, and treat them as approximate.</li>
+        <li>Get ordering from a sequence, a version or a logical clock, not from wall time.</li>
+        <li>Assume any process can pause at any line, and make the storage layer reject stale writers.</li>
+      </ul>
+    </div>
+  </section>
+
   <!-- SECTION 3: TAIL LATENCY AT SCALE -->
   <section class="space-y-4">
-    <h3 class="section-heading font-bold">3. Jeff Dean's "The Tail at Scale": Fan-Out Math, Hedged Requests &amp; Deadline Propagation</h3>
+    <h3 class="section-heading font-bold">5. Jeff Dean's "The Tail at Scale": Fan-Out Math, Hedged Requests &amp; Deadline Propagation</h3>
     <div class="measure space-y-3 text-[var(--muted-foreground)]">
       <p>
         In a single-service monolith, a 1% slow query (p99 = 250ms) affects strictly 1% of users. In a distributed microservice or sharded search graph where rendering one page fans out across <code class="inline-code">N</code> independent backend calls, <strong class="text-[var(--foreground)]">tail latency compounds catastrophically</strong>:
@@ -273,11 +338,12 @@
         P(user sees &ge; 1 slow leg) = 1 &minus; (0.99)<sup>N</sup> &nbsp;&rarr;&nbsp; N=10: 9.6% &nbsp;|&nbsp; N=50: 39.5% &nbsp;|&nbsp; N=100: 63.4% &nbsp;|&nbsp; N=200: 86.6%!
       </blockquote>
       <p>
-        At <code class="inline-code">N = 100</code> shards or services, the <em>median</em> user now suffers your worst p99 GC pause, network packet drop, or noisy-neighbor disk stall! Google's classic paper <em>The Tail at Scale</em> (Jeff Dean &amp; Luiz André Barroso) gives four surgical defenses every Staff Engineer keeps ready:
+        At <code class="inline-code">N = 100</code> shards or services, the <em>median</em> user now suffers your worst p99 GC pause, network packet drop, or noisy-neighbor disk stall! Google's classic paper <em>The Tail at Scale</em> (Jeff Dean &amp; Luiz André Barroso) motivates four defenses every Staff Engineer keeps ready (hedged requests, tied requests and good-enough results come straight from the paper; deadline propagation is the standard companion):
       </p>
       <ol class="list-decimal pl-5 space-y-1.5">
         <li><strong class="text-[var(--foreground)]">Hedged Requests (Idempotent Reads Only!):</strong> Instead of waiting 250ms for Replica 1 to recover from a GC pause, wait until the normal <strong class="text-[var(--foreground)]">p95 latency</strong> (e.g., 12ms). If Replica 1 hasn't responded yet, immediately fire a duplicate read to Replica 2 and take whichever finishes first! Because only the slowest 5% of calls ever hedge, fleet load rises by strictly <strong>~5%</strong> while p99.9 latency plummets by <strong>70–90%</strong>!</li>
-        <li><strong class="text-[var(--foreground)]">Cascading Deadline Propagation:</strong> Never hardcode isolated 5-second timeouts at every microservice hop! Attach an absolute <code class="inline-code">grpc-timeout</code> / <code class="inline-code">X-Deadline-Epoch-Ms</code> header at the API edge (e.g., 300ms total budget). If hop 1 took 220ms, hop 2 receives strictly 80ms remaining—and if the deadline already expired, downstream services drop the zombie request immediately instead of burning DB CPU for a caller who already hung up!</li>
+        <li><strong class="text-[var(--foreground)]">Cascading Deadline Propagation:</strong> Never hardcode isolated 5-second timeouts at every microservice hop! Set one deadline at the API edge (e.g., 300ms total budget) and pass the <em>remaining</em> budget on every hop. gRPC does this with the relative <code class="inline-code">grpc-timeout</code> header: it converts the deadline to a timeout before sending, precisely because two servers' clocks may disagree, so an absolute epoch timestamp in a header would reintroduce the clock-skew problem described earlier in this chapter. If hop 1 took 220ms, hop 2 receives strictly 80ms remaining—and if the deadline already expired, downstream services drop the zombie request immediately instead of burning DB CPU for a caller who already hung up!</li>
+        <li><strong class="text-[var(--foreground)]">Tied Requests:</strong> Send the request to two replicas at once, each tagged with the other's identity. Whichever starts executing first tells the other to cancel its queued copy. The duplicate costs a queue slot, not a second execution, so this removes queueing delay (the largest source of tail latency) at far lower load than plain hedging.</li>
         <li><strong class="text-[var(--foreground)]">Good-Enough Partial Responses:</strong> For non-critical widgets (recommendations, secondary metrics), enforce a hard 40ms cut-off and serve a clean cached/partial response rather than holding the entire page hostage for one straggling shard.</li>
       </ol>
     </div>
@@ -347,11 +413,81 @@
     </figure>
   </section>
 
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">6. Tail Latency in Numbers: What Hedging Buys, When It Hurts and How to Budget</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">The benefit, calculated</h4>
+      <p>
+        Take a replica that answers slowly 1% of the time. If a second replica's slowness is independent of the first, both are slow together once in 10,000 requests. Hedging therefore moves each leg's stall probability from 1% to about 0.01%, and the fan-out of 100 from Figure 29.3 improves from 63.4% of pages hitting a stall to <code class="inline-code">1 − 0.9999¹⁰⁰ ≈ 1%</code>. The price is one extra request for the slowest 5% of calls.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">The assumption that fails during an incident</h4>
+      <p>
+        The calculation depends on independence. A garbage-collection pause on one replica is independent of the others. Overload is not: when every replica is slow because the cluster is saturated, each request exceeds the hedge delay, each one is duplicated, and load doubles at the worst moment. Three controls keep hedging safe. Cap hedges with a budget, for example at most 5–10% extra requests over a sliding window, and stop hedging when the budget is spent. Cancel the losing request so it does not run to completion. And never hedge an operation that is not idempotent.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Serial hops add, parallel hops take the maximum</h4>
+      <p>
+        A request that calls three services one after another waits for the sum of their latencies. A request that calls twenty shards in parallel waits for the slowest. Both facts push the tail outward, so a budget is drawn up per hop and each hop is held to a p99 that fits. Table 29.3 shows one such split.
+      </p>
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="tbl-29-budget" class="table-wrapper">
+      <table class="book-table">
+        <caption id="tbl-29-budget">Table 29.3. A 300ms Latency Budget Split Across One Request Path (p99 Targets per Hop).</caption>
+        <thead>
+          <tr>
+            <th scope="col">Hop</th>
+            <th scope="col">Budget</th>
+            <th scope="col">What Happens When It Is Exceeded</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Edge, TLS, gateway and auth</th>
+            <td data-label="Budget">25ms</td>
+            <td data-label="What Happens When It Is Exceeded">Nothing can be shed here; the budget shrinks for everything after it</td>
+          </tr>
+          <tr>
+            <th scope="row">Service logic and serialisation</th>
+            <td data-label="Budget">35ms</td>
+            <td data-label="What Happens When It Is Exceeded">Profile it; this share is the one fully under your control</td>
+          </tr>
+          <tr>
+            <th scope="row">Primary database query</th>
+            <td data-label="Budget">80ms</td>
+            <td data-label="What Happens When It Is Exceeded">Cancel the statement at the deadline so it stops consuming a connection</td>
+          </tr>
+          <tr>
+            <th scope="row">Fan-out to 20 shards in parallel (the slowest one counts)</th>
+            <td data-label="Budget">120ms</td>
+            <td data-label="What Happens When It Is Exceeded">Hedge at each shard's p95; return partial results at the cut-off</td>
+          </tr>
+          <tr>
+            <th scope="row">Unallocated reserve</th>
+            <td data-label="Budget">40ms</td>
+            <td data-label="What Happens When It Is Exceeded">Absorbs one retry of a fast call, or network jitter</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        A retry must fit inside what remains. If a call with an 80ms budget fails at 70ms, there is no room to retry it, and failing fast with a partial response serves the user better than a retry that finishes after the caller has gone. gRPC sets no deadline by default, so a client that does not set one can wait indefinitely; setting one on every outbound call is part of the definition of done.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Why the average and the per-request p99 both understate the problem</h4>
+      <p>
+        One page view is rarely one request. If rendering a screen issues 20 API calls and each has a 1% chance of being slow, <code class="inline-code">1 − 0.99²⁰ ≈ 18%</code> of page views include at least one slow call. A p99 that looks excellent per request is a routine experience per user, which is why latency objectives are set at p99 or p99.9 and not at the mean.
+      </p>
+      <p>
+        Two measurement rules follow. Percentiles cannot be averaged: the mean of ten hosts' p99 values is not the fleet's p99, so export histograms and merge those. And measure from the caller's side, including time spent queued before the server began work; a load test that waits for each response before sending the next request never observes the queue that real, independent users would have formed.
+      </p>
+    </div>
+  </section>
+
   <!-- SECTION 4: 20% CODING BLOCK -->
   <section class="space-y-5 pt-4 border-t border-[var(--border)]">
     <div class="measure space-y-2">
       <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~15 Minutes</p>
-      <h3 class="section-heading font-bold">4. Stateful Design #9: <code class="inline-code">O(1)</code> Invariant Augmentation (<code class="inline-code">Min Stack</code>, LC #155 &amp; <code class="inline-code">Circular Queue</code>, LC #622)</h3>
+      <h3 class="section-heading font-bold">7. Stateful Design #9: <code class="inline-code">O(1)</code> Invariant Augmentation (<code class="inline-code">Min Stack</code>, LC #155 &amp; <code class="inline-code">Circular Queue</code>, LC #622)</h3>
       <p class="text-[var(--muted-foreground)]">
         Two clean foundational Stateful Designs wrap up our individual pattern tour before tomorrow's Part III Capstone:
       </p>
@@ -466,12 +602,14 @@ class MyCircularQueue:
 
   <!-- SECTION 5: RAPID RETENTION CHECK -->
   <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
-    <h3 class="section-heading font-bold">5. 3-Minute Rapid Retention Check</h3>
+    <h3 class="section-heading font-bold">8. 3-Minute Rapid Retention Check</h3>
     <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Why must 64-bit Snowflake IDs always be serialized as JSON strings when sent to browsers?</strong> JavaScript's IEEE-754 <code class="inline-code">Number</code> only holds exact integers up to 53 bits; passing a raw 64-bit integer silently rounds the low bits and corrupts record IDs.</li>
       <li><strong class="text-[var(--foreground)]">What happens if your service computes distributed lock lease expiry using <code class="inline-code">Date.now()</code> instead of <code class="inline-code">performance.now()</code>?</strong> An NTP backward step can make elapsed time negative or falsely stretch a 10-second lease into minutes; always measure durations with <code class="inline-code">CLOCK_MONOTONIC</code>.</li>
       <li><strong class="text-[var(--foreground)]">Why does firing Hedged Requests after the p95 latency cut p99.9 dramatically while barely increasing cluster load?</strong> Strictly the slowest 5% of read calls ever trigger a backup replica request, raising fleet traffic only ~5% while bypassing isolated GC or disk stragglers.</li>
       <li><strong class="text-[var(--foreground)]">In LC #622, why is tracking <code class="inline-code">(head, count)</code> cleaner than tracking <code class="inline-code">(head, tail)</code>?</strong> When <code class="inline-code">head == tail</code>, you cannot tell whether the ring is completely empty or completely full without sacrificing an extra sentinel slot; <code class="inline-code">count</code> resolves both states in 1 comparison.</li>
+      <li><strong class="text-[var(--foreground)]">Why can a time-ordered primary key be a poor choice on Spanner or CockroachDB when it is ideal on a single PostgreSQL node?</strong> Those systems shard by contiguous key range, so ever-increasing keys send every insert to the last range and one node carries the whole write load. Lead the key with a well-distributed value there.</li>
+      <li><strong class="text-[var(--foreground)]">Hedging at p95 looks like 5% extra load. When does it become 100%?</strong> When slowness is correlated: under overload every request exceeds the hedge delay and is duplicated. A hedge budget, cancellation of the loser and idempotent-only hedging prevent that.</li>
     </ol>
   </section>
 
