@@ -1,8 +1,8 @@
 # Playbook27 — Complete 90-Day Curriculum Map
 
 **Live eBook:** https://aharita.github.io/playbook27/  
-**Edition Status:** Complete `90/90` chapters (`~221,184` pure prose words · `5,974` code lines · `450` custom inline SVGs) · Synced `2026-12-05`  
-**Realistic Pacing:** The target is **`~50–70 min`** of active study a day (reading + 5 diagrams + coding block). Chapters currently run **`25–65 min`** (median `35 min`), and **`22/90`** are at the target; the rest are being deepened part by part. Full calibration mocks (Days 87–89) take **`3–4 hours`** if run live under onsite timers.  
+**Edition Status:** Complete `90/90` chapters (`~223,237` pure prose words · `5,974` code lines · `450` custom inline SVGs) · Synced `2026-12-05`  
+**Realistic Pacing:** The target is **`~50–70 min`** of active study a day (reading + 5 diagrams + coding block). Chapters currently run **`25–65 min`** (median `35 min`), and **`23/90`** are at the target; the rest are being deepened part by part. Full calibration mocks (Days 87–89) take **`3–4 hours`** if run live under onsite timers.  
 **Market Pulse & Weekly Refresh:** See [MARKET_PULSE.md](./MARKET_PULSE.md) and [WEEKLY_REFRESH.md](./WEEKLY_REFRESH.md).
 
 ---
@@ -55,7 +55,7 @@
 - [x] **[Day 15](https://aharita.github.io/playbook27/day-15.html):** Elastic Sharding, Consistent Hashing With Bounded Loads, Resharding & Secondary Indexes — *Coding: LC #74 Search a 2D Matrix* `(~50 min (37m read · 15m code))`
 - [x] **[Day 16](https://aharita.github.io/playbook27/day-16.html):** Defeating Hot Keys & Cache Stampedes: Write Salting, Singleflight, XFetch & Valkey/Vitess Patterns — *Coding: LC #981 Time Based Key-Value Store* `(~50 min (36m read · 16m code))`
 - [x] **[Day 17](https://aharita.github.io/playbook27/day-17.html):** Hybrid Search at Scale: BM25 + Dense Vectors, Reciprocal Rank Fusion (RRF) & Permissioned ACLs — *Coding: LC #4 Median of Two Sorted Arrays* `(~50 min (36m read · 14m code))`
-- [x] **[Day 18](https://aharita.github.io/playbook27/day-18.html):** Multi-Region Active-Active Failover, AWS Cell-Based Architecture & Blast-Radius Isolation — *Coding: LC #239 Sliding Window Maximum* `(~30 min (20m read · 9m code))`
+- [x] **[Day 18](https://aharita.github.io/playbook27/day-18.html):** Multi-Region Active-Active Failover, AWS Cell-Based Architecture & Blast-Radius Isolation — *Coding: LC #239 Sliding Window Maximum* `(~50 min (39m read · 11m code))`
 - [x] **[Day 19](https://aharita.github.io/playbook27/day-19.html):** Privacy by Design (Apple/EU Bar): GDPR Data Residency, Envelope Encryption & Crypto-Shredding — *Coding: LC #739 Daily Temperatures* `(~30 min (19m read · 11m code))`
 - [x] **[Day 20](https://aharita.github.io/playbook27/day-20.html):** Part II Synthesis: Scaling From Single-DB Monolith to a 100K+ QPS Global Data Platform — *Coding: LC #84 Largest Rectangle in Histogram* `(~25 min (17m read · 8m code))`
 

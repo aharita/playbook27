@@ -1,6 +1,6 @@
-<article id="day-18" tabindex="-1" data-part="2" data-nav="Day 18 · Multi-Region &amp; Cell Architecture" data-time="~30 min (20m read · 9m code)" class="space-y-10">
+<article id="day-18" tabindex="-1" data-part="2" data-nav="Day 18 · Multi-Region &amp; Cell Architecture" data-time="~50 min (39m read · 11m code)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 18 of 90 · Part II: Storage, Replication, Sharding &amp; Systems · ~20 min reading + ~9 min coding (~30 min total)</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 18 of 90 · Part II: Storage, Replication, Sharding &amp; Systems · ~39 min reading + ~11 min coding (~50 min total)</p>
     <h2 class="day-heading font-bold">Multi-Region Active-Active Failover, AWS Cell-Based Architecture &amp; Blast-Radius Isolation</h2>
     <p class="text-[var(--muted-foreground)]">
       Design global Tier-0 platforms that survive an entire AWS/GCP region outage without risking 100% global collateral damage: master RTO/RPO economics, AWS Cell-Based Architecture, Shuffle Sharding, static-stability failover (Route 53 ARC), and monotonic decreasing deques.
@@ -8,12 +8,12 @@
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~20 Min Reading / ~9 Min Coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~39 Min Reading / ~11 Min Coding</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">RTO and RPO dictate your architecture—and your cloud bill:</strong> Backup/Restore costs 1.05&times; (hours RTO); Active-Active multi-region delivers &lt; 60s RTO at 2–2.5&times; infra cost plus distributed-state complexity.</li>
       <li><strong class="text-[var(--foreground)]">Cells cap blast radius mathematically:</strong> Splitting a monolithic global fleet into 20 independent self-contained cells ensures a bad config, poison-pill request, or DB meltdown hits at most 5% of customers—never 100%.</li>
       <li><strong class="text-[var(--foreground)]">Practice Static Stability during failover:</strong> Never depend on a cloud Control Plane API inside a failing region to spin up replacement servers; pre-provision capacity and steer traffic via Data-Plane routing controls (Route 53 ARC).</li>
-      <li><strong class="text-[var(--foreground)]">Shuffle Sharding isolates noisy neighbors cheaply:</strong> Assigning each tenant a unique random subset of 2 out of 8 workers creates <code class="inline-code">C(8,2) = 28</code> virtual isolation silos without paying for 28 dedicated clusters.</li>
+      <li><strong class="text-[var(--foreground)]">Shuffle Sharding isolates noisy neighbors cheaply:</strong> Assigning each tenant a random subset of 2 out of 8 workers creates <code class="inline-code">C(8,2) = 28</code> virtual isolation silos without paying for 28 dedicated clusters.</li>
       <li><strong class="text-[var(--foreground)]">Know the request path layer by layer:</strong> DNS failover is bounded by TTL and client caching, Anycast shifts traffic in seconds, L4 balances connections while L7 balances requests, and HTTP/2 over an L4 balancer silently pins load to one backend.</li>
       <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Monotonic decreasing deque (<em>Sliding Window Maximum</em>, LC #239) in strict <code class="inline-code">O(n)</code> time.</li>
     </ul>
@@ -41,7 +41,7 @@
   <figure class="book-figure">
     <svg viewBox="0 0 660 212" class="w-full h-auto" role="img" aria-labelledby="fig181-title fig181-desc">
       <title id="fig181-title">Figure 18.1: Disaster Recovery Tiers — Cloud Cost Multiplier vs. RTO and RPO</title>
-      <desc id="fig181-desc">Four ascending steps left-to-right trading higher steady-state cost for dramatically lower RTO/RPO. Step 1 Backup &amp; Restore (~1.05x cost, RTO hours, RPO 15m-24h). Step 2 Pilot Light (~1.25x cost, async DB replica running, compute scaled 0 -&gt; boots in 15-30m, RPO seconds). Step 3 Warm Standby (~1.6x cost, scaled-down live stack in Region B -&gt; scales up in 2-5m, RPO seconds). Step 4 Multi-Region Active-Active (~2.2x+ cost, both regions serve live traffic -&gt; RTO &lt; 60s via ARC flip, RPO ~0-1s).</desc>
+      <desc id="fig181-desc">Four ascending steps left-to-right trading higher steady-state cost for dramatically lower RTO/RPO. Step 1 Backup &amp; Restore (~1.05x cost, RTO hours, RPO 15m-24h). Step 2 Pilot Light (~1.25x cost, async DB replica running, compute scaled 0 -&gt; boots in 15-30m, RPO seconds). Step 3 Warm Standby (~1.5–1.7x cost, scaled-down live stack in Region B -&gt; RTO 2–10 min, RPO seconds). Step 4 Multi-Region Active-Active (~2.2x+ cost, both regions serve live traffic -&gt; RTO &lt; 60s via ARC flip, RPO ~0-1s).</desc>
 
       <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">DISASTER RECOVERY SPECTRUM: MATCH INFRASTRUCTURE COST TO TRUE BUSINESS RTO / RPO</text>
 
@@ -75,7 +75,7 @@
       <text x="570" y="72" text-anchor="middle" fill="var(--foreground)" font-size="10.5" font-weight="700">Cost: ~2.1–2.5&times;</text>
       <text x="570" y="96" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Both regions live 100%</text>
       <text x="570" y="114" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Pre-scaled headroom</text>
-      <text x="570" y="132" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">ARC instant shift</text>
+      <text x="570" y="132" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">ARC data-plane shift</text>
       <text x="570" y="166" text-anchor="middle" fill="var(--success)" font-size="10" font-weight="700">RTO: &lt; 60 sec</text>
       <text x="570" y="186" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="600">RPO: 0 to &lt; 1 sec</text>
     </svg>
@@ -124,12 +124,84 @@
     </div>
   </section>
 
-  <!-- SECTION 2 -->
+  <!-- SECTION: AVAILABILITY ARITHMETIC -->
   <section class="space-y-4">
-    <h3 class="section-heading font-bold">2. AWS Cell-Based Architecture &amp; Static Stability Failover</h3>
+    <h3 class="section-heading font-bold">2. Availability Arithmetic: What the Nines Buy and Why Dependencies Eat Them</h3>
     <div class="measure space-y-3 text-[var(--muted-foreground)]">
       <p>
-        Even inside a multi-AZ or multi-region deployment, a traditional shared-everything architecture carries a terrifying flaw: <strong class="text-[var(--foreground)]">a single bad configuration push, memory leak, poison-pill request, or retry storm hits 100% of global customers simultaneously</strong>. That is why AWS, Slack, Shopify, DoorDash, and Stripe organize hyperscale platforms into a <strong class="text-[var(--foreground)]">Cell-Based Architecture</strong> (the bulkhead pattern applied to an entire stack).
+        The tiers in Table 18.1 are quoted in nines. Converting a percentage into minutes, and combining the availability of several components, are two calculations interviewers expect you to do without notes.
+      </p>
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="tbl-18-nines" class="table-wrapper">
+      <table class="book-table">
+        <caption id="tbl-18-nines">Table 18.2. Availability targets as allowed downtime.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Target</th>
+            <th scope="col">Per 30-Day Month</th>
+            <th scope="col">Per Year</th>
+            <th scope="col">What It Implies</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">99.9%</th>
+            <td data-label="Per 30-Day Month">43 minutes</td>
+            <td data-label="Per Year">8.8 hours</td>
+            <td data-label="What It Implies">A person can be paged, diagnose and fix one incident a month</td>
+          </tr>
+          <tr>
+            <th scope="row">99.95%</th>
+            <td data-label="Per 30-Day Month">22 minutes</td>
+            <td data-label="Per Year">4.4 hours</td>
+            <td data-label="What It Implies">One short incident a month; recovery must be mostly automatic</td>
+          </tr>
+          <tr>
+            <th scope="row">99.99%</th>
+            <td data-label="Per 30-Day Month">4.3 minutes</td>
+            <td data-label="Per Year">53 minutes</td>
+            <td data-label="What It Implies">No human can respond in time; detection and failover are automated</td>
+          </tr>
+          <tr>
+            <th scope="row">99.999%</th>
+            <td data-label="Per 30-Day Month">26 seconds</td>
+            <td data-label="Per Year">5.3 minutes</td>
+            <td data-label="What It Implies">No visible failover at all; requests are retried elsewhere within the same call</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Read the last column first. The step from three nines to four is not a tuning exercise. It removes the human from the recovery path, because paging someone and waiting for them to open a laptop already spends the month's budget.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Serial Dependencies Multiply</h4>
+      <p>
+        If a request needs five services and each is available 99.95% of the time, the request succeeds 0.9995<sup>5</sup> = 99.75% of the time. That is about 108 minutes of failure a month from components that each allow 22. The rule that follows: <strong class="text-[var(--foreground)]">a service cannot be more available than the product of its critical dependencies</strong>. To offer four nines you need dependencies better than four nines, or you must stop depending on them in the request path through caching, defaults, or asynchronous calls. Counting the hard dependencies of a request is the fastest way to test whether an availability target is realistic.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Redundancy Multiplies the Failures, If They Are Independent</h4>
+      <p>
+        Two regions that each fail 0.1% of the time, with independent failures and instant failover, are both down 0.001 × 0.001 of the time: six nines on paper. Three assumptions hide in that sentence, and each one costs real availability.
+      </p>
+      <ul class="list-disc pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]">Failover is not instant.</strong> If detecting a regional problem and shifting traffic takes five minutes, and it happens four times a year, that is 20 minutes of downtime, or about 99.996%. The failover time, not the redundancy, now sets the ceiling.</li>
+        <li><strong class="text-[var(--foreground)]">Failures are not independent.</strong> The same deploy, the same configuration push, the same expired certificate or the same global dependency takes out both regions together. Most large outages are of this kind, which is the argument for cells and staged rollouts in the next section.</li>
+        <li><strong class="text-[var(--foreground)]">The surviving region must hold the load.</strong> If it cannot, redundancy converts one regional outage into a global one.</li>
+      </ul>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">What Headroom Costs</h4>
+      <p>
+        Static stability means the survivors already run enough capacity. With two regions, each must be able to carry everything, so each runs below 50% at peak and you pay for <strong class="text-[var(--foreground)]">2×</strong> the capacity you use. With three regions, losing one moves its third onto the other two, so each runs below 67% and you pay <strong class="text-[var(--foreground)]">1.5×</strong>. With four, 1.33×. More, smaller failure domains make spare capacity cheaper, which is the same arithmetic that favours many cells over few. It is also why a serious multi-region design often has three regions and not two.
+      </p>
+    </div>
+  </section>
+
+  <!-- SECTION 2 -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">3. AWS Cell-Based Architecture &amp; Static Stability Failover</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Even inside a multi-AZ or multi-region deployment, a traditional shared-everything architecture carries a terrifying flaw: <strong class="text-[var(--foreground)]">a single bad configuration push, memory leak, poison-pill request, or retry storm hits 100% of global customers simultaneously</strong>. That is why AWS, Slack and Shopify (which calls its cells pods) organize large platforms into a <strong class="text-[var(--foreground)]">Cell-Based Architecture</strong> (the bulkhead pattern applied to an entire stack).
       </p>
       <p>
         A <strong class="text-[var(--foreground)]">Cell</strong> is a completely self-contained miniature copy of your application—its own API fleet, worker queues, Redis cache, and database shard—serving strictly a fixed slice of tenants or users (for example, 20 cells each holding 5% of customers). Notice the four ironclad rules of Cell-Based Architecture:
@@ -138,7 +210,7 @@
         <li><strong class="text-[var(--foreground)]">Maximum Blast Radius = <code class="inline-code">1 / N</code>:</strong> Because cells share <em>zero</em> mutable state and never call across cell boundaries, a catastrophic bug or poison pill inside Cell 4 cannot touch the other 95% of customers!</li>
         <li><strong class="text-[var(--foreground)]">Ultra-Thin Stateless Cell Router:</strong> The single shared layer sitting in front of cells must be brutally simple, rock-solid, and rarely changed—merely hashing <code class="inline-code">org_id</code> (or reading a lightweight replicated routing table) to forward traffic to the customer's assigned cell. Never put complex business logic inside the router!</li>
         <li><strong class="text-[var(--foreground)]">Wave Deployments Across Cells:</strong> Never deploy a new release to all 20 cells at once! Deploy to Cell 0 (Internal Canary) &rarr; Cell 1 (1% pilot) &rarr; Wave 2 (20%) &rarr; Wave 3 (Remaining cells) with automated SLO burn gates (Day 7) halting rollout immediately if Cell 1 degrades.</li>
-        <li><strong class="text-[var(--foreground)]">Static Stability &amp; Data-Plane Failover (AWS Route 53 ARC):</strong> During a major regional outage, <strong class="text-[var(--foreground)]">assume the cloud Control Plane (EC2 AutoScaling, IAM edits, Terraform, Route 53 API updates) is broken or heavily throttled!</strong> Design for <em>Static Stability</em>: each active region runs with enough pre-provisioned headroom (at most ~45% utilization at normal peak) to absorb its paired region's traffic without launching a single new VM, and failover uses ultra-reliable Data-Plane health checks / <strong>Route 53 Application Recovery Controller (ARC)</strong> routing switches across 5 redundant clusters instead of waiting on DNS TTL caches or manual control-plane mutations.</li>
+        <li><strong class="text-[var(--foreground)]">Static Stability &amp; Data-Plane Failover (AWS Route 53 ARC):</strong> During a major regional outage, <strong class="text-[var(--foreground)]">assume the cloud Control Plane (EC2 AutoScaling, IAM edits, Terraform, Route 53 API updates) is broken or heavily throttled!</strong> Design for <em>Static Stability</em>: each active region runs with enough pre-provisioned headroom (at most ~45% utilization at normal peak) to absorb its paired region's traffic without launching a single new VM, and failover uses ultra-reliable Data-Plane health checks / <strong>Route 53 Application Recovery Controller (ARC)</strong> routing controls: on/off switches served by a cluster of five redundant Regional endpoints, so no control-plane change is needed in the middle of an outage. The switch still takes effect through health-checked DNS, so keep record TTLs low, or front the regions with Anycast, and expect the DNS-cache tail described below.</li>
       </ol>
     </div>
 
@@ -208,14 +280,14 @@
     <figure class="book-figure">
       <svg viewBox="0 0 660 202" class="w-full h-auto" role="img" aria-labelledby="fig183-title fig183-desc">
         <title id="fig183-title">Figure 18.3: Active-Active Multi-Region Failover Using Route 53 ARC Data-Plane Controls</title>
-        <desc id="fig183-desc">Global Edge / Route 53 ARC Data Plane routes traffic across Region A (us-east-1, impaired/red, drained to 0%) and Region B (us-west-2, healthy/green, pre-provisioned with 2x headroom absorbing 100% traffic with zero autoscaling lag). Bidirectional async replication syncs DynamoDB Global Tables or Aurora Global DB between regions.</desc>
+        <desc id="fig183-desc">Global Edge / Route 53 ARC Data Plane routes traffic across Region A (us-east-1, impaired/red, drained to 0%) and Region B (us-west-2, healthy/green, pre-provisioned with 2x headroom absorbing 100% traffic with zero autoscaling lag). Bidirectional async replication syncs DynamoDB Global Tables between regions. (Aurora Global Database is single-writer: replication runs one way and failover promotes a secondary.)</desc>
 
         <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">STATIC-STABILITY ACTIVE-ACTIVE FAILOVER (ZERO DEPENDENCY ON BROKEN REGION CONTROL PLANE)</text>
 
         <!-- Edge ARC Router -->
         <rect x="176" y="30" width="308" height="38" rx="7" fill="color-mix(in srgb, var(--primary) 14%, var(--card))" stroke="var(--primary)" stroke-width="1.5" />
         <text x="330" y="47" text-anchor="middle" fill="var(--primary)" font-size="10.5" font-weight="700">Global Edge + Route 53 ARC (Data Plane)</text>
-        <text x="330" y="61" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">5 redundant clusters &bull; flips in &lt; 60s without control plane</text>
+        <text x="330" y="61" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">1 cluster, 5 Regional endpoints &bull; flips without control plane</text>
 
         <!-- Left arrow (OFF) -->
         <line x1="246" y1="68" x2="156" y2="104" stroke="var(--error)" stroke-width="1.6" stroke-dasharray="4 3" />
@@ -292,14 +364,42 @@
       </table>
     </div>
 
+    <!-- SECTION: CELLS IN PRACTICE -->
+    <div class="measure space-y-3 text-[var(--muted-foreground)] pt-2">
+      <h3 class="section-heading font-bold text-[var(--foreground)]">4. Cells in Practice: Control Plane, Sizing, Placement and What Stays Global</h3>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Control Plane and Data Plane</h4>
+      <p>
+        These two terms carry the whole idea of static stability. The <strong class="text-[var(--foreground)]">data plane</strong> is the part that serves requests: load balancers forwarding traffic, databases answering queries, DNS servers answering lookups. The <strong class="text-[var(--foreground)]">control plane</strong> is the part that changes things: launching instances, editing DNS records, applying configuration, scaling. Data planes are simple, replicated and run constantly. Control planes are complex, have more dependencies and are exercised rarely, so they fail more often, and they tend to fail during large events when everyone is calling them at once.
+      </p>
+      <p>
+        A statically stable design needs <strong class="text-[var(--foreground)]">no control-plane action to keep working when something breaks</strong>. Capacity is already running. The routing table is already on every router. The failover switch is a data-plane read. Apply the same test to your own systems: if recovering from the loss of a zone requires a deploy, a scaling action or a configuration service to be healthy, the recovery depends on the things most likely to be impaired.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">How Big Is a Cell</h4>
+      <p>
+        Set a <strong class="text-[var(--foreground)]">maximum cell size</strong> and test at that size. A cell that is always the same size can be load-tested to its limit once, and every cell then behaves like the tested one. A cell that grows without limit takes you back to an untested system. Smaller cells give a smaller blast radius and cheaper headroom, and cost more in fixed overhead and operations, since each cell carries its own databases, queues and monitoring. Growth is handled by adding cells, never by enlarging them.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Placing and Moving Tenants</h4>
+      <p>
+        The router needs a mapping from tenant to cell. A hash is simple and gives no control. A <strong class="text-[var(--foreground)]">directory</strong>, as on Day 15, lets you place a very large tenant in a cell of its own, keep a tenant's data in a required jurisdiction (Day 19), and move tenants. Moving a tenant between cells is the same online migration as a shard split: copy, catch up, verify, switch the directory entry, keep the old copy until you are sure. Build and rehearse that procedure early. It is the tool for rebalancing, for evacuating a damaged cell, and for retiring old cells.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">What Cannot Live Inside a Cell</h4>
+      <p>
+        Some things are global by nature: the router and its directory, login and identity, billing, and any feature in which one tenant interacts with another. Each is a shared fate for every cell, so each gets the strictest treatment. Keep the set small. Make each one statically stable, for example by letting cells validate signed tokens locally so that an identity outage blocks new logins and leaves signed-in users working. Roll changes to them out more slowly than anything else. A review of a cell-based design should ask for this list by name, because the true blast radius of the system is whatever is on it.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Cells Do Not Have to Be Copies of Everything</h4>
+      <p>
+        Two published designs show the range. Shopify's engineering blog describes pods: a set of shops on fully isolated datastores, with application servers and workers shared and allowed to talk to only one pod at a time. Slack's describes a different cut: each availability zone is a cell, and the goal was a button that drains traffic out of a zone within five minutes with no user-visible errors. Slack's reasoning is worth quoting in an interview. Its incidents were <strong class="text-[var(--foreground)]">gray failures</strong>, in which a zone was degraded and components disagreed about whether it was healthy, so automatic detection was unreliable. A fast, safe, manual drain works without knowing the root cause, as long as the fault is confined to the cell.
+      </p>
+    </div>
+
     <!-- SECTION 3: SHUFFLE SHARDING -->
     <div class="measure space-y-3 text-[var(--muted-foreground)] pt-2">
-      <h3 class="section-heading font-bold text-[var(--foreground)]">3. Shuffle Sharding: Near-Dedicated Isolation at Shared-Pool Cost</h3>
+      <h3 class="section-heading font-bold text-[var(--foreground)]">5. Shuffle Sharding: Near-Dedicated Isolation at Shared-Pool Cost</h3>
       <p>
         What if you host 5,000 B2B customers on a shared fleet of 8 worker clusters (or 8 queue shards), so giving every tenant a dedicated cell is financially impossible—yet one misbehaving tenant sending a poison-pill payload or 50&times; traffic burst still knocks out 12.5% of your customers on a standard 8-shard hash?
       </p>
       <p>
-        AWS Route 53 and Amazon SQS use an ingenious combinatorial trick called <strong class="text-[var(--foreground)]">Shuffle Sharding</strong>: instead of assigning each tenant to 1 shard, assign every tenant a unique deterministic <em>combination of 2 (or 3) workers</em> out of the 8-worker fleet! With just 8 workers taken 2 at a time, there are <code class="inline-code">C(8, 2) = 28</code> distinct virtual shards (and with 16 workers taken 4 at a time, <strong class="text-[var(--foreground)]">1,820 virtual shards!</strong>). Even if a toxic tenant completely crashes BOTH of its assigned workers (#2 and #5), another tenant assigned to (#2 and #7) simply retries onto its healthy backup worker #7—meaning <strong class="text-[var(--foreground)]">96%+ of all other tenants experience ZERO outage!</strong>
+        AWS Route 53 and the queues behind AWS Lambda's asynchronous invocations use a combinatorial trick called <strong class="text-[var(--foreground)]">Shuffle Sharding</strong>: instead of assigning each tenant to 1 shard, assign every tenant a deterministic pseudo-random <em>combination of 2 (or 3) workers</em> out of the 8-worker fleet! With just 8 workers taken 2 at a time, there are <code class="inline-code">C(8, 2) = 28</code> distinct virtual shards (and with 16 workers taken 4 at a time, <strong class="text-[var(--foreground)]">1,820 virtual shards!</strong>). Even if a toxic tenant completely crashes BOTH of its assigned workers (#2 and #5), another tenant assigned to (#2 and #7) simply retries onto its healthy backup worker #7—meaning <strong class="text-[var(--foreground)]">96%+ of all other tenants experience ZERO outage!</strong>
       </p>
     </div>
 
@@ -346,7 +446,7 @@
 
     <div tabindex="0" role="region" aria-labelledby="t182-cap" class="table-wrapper">
       <table class="book-table">
-        <caption id="t182-cap">Table 18.2. Cell-Based &amp; Multi-Region Operational Readiness Rules.</caption>
+        <caption id="t182-cap">Table 18.4. Cell-Based &amp; Multi-Region Operational Readiness Rules.</caption>
         <thead>
           <tr>
             <th scope="col">Rule</th>
@@ -407,16 +507,52 @@ export class StatelessCellRouter {
     </div>
   </section>
 
+  <!-- SECTION: FAILOVER IN PRACTICE -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">6. Running a Regional Failover: The Decision, the Data and the Way Back</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Shuffle Sharding Has Conditions</h4>
+      <p>
+        The 28 combinations in Figure 18.4 deliver isolation only when three things hold. Clients must <strong class="text-[var(--foreground)]">retry on the other worker</strong> promptly, since a tenant that shares one worker with the noisy tenant is fine only if its requests move to its second one. Workers must be <strong class="text-[var(--foreground)]">interchangeable</strong>, which rules out workers that hold a tenant's only copy of some state. And each worker needs <strong class="text-[var(--foreground)]">headroom</strong> for the traffic that shifts onto it. Per-tenant rate limits (Day 28) remain necessary, because shuffle sharding limits who is harmed and does nothing to stop the harm at its source.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Who Decides to Fail Over</h4>
+      <p>
+        Fully automatic regional failover sounds ideal and is rarely chosen for stateful systems. A false trigger moves all traffic onto half the capacity and may promote a database that was not fully caught up, turning a brief blip into data loss. The common arrangement is automatic <strong class="text-[var(--foreground)]">detection</strong> and a human <strong class="text-[var(--foreground)]">decision</strong>, made by the incident commander against criteria written in advance: which signals, sustained for how long, justify evacuation. The action itself is one command that has been rehearsed. Stateless traffic shifting between healthy regions can be fully automatic. Promoting a database across regions usually keeps a person in the loop.
+      </p>
+      <p>
+        Write down the <strong class="text-[var(--foreground)]">gray failure</strong> case too. A region that is completely dark is easy to detect. A region that is 20% slower, or failing for some customers only, splits your signals: internal health checks pass while users suffer. Measure from the outside, per region, with synthetic requests that exercise a real user path, and compare regions with each other. A region that is clearly worse than its peers is the trigger, whatever its own health checks say.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">What Happens to the Data</h4>
+      <p>
+        With asynchronous replication between regions, the surviving region lacks the last moments of writes. State the RPO as a number and decide in advance what the business does about the gap. There are three honest positions. <strong class="text-[var(--foreground)]">Accept the loss</strong> and reconcile afterwards from logs, client retries with idempotency keys, and downstream records. <strong class="text-[var(--foreground)]">Replicate synchronously</strong> for the small set of records that cannot be lost, and pay the cross-region latency on those writes only. Or <strong class="text-[var(--foreground)]">refuse to fail over</strong> the write path until the lag is confirmed drained, accepting a longer outage for writes while reads move immediately. Different tables in the same system can take different positions.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">The Way Back Is the Second Outage</h4>
+      <p>
+        When the failed region recovers, it holds stale data and cold caches, and may hold writes that never replicated. Returning traffic at once repeats the incident in reverse. Fail back as a planned change: resynchronize data and resolve the stranded writes, warm caches, shift a small share of traffic, watch, and continue in steps. There is no deadline, so do it in working hours.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">A Failover You Have Not Run Does Not Exist</h4>
+      <p>
+        Table 18.4 asks for quarterly game days. The reason is specific: failover depends on dozens of things that drift without anyone noticing, such as quotas in the second region, credentials, firewall rules, image versions and a database replica that stopped replicating last month. The cheapest way to keep the path working is to use it routinely. Shift traffic between regions on a schedule as normal operations, so that an evacuation is something the team did last Tuesday and not a procedure read for the first time during an outage.
+      </p>
+    </div>
+  </section>
+
   <!-- SECTION 4: 20% CODING BLOCK -->
   <section class="space-y-5 pt-4 border-t border-[var(--border)]">
     <div class="measure space-y-2">
-      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~9 Minutes</p>
-      <h3 class="section-heading font-bold">4. Monotonic Queue Mastery #1: Decreasing Deque (<code class="inline-code">Sliding Window Maximum</code>, LC #239)</h3>
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~11 Minutes</p>
+      <h3 class="section-heading font-bold">7. Monotonic Queue Mastery #1: Decreasing Deque (<code class="inline-code">Sliding Window Maximum</code>, LC #239)</h3>
       <p class="text-[var(--muted-foreground)]">
         Having completed our 6-day Binary Search arc, we enter our final Part II algorithmic superpower: <strong class="text-[var(--foreground)]">Monotonic Deques &amp; Monotonic Stacks</strong>—used internally by real-time metrics engines (rolling p99/max latency windows!) and tested heavily at Meta, Google, and ByteDance.
       </p>
       <p class="text-[var(--muted-foreground)]">
-        In <strong class="text-[var(--foreground)]">Sliding Window Maximum (LC #239)</strong>, scanning each window of size <code class="inline-code">k</code> takes <code class="inline-code">O(n &times; k)</code>, and a max-heap takes <code class="inline-code">O(n log k)</code>. A <strong class="text-[var(--foreground)]">Monotonic Decreasing Deque</strong> storing <em>indices</em> drops this to strict <strong class="text-[var(--foreground)]"><code class="inline-code">O(n)</code> time</strong>! Why? Whenever a larger incoming element <code class="inline-code">nums[i]</code> enters from the right, every smaller element currently sitting at the back of the deque can <em>never</em> be the maximum of this window or any future window (it is both smaller AND older)—so pop them immediately from the back! Pop expired indices (<code class="inline-code">dq[0] &le; i - k</code>) from the front, and <code class="inline-code">nums[dq[0]]</code> is always the exact window maximum in <code class="inline-code">O(1)</code>!
+        In <strong class="text-[var(--foreground)]">Sliding Window Maximum (LC #239)</strong>, scanning each window of size <code class="inline-code">k</code> takes <code class="inline-code">O(n &times; k)</code>, and a max-heap with lazy deletion takes <code class="inline-code">O(n log n)</code>, because expired entries that are not at the top stay in the heap (<code class="inline-code">O(n log k)</code> needs an ordered multiset that removes the outgoing element). A <strong class="text-[var(--foreground)]">Monotonic Decreasing Deque</strong> storing <em>indices</em> drops this to strict <strong class="text-[var(--foreground)]"><code class="inline-code">O(n)</code> time</strong>! Why? Whenever a larger incoming element <code class="inline-code">nums[i]</code> enters from the right, every smaller element currently sitting at the back of the deque can <em>never</em> be the maximum of this window or any future window (it is both smaller AND older)—so pop them immediately from the back! Pop expired indices (<code class="inline-code">dq[0] &le; i - k</code>) from the front, and <code class="inline-code">nums[dq[0]]</code> is always the exact window maximum in <code class="inline-code">O(1)</code>!
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">State the invariant in one sentence:</strong> the deque holds indices of the current window whose values are strictly decreasing from front to back. Everything else follows from it. The front is the maximum because nothing larger survives behind it. An element that enters removes every smaller value ahead of it, because those values are older and smaller and can never win again. Flip the comparison and the same code gives the sliding minimum.
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        Two details decide whether the code is right. Pop while the back value is <code class="inline-code"><=</code> the new one (or <code class="inline-code"><</code>): both are correct for the maximum, and <code class="inline-code"><=</code> keeps the deque shorter when values repeat. And emit a result only once the first full window exists, at <code class="inline-code">i >= k - 1</code>. The pattern returns in production as the rolling maximum of a latency series, and in harder problems that keep a maximum deque and a minimum deque together to bound the spread of a window (LC #1438).
       </p>
     </div>
 
@@ -494,13 +630,15 @@ def max_sliding_window(nums: list[int], k: int) -&gt; list[int]:
 
   <!-- SECTION 5: RAPID RETENTION CHECK -->
   <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
-    <h3 class="section-heading font-bold">5. 3-Minute Rapid Retention Check</h3>
+    <h3 class="section-heading font-bold">8. 3-Minute Rapid Retention Check</h3>
     <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Why does Static Stability forbid relying on EC2 AutoScaling to handle a full AWS region failover?</strong> During a regional outage, cloud control planes are often degraded and neighboring regions face instant capacity exhaustion; pre-scaling each active region at &le; 45% baseline absorbs failover immediately without creating a single VM.</li>
       <li><strong class="text-[var(--foreground)]">What happens if you put complex customer-auth database queries inside a Cell-Based Architecture's top-level Cell Router?</strong> You re-introduce a single global failure domain—if that shared DB slows down, all 20 cells go dark together; keep the Cell Router stateless and ultra-thin.</li>
-      <li><strong class="text-[var(--foreground)]">How does Shuffle Sharding cut noisy-neighbor blast radius across 8 workers without buying 28 servers?</strong> Assigning each tenant a unique random pair of 2 workers creates <code class="inline-code">C(8,2) = 28</code> virtual silos; tenants sharing only 1 worker fail over cleanly to their healthy second worker.</li>
+      <li><strong class="text-[var(--foreground)]">How does Shuffle Sharding cut noisy-neighbor blast radius across 8 workers without buying 28 servers?</strong> Assigning each tenant a random pair of 2 workers creates <code class="inline-code">C(8,2) = 28</code> virtual silos; tenants sharing only 1 worker fail over cleanly to their healthy second worker.</li>
       <li><strong class="text-[var(--foreground)]">Why can gRPC traffic stay unbalanced behind an L4 load balancer, and how do you fix it?</strong> HTTP/2 multiplexes every request over one long-lived connection and L4 balances connections, not requests, so each client sticks to one backend. Use request-level L7 balancing, client-side load balancing, or a maximum connection age.</li>
       <li><strong class="text-[var(--foreground)]">In LC #239, why is the inner <code class="inline-code">while</code> loop still <code class="inline-code">O(n)</code> overall instead of <code class="inline-code">O(n &times; k)</code>?</strong> Every array index is appended to the deque once and popped at most once across the entire run, bounding total loop iterations strictly to <code class="inline-code">&le; 2n</code>.</li>
+      <li><strong class="text-[var(--foreground)]">A request depends on five services at 99.95% each. What availability can it offer, and what follows?</strong> About 99.75% (0.9995 to the fifth power), roughly 108 minutes a month. A service cannot beat the product of its critical dependencies, so a four-nines target needs fewer hard dependencies or better ones.</li>
+      <li><strong class="text-[var(--foreground)]">Why do three regions cost less in spare capacity than two?</strong> With two, each must carry everything, so you run 2× the capacity you use. With three, losing one adds half again to each survivor, so each runs under 67% and you pay 1.5×.</li>
     </ol>
   </section>
 
