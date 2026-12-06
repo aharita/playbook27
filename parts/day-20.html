@@ -1,6 +1,6 @@
-<article id="day-20" tabindex="-1" data-part="2" data-nav="Day 20 · Part II Synthesis &amp; 100K QPS Blueprint" data-time="~25 min (17m read · 8m code)" class="space-y-10">
+<article id="day-20" tabindex="-1" data-part="2" data-nav="Day 20 · Part II Synthesis &amp; 100K QPS Blueprint" data-time="~50 min (37m read · 12m code)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 20 of 90 · Part II Milestone Synthesis · ~17 min reading + ~8 min coding (~25 min total)</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 20 of 90 · Part II Milestone Synthesis · ~37 min reading + ~12 min coding (~50 min total)</p>
     <h2 class="day-heading font-bold">Part II Synthesis: Scaling From Single-DB Monolith to a 100K+ QPS Global Data Platform</h2>
     <p class="text-[var(--muted-foreground)]">
       Connect every storage, low-level systems, replication, sync, sharding, search, multi-region, and privacy primitive from Days 11–19 into one 5-stage evolution playbook—master 5-minute whiteboard capacity math, answer the 10 hardest Part II Big Tech probes cold, and conquer the monotonic-stack capstone (LC #84).
@@ -8,10 +8,10 @@
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~17 Min Reading / ~8 Min Coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~37 Min Reading / ~12 Min Coding</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Never over-engineer Day 1—evolve strictly when real ceilings hit:</strong> Scale systematically across 5 stages (Vertical Postgres + Pooler &rarr; Semi-Sync + LSN Replicas + XFetch Cache &rarr; Compound Sharding + Salting &rarr; Hybrid Search + Disaggregated S3 &rarr; GDPR Regional Cells + ARC Active-Active).</li>
-      <li><strong class="text-[var(--foreground)]">Anchor every system design in 3 minutes of capacity math:</strong> Use <code class="inline-code">10<sup>5</sup></code> sec/day, 3–5&times; peak burst, and 1 GB/s NIC / 50K DB write ceilings to prove <em>why</em> you need caching, sharding, or LSM storage.</li>
+      <li><strong class="text-[var(--foreground)]">Anchor every system design in 3 minutes of capacity math:</strong> Use <code class="inline-code">10<sup>5</sup></code> sec/day, 3–5&times; peak burst, and 1 GB/s NIC / ~20–50K simple-writes-per-second single-primary ceilings to prove <em>why</em> you need caching, sharding, or LSM storage.</li>
       <li><strong class="text-[var(--foreground)]">Bridge familiar full-stack intuition directly to hyperscale:</strong> Every single-DB or offline-PWA mechanism has a direct 100K+ QPS counterpart—understanding the exact transition boundary wins Staff and Senior EM design rounds.</li>
       <li><strong class="text-[var(--foreground)]">Next up in Part III (Day 21):</strong> Transactions, Isolation Levels (MVCC &amp; Write Skew), Raft/Paxos Consensus, Fencing Tokens, Transactional Outbox &amp; Stateful Data Structure Designs.</li>
       <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Monotonic increasing stack boundary capstone (<em>Largest Rectangle in Histogram</em>, LC #84) in <code class="inline-code">O(n)</code> time.</li>
@@ -193,7 +193,7 @@
         <text x="573" y="130" text-anchor="middle" fill="var(--success)" font-size="9.5" font-weight="700">Archive &gt;90d to S3!</text>
 
         <rect x="14" y="158" width="632" height="30" rx="6" fill="var(--content)" stroke="var(--border)" />
-        <text x="330" y="177" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Single-Node Ceilings to Memorize: Postgres ~20K simple W/s | Valkey ~100K ops/s | 10 Gbps NIC ~1 GB/s | NVMe ~100K IOPS</text>
+        <text x="330" y="177" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">Single-Node Ceilings to Memorize: Postgres ~20–50K simple W/s | Valkey ~100K ops/s | 10 Gbps NIC ~1 GB/s | NVMe ~100K IOPS</text>
       </svg>
       <figcaption><strong>Figure 20.3.</strong> Notice what that 90-second calculation prevented: blindly adding 32 database shards for a workload whose real bottleneck is 5-year cold storage (36 TB) rather than write QPS (1,000/s)!</figcaption>
     </figure>
@@ -239,9 +239,77 @@
     </div>
   </section>
 
+  <!-- SECTION: WORKED ESTIMATE -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">3. A Second Worked Estimate, Where the Numbers Change the Design</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Figure 20.3 ends with "no sharding needed". That is the common result and the reason to do the arithmetic. This second example is chosen because it ends differently, and because the number that forces the design is not the one most candidates compute first.
+      </p>
+      <p>
+        <strong class="text-[var(--foreground)]">The prompt:</strong> a field-inspection platform for businesses. Two million people use it daily. Each records about 50 items a day at roughly 2 KB a row, and one item in ten has a 500 KB photo. Reads outnumber writes ten to one.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Step 1: Request Rates</h4>
+      <p>
+        Writes: 2M × 50 = 100M a day. Divide by 10<sup>5</sup>: <strong class="text-[var(--foreground)]">1,000 writes a second on average</strong>. Usage is concentrated in working hours, so take 5× for the peak: <strong class="text-[var(--foreground)]">5,000 a second</strong>. Reads are ten times that: 10,000 average and <strong class="text-[var(--foreground)]">50,000 at peak</strong>.
+      </p>
+      <p>
+        <strong class="text-[var(--foreground)]">What it decides:</strong> 5,000 simple writes a second is inside what one well-tuned primary can take. 50,000 reads a second is not something to send to that primary, so replicas and a cache are certain. On request rate alone, this system does not need sharding.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Step 2: Row Storage</h4>
+      <p>
+        100M rows × 2 KB = <strong class="text-[var(--foreground)]">200 GB a day</strong>. Over a year that is 73 TB, and about 110 TB with indexes at 1.5×. Three copies of everything, and one year of rows is a third of a petabyte.
+      </p>
+      <p>
+        <strong class="text-[var(--foreground)]">What it decides:</strong> the storage, not the request rate, is the problem. No single database node should hold 110 TB. Two measures follow. Keep only recent data hot, with the table partitioned by month and older partitions moved to object storage in a columnar format (Day 11). And check what "hot" still costs: 90 days is 18 TB of rows, about 27 TB with indexes.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Step 3: The Number People Skip, Recovery Time</h4>
+      <p>
+        Restoring a database from backup runs at a few hundred megabytes a second. At 500 MB/s, 27 TB takes 54,000 seconds, which is <strong class="text-[var(--foreground)]">15 hours</strong>, before replaying any WAL. No business accepts a 15-hour outage for its system of record. A 2 TB database restores in about an hour.
+      </p>
+      <p>
+        <strong class="text-[var(--foreground)]">What it decides:</strong> shard anyway. 27 TB at 2 TB a shard is 14, so plan 16 shards keyed by <code class="inline-code">(org_id, created_at)</code> (Day 15). The reason is recovery time and blast radius: each shard restores in an hour, and a failure touches one sixteenth of customers. Giving that reason, with the request rate shown to be comfortable, is a much stronger answer than "we need to scale writes".
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Step 4: Photos</h4>
+      <p>
+        10M photos a day × 0.5 MB = <strong class="text-[var(--foreground)]">5 TB a day</strong>, or 1.8 PB a year. That is 25 times the row data. It belongs in object storage, with only a key and metadata in the database. The upload rate is 5 TB / 10<sup>5</sup> s = 50 MB/s on average and 250 MB/s at peak.
+      </p>
+      <p>
+        <strong class="text-[var(--foreground)]">What it decides:</strong> clients upload directly to object storage with short-lived signed URLs, so application servers never carry the bytes. At 1.8 PB a year, storage class and lifecycle rules are a larger line on the bill than the whole database fleet, so retention (Day 19) is a cost decision as much as a compliance one.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Step 5: Cache, Bandwidth and Connections</h4>
+      <ul class="list-disc pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]">Cache.</strong> If 20% of a day's rows are hot, that is 20M × 2 KB = 40 GB, a small replicated cluster. At a 99% hit ratio the databases see 500 reads a second at peak, and at 95% they see 2,500 (Day 16). Size the replicas for the worse case.</li>
+        <li><strong class="text-[var(--foreground)]">Bandwidth.</strong> 50,000 responses × 5 KB = 250 MB/s, about 2 Gbps. It is fine across a load-balancer fleet and too much for one 1 Gbps link.</li>
+        <li><strong class="text-[var(--foreground)]">Connections.</strong> 300 application instances × 10 connections = 3,000, far more than a Postgres primary should hold open. A pooler is required from the first day.</li>
+      </ul>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Step 6: The Latency Budget</h4>
+      <p>
+        Capacity says whether the system survives. A latency budget says whether it meets its target, and it is arithmetic of the same kind. Suppose the target is a p99 of 300 ms for loading an inspection. Write down the hops in order and give each an allowance: 40 ms of network and TLS from the user to the edge, 10 ms through the load balancer and router, 150 ms in the application, and inside that a 2 ms cache read, one 20 ms database query on a miss and a 60 ms call to a permissions service. The total is 200 ms and leaves 100 ms of margin, which a p99 needs, because slow hops do not all occur on the same request and do not all miss it either.
+      </p>
+      <p>
+        Two rules do most of the work. <strong class="text-[var(--foreground)]">Serial hops add</strong>, so every extra service call in the request path spends budget, and the cheapest optimization is often removing a call or making two calls concurrently. <strong class="text-[var(--foreground)]">Parallel fan-out takes the slowest</strong>: a request that waits for 20 shards is as slow as the worst of them, and if each shard is slow 1% of the time, 18% of fan-out requests are slow (1 − 0.99<sup>20</sup>). This is why Day 15 preferred single-shard queries, and why a wide fan-out needs a per-call deadline, a hedged second request or a partial result.
+      </p>
+      <p>
+        Budgets also expose impossible requirements early. A synchronous write to a second continent costs 70 ms or more in each direction by the speed of light alone, so a 100 ms p99 on a globally synchronous write cannot be met, whatever the database. Saying so in the first five minutes, and offering regional writes with asynchronous replication instead, is worth more than any diagram that follows.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">What to Say When You Finish</h4>
+      <p>
+        Summarize in three sentences: which number was comfortable, which one drove the design, and what you would measure to confirm it. Here: "Write rate fits one primary. Storage growth and restore time force time partitioning, cold tiering and about 16 shards by organization. Photos go straight to object storage. I would validate the 2 KB row size and the 10% photo rate first, because the storage plan is sensitive to both." Naming the assumption your design depends on most is the habit that marks senior estimates.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Four Ways Estimates Go Wrong</h4>
+      <ul class="list-disc pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]">Sizing for the average.</strong> Systems fail at peak. Always state the multiplier and why you chose it.</li>
+        <li><strong class="text-[var(--foreground)]">Counting only the payload.</strong> Indexes, replicas, backups, row overhead and free space for maintenance multiply raw data several times.</li>
+        <li><strong class="text-[var(--foreground)]">Stopping at requests per second.</strong> Storage growth, recovery time and connection counts decide as many designs as throughput does.</li>
+        <li><strong class="text-[var(--foreground)]">False precision.</strong> "About 5,000 a second" is the right resolution. A figure such as 4,629 suggests accuracy the inputs do not have and wastes interview minutes.</li>
+      </ul>
+    </div>
+  </section>
+
   <!-- SECTION 3: MONOLITH-TO-HYPERSCALE BRIDGE + 10 PROBES -->
   <section class="space-y-4">
-    <h3 class="section-heading font-bold">3. Translating Full-Stack Experience Into Hyperscale Big Tech Language</h3>
+    <h3 class="section-heading font-bold">4. Translating Full-Stack Experience Into Hyperscale Big Tech Language</h3>
     <div class="measure space-y-3 text-[var(--muted-foreground)]">
       <p>
         If your deepest lived production scars come from full-stack web apps, Rails/Node/C# services, PostgreSQL, Redis, Sidekiq/background queues, and offline-capable PWAs, you already hold 80% of the intuition needed for Big Tech hyperscale design—you simply need to map each single-node primitive cleanly onto its 100K+ QPS distributed counterpart (Figure 20.4) and sharpen your answers to the 10 hardest Part II probes (Table 20.2).
@@ -323,7 +391,7 @@
           </tr>
           <tr>
             <th scope="row">Does <code class="inline-code">N=3, W=2, R=2</code> in Cassandra guarantee linearizable reads?</th>
-            <td data-label="Answer">No—sloppy quorums during partitions, concurrent writes under clock skew, unrolled partial failures, and snapshot-restored nodes all break naive overlap; use Raft/Paxos consensus when strict linearizability is mandatory.</td>
+            <td data-label="Answer">No—concurrent writes under clock skew (last-write-wins), unrolled partial failures, and snapshot-restored nodes all break naive overlap (plus sloppy quorums in Riak and other Dynamo-style stores); use Raft/Paxos consensus, or Cassandra lightweight transactions, when strict linearizability is mandatory.</td>
           </tr>
           <tr>
             <th scope="row">How do you fix a viral celebrity key melting 1 shard of a 64-shard ring?</th>
@@ -334,27 +402,142 @@
             <td data-label="Answer">Embeddings blur exact SKU/invoice/error codes; combine BM25 + dense vector via Reciprocal Rank Fusion (<code class="inline-code">k = 60</code>), enforce pre-filtered SQL ACLs, and cross-encoder rerank the Top-30 into Top-5.</td>
           </tr>
           <tr>
-            <th scope="row">How do you survive a complete <code class="inline-code">us-east-1</code> outage in under 60 seconds?</th>
-            <td data-label="Answer">Static-stability Active-Active cells paired with <code class="inline-code">us-west-2</code> pre-provisioned at &le; 45% baseline utilization, steered by Route 53 ARC data-plane switches with zero reliance on failing-region control planes.</td>
+            <th scope="row">How do you survive a complete <code class="inline-code">us-east-1</code> outage?</th>
+            <td data-label="Answer">Static-stability Active-Active cells paired with <code class="inline-code">us-west-2</code> pre-provisioned at &le; 45% baseline utilization, steered by ARC routing controls (a data-plane switch with no reliance on the failing region's control plane) with low DNS TTLs or Anycast in front. Expect seconds with Anycast and a few minutes of DNS-cache tail without it.</td>
           </tr>
           <tr>
             <th scope="row">How do you honor GDPR deletion across 90 days of immutable S3 backups?</th>
-            <td data-label="Answer">Encrypt PII via per-subject/tenant AES-256-GCM DEKs wrapped by regional KMS CMKs; deleting the DEK (Crypto-Shredding) instantly makes all historical backups unreadable and prevents zombie resurrection.</td>
+            <td data-label="Answer">Encrypt PII via per-subject/tenant AES-256-GCM DEKs wrapped by regional KMS CMKs; destroying every copy of the DEK (Crypto-Shredding, with the key store kept out of the long-retention backups) makes all historical backups unreadable and prevents zombie resurrection.</td>
           </tr>
           <tr>
             <th scope="row">How do you prevent one abusive B2B tenant from crashing a shared worker fleet?</th>
-            <td data-label="Answer">Apply AWS Shuffle Sharding (assigning each tenant a unique random pair of workers out of 8–16) plus per-tenant rate limits and dedicated-cell migration for whale accounts.</td>
+            <td data-label="Answer">Apply AWS Shuffle Sharding (assigning each tenant a random pair of workers out of 8–16) plus per-tenant rate limits and dedicated-cell migration for whale accounts.</td>
           </tr>
         </tbody>
       </table>
     </div>
   </section>
 
+  <!-- SECTION: DECISION MAP -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">5. From Symptom to Primitive: A Decision Map, and Twelve Statements Worth Getting Exactly Right</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        The ladder in Figure 20.1 is ordered by traffic. Real systems, and interview follow-ups, arrive as symptoms. Table 20.3 maps the symptom to the first thing to check and then to the Part II tool. The middle column matters most: every tool here adds cost, and the check often shows that a cheaper fix exists.
+      </p>
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="tbl-20-map" class="table-wrapper">
+      <table class="book-table">
+        <caption id="tbl-20-map">Table 20.3. Symptom, first check and Part II primitive.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Symptom</th>
+            <th scope="col">Check First</th>
+            <th scope="col">Then Reach For</th>
+            <th scope="col">Day</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Primary CPU saturated by reads</th>
+            <td data-label="Check First">Slow-query log, missing indexes, N+1 patterns</td>
+            <td data-label="Then Reach For">Read replicas with a read-your-writes router; a cache</td>
+            <td data-label="Day">13, 16</td>
+          </tr>
+          <tr>
+            <th scope="row">Users do not see their own edits</th>
+            <td data-label="Check First">Which reads go to replicas, and current replay lag</td>
+            <td data-label="Then Reach For">LSN watermark, or a short wait on the replica</td>
+            <td data-label="Day">13</td>
+          </tr>
+          <tr>
+            <th scope="row">Write I/O saturated after tuning</th>
+            <td data-label="Check First">Batching, index count, bloat, large transactions</td>
+            <td data-label="Then Reach For">Time partitioning, then sharding on a compound key; an LSM engine for append-heavy data</td>
+            <td data-label="Day">11, 15</td>
+          </tr>
+          <tr>
+            <th scope="row">One shard hot, the rest idle</th>
+            <td data-label="Check First">Per-key sampling to name the key</td>
+            <td data-label="Then Reach For">Local cache and salting for the key; a dedicated shard for a large tenant</td>
+            <td data-label="Day">15, 16</td>
+          </tr>
+          <tr>
+            <th scope="row">Database overload when a cache key expires or a cache node restarts</th>
+            <td data-label="Check First">Miss ratio and concurrent identical queries</td>
+            <td data-label="Then Reach For">Request coalescing, early refresh, jittered TTLs, a cap on concurrent fills</td>
+            <td data-label="Day">16</td>
+          </tr>
+          <tr>
+            <th scope="row">Offline edits overwrite each other</th>
+            <td data-label="Check First">Whether conflicts are on the same field or different fields</td>
+            <td data-label="Then Reach For">Field-level merge with hybrid logical clocks; conflict avoidance by ownership</td>
+            <td data-label="Day">14</td>
+          </tr>
+          <tr>
+            <th scope="row">Search misses exact codes, or returns another tenant's data</th>
+            <td data-label="Check First">Tokenization of identifier fields; where the access filter runs</td>
+            <td data-label="Then Reach For">Hybrid retrieval with rank fusion; filtering inside the index</td>
+            <td data-label="Day">17</td>
+          </tr>
+          <tr>
+            <th scope="row">High tail latency with idle CPUs</th>
+            <td data-label="Check First">Cache-miss and lock-contention profiles</td>
+            <td data-label="Then Reach For">Data layout, false-sharing fixes, fewer syscalls</td>
+            <td data-label="Day">12</td>
+          </tr>
+          <tr>
+            <th scope="row">One bad deploy or tenant affects everyone</th>
+            <td data-label="Check First">What is shared by all customers</td>
+            <td data-label="Then Reach For">Cells with staged rollout; shuffle sharding; per-tenant limits</td>
+            <td data-label="Day">18</td>
+          </tr>
+          <tr>
+            <th scope="row">A region is lost</th>
+            <td data-label="Check First">Whether recovery needs any control-plane action</td>
+            <td data-label="Then Reach For">Pre-provisioned capacity, data-plane failover, rehearsed evacuation</td>
+            <td data-label="Day">18</td>
+          </tr>
+          <tr>
+            <th scope="row">A deletion or residency requirement</th>
+            <td data-label="Check First">Where personal data actually flows, including logs and vendors</td>
+            <td data-label="Then Reach For">Jurisdiction-pinned cells, envelope encryption, a deletion pipeline</td>
+            <td data-label="Day">19</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Twelve Statements Worth Getting Exactly Right</h4>
+      <p>
+        Each of the following replaces a widely repeated version that is slightly wrong. Interviewers who know the systems listen for the difference, and the precise version is no harder to say.
+      </p>
+      <ol class="list-decimal pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]">The Dynamo paper is leaderless; the DynamoDB service is not.</strong> DynamoDB elects a leader per partition with Multi-Paxos (Day 14).</li>
+        <li><strong class="text-[var(--foreground)]">Aurora does not use Raft.</strong> It writes to a storage quorum, four of six copies, and fences old writers with epochs (Day 13).</li>
+        <li><strong class="text-[var(--foreground)]">W + R > N gives overlap, not linearizability.</strong> Concurrent writes, partial failures and restored nodes all break it (Day 14).</li>
+        <li><strong class="text-[var(--foreground)]">When the synchronous standby is lost, Postgres waits and MySQL semisynchronous replication falls back to asynchronous.</strong> One keeps durability, the other availability (Day 13).</li>
+        <li><strong class="text-[var(--foreground)]">Virtual nodes balance keys, not load.</strong> A hot key still lands on one node, and per-node variance shrinks only as about one over the square root of the vnode count (Day 15).</li>
+        <li><strong class="text-[var(--foreground)]">Vitess keeps lookup vindexes consistent synchronously; DynamoDB global secondary indexes are eventually consistent.</strong> "Global index" does not imply either (Day 15).</li>
+        <li><strong class="text-[var(--foreground)]">Postgres ts_rank is not BM25.</strong> It uses no corpus statistics (Day 17).</li>
+        <li><strong class="text-[var(--foreground)]">pgvector filters after the index scan.</strong> Iterative scans resume the scan up to a limit, and they do not make it a pre-filter (Day 17).</li>
+        <li><strong class="text-[var(--foreground)]">Shuffle-shard combinations are not unique per tenant.</strong> Isolation is probabilistic and depends on client retries (Day 18).</li>
+        <li><strong class="text-[var(--foreground)]">A data-plane failover switch still takes effect through DNS</strong> unless Anycast is in front, so plan for the cache tail (Day 18).</li>
+        <li><strong class="text-[var(--foreground)]">GDPR restricts transfers outside the EEA; it does not forbid them.</strong> Contracts are usually what require EU-only processing (Day 19).</li>
+        <li><strong class="text-[var(--foreground)]">Crypto-shredding works only if no copy of the key survives</strong>, including in the backups it is meant to neutralize (Day 19).</li>
+      </ol>
+      <p>
+        If one of these surprised you, reread that day's section before moving on. Part III builds directly on the first four.
+      </p>
+    </div>
+  </section>
+
   <!-- SECTION 4: 20% CODING BLOCK -->
   <section class="space-y-5 pt-4 border-t border-[var(--border)]">
     <div class="measure space-y-2">
-      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~8 Minutes</p>
-      <h3 class="section-heading font-bold">4. Monotonic Stack Capstone: Left &amp; Right Smaller Boundaries (<code class="inline-code">Largest Rectangle in Histogram</code>, LC #84)</h3>
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~12 Minutes</p>
+      <h3 class="section-heading font-bold">6. Monotonic Stack Capstone: Left &amp; Right Smaller Boundaries (<code class="inline-code">Largest Rectangle in Histogram</code>, LC #84)</h3>
       <p class="text-[var(--muted-foreground)]">
         Yesterday you used a monotonic stack to find the <em>Next Greater</em> element on one side (LC #739). Today's iconic hard capstone—<strong class="text-[var(--foreground)]">Largest Rectangle in Histogram (LC #84)</strong>—uses a <strong class="text-[var(--foreground)]">Monotonic Increasing Stack</strong> to find BOTH the <em>Previous Smaller</em> AND <em>Next Smaller</em> boundaries for every bar in a single <code class="inline-code">O(n)</code> pass!
       </p>
@@ -366,6 +549,15 @@
         <li>Its exact <strong class="inline-code">left boundary</strong> (first shorter-or-equal bar to the left) is the new <code class="inline-code">stack[-1]</code> (or <code class="inline-code">-1</code> if the stack is now empty)!</li>
         <li>Therefore <code class="inline-code">width = i - left_bound - 1</code>, and <code class="inline-code">area = heights[top] * width</code>! Appending one virtual <code class="inline-code">0</code> height sentinel at the end flushes every remaining bar off the stack automatically with zero duplicated post-loop code.</li>
       </ul>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">Why one pass is enough.</strong> Every rectangle that could be the answer is limited by its shortest bar, so it is enough to ask, for each bar, how far a rectangle of exactly that height can stretch. That is the distance between the nearest shorter bar on each side. The brute-force version scans outward from every bar and costs O(n²). The stack finds both boundaries at the moment a bar is popped, and each bar is pushed and popped once.
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">The equal-heights subtlety.</strong> The loop pops only when the top is strictly taller than the incoming bar, so equal bars stack up. When they are finally popped, the later one computes a width that stops at its equal neighbour, which is too narrow. That is harmless: the earliest of the equal bars is popped last and computes the full width, and the maximum keeps the right answer. Interviewers ask about this case to see whether you can reason about your own code.
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">The follow-up:</strong> the largest rectangle of ones in a binary matrix (LC #85). Treat each row as the ground line of a histogram, where a column's height is the count of consecutive ones ending at that row. Update the heights row by row and run today's function on each, for O(rows × columns) in total. Recognizing a hard problem as a known one applied repeatedly is what this pattern is meant to build.
+      </p>
     </div>
 
     <div>
@@ -467,12 +659,14 @@
 
   <!-- SECTION 5: RAPID RETENTION CHECK -->
   <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
-    <h3 class="section-heading font-bold">5. 3-Minute Rapid Retention Check (Part II Milestone)</h3>
+    <h3 class="section-heading font-bold">7. 3-Minute Rapid Retention Check (Part II Milestone)</h3>
     <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">A 10M DAU service handles 20M 1-KB writes/day. Does it need database sharding immediately?</strong> No! <code class="inline-code">20M / 10<sup>5</sup> = 200 avg W/s</code> (~1K peak W/s) fits easily on a single semi-sync Postgres primary—the real engineering focus is archiving the 7.3 TB/yr growth cleanly to S3 cold storage.</li>
       <li><strong class="text-[var(--foreground)]">What single metric signals it is time to upgrade from Stage 2 (Read Replicas + Cache) to Stage 3 (Write Sharding)?</strong> Sustained primary write CPU/IOPS saturation (&gt; 70% peak) or WAL replay lag that persists even after query tuning, UUIDv7 keys, and offloading cold/analytical tables.</li>
-      <li><strong class="text-[var(--foreground)]">Why does combining AWS Cells + Envelope Encryption solve BOTH global blast radius AND GDPR sovereignty cleanly?</strong> Cells cap regional failure blast radius to <code class="inline-code">1/N</code> inside legal jurisdictions (EU-only pairs), while per-tenant KMS DEKs guarantee cryptographic isolation and instant backup-wide erasure.</li>
+      <li><strong class="text-[var(--foreground)]">Why does combining AWS Cells + Envelope Encryption solve BOTH global blast radius AND GDPR sovereignty cleanly?</strong> Cells cap regional failure blast radius to <code class="inline-code">1/N</code> inside legal jurisdictions (EU-only pairs), while per-tenant KMS DEKs guarantee cryptographic isolation and backup-wide erasure by destroying the key.</li>
       <li><strong class="text-[var(--foreground)]">In LC #84, what happens if you forget to flush the monotonic stack with a trailing <code class="inline-code">0</code> sentinel?</strong> Any bar that never encounters a shorter bar to its right (like an ascending histogram <code class="inline-code">[1, 2, 3, 4]</code>) never pops and its rectangle area is never evaluated!</li>
+      <li><strong class="text-[var(--foreground)]">A system takes 5,000 writes a second, well within one primary, yet the design shards it into 16. What justifies that?</strong> Data size and recovery time. Ninety days of hot data is about 27 TB, which takes around 15 hours to restore at 500 MB/s. At 2 TB a shard, a restore takes about an hour and a failure touches one sixteenth of customers.</li>
+      <li><strong class="text-[var(--foreground)]">State precisely how DynamoDB and the Dynamo paper differ in replication.</strong> The 2007 Dynamo design is leaderless with tunable quorums and application-level conflict handling. The DynamoDB service elects a leader for each partition with Multi-Paxos, and the leader orders writes.</li>
     </ol>
   </section>
 
