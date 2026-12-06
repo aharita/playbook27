@@ -1,14 +1,14 @@
-<article id="day-11" tabindex="-1" data-part="2" data-nav="Day 11 · Storage Engines, MVCC &amp; Vector ANN" data-time="~30 min (21m read · 9m code)" class="space-y-10">
+<article id="day-11" tabindex="-1" data-part="2" data-nav="Day 11 · Storage Engines, MVCC &amp; Vector ANN" data-time="~55 min (44m read · 10m code)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 11 of 90 · Part II: Storage, Replication, Sharding &amp; Systems · ~21 min reading + ~9 min coding (~30 min total)</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 11 of 90 · Part II: Storage, Replication, Sharding &amp; Systems · ~44 min reading + ~10 min coding (~55 min total)</p>
     <h2 class="day-heading font-bold">Storage Engines (B-Trees vs. LSM-Trees), Disaggregated S3 Storage, Postgres MVCC &amp; Vector ANN</h2>
     <p class="text-[var(--muted-foreground)]">
-      Look beneath SQL queries and ORMs into the bytes on NVMe and S3: compare B-Tree and LSM-Tree write/read/space amplification (updated for <em>DDIA 2nd Ed., 2026</em>), master PostgreSQL MVCC dead-tuple bloat and autovacuum, choose between <code class="inline-code">pgvector</code> HNSW and <code class="inline-code">pgvectorscale</code> StreamingDiskANN, and finish with two-pointer water trapping.
+      Look beneath SQL queries and ORMs into the bytes on NVMe and S3: compare B-Tree and LSM-Tree write/read/space amplification (updated for <em>DDIA 2nd Ed.</em>), master PostgreSQL MVCC dead-tuple bloat and autovacuum, choose between <code class="inline-code">pgvector</code> HNSW and <code class="inline-code">pgvectorscale</code> StreamingDiskANN, and finish with two-pointer water trapping.
     </p>
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~21 Min Reading / ~9 Min Coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~44 Min Reading / ~10 Min Coding</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">B-Trees optimize predictable reads; LSM-Trees optimize high-throughput writes:</strong> B-Trees mutate fixed 8–16 KB pages in place (great p99 reads, high random-write amplification); LSM-Trees batch sequential appends into SSTables (blazing writes, background compaction spikes).</li>
       <li><strong class="text-[var(--foreground)]">Cloud storage is now disaggregated (DDIA 2nd Ed.):</strong> Modern engines (Aurora, Neon, Snowflake, Iceberg) separate stateless compute from durable S3/page-server storage, enabling elastic scaling and copy-on-write database branching.</li>
@@ -31,7 +31,7 @@
       The catch is <strong class="text-[var(--foreground)]">write amplification</strong>. Updating a single 20-byte status flag forces the engine to append the change to the Write-Ahead Log (WAL) for crash durability <em>and</em> eventually flush an entire modified 8 KB or 16 KB dirty page back to random disk offsets (plus double-write buffers or full-page writes after checkpoints to prevent torn pages). Under massive random-key write storms—such as UUIDv4 primary keys inserting randomly across the entire tree—B-Tree pages constantly split at 50% fill factor, fragmenting cache locality and saturating SSD write endurance. <em>Immediate production takeaway:</em> use time-ordered IDs (UUIDv7, ULID, or Snowflake) for B-Tree primary keys so inserts append sequentially to the rightmost hot leaf page!
     </p>
     <p>
-      <strong class="text-[var(--foreground)]">LSM-Trees — Log-Structured Merge-Trees (RocksDB, Cassandra, ScyllaDB, DynamoDB storage nodes, ClickHouse MergeTree).</strong> An LSM-Tree refuses to overwrite disk pages in place. Incoming writes append straight to a sequential WAL and an in-memory sorted structure called a <strong class="text-[var(--foreground)]">MemTable</strong> (usually a skip list or red-black tree). Once the MemTable hits ~64 MB, the engine freezes it and flushes it sequentially to disk as an immutable sorted file called an <strong class="inline-code">SSTable</strong> (Sorted String Table). Background threads continuously merge overlapping SSTables across tiered levels (<code class="inline-code">L0 &rarr; L1 &rarr; L2</code>) in a process called <strong class="text-[var(--foreground)]">Compaction</strong>, discarding overwritten versions and tombstones.
+      <strong class="text-[var(--foreground)]">LSM-Trees — Log-Structured Merge-Trees (RocksDB, Cassandra, ScyllaDB, HBase/Bigtable, ClickHouse MergeTree).</strong> An LSM-Tree refuses to overwrite disk pages in place. Incoming writes append straight to a sequential WAL and an in-memory sorted structure called a <strong class="text-[var(--foreground)]">MemTable</strong> (usually a skip list or red-black tree). Once the MemTable hits ~64 MB, the engine freezes it and flushes it sequentially to disk as an immutable sorted file called an <strong class="inline-code">SSTable</strong> (Sorted String Table). Background threads continuously merge overlapping SSTables across tiered levels (<code class="inline-code">L0 &rarr; L1 &rarr; L2</code>) in a process called <strong class="text-[var(--foreground)]">Compaction</strong>, discarding overwritten versions and tombstones.
     </p>
     <p>
       Because every disk write is sequential and batch-compressed, LSM-Trees sustain dramatically higher write throughput and better compression (~2–3&times; smaller on disk) than B-Trees. The trade-off hits on <strong class="text-[var(--foreground)]">reads and tail latency</strong>: reading a key that does not exist could force checking the MemTable and every SSTable level unless accelerated by per-SSTable <strong class="text-[var(--foreground)]">Bloom Filters</strong> (tiny bit arrays that definitively say <em>"key is NOT in this file"</em> with zero false negatives). Worse, if background compaction falls behind heavy write bursts on NVMe, it saturates disk bandwidth and causes brutal p99 latency spikes ("compaction storms")—or even write stalls.
@@ -165,11 +165,78 @@
     </div>
   </section>
 
+  <!-- SECTION: AMPLIFICATION AND DURABILITY -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">2. Amplification by the Numbers, and What "Durable" Actually Costs</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        "LSM-trees are write-optimized" is the answer every candidate gives. The follow-up is "by how much, and what do you pay?", and it has a numerical answer. Three ratios describe any storage engine. <strong class="text-[var(--foreground)]">Write amplification</strong> is bytes written to the device divided by bytes the application wrote. <strong class="text-[var(--foreground)]">Read amplification</strong> is the number of places a lookup must check. <strong class="text-[var(--foreground)]">Space amplification</strong> is bytes on disk divided by bytes of live data.
+      </p>
+      <p>
+        For a B-tree the write cost is easy to see. Changing a 100-byte row dirties an 8 KB page, and that page is eventually written out whole: 80 times the logical change, before counting the log record and the full-page image that Postgres logs the first time a page is touched after a checkpoint. If many changes land on the same page between flushes they share one write, which is why sequential keys behave so much better than random ones.
+      </p>
+      <p>
+        For an LSM-tree the cost comes from compaction, and it depends on which strategy the engine uses.
+      </p>
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="t11a-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t11a-cap">Table 11.2. The two compaction strategies and what each one costs.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Strategy</th>
+            <th scope="col">How it merges</th>
+            <th scope="col">Write amplification</th>
+            <th scope="col">Read and space cost</th>
+            <th scope="col">Typical use</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Leveled</th>
+            <td data-label="How it merges">Each level is one sorted run about 10&times; larger than the one above. A file moving down is merged with the overlapping files below it.</td>
+            <td data-label="Write amplification">High: each byte is rewritten roughly 10 times per level, often 10–30&times; in total</td>
+            <td data-label="Read and space cost">Low: about one file per level to check; around 1.1&times; space</td>
+            <td data-label="Typical use">Read-heavy and space-sensitive workloads. RocksDB default.</td>
+          </tr>
+          <tr>
+            <th scope="row">Size-tiered</th>
+            <td data-label="How it merges">Files of similar size are merged into one larger file. Several overlapping runs exist at each tier.</td>
+            <td data-label="Write amplification">Low: each byte is rewritten about once per tier</td>
+            <td data-label="Read and space cost">Higher: several runs per tier to check; a big merge can briefly need double the space</td>
+            <td data-label="Typical use">Write-heavy ingestion. Cassandra default.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        In RocksDB the level size ratio is the option <code class="inline-code">max_bytes_for_level_multiplier</code>, 10 by default. With a 64 MB memtable and that ratio, about five levels hold a terabyte, so in the worst case a byte is rewritten on the order of fifty times before it reaches the bottom. Measured figures are lower because not every file overlaps, but 10–30&times; is a normal operating range. The point to make in an interview is that an LSM-tree does not write less. It converts random writes into sequential ones and defers the cost to background threads, which is a good trade until those threads cannot keep up.
+      </p>
+      <p>
+        <strong class="text-[var(--foreground)]">Bloom filters</strong> are what keep read amplification tolerable. Each SSTable carries a bit array that answers "is this key possibly here?". At 10 bits per key the false-positive rate is about 1%, so a lookup for a missing key skips roughly 99 out of 100 files without touching disk. The cost is memory, about 1.2 GB per billion keys, and the filter gives no help to range scans, which must still merge every overlapping run.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">The Write Path Under Every Engine: Log First</h4>
+      <p>
+        Both families make a write durable the same way: append a record to a <strong class="text-[var(--foreground)]">write-ahead log</strong> and force it to stable storage with <code class="inline-code">fsync</code> before acknowledging the commit. Data pages or SSTables are written later. After a crash the engine replays the log from the last checkpoint. Four consequences are worth knowing.
+      </p>
+      <ul class="list-disc pl-5 space-y-1.5">
+        <li><strong class="text-[var(--foreground)]">fsync is the commit bottleneck.</strong> A flush takes from tens of microseconds on enterprise NVMe to milliseconds on network storage. Engines therefore use <strong class="text-[var(--foreground)]">group commit</strong>: transactions that arrive during one flush share the next one, so throughput rises under concurrency instead of collapsing.</li>
+        <li><strong class="text-[var(--foreground)]">Durability is tunable, and the default is the safe one.</strong> Postgres with <code class="inline-code">synchronous_commit = off</code> acknowledges before the flush. A crash can lose the last fraction of a second of commits, but the database stays consistent. That is a reasonable choice for click-stream events and the wrong one for a ledger.</li>
+        <li><strong class="text-[var(--foreground)]">Checkpoints bound recovery time and cause I/O bursts.</strong> A checkpoint writes all dirty pages so that older log can be discarded. Postgres spreads this work over the checkpoint interval, but a checkpoint forced early by a burst of writes shows up as a latency spike. The LSM equivalent is the memtable flush.</li>
+        <li><strong class="text-[var(--foreground)]">Torn pages need protection.</strong> A crash in the middle of an 8 KB write can leave half a page. Postgres logs a full image of each page on its first change after a checkpoint; InnoDB writes pages twice through its doublewrite buffer. Either way, write volume rises just after each checkpoint.</li>
+      </ul>
+      <p>
+        When someone claims a benchmark of a million writes a second, the first question is whether <code class="inline-code">fsync</code> was on and how many clients shared each flush. The second is how long the test ran, since an LSM-tree looks fastest before compaction debt comes due.
+      </p>
+    </div>
+  </section>
+
   <!-- SECTION 2 -->
   <section class="measure space-y-4 text-[var(--muted-foreground)]">
-    <h3 class="section-heading font-bold text-[var(--foreground)]">2. DDIA 2nd Edition Shift: Disaggregated Compute &amp; Cloud Object Storage (S3)</h3>
+    <h3 class="section-heading font-bold text-[var(--foreground)]">3. DDIA 2nd Edition Shift: Disaggregated Compute &amp; Cloud Object Storage (S3)</h3>
     <p>
-      In the first edition of <em>Designing Data-Intensive Applications</em> (2017), storage engines were analyzed primarily around local disks attached directly to database servers. One of the biggest architectural themes in the <strong class="text-[var(--foreground)]">2026 Second Edition (Kleppmann &amp; Riccomini)</strong> is that <strong class="text-[var(--foreground)]">cloud object storage (AWS S3, GCS, Azure Blob) and disaggregated log-structured storage have fundamentally changed how modern databases scale</strong>.
+      In the first edition of <em>Designing Data-Intensive Applications</em> (2017), storage engines were analyzed primarily around local disks attached directly to database servers. One of the biggest architectural themes in the <strong class="text-[var(--foreground)]">Second Edition (Kleppmann &amp; Riccomini)</strong> is that <strong class="text-[var(--foreground)]">cloud object storage (AWS S3, GCS, Azure Blob) and disaggregated log-structured storage have fundamentally changed how modern databases scale</strong>.
     </p>
     <p>
       In a classic single-box Postgres deployment, compute (CPU/RAM) and storage (attached EBS volume) are tightly welded together. Adding a read replica requires copying terabytes of disk blocks over the network; vertically scaling CPU requires rebooting the node; and spinning up an isolated staging clone of a 4 TB production database takes hours and doubles your storage bill.
@@ -254,9 +321,31 @@
     <figcaption><strong>Figure 11.2.</strong> Separating stateless compute from shared log-structured storage unlocks elastic scaling for bursty AI/search workloads and zero-copy branching—at the cost of a small network hop on cold cache misses.</figcaption>
   </figure>
 
+  <!-- SECTION: COLUMNAR INTERNALS -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">4. Why Column Stores Scan Billions of Rows: Parquet and Iceberg Internals</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Table 11.1 lists a third family, and object storage is where it lives. The reason an analytical engine can scan a billion rows in a second while Postgres cannot comes down to four mechanisms, all of which follow from storing each column separately.
+      </p>
+      <ul class="list-disc pl-5 space-y-1.5">
+        <li><strong class="text-[var(--foreground)]">Read only what the query names.</strong> A query that sums one column out of fifty reads about 2% of the bytes. A row store has to read every row in full.</li>
+        <li><strong class="text-[var(--foreground)]">Compress values that resemble each other.</strong> A column of country codes has a few hundred distinct values. Dictionary encoding replaces each with a small integer, and run-length encoding collapses repeats. Ratios of 5–10&times; are common, and less data read means less time.</li>
+        <li><strong class="text-[var(--foreground)]">Skip data using statistics.</strong> A Parquet file is divided into row groups, and each stores the minimum and maximum of every column. A filter such as <code class="inline-code">event_date = '2026-11-30'</code> lets the reader discard whole row groups without decompressing them. Sorting or partitioning the data on the filter column is what makes this effective.</li>
+        <li><strong class="text-[var(--foreground)]">Process a batch at a time.</strong> Engines run each operator over arrays of a few thousand values, which keeps data in CPU cache and lets the compiler use SIMD instructions. Day 12 explains why that matters.</li>
+      </ul>
+      <p>
+        The price is paid on writes. A Parquet file is immutable, so changing one row means rewriting a file, and a point lookup has to open and decode a large block to return one value. Column stores are built for bulk loads and wide scans, not for single-row transactions.
+      </p>
+      <p>
+        <strong class="text-[var(--foreground)]">Apache Iceberg</strong> adds a table abstraction over those immutable files. A table is a tree of metadata: a snapshot points to manifest files, and each manifest lists data files with their partition values and column statistics. A commit writes new files and then swaps one pointer to a new snapshot atomically. Three properties follow. Readers see a consistent snapshot while writers work, old snapshots allow time travel and rollback, and planning a query reads metadata instead of listing millions of objects. The operational burden is the one named in the table: streaming ingestion produces many small files, and a compaction job has to keep merging them and expiring old snapshots.
+      </p>
+    </div>
+  </section>
+
   <!-- SECTION 3 -->
   <section class="measure space-y-4 text-[var(--muted-foreground)]">
-    <h3 class="section-heading font-bold text-[var(--foreground)]">3. PostgreSQL Under the Hood: MVCC Dead Tuples, Bloat &amp; Autovacuum</h3>
+    <h3 class="section-heading font-bold text-[var(--foreground)]">5. PostgreSQL Under the Hood: MVCC Dead Tuples, Bloat &amp; Autovacuum</h3>
     <p>
       Many production SaaS architectures rely heavily on PostgreSQL—and in Big Tech interviews, being able to explain <em>why a Postgres table slows down 10&times; under high update churn despite having the right indexes</em> instantly signals deep operational ownership.
     </p>
@@ -321,9 +410,40 @@
     <figcaption><strong>Figure 11.3.</strong> Standard <code class="inline-code">VACUUM</code> marks dead space reusable inside Postgres without blocking traffic; never run <code class="inline-code">VACUUM FULL</code> in production (it takes an <code class="inline-code">ACCESS EXCLUSIVE</code> lock)—use <code class="inline-code">pg_repack</code> or <code class="inline-code">REINDEX INDEX CONCURRENTLY</code> instead.</figcaption>
   </figure>
 
+  <!-- SECTION: POSTGRES MAINTENANCE IN PRACTICE -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">6. Keeping Postgres Healthy: HOT Updates, the Visibility Map and What to Monitor</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Knowing that dead tuples exist is the junior answer. The senior answer explains the mechanisms Postgres already has for limiting the damage and names the numbers to watch.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">HOT Updates and Fillfactor</h4>
+      <p>
+        An ordinary update writes a new row version and a new entry in <strong class="text-[var(--foreground)]">every</strong> index on the table, even when no indexed column changed. A <strong class="text-[var(--foreground)]">heap-only tuple (HOT)</strong> update avoids the index writes. It applies when two conditions hold: the update changes no column that an index references, and the page holding the old version has room for the new one. The new version is chained to the old one inside the page, the indexes keep pointing at the original slot, and the dead version can be cleaned up by any later query that visits the page, without waiting for vacuum.
+      </p>
+      <p>
+        Two design choices follow. Do not index a column that changes on every update, such as <code class="inline-code">updated_at</code> or a counter, because a single such index disables HOT for that table. And for tables with heavy updates, lower the <code class="inline-code">fillfactor</code> from the default of 100 to around 85–90, which leaves free space in every page for new versions. You can check the result in <code class="inline-code">pg_stat_user_tables</code>, where <code class="inline-code">n_tup_hot_upd</code> divided by <code class="inline-code">n_tup_upd</code> is the HOT ratio.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">The Visibility Map and Index-Only Scans</h4>
+      <p>
+        Vacuum also maintains the <strong class="text-[var(--foreground)]">visibility map</strong>, which holds two bits per page: one saying that every row on the page is visible to all transactions, and one saying they are all frozen. It has two effects that reach beyond cleanup. Later vacuums skip pages marked all-visible, which makes vacuum cheap on tables that are mostly static. And an <strong class="text-[var(--foreground)]">index-only scan</strong> can answer a query from the index alone only for pages marked all-visible, because the index does not record which transactions can see a row. A table that is not vacuumed often enough therefore loses its index-only scans, and a query plan that looked ideal degrades into heap fetches.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Four Numbers to Put on a Dashboard</h4>
+      <ul class="list-disc pl-5 space-y-1.5">
+        <li><strong class="text-[var(--foreground)]">Dead tuples per table</strong> (<code class="inline-code">n_dead_tup</code> against <code class="inline-code">n_live_tup</code>) and the time since <code class="inline-code">last_autovacuum</code>. A rising count with a stale timestamp means vacuum is blocked or too slow.</li>
+        <li><strong class="text-[var(--foreground)]">The oldest open transaction</strong>, from <code class="inline-code">pg_stat_activity</code>. Vacuum cannot remove any version that this transaction might still need, so one forgotten session holds back cleanup for the whole database. Replication slots and prepared transactions can hold it back in the same way.</li>
+        <li><strong class="text-[var(--foreground)]">Transaction ID age</strong> (<code class="inline-code">age(datfrozenxid)</code>). Autovacuum starts a forced anti-wraparound pass at 200 million by default. Alert long before the two-billion limit, since the server stops accepting writes shortly before reaching it.</li>
+        <li><strong class="text-[var(--foreground)]">Autovacuum workers in use.</strong> If all workers are busy all the time, vacuum is the bottleneck and its cost limit should be raised.</li>
+      </ul>
+      <p>
+        Recent releases have softened several of these edges, which is worth knowing if the interviewer runs a current version. Postgres now has <code class="inline-code">autovacuum_vacuum_max_threshold</code>, which caps the number of dead rows that can accumulate before autovacuum starts at 100 million, so a multi-billion-row table no longer waits for 20% of itself. It also ships a built-in <code class="inline-code">uuidv7()</code> function, which removes the need for an extension to get time-ordered keys. The default scale factor is still 0.2, so the per-table override in Listing 11.1 remains the right fix for large, busy tables.
+      </p>
+    </div>
+  </section>
+
   <!-- SECTION 4 -->
   <section class="space-y-4">
-    <h3 class="section-heading font-bold">4. Vector ANN Indexes Inside Postgres: <code class="inline-code">pgvector</code> HNSW vs. <code class="inline-code">pgvectorscale</code> DiskANN</h3>
+    <h3 class="section-heading font-bold">7. Vector ANN Indexes Inside Postgres: <code class="inline-code">pgvector</code> HNSW vs. <code class="inline-code">pgvectorscale</code> DiskANN</h3>
     <div class="measure space-y-3 text-[var(--muted-foreground)]">
       <p>
         Modern AI-powered platforms must index high-dimensional embeddings (typically 768–1,536 floats per document chunk) alongside relational tenant ACLs and metadata. Exact brute-force cosine similarity scans <code class="inline-code">O(N &times; D)</code> floats—unusable past ~100K rows. Production engines rely on <strong class="text-[var(--foreground)]">Approximate Nearest Neighbor (ANN)</strong> graph indexes that trade 1–3% recall for 100–500&times; faster queries.
@@ -397,7 +517,7 @@
 
     <div tabindex="0" role="region" aria-labelledby="t112-cap" class="table-wrapper">
       <table class="book-table">
-        <caption id="t112-cap">Table 11.2. Production Vector Index Selection Matrix (2026 Benchmarks &amp; Operational Fit).</caption>
+        <caption id="t112-cap">Table 11.3. Production Vector Index Selection Matrix (2026 Benchmarks &amp; Operational Fit).</caption>
         <thead>
           <tr>
             <th scope="col">Engine / Index</th>
@@ -453,21 +573,62 @@ CREATE INDEX CONCURRENTLY idx_chunks_emb_hnsw
   ON document_chunks USING hnsw (embedding halfvec_cosine_ops)
   WITH (m = 16, ef_construction = 128);
 
--- 3. Enable iterative scans per query so strict tenant WHERE clauses never return too few hits
-SET LOCAL hnsw.iterative_scan = relaxed_order;</code></pre>
+-- 3. At query time, inside the same transaction as the search, enable iterative scans so a strict
+--    tenant WHERE clause keeps scanning until LIMIT is filled (or hnsw.max_scan_tuples is reached)
+BEGIN;
+SET LOCAL hnsw.iterative_scan = relaxed_order;
+SELECT id, content FROM document_chunks
+ WHERE org_id = $1 ORDER BY embedding &lt;=&gt; $2 LIMIT 10;
+COMMIT;</code></pre>
+    </div>
+  </section>
+
+  <!-- SECTION: HNSW PARAMETERS AND SIZING -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">8. Tuning and Sizing a Vector Index: Parameters, Memory Arithmetic and Filtered Search</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Listing 11.1 sets <code class="inline-code">m = 16</code> and <code class="inline-code">ef_construction = 128</code> without saying why. An HNSW index has three parameters, and each trades one resource for another.
+      </p>
+      <ul class="list-disc pl-5 space-y-1.5">
+        <li><code class="inline-code">m</code> is the maximum number of connections per node in each layer (16 by default in pgvector). More connections improve recall and make the index larger and slower to build.</li>
+        <li><code class="inline-code">ef_construction</code> is the size of the candidate list used while building (64 by default). A higher value builds a better graph and takes longer. It does not change index size.</li>
+        <li><code class="inline-code">hnsw.ef_search</code> is the size of the candidate list at query time. It is the only one of the three you can change per query, and it is the main dial between recall and latency.</li>
+      </ul>
+      <p>
+        <strong class="text-[var(--foreground)]">Recall</strong> is the share of the true nearest neighbours that the index returns. Measure it instead of assuming it: take a few hundred real queries, compute the exact top 10 with a sequential scan, and compare with the index's answer. Then raise <code class="inline-code">ef_search</code> until recall meets the product's need, typically 95–99%, and read off the latency. Repeat the measurement when the data distribution changes, because recall is a property of the data and the index together.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Sizing: Will It Fit in Memory?</h4>
+      <p>
+        The cliff in Figure 11.4 can be predicted with arithmetic. A 1,536-dimension vector stored as <code class="inline-code">halfvec</code> takes 2 bytes per dimension, about 3 KB. Ten million of them are roughly 31 GB. The graph adds a few hundred bytes per vector for neighbour lists, another 2–3 GB. That fits in a 64 GB machine with room for the rest of the database. At 25 million vectors the same index needs about 80 GB, the operating system starts evicting graph pages, and each hop of a search can become a disk read. Because a search touches hundreds of scattered nodes, latency degrades by an order of magnitude and does so abruptly.
+      </p>
+      <p>
+        The options at that point are the ones a quantized or disk-based index packages for you. Reduce dimensions if the embedding model supports shortened vectors. Quantize, keeping a compressed copy in memory for the search and re-ranking a short list with full vectors. Or move to an index designed for SSD, where each node's neighbours sit together on disk so that a hop costs one read.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Filtered Search</h4>
+      <p>
+        Almost every production query has a filter, such as a tenant, a date range or a permission. An approximate index handles this badly by default, since it finds the nearest vectors first and applies the filter afterwards. If the tenant owns 0.1% of rows, the top 40 candidates probably contain none of them. There are three remedies. <strong class="text-[var(--foreground)]">Iterative scanning</strong>, available in pgvector since version 0.8, keeps walking the graph until enough rows pass the filter or a scan limit is reached. <strong class="text-[var(--foreground)]">Partitioning</strong> by tenant gives each large tenant its own smaller index, which is also the cleanest isolation. And for a very selective filter the planner should <strong class="text-[var(--foreground)]">skip the vector index</strong>, use the B-tree to find the tenant's few thousand rows, and compute exact distances, which is both faster and perfectly accurate at that size.
+      </p>
     </div>
   </section>
 
   <!-- SECTION 5: 20% CODING BLOCK -->
   <section class="space-y-5 pt-4 border-t border-[var(--border)]">
     <div class="measure space-y-2">
-      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~9 Minutes</p>
-      <h3 class="section-heading font-bold">5. Two-Pointer Finale: Boundary Maximum Tracking (<code class="inline-code">Trapping Rain Water</code>, LC #42)</h3>
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~10 Minutes</p>
+      <h3 class="section-heading font-bold">9. Two-Pointer Finale: Boundary Maximum Tracking (<code class="inline-code">Trapping Rain Water</code>, LC #42)</h3>
       <p class="text-[var(--muted-foreground)]">
         Yesterday you proved the greedy exchange argument for LC #11. Today's classic Google/Meta hard prompt—<strong class="text-[var(--foreground)]">Trapping Rain Water (LC #42)</strong>—caps off Two Pointers with a clean <code class="inline-code">O(n)</code> time, <code class="inline-code">O(1)</code> space invariant.
       </p>
       <p class="text-[var(--muted-foreground)]">
         At any column <code class="inline-code">i</code>, the trapped water equals <code class="inline-code">min(max_left[i], max_right[i]) - height[i]</code>. Instead of allocating two <code class="inline-code">O(n)</code> prefix/suffix arrays, maintain running maxima <code class="inline-code">left_max</code> and <code class="inline-code">right_max</code> from both ends. Here is the key proof: <strong class="text-[var(--foreground)]">whenever <code class="inline-code">left_max &le; right_max</code>, the true right-side maximum for index <code class="inline-code">left</code> can ONLY be &ge; <code class="inline-code">right_max</code> &ge; <code class="inline-code">left_max</code>!</strong> Therefore <code class="inline-code">left_max</code> is guaranteed to be the exact limiting wall at <code class="inline-code">left</code>, letting us accumulate <code class="inline-code">left_max - height[left]</code> immediately and step <code class="inline-code">left += 1</code>.
+      </p>
+    </div>
+
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Three Solutions, One Idea</h4>
+      <p>
+        Interviewers often ask for the progression, so know all three. The direct version precomputes two arrays, the highest bar to the left of each index and the highest to the right, and sums <code class="inline-code">min(left, right) - height</code>: <code class="inline-code">O(n)</code> time and <code class="inline-code">O(n)</code> space. The two-pointer version below removes the arrays by noticing that only the smaller of the two running maxima matters at each step. A third version uses a monotonic stack of bar indexes and fills water layer by layer whenever a taller bar closes a basin. It is also <code class="inline-code">O(n)</code>, uses <code class="inline-code">O(n)</code> space, and is the natural choice when the bars arrive as a stream, since it never needs the right end in advance. Day 19 returns to that stack pattern.
       </p>
     </div>
 
@@ -578,7 +739,7 @@ SET LOCAL hnsw.iterative_scan = relaxed_order;</code></pre>
 
   <!-- SECTION 6: RAPID RETENTION CHECK -->
   <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
-    <h3 class="section-heading font-bold">6. 3-Minute Rapid Retention Check</h3>
+    <h3 class="section-heading font-bold">10. 3-Minute Rapid Retention Check</h3>
     <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Why do random UUIDv4 primary keys hurt PostgreSQL B-Tree write throughput, and what fixes it?</strong> Random keys scatter inserts across all leaf pages, causing constant cache misses and 50% page splits; switching to time-ordered UUIDv7/ULID appends sequentially to the hot rightmost leaf page.</li>
       <li><strong class="text-[var(--foreground)]">Why does default Postgres <code class="inline-code">autovacuum</code> fail on a 50-million-row table with frequent updates?</strong> Default <code class="inline-code">scale_factor = 0.2</code> waits for 10 million dead tuples before running, causing severe heap and index bloat; lower it per table to <code class="inline-code">0.01–0.02</code> and kill long idle-in-transaction sessions.</li>

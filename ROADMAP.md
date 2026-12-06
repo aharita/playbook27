@@ -1,8 +1,8 @@
 # Playbook27 — Complete 90-Day Curriculum Map
 
 **Live eBook:** https://aharita.github.io/playbook27/  
-**Edition Status:** Complete `90/90` chapters (`~204,207` pure prose words · `5,966` code lines · `450` custom inline SVGs) · Synced `2026-12-05`  
-**Realistic Pacing:** The target is **`~50–70 min`** of active study a day (reading + 5 diagrams + coding block). Chapters currently run **`25–65 min`** (median `30 min`), and **`15/90`** are at the target; the rest are being deepened part by part. Full calibration mocks (Days 87–89) take **`3–4 hours`** if run live under onsite timers.  
+**Edition Status:** Complete `90/90` chapters (`~206,617` pure prose words · `5,971` code lines · `450` custom inline SVGs) · Synced `2026-12-05`  
+**Realistic Pacing:** The target is **`~50–70 min`** of active study a day (reading + 5 diagrams + coding block). Chapters currently run **`25–65 min`** (median `30 min`), and **`16/90`** are at the target; the rest are being deepened part by part. Full calibration mocks (Days 87–89) take **`3–4 hours`** if run live under onsite timers.  
 **Market Pulse & Weekly Refresh:** See [MARKET_PULSE.md](./MARKET_PULSE.md) and [WEEKLY_REFRESH.md](./WEEKLY_REFRESH.md).
 
 ---
@@ -48,7 +48,7 @@
 
 ## Part II · Storage Engines, Replication, Sharding & Low-Level Systems (Days 11–20)
 
-- [x] **[Day 11](https://aharita.github.io/playbook27/day-11.html):** Storage Engines (B-Trees vs. LSM-Trees), Disaggregated S3 Storage, Postgres MVCC & Vector ANN — *Coding: LC #42 Trapping Rain Water* `(~30 min (21m read · 9m code))`
+- [x] **[Day 11](https://aharita.github.io/playbook27/day-11.html):** Storage Engines (B-Trees vs. LSM-Trees), Disaggregated S3 Storage, Postgres MVCC & Vector ANN — *Coding: LC #42 Trapping Rain Water* `(~55 min (44m read · 10m code))`
 - [x] **[Day 12](https://aharita.github.io/playbook27/day-12.html):** Low-Level Systems Fluency: CPU Caches, False Sharing, Memory Layout, Lock-Free Rings & io_uring — *Coding: LC #33 Search in Rotated Sorted Array* `(~30 min (18m read · 12m code))`
 - [x] **[Day 13](https://aharita.github.io/playbook27/day-13.html):** Single-Leader Replication, WAL & Logical Streams, Lag Anomalies & Failover Hazards — *Coding: LC #153 Find Minimum in Rotated Sorted Array* `(~30 min (20m read · 10m code))`
 - [x] **[Day 14](https://aharita.github.io/playbook27/day-14.html):** Multi-Leader & Offline-First Sync (CRDTs vs. PowerSync/Electric) & Dynamo Quorums (W + R > N) — *Coding: LC #875 Koko Eating Bananas* `(~30 min (20m read · 10m code))`
