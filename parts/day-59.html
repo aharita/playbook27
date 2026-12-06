@@ -1,6 +1,6 @@
-<article id="day-59" tabindex="-1" data-part="6" data-nav="Day 59 · Strangler Refactoring & Min Interval" data-time="~40 min (21m read · 19m code)" class="space-y-10">
+<article id="day-59" tabindex="-1" data-part="6" data-nav="Day 59 · Strangler Refactoring & Min Interval" data-time="~55 min (33m read · 20m code)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 59 of 90 · Part VI: Brownfield Reviews, Concurrency &amp; Intervals/Heaps · ~21 min reading + ~19 min coding (~40 min total)</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 59 of 90 · Part VI: Brownfield Reviews, Concurrency &amp; Intervals/Heaps · ~33 min reading + ~20 min coding (~55 min total)</p>
     <h2 class="day-heading font-bold">High-Leverage Refactoring &amp; Strangler Patterns in Code: Feature Flags, Scientist-Style Dual-Run Diffing &amp; Safe Deletion</h2>
     <p class="text-[var(--muted-foreground)]">
       Learn why Big-Bang rewrites destroy engineering careers and how Staff/EM leaders execute zero-downtime brownfield modernizations: seam carving, Branch by Abstraction, GitHub Scientist-style dark-launch dual-run diffing with side-effect isolation, progressive kill-switch feature flags, systematic dead-code deletion, and Offline Query + Min-Heap Lazy Deletion (LC #1851).
@@ -8,13 +8,13 @@
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~21 Min Reading / ~19 Min Coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~33 Min Reading / ~20 Min Coding</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Never run a Big-Bang rewrite on a moving revenue system:</strong> While your rewrite branch chases moving product requirements for six months, the legacy branch accumulates 400 bug fixes and undocumented edge cases—guaranteeing catastrophic cutover outages!</li>
       <li><strong class="text-[var(--foreground)]">Use Branch by Abstraction + Strangler Seams:</strong> Extract a narrow typed interface over the legacy path first, ship both old and new implementations behind a single contract, and migrate callers incrementally on trunk without long-lived merge-hell branches!</li>
       <li><strong class="text-[var(--foreground)]">Prove parity in production with Scientist-Style Dual-Run Diffing:</strong> Execute legacy (control) and new (candidate) on live sampled traffic, ALWAYS return control to the caller during dark launch, normalize nondeterministic fields, and alert on mismatches until mismatch rate hits <code class="inline-code">0.000%</code>!</li>
       <li><strong class="text-[var(--foreground)]">A migration is NOT done until the flag AND legacy code are deleted:</strong> Schedule an explicit flag expiration date, automated dead-code telemetry, and a dedicated deletion sprint—otherwise temporary migration flags ossify into permanent 2<sup>N</sup> state explosions!</li>
-      <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Intervals &amp; Heaps Mastery #7 — Offline Query Sorting + Min-Heap Lazy Expiration (<em>Minimum Interval to Include Each Query</em>, LC #1851) in <code class="inline-code">O((N + Q) log N + Q log Q)</code>!</li>
+      <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Intervals &amp; Heaps Mastery #7 — Offline Query Sorting + Min-Heap Lazy Expiration (<em>Minimum Interval to Include Each Query</em>, LC #1851) in <code class="inline-code">O(N log N + Q log Q)</code>!</li>
     </ul>
   </section>
 
@@ -32,10 +32,10 @@
         The Staff-grade alternative is <strong class="text-[var(--foreground)]">Branch by Abstraction</strong> paired with the <strong class="text-[var(--foreground)]">Strangler Fig Pattern</strong> directly at the code level. Rather than creating a long-lived <code class="inline-code">git</code> branch that diverges from <code class="inline-code">main</code> for months, you keep every commit merging daily onto trunk through five strictly ordered phases:
       </p>
       <ol class="list-decimal pl-5 space-y-2 text-[var(--muted-foreground)]">
-        <li><strong class="text-[var(--foreground)]">Carve a Narrow Typed Seam:</strong> Introduce a clean adapter interface (e.g., <code class="inline-code">PricingEngine.quote(ctx, cart)</code>) directly in front of the tangled legacy callers. Refactor callers one PR at a time to depend solely on the interface, with zero behavior changes yet.</li>
-        <li><strong class="text-[var(--foreground)]">Wrap Legacy Behind the Seam:</strong> Implement <code class="inline-code">LegacyPricingAdapter</code> behind that interface so 100% of production traffic flows smoothly through the new boundary with characterization tests green.</li>
-        <li><strong class="text-[var(--foreground)]">Build the Candidate Implementation on Trunk:</strong> Build <code class="inline-code">ModernPricingEngine</code> cleanly against the exact same contract, shipping dark code behind a release flag in small daily PRs.</li>
-        <li><strong class="text-[var(--foreground)]">Shadow, Diff &amp; Progressive Cutover:</strong> Run both implementations side-by-side via a Scientist harness on live read traffic (or idempotent shadow writes), close every semantic mismatch down to zero, then ramp candidate authority <code class="inline-code">1% &rarr; 5% &rarr; 25% &rarr; 100%</code> with instant kill-switch rollback.</li>
+        <li><strong class="text-[var(--foreground)]">Carve a Narrow Typed Seam and Wrap Legacy Behind It:</strong> Introduce a clean adapter interface (e.g., <code class="inline-code">PricingEngine.quote(ctx, cart)</code>) directly in front of the tangled legacy callers. Refactor callers one PR at a time to depend solely on the interface, with zero behavior changes yet. Then implement <code class="inline-code">LegacyPricingAdapter</code> behind that interface so 100% of production traffic flows smoothly through the new boundary with characterization tests green.</li>
+        <li><strong class="text-[var(--foreground)]">Build the Candidate Dark on Trunk:</strong> Build <code class="inline-code">ModernPricingEngine</code> cleanly against the exact same contract, shipping dark code behind a release flag in small daily PRs.</li>
+        <li><strong class="text-[var(--foreground)]">Shadow &amp; Diff:</strong> Run both implementations side-by-side via a Scientist harness on live read traffic (or idempotent shadow writes), and close every semantic mismatch down to zero.</li>
+        <li><strong class="text-[var(--foreground)]">Ramp the Cutover:</strong> Ramp candidate authority <code class="inline-code">1% &rarr; 5% &rarr; 25% &rarr; 100%</code> with instant kill-switch rollback.</li>
         <li><strong class="text-[var(--foreground)]">Bake, Verify Zero Legacy Hits &amp; Delete:</strong> Hold 100% cutover through one full business cycle (e.g., month-end billing close), verify legacy invocation counters equal zero for 14 consecutive days, then delete both the feature flag and the entire legacy implementation!</li>
       </ol>
     </div>
@@ -44,7 +44,7 @@
     <figure class="book-figure">
       <svg viewBox="0 0 660 218" class="w-full h-auto" role="img" aria-labelledby="fig591-title fig591-desc">
         <title id="fig591-title">Figure 59.1: Branch by Abstraction — 5-Phase Trunk-Based Strangler Lifecycle</title>
-        <desc id="fig591-desc">Horizontal 5-stage refactoring pipeline showing Phase 1 Carve Seam Interface, Phase 2 Wrap Legacy behind Adapter, Phase 3 Dark-Launch Scientist Dual-Run Diffing, Phase 4 Progressive Flag Cutover (1% to 100% with kill-switch), and Phase 5 Mandatory Bake and Safe Deletion of Flag + Legacy Code.</desc>
+        <desc id="fig591-desc">Horizontal 5-stage refactoring pipeline showing Phase 1 Carve Seam Interface and Wrap Legacy behind it, Phase 2 Build the Candidate Dark on Trunk, Phase 3 Scientist Dual-Run Diffing, Phase 4 Progressive Flag Cutover (1% to 100% with kill-switch), and Phase 5 Mandatory Bake and Safe Deletion of Flag + Legacy Code.</desc>
 
         <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">BRANCH BY ABSTRACTION · ZERO-DOWNTIME TRUNK-BASED STRANGLER LIFECYCLE</text>
 
@@ -199,7 +199,7 @@
         <line x1="302" y1="80" x2="504" y2="80" stroke="var(--success)" stroke-width="1.6" />
         <line x1="472" y1="162" x2="504" y2="162" stroke="var(--chart-3)" stroke-width="1.5" />
       </svg>
-      <figcaption class="figure-caption">Figure 59.2 — Scientist dual-run diffing guarantees zero user impact while discovering hidden legacy edge cases across millions of real requests before a single user switches over.</figcaption>
+      <figcaption class="figure-caption">Figure 59.2 — Scientist dual-run diffing keeps control authoritative and contains candidate failures (sampled requests still pay the candidate's latency, capped by the timeout) while discovering hidden legacy edge cases across millions of real requests before a single user switches over.</figcaption>
     </figure>
 
     <!-- Table 59.1: Choosing the Right Refactoring Strategy -->
@@ -246,10 +246,10 @@
     <div class="measure space-y-4">
       <h4 class="subsection-heading font-semibold">2.1 Feature Flag Taxonomy, Kill-Switch Blast Radius &amp; Safe Deletion</h4>
       <p class="text-[var(--muted-foreground)]">
-        Feature flags are indispensable for progressive delivery, yet undisciplined feature flagging is one of the top generators of catastrophic production outages (most infamously, Knight Capital's $440 million 45-minute collapse triggered by repurposing a dormant 8-year-old flag across unevenly deployed servers). As a Staff engineer or EM, enforce a strict <strong class="text-[var(--foreground)]">Four-Type Flag Taxonomy</strong> with distinct ownership and expiration rules:
+        Feature flags are indispensable for progressive delivery, yet undisciplined feature flagging is one of the top generators of catastrophic production outages (most infamously Knight Capital in 2012: according to the SEC, new code was deployed incorrectly to a router that still contained a defective function no longer meant to be used, and in 45 minutes the router sent more than 4 million orders while trying to fill 212, for a loss of more than $400 million). As a Staff engineer or EM, enforce a strict <strong class="text-[var(--foreground)]">Four-Type Flag Taxonomy</strong> with distinct ownership and expiration rules:
       </p>
       <ul class="list-disc pl-5 space-y-2 text-[var(--muted-foreground)]">
-        <li><strong class="text-[var(--foreground)]">Release / Migration Flags (TTL: 14–45 days):</strong> Short-lived switches controlling Branch-by-Abstraction rollouts. Must declare an owner, an expiration date in metadata, and an automated lint/Jira reminder when expired!</li>
+        <li><strong class="text-[var(--foreground)]">Release / Migration Flags (TTL: 30–45 days):</strong> Short-lived switches controlling Branch-by-Abstraction rollouts. Must declare an owner, an expiration date in metadata, and an automated lint/Jira reminder when expired!</li>
         <li><strong class="text-[var(--foreground)]">Experiment / A-B Flags (TTL: 7–30 days):</strong> Statistical product experiments routed consistently by <code class="inline-code">hash(user_id + salt)</code>; deleted immediately once the winner ships.</li>
         <li><strong class="text-[var(--foreground)]">Operational Kill-Switches (Permanent, Tested Quarterly):</strong> Coarse-grained circuit breakers that shed expensive non-critical load (e.g., disabling live AI summaries or third-party enrichment during traffic spikes). Keep the count tiny (&lt;15 per service) and test toggling them in Game Days!</li>
         <li><strong class="text-[var(--foreground)]">Entitlement / Plan Flags (Permanent, Domain-Owned):</strong> Long-lived billing/tier capabilities managed in the authorization/entitlement store—never mixed with temporary deployment flags!</li>
@@ -282,7 +282,7 @@
         <rect x="340" y="36" width="308" height="156" rx="8" fill="color-mix(in srgb, var(--success) 8%, var(--card))" stroke="var(--success)" stroke-width="1.4" />
         <text x="494" y="56" text-anchor="middle" fill="var(--success)" font-size="9" font-weight="700">STAFF DISCIPLINE: TTL + TOMBSTONE DELETION</text>
         <text x="354" y="78" fill="var(--foreground)" font-size="8.1">1. Single decision point at Seam Adapter only</text>
-        <text x="354" y="96" fill="var(--foreground)" font-size="8.1">2. Mandatory metadata: owner + 30d TTL in CI</text>
+        <text x="354" y="96" fill="var(--foreground)" font-size="8.1">2. Mandatory metadata: owner + 30–45d TTL in CI</text>
         <text x="354" y="114" fill="var(--foreground)" font-size="8.1">3. Never reuse a retired flag key (append-only)</text>
         <text x="354" y="132" fill="var(--foreground)" font-size="8.1">4. Tombstone counter == 0 for 1 full biz cycle</text>
         <text x="354" y="150" fill="var(--foreground)" font-size="8.1">5. Dedicated deletion-only PR (clean git revert)</text>
@@ -311,8 +311,8 @@
             <td data-label="Automated CI / Ops Guardrail">CI warns at TTL, blocks new flags for owner at TTL + 14d</td>
           </tr>
           <tr>
-            <td data-label="Flag Category"><strong>Scientist Dark-Run</strong></td>
-            <td data-label="Max TTL">14–30 days</td>
+            <td data-label="Flag Category"><strong>Experiment / Scientist Dark-Run</strong></td>
+            <td data-label="Max TTL">7–30 days</td>
             <td data-label="Default Fail-Safe">Skip candidate; run control only</td>
             <td data-label="Automated CI / Ops Guardrail">Auto-disable circuit breaker if cand errors &gt; 1% or p99 +30%</td>
           </tr>
@@ -344,6 +344,7 @@
   clean: (output: TOut) =&gt; TClean;              // Strip nondeterministic timestamps/IDs
   isEqual: (a: TClean, b: TClean) =&gt; boolean;
   onPublish: (report: DiffReport&lt;TClean&gt;) =&gt; void;
+  onHarnessError?: (err: unknown) =&gt; void;
 }
 
 export async function runScientist&lt;TIn, TOut, TClean&gt;(
@@ -356,23 +357,30 @@ export async function runScientist&lt;TIn, TOut, TClean&gt;(
     return opts.control(input);
   }
 
-  // Deep-clone inputs so neither arm can mutate shared state (zero Heisenbugs!)
-  const ctrlInput = structuredClone(input);
-  const candInput = structuredClone(input);
+  let candInput: TIn;
+  try {
+    candInput = structuredClone(input);
+  } catch (err) {
+    opts.onHarnessError?.(err);
+    return opts.control(input);
+  }
   const candidateFirst = Math.random() &lt; 0.5;   // Eliminate cache-warmup order bias
 
   const runCandidateSafe = async (): Promise&lt;{ ok: boolean; value?: TOut; err?: unknown; ms: number }&gt; =&gt; {
     const t0 = performance.now();
+    let timer: ReturnType&lt;typeof setTimeout&gt; | undefined;
     try {
       const val = await Promise.race([
         opts.candidate(candInput),
-        new Promise&lt;never&gt;((_, rej) =&gt;
-          setTimeout(() =&gt; rej(new Error("candidate_timeout")), opts.candidateTimeoutMs)
-        ),
+        new Promise&lt;never&gt;((_, rej) =&gt; {
+          timer = setTimeout(() =&gt; rej(new Error("candidate_timeout")), opts.candidateTimeoutMs);
+        }),
       ]);
       return { ok: true, value: val, ms: performance.now() - t0 };
     } catch (err) {
       return { ok: false, err, ms: performance.now() - t0 };
+    } finally {
+      clearTimeout(timer);
     }
   };
 
@@ -383,28 +391,31 @@ export async function runScientist&lt;TIn, TOut, TClean&gt;(
   if (candidateFirst) {
     candRes = await runCandidateSafe();
     const t0 = performance.now();
-    ctrlVal = await opts.control(ctrlInput);    // Control errors propagate naturally!
+    ctrlVal = await opts.control(input);    // Control errors propagate naturally!
     ctrlMs = performance.now() - t0;
   } else {
     const t0 = performance.now();
-    ctrlVal = await opts.control(ctrlInput);
+    ctrlVal = await opts.control(input);
     ctrlMs = performance.now() - t0;
     candRes = await runCandidateSafe();
   }
 
-  // Fire-and-forget comparison: NEVER block or throw into live request response
-  queueMicrotask(() =&gt; {
-    const cleanCtrl = opts.clean(ctrlVal);
-    const cleanCand = candRes.ok ? opts.clean(candRes.value as TOut) : undefined;
-    const matched = candRes.ok &amp;&amp; opts.isEqual(cleanCtrl, cleanCand as TClean);
-    opts.onPublish({
-      name: opts.name,
-      matched,
-      ctrlMs,
-      candMs: candRes.ms,
-      candError: candRes.ok ? undefined : String(candRes.err),
-      diffSample: matched ? undefined : { control: cleanCtrl, candidate: cleanCand },
-    });
+  setImmediate(() =&gt; {
+    try {
+      const cleanCtrl = opts.clean(ctrlVal);
+      const cleanCand = candRes.ok ? opts.clean(candRes.value as TOut) : undefined;
+      const matched = candRes.ok &amp;&amp; opts.isEqual(cleanCtrl, cleanCand as TClean);
+      opts.onPublish({
+        name: opts.name,
+        matched,
+        ctrlMs,
+        candMs: candRes.ms,
+        candError: candRes.ok ? undefined : String(candRes.err),
+        diffSample: matched ? undefined : { control: cleanCtrl, candidate: cleanCand },
+      });
+    } catch (err) {
+      opts.onHarnessError?.(err);
+    }
   });
 
   return ctrlVal;                               // ALWAYS return authoritative control!
@@ -471,11 +482,85 @@ export async function runScientist&lt;TIn, TOut, TClean&gt;(
     </div>
   </section>
 
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">3. What a Dual-Run Harness Guarantees, What It Costs, and When Zero Mismatches Means Something</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">What the Original Library Promises</h4>
+        <p>
+          GitHub's Scientist README lists what an experiment does: it decides whether to run the new block, randomises the order of the two blocks, measures both, compares the results, swallows and records exceptions raised by the new block, and publishes all of it, while always returning the result of the original block. It is equally plain about the limit. Because a candidate does not run on every call, the README says the library is only safe for wrapping methods that do not change data. Every design in this chapter for writes, including the expand and contract sequence in Figure 59.4, exists because of that sentence.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Three Defects Fixed in Listing 59.1</h4>
+        <p>
+          The earlier version of the listing made the same promise and broke it in three places, each reproduced before the fix. The comparison ran in a microtask with no error handling. An exception thrown inside a microtask is an uncaught exception, which ends a Node.js process by default, and the input most likely to make a normaliser throw is the one the experiment exists to find: a candidate that returns an unexpected shape. With a candidate returning <code class="inline-code">null</code>, the process exited instead of serving the control result. The comparison now runs in <code class="inline-code">setImmediate</code>, after the response path, inside a try block that reports to <code class="inline-code">onHarnessError</code>.
+        </p>
+
+        <p>
+          Second, the control arm received a clone of the input. <code class="inline-code">structuredClone</code> throws on values it cannot copy, such as functions, and it drops the prototype of a class instance. Sampled requests could therefore fail, or behave differently from unsampled ones, because of the experiment's own plumbing. Only the candidate needs an isolated copy. Control now receives the caller's original object, and an input that cannot be cloned skips the experiment and serves the request. Third, the timeout timer was never cleared, so every sampled call left a timer pending for the length of the timeout. One limit remains: <code class="inline-code">Promise.race</code> stops waiting for a slow candidate but does not stop it, so the candidate must accept a cancellation signal if its work is to end.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">The Latency Bill, Stated Honestly</h4>
+        <p>
+          A dual run is not free for the user, and the caption of Figure 59.2 now says so. A sampled request waits for both arms. If control takes 40 ms and the candidate 60 ms, sampled requests take 100 ms. At a 10% sample rate the mean rises by 6 ms, which looks harmless, but the tail does not average: once the sample rate passes 1%, the 99th percentile of the endpoint is made of sampled requests. The timeout bounds the damage per request and does not remove it. Table 59.3 compares the three placements. Running the candidate after the response, or replaying recorded inputs from a queue, costs users nothing and is the usual choice for a slow candidate. Its drawback is that the candidate reads slightly later state, so a share of the differences are staleness and have to be filtered. Whatever the placement, a 100% sample doubles read load on shared dependencies, so ramp the sample rate with the same care as the cutover.
+        </p>
+
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="t59a-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t59a-cap">Table 59.3. Three Ways to Run the Candidate Arm.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Placement</th>
+            <th scope="col">What a sampled user pays</th>
+            <th scope="col">Extra load</th>
+            <th scope="col">What you give up</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">In the request, one arm after the other (Listing 59.1)</th>
+            <td data-label="What a sampled user pays">The candidate's time, up to the timeout</td>
+            <td data-label="Extra load">One extra call per sampled request</td>
+            <td data-label="What you give up">Nothing in fidelity; latency on sampled requests</td>
+          </tr>
+          <tr>
+            <th scope="row">In the request, both arms at once</th>
+            <td data-label="What a sampled user pays">Little, if the arms do not contend</td>
+            <td data-label="Extra load">Both arms hit shared dependencies at the same moment</td>
+            <td data-label="What you give up">Timing comparison, since each arm slows the other</td>
+          </tr>
+          <tr>
+            <th scope="row">After the response, or replayed from a queue</th>
+            <td data-label="What a sampled user pays">Nothing</td>
+            <td data-label="Extra load">Same total, moved off the request path</td>
+            <td data-label="What you give up">The candidate sees slightly later data, so some diffs are staleness, not bugs</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">How Many Clean Comparisons Are Enough</h4>
+        <p>
+          A mismatch rate of zero is a statement about the sample. The rule of three gives its strength: after <code class="inline-code">n</code> comparisons with no mismatch, the true mismatch rate is below <code class="inline-code">3 ÷ n</code> with 95% confidence. Three thousand clean comparisons bound it at one in a thousand. Three million bound it at one in a million, which at 50 million requests a day still allows 50 wrong answers daily. Choose the target from what a wrong answer costs, and compute the sample that supports it.
+        </p>
+
+        <p>
+          The count also has to cover the right traffic. A uniform sample is dominated by the common path, and the edge cases that sink rewrites are rare by definition: the enterprise tenant with a negotiated discount, the month-end close, the leap day. Sample those strata deliberately, at 100% if they are small, and keep the experiment running through one full business cycle before reading zero as parity. That is the reason for the bake period in phase 5, and it applies to the comparison phase too.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">What the Knight Capital Record Says</h4>
+        <p>
+          The SEC's 2013 release describes two missteps. In 2005 the firm moved a section of code in an order router, which left a function defective, and kept the function in place although it was not meant to be used. In July 2012 new code was deployed incorrectly to the same router, and certain orders then triggered the old function, which could not recognise when an order had been filled. Dead code that still executes under some input is exactly what the deletion step of this chapter removes, and a deployment that reaches only some servers is what a flag evaluated per request cannot protect against. The lesson for flag hygiene is narrower than the story usually told: never reuse a flag name or value for a new meaning, and delete the code a retired flag guarded.
+        </p>
+
+    </div>
+  </section>
+
   <!-- SECTION 3: 20% CODING BLOCK -->
   <section class="space-y-5 pt-4 border-t border-[var(--border)]">
     <div class="measure space-y-2">
-      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~19 Minutes</p>
-      <h3 class="section-heading font-bold">3. Intervals &amp; Heaps Mastery #7: Offline Query Sweep + Lazy Min-Heap (<code class="inline-code">LC #1851</code>)</h3>
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~20 Minutes</p>
+      <h3 class="section-heading font-bold">4. Intervals &amp; Heaps Mastery #7: Offline Query Sweep + Lazy Min-Heap (<code class="inline-code">LC #1851</code>)</h3>
       <p class="text-[var(--muted-foreground)]">
         <strong class="text-[var(--foreground)]">LC #1851 (Minimum Interval to Include Each Query)</strong> is a premier Hard interval-plus-heap interview question that synthesizes everything from Part VI! Given <code class="inline-code">intervals[i] = [left, right]</code> (size = <code class="inline-code">right - left + 1</code>) and an array of <code class="inline-code">queries</code>, return for each query <code class="inline-code">q</code> the <strong class="text-[var(--foreground)]">size of the smallest interval covering <code class="inline-code">q</code></strong> (<code class="inline-code">left &le; q &le; right</code>), or <code class="inline-code">-1</code> if none covers it.
       </p>
@@ -486,12 +571,15 @@ export async function runScientist&lt;TIn, TOut, TClean&gt;(
         <li>Sort <code class="inline-code">intervals</code> ascending by start time <code class="inline-code">left</code>, and sort queries ascending (preserving original indices or mapping answers by query value).</li>
         <li>Sweep each query <code class="inline-code">q</code> from left to right: advance pointer <code class="inline-code">i</code> pushing every interval with <code class="inline-code">left &le; q</code> into a <strong class="text-[var(--foreground)]">Min-Heap keyed by <code class="inline-code">(size, right)</code></strong>.</li>
         <li>Lazily pop expired intervals from the top of the heap while <code class="inline-code">heap[0][1] &lt; q</code>! Because queries only increase, an expired interval can never cover any future query either!</li>
-        <li>The surviving heap top <code class="inline-code">heap[0][0]</code> is guaranteed to be the smallest valid interval covering <code class="inline-code">q</code>! Every interval is pushed once and popped at most once &rarr; <code class="inline-code">O((N + Q) log N + Q log Q)</code>!</li>
+        <li>The surviving heap top <code class="inline-code">heap[0][0]</code> is guaranteed to be the smallest valid interval covering <code class="inline-code">q</code>! Every interval is pushed once and popped at most once &rarr; <code class="inline-code">O(N log N + Q log Q)</code>!</li>
       </ol>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">Why the bound has no Q log N term.</strong> The two sorts cost <code class="inline-code">N log N</code> and <code class="inline-code">Q log Q</code>. In the sweep, each interval is pushed once and popped at most once, so all heap work together is <code class="inline-code">2N</code> operations at <code class="inline-code">log N</code> each. A query that triggers no push and no pop only reads the heap top, which is constant time. The whole solution depends on being allowed to answer queries out of order. If queries arrive one at a time and must be answered immediately, the sweep does not apply, and the usual replacement sorts intervals by size and assigns each query point to the first interval that covers it.
+      </p>
     </div>
 
     <div>
-      <p class="code-caption">Listing 59.2 · Python — LC #1851 Minimum Interval to Include Each Query (Offline Sort + Lazy Min-Heap · O((N+Q) log N + Q log Q))</p>
+      <p class="code-caption">Listing 59.2 · Python — LC #1851 Minimum Interval to Include Each Query (Offline Sort + Lazy Min-Heap · O(N log N + Q log Q))</p>
 <pre class="book-code"><code class="language-python">import heapq
 
 
@@ -576,7 +664,7 @@ def min_interval(intervals: list[list[int]], queries: list[int]) -&gt; list[int]
 
   <!-- RAPID RETENTION CHECK -->
   <section class="space-y-4 pt-4 border-t border-[var(--border)] measure">
-    <h3 class="section-heading font-bold">4. 3-Minute Rapid Retention Check</h3>
+    <h3 class="section-heading font-bold">5. 3-Minute Rapid Retention Check</h3>
     <div class="space-y-3 text-sm text-[var(--muted-foreground)]">
       <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
         <p class="font-semibold text-[var(--foreground)]">Q1: Why is Branch by Abstraction strictly safer than a long-lived rewrite branch?</p>
@@ -593,6 +681,10 @@ def min_interval(intervals: list[list[int]], queries: list[int]) -&gt; list[int]
       <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
         <p class="font-semibold text-[var(--foreground)]">Q4: In LC #1851, why don't we need to immediately remove expired intervals sitting deep inside the Min-Heap?</p>
         <p>We only care about the smallest valid interval at the root! Any expired interval (<code class="inline-code">right &lt; q</code>) sitting deeper in the heap has size larger than the current root, so it can never be returned—and if it ever surfaces to the root on a later query, the <code class="inline-code">while heap[0][1] &lt; q</code> loop evicts it immediately in amortized <code class="inline-code">O(log N)</code>!</p>
+      </div>
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q5: A dual-run experiment shows zero mismatches after 3,000 comparisons. What can you claim?</p>
+        <p>By the rule of three, that the mismatch rate is below about 1 in 1,000 with 95% confidence, for the traffic that was sampled. Rare paths need their own sample, and a full business cycle, before zero means parity.</p>
       </div>
     </div>
   </section>
