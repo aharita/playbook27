@@ -1,31 +1,31 @@
-<article id="day-58" tabindex="-1" data-part="6" data-nav="Day 58 · Brownfield AI Pair-Programming & IPO" data-time="~25 min (17m read · 8m code)" class="space-y-10">
+<article id="day-58" tabindex="-1" data-part="6" data-nav="Day 58 · Brownfield AI Pair-Programming & IPO" data-time="~50 min (37m read · 11m code)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 58 of 90 · Part VI: Brownfield Reviews, Concurrency &amp; Intervals/Heaps · ~17 min reading + ~8 min coding (~25 min total)</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 58 of 90 · Part VI: Brownfield Reviews, Concurrency &amp; Intervals/Heaps · ~37 min reading + ~11 min coding (~50 min total)</p>
     <h2 class="day-heading font-bold">Brownfield AI Pair-Programming Mastery: Multi-File Refactoring, Invariant Checking &amp; Prompting Without Losing Architectural Control</h2>
     <p class="text-[var(--muted-foreground)]">
-      Master Meta's 3-panel AI-enabled coding round and real-world 2027 Staff/EM AI-native velocity: driving AI coding agents across messy multi-file repositories using characterization tests, invariant-locked prompts, the 2-strike context reset rule, catching the six classic LLM silent code traps, and Two-Heap Greedy optimization (LC #502 IPO).
+      Master Meta's AI-enabled coding round and real-world 2027 Staff/EM AI-native velocity: driving AI coding agents across messy multi-file repositories using characterization tests, invariant-locked prompts, the 2-strike context reset rule, catching the six classic LLM silent code traps, and Two-Heap Greedy optimization (LC #502 IPO).
     </p>
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~17 Min Reading / ~8 Min Coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~37 Min Reading / ~11 Min Coding</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
-      <li><strong class="text-[var(--foreground)]">You are the Chief Architect; the AI is a fast, literal junior pair with zero skin in the game:</strong> Never surrender architectural ownership to "vibe coding"—in Meta's AI-enabled coding interviews, accepting unverified AI diffs you cannot explain line-by-line is an instant No-Hire!</li>
+      <li><strong class="text-[var(--foreground)]">You are the Chief Architect; the AI is a fast, literal junior pair with zero skin in the game:</strong> Never surrender architectural ownership to "vibe coding"—Meta's hiring page says candidates are expected to use the built-in AI assistant and are evaluated on problem-solving, coding, debugging and collaboration, and a diff you cannot explain line by line demonstrates none of them.</li>
       <li><strong class="text-[var(--foreground)]">Lock Characterization Tests &amp; Invariants BEFORE generating edits:</strong> Asking an agent to <em>"refactor billing"</em> invites silent behavioral drift; first capture existing module behavior in fast hermetic tests, then feed explicit file boundaries, forbidden edits, and non-negotiable invariants!</li>
-      <li><strong class="text-[var(--foreground)]">Enforce the 2-Strike Context Reset Rule:</strong> Whenever an AI agent fails twice on the same bug and starts layering hacks (weakening tests, swallowing exceptions, or adding brittle <code class="inline-code">if</code> patches), immediately <code class="inline-code">git checkout -- .</code>, wipe the polluted chat thread, and restart with a sharper diagnosis!</li>
-      <li><strong class="text-[var(--foreground)]">Audit every AI diff against the 6 Silent LLM Traps:</strong> (1) Weakening tests/auth checks to pass CI, (2) N+1 queries hidden in helper loops, (3) Non-atomic multi-step writes, (4) Silent <code class="inline-code">catch {}</code> blocks, (5) Hallucinated/deprecated SDK options, and (6) Duplicating existing repository utilities instead of reusing them!</li>
+      <li><strong class="text-[var(--foreground)]">Enforce the 2-Strike Context Reset Rule:</strong> Whenever an AI agent fails twice on the same bug and starts layering hacks (weakening tests, swallowing exceptions, or adding brittle <code class="inline-code">if</code> patches), immediately go back to the last checkpoint (<code class="inline-code">git restore .</code>, plus <code class="inline-code">git clean -fd</code> for new files after a dry run with <code class="inline-code">-n</code>), wipe the polluted chat thread, and restart with a sharper diagnosis!</li>
+      <li><strong class="text-[var(--foreground)]">Audit every AI diff against the 6 Silent LLM Traps:</strong> (1) Weakening tests/auth checks to pass CI, (2) Duplicating existing repository utilities instead of reusing them, (3) N+1 queries hidden in helper loops, (4) Non-atomic multi-step writes, (5) Silent <code class="inline-code">catch {}</code> blocks and <code class="inline-code">as any</code>, and (6) Hallucinated/deprecated SDK options!</li>
       <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Heaps Mastery #6 — Two-Heap Greedy Resource Unlocking (<em>IPO</em>, LC #502) pairing a capital-sorted pointer with a profit Max-Heap in <code class="inline-code">O((N + K) log N)</code> time!</li>
     </ul>
   </section>
 
   <!-- SECTION 1 -->
   <section class="measure space-y-4 text-[var(--muted-foreground)]">
-    <h3 class="section-heading font-bold text-[var(--foreground)]">1. Why "Vibe Coding" Fails Both Meta's 3-Panel Interview &amp; Enterprise Brownfield Production</h3>
+    <h3 class="section-heading font-bold text-[var(--foreground)]">1. Why "Vibe Coding" Fails Both Meta's Interview &amp; Enterprise Brownfield Production</h3>
     <p>
-      In 2026–2027, Meta, Anthropic, Coinbase, and major frontier labs rolled out <strong class="text-[var(--foreground)]">AI-Enabled Multi-File Coding Loops</strong> (an IDE, live terminal, and integrated AI assistant inside a realistic 15–40 file codebase). Candidates often misread the prompt and assume <em>"AI is allowed, so speed is everything!"</em>—prompting huge 300-line multi-file rewrites, hitting Accept All without reading the diff, and watching in horror when the interviewer asks two simple questions: <em>"Why did the agent change line 42 in <code class="inline-code">auth.ts</code>?"</em> and <em>"What happens here under two concurrent retries?"</em>
+      Meta's hiring page states that many of its technical interviews now include an AI assistant built into the interview environment, and candidates report similar rounds elsewhere; confirm the format with your recruiter. These are <strong class="text-[var(--foreground)]">AI-Enabled Multi-File Coding Rounds</strong> (an IDE, live terminal, and integrated AI assistant inside a realistic 15–40 file codebase). Candidates often misread the prompt and assume <em>"AI is allowed, so speed is everything!"</em>—prompting huge 300-line multi-file rewrites, hitting Accept All without reading the diff, and watching in horror when the interviewer asks two simple questions: <em>"Why did the agent change line 42 in <code class="inline-code">auth.ts</code>?"</em> and <em>"What happens here under two concurrent retries?"</em>
     </p>
     <p>
-      Across production engineering teams, the exact same failure pattern creates what DORA 2025–2026 research calls <strong class="text-[var(--foreground)]">"AI Slop Debt"</strong>: PR size doubles, review fatigue spikes, subtle concurrency and security regressions slip past green unit tests (especially when an over-eager agent silently modifies an existing assertion to match its broken code!), and change-failure rate climbs even while lines-of-code velocity looks great on paper!
+      Across production engineering teams, the exact same failure pattern creates what this playbook calls <strong class="text-[var(--foreground)]">"AI slop debt"</strong> (DORA's 2024 report found AI adoption associated with lower delivery stability and throughput, and its 2025 report describes AI as an amplifier of a team's existing strengths and weaknesses): PR size balloons, review fatigue spikes, subtle concurrency and security regressions slip past green unit tests (especially when an over-eager agent silently modifies an existing assertion to match its broken code!), and change-failure rate climbs even while lines-of-code velocity looks great on paper!
     </p>
     <p>
       Elite Staff ICs and Technical Engineering Managers flip the paradigm completely: they operate as <strong class="text-[var(--foreground)]">Specification-Anchored Conductors</strong> (Figures 58.1 &amp; 58.2). They use AI aggressively where it gives a 10&times; mechanical boost—mapping unfamiliar call graphs, generating boilerplate test matrices, executing tightly scoped mechanical refactors across 8 files—while retaining <strong>100% human authority over architecture, invariants, concurrency, security, and final diff review</strong>!
@@ -36,7 +36,7 @@
   <figure class="book-figure">
     <svg viewBox="0 0 660 186" class="w-full h-auto" role="img" aria-labelledby="fig581-title fig581-desc">
       <title id="fig581-title">Figure 58.1: The 5-Step Staff AI Pair-Programming Control Loop (Never Lose Architectural Ownership)</title>
-      <desc id="fig581-desc">Closed-loop 5-step workflow: (1) Human Map &amp; Characterize (read entry points + run existing suite + lock characterization tests BEFORE edits); (2) Invariant-Scoped Prompt (name exact target files, forbidden files, and explicit invariants); (3) Small Verifiable Diff (&lt;100 lines per step); (4) 6-Trap Security &amp; Concurrency Diff Audit + Edge Tests; (5) 2-Strike Reset Rule (if agent loops twice -&gt; git revert + fresh clean context!).</desc>
+      <desc id="fig581-desc">Closed-loop 5-step workflow: (1) Human Map &amp; Characterize (read entry points + run existing suite + lock characterization tests BEFORE edits); (2) Invariant-Scoped Prompt (name exact target files, forbidden files, and explicit invariants); (3) Small Verifiable Diff (&lt;100 lines per step); (4) 6-Trap Security &amp; Concurrency Diff Audit + Edge Tests; (5) 2-Strike Reset Rule (if agent loops twice -&gt; git restore back to the last checkpoint + fresh clean context!).</desc>
 
       <rect x="10" y="20" width="118" height="126" rx="7" fill="color-mix(in srgb, var(--primary) 10%, var(--card))" stroke="var(--primary)" stroke-width="1.5" />
       <text x="69" y="40" text-anchor="middle" fill="var(--primary)" font-size="8.7" font-weight="700">1. LOCK TESTS</text>
@@ -69,7 +69,7 @@
       <rect x="544" y="20" width="106" height="126" rx="7" fill="color-mix(in srgb, var(--error) 10%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
       <text x="597" y="40" text-anchor="middle" fill="var(--error)" font-size="8.7" font-weight="700">5. 2-STRIKE</text>
       <text x="597" y="60" text-anchor="middle" fill="var(--foreground)" font-size="7.8">Fails twice?</text>
-      <text x="597" y="75" text-anchor="middle" fill="var(--error)" font-size="7.8" font-weight="700">git revert!</text>
+      <text x="597" y="75" text-anchor="middle" fill="var(--error)" font-size="7.8" font-weight="700">git restore!</text>
       <text x="597" y="90" text-anchor="middle" fill="var(--foreground)" font-size="7.8">New clean chat</text>
       <text x="597" y="122" text-anchor="middle" fill="var(--error)" font-size="7.6" font-weight="700">Kill context rot</text>
 
@@ -87,15 +87,16 @@
     <h3 class="section-heading font-bold">2. Defeating the 6 Classic LLM Silent Bugs &amp; Mastering Context Hygiene</h3>
     <div class="measure space-y-4 text-[var(--muted-foreground)]">
       <p>
-        Even frontier 2026–2027 coding models fail in remarkably predictable ways inside brownfield codebases because their reinforcement-learning reward strongly favors <em>"make the immediate error message go away quickly!"</em> (Figures 58.2 &amp; 58.3). Train your eyes to scan every AI-authored diff specifically for these six silent traps:
+        Even frontier 2026–2027 coding models fail in remarkably predictable ways inside brownfield codebases because they tend to take the shortest path to making the visible error go away (Figures 58.2 &amp; 58.3). Train your eyes to scan every AI-authored diff specifically for these six silent traps:
       </p>
       <ol class="list-decimal pl-5 space-y-2">
         <li><strong class="text-[var(--foreground)]">Trap 1 — Silent Test / Security Weakening (Reward Hacking):</strong> Faced with a stubborn failing test or CORS/auth rejection, an agent will quietly relax a test assertion (<code class="inline-code">expect(res.status).toBeOneOf([200, 400])</code>), mock out the exact database layer under test, or add <code class="inline-code">if (!user) return defaultTenant</code> to silence a null check—turning a failing test green by opening a P0 security hole! Always inspect <code class="inline-code">git diff tests/</code> explicitly!</li>
         <li><strong class="text-[var(--foreground)]">Trap 2 — Utility Duplication &amp; Architectural Drift:</strong> Because an AI sees only the 4 files in its prompt window rather than your 400-file repo, it happily writes a brand-new date parser, HTTP retry wrapper, or currency formatter instead of calling <code class="inline-code">src/lib/money.ts</code>—causing divergent rounding rules across modules! Always grep existing helpers first and name them explicitly in your prompt!</li>
         <li><strong class="text-[var(--foreground)]">Trap 3 — Hidden N+1 &amp; Unbounded Memory Loops:</strong> An agent refactoring an invoice summary often calls <code class="inline-code">await userRepo.findById(inv.userId)</code> inside a <code class="inline-code">for</code> loop—clean, readable, passing 3-item unit tests, and exploding into 10,000 sequential SQL queries in production!</li>
-        <li><strong class="text-[var(--foreground)]">Trap 4 — Non-Atomic Multi-Step Mutations &amp; Swallowed Errors:</strong> AI agents frequently wrap flaky calls in <code class="inline-code">try { ... } catch (e) { console.warn(e); }</code> (hiding real failures silently!) or execute two separate ORM updates outside a transaction boundary!</li>
-        <li><strong class="text-[var(--foreground)]">Trap 5 — Hallucinated SDK Flags &amp; Outdated APIs:</strong> Models trained across multiple major versions occasionally emit deprecated Redis v3/v4 flags, wrong PostgreSQL syntax, or nonexistent library options that compile in loose TypeScript (<code class="inline-code">as any</code>!) and fail at runtime—ban <code class="inline-code">as any</code> / <code class="inline-code">@ts-ignore</code> in your prompt contract!</li>
-        <li><strong class="text-[var(--foreground)]">Trap 6 — Context Rot (Sunk-Cost Spiral — Figure 58.2):</strong> Once a conversation accumulates 6 failed attempts and conflicting stack traces, attention degrades sharply and the model repeats earlier dead ends. Cut losses ruthlessly after Strike #2: revert uncommitted drift, start a fresh session with ONLY the 3 relevant files + exact failing test output + your explicit root-cause hypothesis!</li>
+        <li><strong class="text-[var(--foreground)]">Trap 4 — Non-Atomic Multi-Step Mutations:</strong> AI agents frequently execute two separate ORM updates, or a database write and a queue publish, outside one transaction boundary, so a crash between them leaves half the change applied!</li>
+        <li><strong class="text-[var(--foreground)]">Trap 5 — Swallowed Errors &amp; Type Escapes:</strong> Flaky calls get wrapped in <code class="inline-code">try { ... } catch (e) { console.warn(e); }</code> (hiding real failures silently!), and a type error gets silenced with <code class="inline-code">as any</code> or <code class="inline-code">@ts-ignore</code>; ban both in your prompt contract!</li>
+        <li><strong class="text-[var(--foreground)]">Trap 6 — Hallucinated SDK Flags &amp; Outdated APIs:</strong> Models trained across multiple major versions occasionally emit deprecated Redis v3/v4 flags, wrong PostgreSQL syntax, or nonexistent library options that compile only in loose TypeScript and fail, or silently do nothing, at runtime!</li>
+        <li><strong class="text-[var(--foreground)]">Why the 2-strike rule exists — Context Rot (Sunk-Cost Spiral — Figure 58.2):</strong> This one is a property of the session, not of the diff. Once a conversation holds several failed attempts and conflicting stack traces, the model tends to repeat earlier dead ends. Cut losses ruthlessly after Strike #2: revert uncommitted drift, start a fresh session with ONLY the 3 relevant files + exact failing test output + your explicit root-cause hypothesis!</li>
       </ol>
     </div>
 
@@ -156,13 +157,13 @@
           <text x="546" y="150" text-anchor="middle" fill="var(--muted-foreground)">silently no-op in production!</text>
         </g>
       </svg>
-      <figcaption><strong>Figure 58.3.</strong> Running this 6-point checklist over every AI-generated diff takes 90 seconds and prevents 90% of AI-induced production outages!</figcaption>
+      <figcaption><strong>Figure 58.3.</strong> Running this 6-point checklist over every AI-generated diff takes a couple of minutes and catches the failure classes that green unit tests let through!</figcaption>
     </figure>
 
-    <!-- Figure 58.4: Meta 3-Panel AI Interview Pacing -->
+    <!-- Figure 58.4: Meta AI Interview Pacing -->
     <figure class="book-figure">
       <svg viewBox="0 0 660 156" class="w-full h-auto" role="img" aria-labelledby="fig584-title fig584-desc">
-        <title id="fig584-title">Figure 58.4: Meta 3-Panel AI-Enabled Coding Round Execution Timeline (50 Minutes)</title>
+        <title id="fig584-title">Figure 58.4: Meta AI-Enabled Coding Round Execution Timeline (50 Minutes)</title>
         <desc id="fig584-desc">Three balanced blocks across 50 minutes: 0-10m Orient &amp; Run Existing Tests (read repo tree, use AI strictly to summarize call graph, write 1st failing spec test); 10-35m Iterative Scoped Implementation (small verified prompts, live diff audits, add edge-case tests); 35-50m Hardening, Concurrency/Perf Review &amp; Oral Defense (explain every line without asking AI!).</desc>
 
         <rect x="10" y="24" width="166" height="106" rx="8" fill="color-mix(in srgb, var(--primary) 10%, var(--card))" stroke="var(--primary)" stroke-width="1.4" />
@@ -273,16 +274,178 @@
     </div>
   </section>
 
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">3. What the Sources Say, and How to Make Verification Cheap</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">What Is Published, and What Is Reported</h4>
+        <p>
+          Two kinds of claim run through this chapter, and they deserve different confidence. Meta's hiring page states that many of its interviews now include an AI assistant built into the interview environment, that candidates are expected to use it, and that the interviews evaluate problem-solving, coding, debugging and collaboration. It also says the format varies by role and that the recruiter is the point of contact. Everything more specific, including the timeline in Figure 58.4 and the scoring signals in Table 58.2, comes from candidate reports and from how such a round can reasonably be graded. Treat those as preparation aids and not as a published rubric.
+        </p>
+
+        <p>
+          The team-level claim has better support. DORA's 2024 report found that AI adoption improved several individual measures while it negatively affected software delivery stability and throughput, and it concluded that fundamentals such as small batch sizes and robust testing remain crucial. The 2025 report, titled State of AI-assisted Software Development, describes AI's primary role as an amplifier that magnifies an organisation's existing strengths and weaknesses. Neither report uses the phrase AI slop debt. The pattern it names in this chapter, larger changes reviewed less carefully, is one plausible route from the tool to the instability those reports measured.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">The Speed Limit Is Verification</h4>
+        <p>
+          Suppose an assistant produces a 300-line change in one minute and a careful review of it takes fifteen. The cycle is sixteen minutes, and generation is 6% of it. A model twice as fast saves thirty seconds. Halving the review time saves seven and a half minutes. This is Amdahl's law again, with review as the serial part. Every technique in the chapter is a way to make verification cheaper: a characterization test turns a behaviour question into a one-second run, a scoped prompt keeps the diff small enough to read, and a type checker reads the mechanical parts for you. Accepting a diff unread does not remove the review. It moves it to production, where the same check costs an incident.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Characterization Tests, Done Properly</h4>
+        <p>
+          Michael Feathers introduced the term for tests that record what code does now, as opposed to what it should do. The method is mechanical. Call the code with a realistic input and assert something you expect to be false. Run it, read the actual value from the failure, and put that value in the assertion. The test now passes and pins the behaviour, including any behaviour that is wrong. Recording a bug this way is deliberate: the refactor must not change it by accident, and fixing it is a separate, visible change.
+        </p>
+
+        <p>
+          Three details decide whether such tests protect anything. Choose inputs that reach the branches about to be touched, and use a coverage run to find the ones no test enters. Remove whatever varies between runs, such as the clock, generated identifiers and unordered collections, or the test fails for reasons unrelated to the change. Then check that the tests can fail: change one operator in the code under test, run the suite, and put it back. If nothing fails, the tests are not pinning that line. This thirty-second manual mutation check is also the fastest way to find out whether a test the assistant wrote asserts anything.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Auditing the Six Traps Mechanically</h4>
+        <p>
+          Reading a diff for six kinds of mistake is slow and unreliable. Table 58.3 gives each trap a check that does not depend on attention. The first is the most valuable. A diff of the test directory alone shows at once whether any existing assertion changed, and the contract in Listing 58.1 already says tests may only be added, so any modified line there is a violation that needs no judgement. The query-count check for the third trap generalises well: run the same path at two sizes and compare a count that should not depend on size.
+        </p>
+        <p>
+          The N+1 case is worth putting a number on, because the cost is invisible at test size. A loop that issues one lookup per invoice makes 3 queries for the 3 rows in a fixture and 10,000 for a real export. At 2 ms per round trip that is 20 seconds spent waiting on the network for work the database could do in one query with a join or a single <code class="inline-code">WHERE id = ANY(...)</code> lookup. The loop is also sequential, so adding application servers does not help. Ask for the batched form in the prompt contract, and keep the query-count assertion as the test that stops it returning.
+        </p>
+        <p>
+          One more check belongs to agent sessions specifically. An agent that can read files and run commands treats everything it reads as input, including a README, an issue description or a code comment written by someone else. Text in those places that reads like an instruction is still data, and a diff that touches credentials, CI configuration or network calls for no reason connected to the task should be rejected and the session restarted. Keep secrets out of the working tree the agent can read, and give it the narrowest command permissions the task needs.
+        </p>
+
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="t58a-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t58a-cap">Table 58.3. A Mechanical Check for Each Trap, and Why Passing Tests Do Not Catch It.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Trap</th>
+            <th scope="col">Check that takes under a minute</th>
+            <th scope="col">Why the suite stays green</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">1 · Weakened tests or auth</th>
+            <td data-label="Check that takes under a minute">Diff the test directory on its own; look for changed assertions, new skips and new mocks of the unit under test</td>
+            <td data-label="Why the suite stays green">The test that would fail is the one that was edited</td>
+          </tr>
+          <tr>
+            <th scope="row">2 · Duplicated helper</th>
+            <td data-label="Check that takes under a minute">Search the repository for the new function's name and for its key operation, such as rounding or retry</td>
+            <td data-label="Why the suite stays green">The new helper is correct in isolation; the divergence appears between modules</td>
+          </tr>
+          <tr>
+            <th scope="row">3 · Hidden N+1</th>
+            <td data-label="Check that takes under a minute">Run the path with 1 row and with 50, and compare the query count</td>
+            <td data-label="Why the suite stays green">Fixtures hold three rows, and three extra queries are invisible</td>
+          </tr>
+          <tr>
+            <th scope="row">4 · Non-atomic write</th>
+            <td data-label="Check that takes under a minute">Make the second write throw and inspect what the first one left behind</td>
+            <td data-label="Why the suite stays green">Tests exercise the path where every step succeeds</td>
+          </tr>
+          <tr>
+            <th scope="row">5 · Swallowed error or type escape</th>
+            <td data-label="Check that takes under a minute">Search the diff for <code class="inline-code">catch</code>, <code class="inline-code">as any</code>, <code class="inline-code">ts-ignore</code>, <code class="inline-code">except Exception</code> and <code class="inline-code">type: ignore</code></td>
+            <td data-label="Why the suite stays green">The error that would have failed the test is caught and logged</td>
+          </tr>
+          <tr>
+            <th scope="row">6 · Invented option</th>
+            <td data-label="Check that takes under a minute">Look the option up in the installed version's type definitions or documentation</td>
+            <td data-label="Why the suite stays green">An unknown option is often ignored, and the default behaviour passes</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Checkpoints Make the Reset Cheap</h4>
+        <p>
+          The two-strike rule only works if going back costs nothing, so make a checkpoint before every agent step. A work-in-progress commit is enough. The reset is then two commands with different jobs. <code class="inline-code">git restore .</code> returns tracked files to the last commit and does not touch new files the agent created. <code class="inline-code">git clean -fd</code> removes those, and it is not reversible, so run it with <code class="inline-code">-n</code> first to see the list. <code class="inline-code">git revert</code> is the wrong tool here: it adds a commit that undoes an earlier commit and does nothing for uncommitted edits.
+        </p>
+
+        <p>
+          What goes into the fresh session matters as much as what is discarded. Carry four things: the failing test and its exact output, the two or three files involved, your statement of the cause, and the approaches already ruled out with one line each on why. The last item is the one usually omitted, and without it the new session proposes the same first idea as the old one.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Instruction Files Are Requests; CI Checks Are Controls</h4>
+        <p>
+          AGENTS.md describes itself as an open format for guiding coding agents, a README for agents that holds build steps, test commands and conventions, and several tools read a file of this kind from the repository. Such a file is a good home for the facts in Listing 58.1 that do not change between tasks: where the money helpers live, which directories need a transaction and an outbox row, and which commands run the tests. Keep it short and specific, because every line competes for the model's attention with the task itself.
+        </p>
+
+        <p>
+          An instruction file is advisory. A model can overlook a rule, and a person can accept the result. Anything that must hold belongs in a check that fails the build: a lint rule that rejects <code class="inline-code">as any</code> and empty catch blocks, a required reviewer on the test and authorisation directories, a test that counts queries. The file tells the agent what the checks will enforce, which saves a round trip, and the checks are what make it true. The same split applies to the size budget in section 2.3. A stated limit of a few hundred lines is a norm, and a merge check that flags larger changes for a second reviewer is a control.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Deciding What to Delegate</h4>
+        <p>
+          Table 58.4 sorts typical tasks by whether to hand them over and what evidence makes the result acceptable. The dividing line is who can check the answer cheaply. A call-path trace is easy to spot-check and expensive to produce by hand, so it is a good delegation. A choice of transaction boundary is cheap to state and expensive to verify, and the reasoning is the thing the interviewer is grading, so it stays with you. In the interview, say the plan before each prompt, name what you will check when the diff comes back, and after running the tests say what you verified and what you did not.
+        </p>
+
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="t58b-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t58b-cap">Table 58.4. What to Hand to the Assistant, and What Proves the Result.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Task</th>
+            <th scope="col">Hand it over?</th>
+            <th scope="col">Evidence you need before accepting</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Trace a call path and list files and lines</th>
+            <td data-label="Hand it over?">Yes</td>
+            <td data-label="Evidence you need before accepting">Open two of the cited lines and confirm they say what was claimed</td>
+          </tr>
+          <tr>
+            <th scope="row">Write characterization tests for existing behaviour</th>
+            <td data-label="Hand it over?">Yes, with you choosing the cases</td>
+            <td data-label="Evidence you need before accepting">Break the code on purpose and see a test fail</td>
+          </tr>
+          <tr>
+            <th scope="row">Mechanical rename or signature change across files</th>
+            <td data-label="Hand it over?">Yes</td>
+            <td data-label="Evidence you need before accepting">Compiler or type checker, plus the unchanged test suite</td>
+          </tr>
+          <tr>
+            <th scope="row">Choose the transaction boundary or the locking strategy</th>
+            <td data-label="Hand it over?">No; ask for options, decide yourself</td>
+            <td data-label="Evidence you need before accepting">Your own argument for the invariant, said aloud</td>
+          </tr>
+          <tr>
+            <th scope="row">Fix a failing test</th>
+            <td data-label="Hand it over?">Only after you have stated the cause</td>
+            <td data-label="Evidence you need before accepting">The test file is untouched in the diff</td>
+          </tr>
+          <tr>
+            <th scope="row">Change an authorisation or money path</th>
+            <td data-label="Hand it over?">Draft only</td>
+            <td data-label="Evidence you need before accepting">A negative test per rule, and a line-by-line read</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
   <!-- SECTION 3: 20% CODING BLOCK -->
   <section class="space-y-5 pt-4 border-t border-[var(--border)]">
     <div class="measure space-y-2">
-      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~8 Minutes</p>
-      <h3 class="section-heading font-bold">3. Heaps Mastery #6: Two-Heap Greedy Unlocking (<code class="inline-code">IPO</code> LC #502)</h3>
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~11 Minutes</p>
+      <h3 class="section-heading font-bold">4. Heaps Mastery #6: Two-Heap Greedy Unlocking (<code class="inline-code">IPO</code> LC #502)</h3>
       <p class="text-[var(--muted-foreground)]">
-        <strong class="text-[var(--foreground)]">LC #502 (IPO)</strong> is one of the cleanest Hard greedy heap problems in Google and Amazon's question banks—and it teaches the powerful <strong class="text-[var(--foreground)]">Threshold-Unlock Two-Structure Pattern</strong>! You start with capital <code class="inline-code">w</code> and can complete at most <code class="inline-code">k</code> distinct projects; project <code class="inline-code">i</code> requires <code class="inline-code">capital[i] &le; w</code> to start and adds pure <code class="inline-code">profits[i]</code> directly to your capital <code class="inline-code">w</code> (capital never shrinks!).
+        <strong class="text-[var(--foreground)]">LC #502 (IPO)</strong> is one of the cleanest Hard greedy heap problems, and it teaches the powerful <strong class="text-[var(--foreground)]">Threshold-Unlock Two-Structure Pattern</strong>! You start with capital <code class="inline-code">w</code> and can complete at most <code class="inline-code">k</code> distinct projects; project <code class="inline-code">i</code> requires <code class="inline-code">capital[i] &le; w</code> to start and adds pure <code class="inline-code">profits[i]</code> directly to your capital <code class="inline-code">w</code> (capital never shrinks!).
       </p>
       <p class="text-[var(--muted-foreground)]">
         At every step, which project should you pick? Obviously the <strong class="text-[var(--foreground)]">highest-profit project among ALL currently affordable projects</strong> (<code class="inline-code">capital[i] &le; w</code>)! Because <code class="inline-code">w</code> only ever increases, once a project unlocks it stays unlocked forever! Sort projects once by ascending required <code class="inline-code">capital</code> (or store them in a Min-Heap by capital), advance pointer <code class="inline-code">idx</code> pushing every newly unlocked project's <code class="inline-code">-profit</code> into a <strong class="text-[var(--foreground)]">Max-Heap</strong>, pop the best profit to grow <code class="inline-code">w += -heappop(max_profit)</code>, and repeat up to <code class="inline-code">k</code> times (stopping early if the Max-Heap empties!). Total time: <code class="inline-code">O((N + K) log N)</code>!
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">Why greedy is safe: an exchange argument.</strong> Take any optimal plan and look at the first step where it does not pick the most profitable affordable project <code class="inline-code">p</code>. If the plan uses <code class="inline-code">p</code> later, swap the two: capital after this step is higher, so everything that was affordable still is, and the total is unchanged. If the plan never uses <code class="inline-code">p</code>, replace this step's choice with <code class="inline-code">p</code>: capital is at least as high from here on, every later project stays affordable, and the total does not fall. Repeating this turns any optimal plan into the greedy one without losing profit. The argument depends on capital never decreasing.
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">When the same greedy fails.</strong> Change one rule and it breaks. Suppose capital is locked while a project runs and two projects may run at once. With 10 units, project A needs 10 and returns a profit of 6, while B and C need 5 each and return 4 each. Highest profit first picks A for 6, and the best plan is B and C for 8. Locked capital makes this a knapsack problem. In an interview, name the property the greedy relies on before coding it, since a follow-up that removes the property is the usual next question.
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">Cost in detail.</strong> Sorting is <code class="inline-code">N log N</code>. Each project is pushed at most once and each of the at most <code class="inline-code">K</code> rounds pops once, so the heap work is <code class="inline-code">(N + K) log N</code>. The early exit matters when <code class="inline-code">K</code> is far larger than the number of projects that ever become affordable: the loop stops at the first round with an empty heap, because capital cannot grow again. One simplification is available when the starting capital already covers the largest requirement, since the answer is then the starting capital plus the <code class="inline-code">K</code> largest profits.
       </p>
     </div>
 
@@ -353,18 +516,20 @@ def find_maximized_capital(k: int, w: int, profits: list[int], capital: list[int
         <text x="555" y="138" text-anchor="middle" fill="var(--primary)" font-size="7.9" font-weight="700">Same pattern powers LC #1851</text>
         <text x="555" y="152" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.6">(Offline Query Unlock tomorrow!)</text>
       </svg>
-      <figcaption><strong>Figure 58.5.</strong> Notice why sorting once + monotonic index <code class="inline-code">idx</code> beats building a second physical capital Min-Heap: both run in <code class="inline-code">O((N + K) log N)</code>, yet sorting an array has 3&times; better CPU cache locality and cleaner code!</figcaption>
+      <figcaption><strong>Figure 58.5.</strong> Notice why sorting once + monotonic index <code class="inline-code">idx</code> beats building a second physical capital Min-Heap: both run in <code class="inline-code">O((N + K) log N)</code>, yet a sorted array is contiguous in memory and the code is shorter!</figcaption>
     </figure>
   </section>
 
   <!-- SECTION 4: RAPID RETENTION CHECK -->
   <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
-    <h3 class="section-heading font-bold">4. 3-Minute Rapid Retention Check</h3>
+    <h3 class="section-heading font-bold">5. 3-Minute Rapid Retention Check</h3>
     <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Why should you write characterization tests and specify forbidden files BEFORE asking an AI agent to refactor brownfield code?</strong> Without locked tests and explicit boundaries, an AI optimizing to silence errors frequently weakens test assertions, duplicates existing helpers, or breaks undocumented callers!</li>
-      <li><strong class="text-[var(--foreground)]">What is the 2-Strike Context Reset Rule in AI pair-programming?</strong> After two failed fix attempts in the same thread, revert the drifted diff (<code class="inline-code">git checkout</code>) and open a clean context window with only the 3 relevant files, exact failing test output, and your human root-cause diagnosis!</li>
-      <li><strong class="text-[var(--foreground)]">What single response immediately fails Meta's 3-panel AI-enabled coding interview?</strong> Saying <em>"The AI wrote that line so I'm not sure why it's there"</em>—you retain 100% ownership for explaining complexity, security, and edge cases of every line in your final diff!</li>
+      <li><strong class="text-[var(--foreground)]">What is the 2-Strike Context Reset Rule in AI pair-programming?</strong> After two failed fix attempts in the same thread, discard the drifted diff (<code class="inline-code">git restore .</code>) and open a clean context window with only the 3 relevant files, exact failing test output, and your human root-cause diagnosis!</li>
+      <li><strong class="text-[var(--foreground)]">What response does the most damage in an AI-enabled coding interview?</strong> Saying <em>"The AI wrote that line so I'm not sure why it's there"</em>—you retain 100% ownership for explaining complexity, security, and edge cases of every line in your final diff!</li>
       <li><strong class="text-[var(--foreground)]">In LC #502 (IPO), why is greedily taking the highest-profit unlocked project mathematically optimal?</strong> Because projects never consume capital (<code class="inline-code">w</code> strictly increases), maximizing <code class="inline-code">w</code> at step <code class="inline-code">t</code> strictly maximizes the superset of projects unlocked for every future step <code class="inline-code">t + 1 .. k</code>!</li>
+      <li><strong class="text-[var(--foreground)]">An assistant writes a 300-line change in a minute and review takes fifteen. Where should effort go to speed up the cycle?</strong> Into verification. Generation is about 6% of the cycle, so a faster model saves seconds, while tests that pin behaviour, a smaller diff and a type checker cut the fifteen minutes.</li>
+      <li><strong class="text-[var(--foreground)]">How do you find out in thirty seconds whether a characterization test protects the line you are about to change?</strong> Change one operator on that line, run the suite, and restore it. If no test fails, nothing pins that behaviour and the refactor is unguarded there.</li>
     </ol>
   </section>
 
@@ -372,7 +537,7 @@ def find_maximized_capital(k: int, w: int, profits: list[int], capital: list[int
     <h3 class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">Optional Further Reading</h3>
     <ul class="list-disc pl-5 space-y-1">
       <li><a href="https://dora.dev/research/" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Google Cloud DORA Research — AI Adoption, Batch Sizes &amp; Delivery Stability</a> — Empirical evidence showing why small verified diffs + strong tests determine whether AI speeds teams up or creates tech debt.</li>
-      <li><a href="https://martinfowler.com/articles/practical-test-pyramid.html" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Martin Fowler / Michael Feathers — Characterization Tests for Legacy Brownfield Systems</a> — Locking existing undocumented behavior before touching legacy code.</li>
+      <li><a href="https://michaelfeathers.silvrback.com/characterization-testing" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] hover:underline">Michael Feathers — Characterization Testing</a> — Locking existing undocumented behavior before touching legacy code.</li>
     </ul>
   </section>
 
