@@ -1,6 +1,6 @@
-<article id="day-14" tabindex="-1" data-part="2" data-nav="Day 14 · Offline Sync, CRDTs &amp; Quorums" data-time="~30 min (20m read · 10m code)" class="space-y-10">
+<article id="day-14" tabindex="-1" data-part="2" data-nav="Day 14 · Offline Sync, CRDTs &amp; Quorums" data-time="~55 min (41m read · 12m code)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 14 of 90 · Part II: Storage, Replication, Sharding &amp; Systems · ~20 min reading + ~10 min coding (~30 min total)</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 14 of 90 · Part II: Storage, Replication, Sharding &amp; Systems · ~41 min reading + ~12 min coding (~55 min total)</p>
     <h2 class="day-heading font-bold">Multi-Leader &amp; Offline-First Sync (CRDTs vs. PowerSync/Electric) &amp; Dynamo Quorums (<code class="inline-code">W + R &gt; N</code>)</h2>
     <p class="text-[var(--muted-foreground)]">
       Master the hardest problem in offline-capable PWAs, field-ops mobile apps, and multi-region databases: resolving concurrent disconnected writes cleanly (LWW vs. Field-Level CRDTs vs. server-authoritative outboxes), dissect Dynamo leaderless quorums and their subtle stale-read traps, and master binary search on answer space.
@@ -8,7 +8,7 @@
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~20 Min Reading / ~10 Min Coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~41 Min Reading / ~12 Min Coding</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Every offline-capable PWA / mobile app IS a multi-leader database:</strong> Each disconnected device owns a local leader accepting writes for hours; reconnection triggers asynchronous multi-leader conflict resolution.</li>
       <li><strong class="text-[var(--foreground)]">Row-level LWW silently loses concurrent edits:</strong> If Device A updates <code class="inline-code">temp</code> and Device B updates <code class="inline-code">notes</code> offline, row LWW wipes one out; upgrade to <strong>field-level LWW-Element-Map CRDTs</strong> or a server-authoritative intent outbox.</li>
@@ -94,9 +94,33 @@
     <figcaption><strong>Figure 14.1.</strong> Enterprise B2B apps (strict RBAC, SQL queries, audit trails) overwhelmingly choose Server-Authoritative Sync (PowerSync / Electric); collaborative text, design canvases, and P2P docs choose Automerge/Yjs CRDTs.</figcaption>
   </figure>
 
+  <!-- SECTION: MULTI-LEADER BETWEEN REGIONS -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">2. Multi-Leader Between Regions: Avoid the Conflict Before You Resolve It</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Before reaching for merge algorithms, ask the question senior engineers ask first: <strong class="text-[var(--foreground)]">can this conflict be made impossible?</strong> Resolving a conflict means choosing which user's work to discard or combining edits in a way nobody chose. Avoiding it means nobody is surprised.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Three Ways to Avoid Conflicts</h4>
+      <ul class="list-disc pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]">Give every record a home.</strong> Each customer, tenant or document is owned by one region, and all writes for it are routed there. Other regions hold read copies. This is single-leader replication per record, with the leader chosen by data instead of by cluster. It handles the large majority of "multi-region" requirements, and it fails only when the home region is down or the user travels.</li>
+        <li><strong class="text-[var(--foreground)]">Partition the right to write.</strong> Two warehouses that both sell the same item will conflict on a shared stock count. Give each warehouse its own allocation of units and they cannot. Each decrements only its own number, and a background job rebalances allocations. Airlines, ticketing systems and ad budgets all work this way. The cost is that one site can sell out while another still holds stock.</li>
+        <li><strong class="text-[var(--foreground)]">Make operations commute.</strong> "Set quantity to 4" conflicts with "set quantity to 6". "Add 1" and "add 3" do not, in any order. Recording the <strong class="text-[var(--foreground)]">intent</strong> instead of the resulting value removes a whole class of conflicts, and it is the idea every CRDT in the next section builds on.</li>
+      </ul>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Some Rules Cannot Survive Concurrent Leaders</h4>
+      <p>
+        A <strong class="text-[var(--foreground)]">uniqueness</strong> rule is the clearest case. Two regions can each accept a signup for the same username, and each is locally valid. No merge function can honour both. A balance that must never go below zero has the same shape: two withdrawals each pass the check against their local copy. Rules that depend on what everyone else is doing need a single decision point, which means a leader or a consensus round (Part III). The practical design keeps those few operations on a strongly consistent path and lets everything else replicate freely. Saying which operations fall on which side is the heart of a multi-region design answer.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Topology and Loops</h4>
+      <p>
+        With more than two leaders, changes must reach everyone without circulating forever. In an <strong class="text-[var(--foreground)]">all-to-all</strong> topology every leader sends to every other. It tolerates a failed node, but two changes can arrive at a third node in the wrong order because they took different paths. In a <strong class="text-[var(--foreground)]">ring</strong> or <strong class="text-[var(--foreground)]">star</strong>, each change follows one route, and a single failed node cuts others off. Every topology tags a change with the nodes it has already passed through so that a node ignores its own change when it comes back. Arrival order is not causal order in any of them, which is why the next section spends time on clocks.
+      </p>
+    </div>
+  </section>
+
   <!-- SECTION 2 -->
   <section class="space-y-4">
-    <h3 class="section-heading font-bold">2. Conflict Resolution: Why Row-Level LWW Loses Data &amp; How Field-Level CRDTs Fix It</h3>
+    <h3 class="section-heading font-bold">3. Conflict Resolution: Why Row-Level LWW Loses Data &amp; How Field-Level CRDTs Fix It</h3>
     <div class="measure space-y-3 text-[var(--muted-foreground)]">
       <p>
         The lazy default in offline apps and distributed key-value stores is <strong class="text-[var(--foreground)]">Row-Level Last-Write-Wins (LWW)</strong>: stamp every row write with a timestamp and keep whichever whole row has the largest number. Even setting aside client clock skew (a tablet's local clock can easily be 4 minutes ahead of NTP—silently overwriting every server update for 4 minutes!), row-level LWW suffers <strong class="text-[var(--foreground)]">catastrophic silent data loss</strong> whenever two people update <em>different columns</em> of the same record offline.
@@ -115,7 +139,7 @@
     <figure class="book-figure">
       <svg viewBox="0 0 660 212" class="w-full h-auto" role="img" aria-labelledby="fig142-title fig142-desc">
         <title id="fig142-title">Figure 14.2: Row-Level LWW Silent Data Loss vs. Field-Level LWW-Map CRDT Merge</title>
-        <desc id="fig142-desc">Top baseline record #42: { temp: 36, notes: "OK" }. Offline Device A sets temp=41 at t=10:01; Offline Device B sets notes="Damaged seal" at t=10:02. Bottom Left (Row-Level LWW): Entire row from t=10:02 wins -&gt; { temp: 36, notes: "Damaged seal" } SILENTLY ERASING Device A's critical temp=41 reading! Bottom Right (Field-Level CRDT Map): Compares HLC per field -&gt; { temp: 41 (10:01), notes: "Damaged seal" (10:02) } preserving BOTH concurrent edits with zero data loss.</desc>
+        <desc id="fig142-desc">Top baseline record #42: { temp: 36, notes: "OK" }. Offline Device A sets temp=41 at t=10:01; Offline Device B sets notes="Seal broken" at t=10:02. Bottom Left (Row-Level LWW): Entire row from t=10:02 wins -&gt; { temp: 36, notes: "Seal broken" } SILENTLY ERASING Device A's critical temp=41 reading! Bottom Right (Field-Level CRDT Map): Compares HLC per field -&gt; { temp: 41 (10:01), notes: "Seal broken" (10:02) } preserving BOTH concurrent edits with zero data loss.</desc>
 
         <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">CONCURRENT OFFLINE EDITS TO RECORD #42: BASELINE { temp: 36, notes: "OK" }</text>
 
@@ -221,21 +245,102 @@ export function mergeLwwDocuments(local: LwwDocument, remote: LwwDocument): LwwD
     </div>
   </section>
 
-  <!-- SECTION 3 -->
+  <!-- SECTION: CLOCKS AND CAUSALITY -->
   <section class="space-y-4">
-    <h3 class="section-heading font-bold">3. Leaderless Replication &amp; Dynamo Quorums (<code class="inline-code">W + R &gt; N</code>) — Plus Hidden Traps</h3>
+    <h3 class="section-heading font-bold">4. Clocks, Causality and What CRDT Metadata Costs</h3>
     <div class="measure space-y-3 text-[var(--muted-foreground)]">
       <p>
-        Amazon's 2007 Dynamo paper pioneered a third replication architecture powering Cassandra, ScyllaDB, Riak, and parts of DynamoDB: <strong class="text-[var(--foreground)]">Leaderless Replication</strong>. There is no single leader failover bottleneck at all—a client (or stateless coordinator node) sends every write in parallel to all <code class="inline-code">N</code> replicas and considers it committed once <code class="inline-code">W</code> replicas acknowledge. On reads, the coordinator queries <code class="inline-code">R</code> replicas in parallel and returns the newest version (using version numbers or causal version vectors).
+        Every merge in the previous section ends with "the larger stamp wins". The quality of the result depends on what that stamp means, and there are three choices.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Wall Clocks Lie</h4>
+      <p>
+        A device's clock is set by its user, drifts, and jumps when it synchronizes. A tablet running four minutes fast wins every conflict for four minutes, including against edits made after its own. Worse, a write stamped in the future keeps winning after the clock is corrected. Pure wall-clock ordering is acceptable only when losing an occasional update does not matter.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Hybrid Logical Clocks: Wall Time That Never Goes Backward</h4>
+      <p>
+        The stamp in Listing 14.1 is a <strong class="text-[var(--foreground)]">hybrid logical clock (HLC)</strong>. Each node keeps the largest physical time it has seen and a counter, and follows two rules:
+      </p>
+      <ul class="list-disc pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]">On a local write</strong>, take the larger of the local wall clock and the stored time. If the wall clock moved forward, reset the counter to zero. If it did not, keep the stored time and add one to the counter.</li>
+        <li><strong class="text-[var(--foreground)]">On receiving a stamp</strong>, take the largest of the wall clock, the stored time and the received time, and set the counter one above the highest counter attached to that winning time.</li>
+      </ul>
+      <p>
+        Two properties follow. If one event caused another, its stamp is smaller, even when the second device's clock is behind. And the stamp stays close to real time, so it remains readable and can be compared with a timestamp. The one defence the rules need is a <strong class="text-[var(--foreground)]">bound on how far ahead a received stamp may be</strong>. Without it, a single device set to next year drags every other device's clock forward with it. A server should reject or clamp any stamp more than a minute or so ahead of its own clock.
+      </p>
+      <p>
+        An HLC orders events. It cannot tell you whether two events were <strong class="text-[var(--foreground)]">concurrent</strong>. A larger stamp means "later or simultaneous", and last-write-wins simply picks one.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Version Vectors: Detecting Concurrency Instead of Hiding It</h4>
+      <p>
+        A <strong class="text-[var(--foreground)]">version vector</strong> keeps one counter per replica. Each replica increments its own entry when it writes and sends the whole vector along. Comparing two vectors gives one of three answers. If every entry of A is at least the matching entry of B, then A has seen everything B has, and A replaces B. The reverse means B replaces A. If each is ahead in a different entry, the writes were <strong class="text-[var(--foreground)]">concurrent</strong>, and neither knew about the other.
+      </p>
+      <p>
+        That third answer is the one a timestamp cannot give. A store that has it can keep both values, called <strong class="text-[var(--foreground)]">siblings</strong>, and hand them to the application to merge. The original Dynamo design did this for shopping carts, and Riak exposes it. Cassandra chose the simpler route: it stamps every column of every row and keeps the latest, which is the field-level last-write-wins of Figure 14.2 applied inside the database.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Deletes and the Metadata Bill</h4>
+      <p>
+        In any merging system a delete cannot simply remove the data. If it did, a replica that still holds the item would hand it back on the next sync and it would reappear. A delete therefore leaves a marker called a <strong class="text-[var(--foreground)]">tombstone</strong>, and the tombstone must be kept until every replica has seen it.
+      </p>
+      <p>
+        This is the real cost of CRDTs, and it is easy to miss in a design review. A set remembers a tag for every add. A text document keeps an identifier for every character ever typed, including the deleted ones. A document edited for a year carries a year of history. Modern libraries reduce the cost with compressed columnar encodings, and Automerge 3.0 reports cutting memory use by more than ten times for documents with long histories, but the growth does not disappear. Offline clients make it harder: a tombstone can only be dropped when no device that has not seen it will ever return. Most products set a horizon, commonly 30 to 90 days, after which a returning device must discard local state and resynchronize from scratch. Decide that horizon deliberately and tell users before they lose unsynced work.
+      </p>
+    </div>
+  </section>
+
+  <!-- SECTION: SYNC PROTOCOL -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">5. Designing the Sync Protocol: Uploads, Checkpoints, Partial Data and Old Clients</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Table 14.1 names products. An interviewer who asks you to "design offline sync" wants the protocol underneath them. It has two independent halves, and the engines in the table differ mostly in which half they take on.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">The Upload Path: A Queue of Intents</h4>
+      <p>
+        Every local change is written to the device database and to an <strong class="text-[var(--foreground)]">upload queue</strong> in the same local transaction, so the two cannot disagree after a crash. A background worker sends queued entries to your backend API in order. Four rules make this safe:
+      </p>
+      <ul class="list-disc pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]">Client-generated IDs.</strong> The device creates the primary key (a UUID) offline. Rows created offline can then reference each other, and a retried upload addresses the same row.</li>
+        <li><strong class="text-[var(--foreground)]">An idempotency key per operation.</strong> A device will resend after a timeout whose request in fact succeeded. The server records the operation ID and returns the stored result the second time (Day 8).</li>
+        <li><strong class="text-[var(--foreground)]">The server is the authority.</strong> It runs the same validation and permission checks as any API call. The device's local write was optimistic. If the server rejects it, the client must roll the local row back and tell the user. Design that rejection screen early, because it is the part most teams leave out.</li>
+        <li><strong class="text-[var(--foreground)]">Order within a device is preserved.</strong> Create-then-update must not arrive as update-then-create. Send in sequence, or batch a local transaction as one request.</li>
+      </ul>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">The Download Path: Checkpoints, Not Row Trickles</h4>
+      <p>
+        The server streams changes to each device. If a device applied rows as they arrived, a user could see an order without its line items. PowerSync's documented answer is the <strong class="text-[var(--foreground)]">checkpoint</strong>: a single point in the server's history, comparable to a Postgres LSN, at which only fully committed transactions are visible. The client updates its local state only when it holds all the data for a checkpoint, and then moves to exactly that state. The local database therefore steps from one consistent snapshot to the next.
+      </p>
+      <p>
+        The device's own pending uploads are layered on top of the downloaded state. While any upload is still queued, the client does not advance to a newer checkpoint, so a user never watches their own edit disappear and come back. The side effect is worth an alert: an upload that keeps failing also holds back all newer data on that device.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Partial Replication Is Also Your Security Boundary</h4>
+      <p>
+        No device should hold the whole database. Each engine has a way to declare a subset per user: sync streams in PowerSync and shapes in Electric. That declaration is an <strong class="text-[var(--foreground)]">authorization rule</strong>, not only a performance setting. Whatever reaches the device can be read by anyone who holds the device, whatever the app's screens show. Filtering must happen on the server, and it must handle <strong class="text-[var(--foreground)]">revocation</strong>: when a user loses access to a project, the next sync has to remove those rows from the device.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Electric Takes Only the Read Half</h4>
+      <p>
+        Electric's documentation is direct about its scope: it does read-path sync and does not do write-path sync. Writes go through your existing API, and the guide describes patterns that range from plain online writes to locally persisted optimistic state. That makes Electric the smaller commitment for an app that is mostly online and wants live data, and it leaves the upload queue above for you to build if you need real offline writing.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Old Clients Never Go Away</h4>
+      <p>
+        A web deploy replaces every client in minutes. A mobile app or an installed PWA can stay on last quarter's version, offline, holding queued writes in last quarter's schema. Three habits follow. Make every schema change <strong class="text-[var(--foreground)]">additive</strong> first and remove fields only after old versions have aged out. Keep the upload API <strong class="text-[var(--foreground)]">versioned</strong> so the server can translate an old operation. And enforce a <strong class="text-[var(--foreground)]">minimum supported version</strong>, so that a device that is too old is told to update instead of corrupting data quietly.
+      </p>
+    </div>
+  </section>
+
+  <!-- SECTION 3 -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">6. Leaderless Replication &amp; Dynamo Quorums (<code class="inline-code">W + R &gt; N</code>) — Plus Hidden Traps</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Amazon's 2007 Dynamo paper pioneered a third replication architecture powering Cassandra, ScyllaDB, Riak and Voldemort (but not the DynamoDB service, which despite the name elects a leader for each partition with Multi-Paxos): <strong class="text-[var(--foreground)]">Leaderless Replication</strong>. There is no single leader failover bottleneck at all—a client (or stateless coordinator node) sends every write in parallel to all <code class="inline-code">N</code> replicas and considers it committed once <code class="inline-code">W</code> replicas acknowledge. On reads, the coordinator queries <code class="inline-code">R</code> replicas in parallel and returns the newest version (using version numbers or causal version vectors).
       </p>
       <p>
         Whenever <strong class="text-[var(--foreground)]"><code class="inline-code">W + R &gt; N</code></strong> (typically <code class="inline-code">N = 3, W = 2, R = 2</code>), the set of replicas written and the set of replicas read are mathematically guaranteed to overlap in at least one node—so you expect to see the latest value. Meanwhile, stale lagging replicas catch up via two self-healing background mechanisms: <strong class="text-[var(--foreground)]">Read Repair</strong> (when a read spots Replica 3 holding an older version than Replica 1, the coordinator writes the fresh version back to Replica 3 asynchronously) and <strong class="text-[var(--foreground)]">Anti-Entropy Merkle Trees</strong> (background processes compare cryptographic hash trees over key ranges so nodes detect and transfer strictly the differing keys in <code class="inline-code">O(log K)</code> bandwidth).
       </p>
       <p>
-        <strong class="text-[var(--foreground)]">The Classic Staff-Level Interview Trap (DDIA Ch. 6):</strong> An interviewer asks, <em>"We configured <code class="inline-code">N=3, W=2, R=2</code> in Cassandra. Does that guarantee linearizable strong consistency?"</em> <strong class="text-[var(--foreground)]">NO!</strong> Name these four exact edge cases where <code class="inline-code">W + R &gt; N</code> STILL returns stale data:
+        <strong class="text-[var(--foreground)]">The Classic Staff-Level Interview Trap (DDIA 2nd Ed., Ch. 6):</strong> An interviewer asks, <em>"We configured <code class="inline-code">N=3, W=2, R=2</code> in a Dynamo-style store such as Riak or Cassandra. Does that guarantee linearizable strong consistency?"</em> <strong class="text-[var(--foreground)]">NO!</strong> Name these four exact edge cases where <code class="inline-code">W + R &gt; N</code> STILL returns stale data:
       </p>
       <ol class="list-decimal pl-5 space-y-1.5">
-        <li><strong class="text-[var(--foreground)]">Sloppy Quorums &amp; Hinted Handoff:</strong> During a network partition, if home replicas are unreachable, the coordinator writes to temporary standby nodes outside the home <code class="inline-code">N</code> ("sloppy quorum") to stay available—meaning the <code class="inline-code">W</code> nodes written and <code class="inline-code">R</code> home nodes read no longer overlap until hinted handoff drains!</li>
+        <li><strong class="text-[var(--foreground)]">Sloppy Quorums &amp; Hinted Handoff:</strong> During a network partition, if home replicas are unreachable, the coordinator writes to temporary standby nodes outside the home <code class="inline-code">N</code> ("sloppy quorum") to stay available—meaning the <code class="inline-code">W</code> nodes written and <code class="inline-code">R</code> home nodes read no longer overlap until hinted handoff drains! (This is Dynamo and Riak behaviour. In Cassandra a hint never counts toward <code class="inline-code">QUORUM</code>, so the write fails instead; only consistency level <code class="inline-code">ANY</code> lets a stored hint stand in for a replica.)</li>
         <li><strong class="text-[var(--foreground)]">Concurrent Writes + Clock Skew:</strong> Two simultaneous writes racing with wall-clock LWW can silently drop one update depending on millisecond clock drift.</li>
         <li><strong class="text-[var(--foreground)]">Partially Succeeded Failed Writes:</strong> A write succeeds on 1 node and fails on 2 (returning an error to the client), yet the 1 node is NEVER rolled back—so future reads may randomly surface the "failed" write!</li>
         <li><strong class="text-[var(--foreground)]">Node Restored From Stale Snapshot:</strong> If one of the 2 up-to-date nodes loses its disk and recovers from a backup, the cluster silently drops below <code class="inline-code">W</code> fresh copies until anti-entropy completes.</li>
@@ -368,16 +473,99 @@ export function mergeLwwDocuments(local: LwwDocument, remote: LwwDocument): LwwD
     </div>
   </section>
 
+  <!-- SECTION: OPERATING LEADERLESS -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">7. Operating a Leaderless Store: Consistency Levels, Repair and Deletes</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        In Cassandra you do not set W and R on the cluster. Each query carries a <strong class="text-[var(--foreground)]">consistency level</strong>, and the replication factor of the keyspace supplies N. Table 14.3 lists the levels that matter. Choosing them per query is how one cluster serves both a payment record and a view counter.
+      </p>
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="tbl-14-cl" class="table-wrapper">
+      <table class="book-table">
+        <caption id="tbl-14-cl">Table 14.3. Cassandra consistency levels as W and R choices (replication factor 3 per datacenter).</caption>
+        <thead>
+          <tr>
+            <th scope="col">Level</th>
+            <th scope="col">Replicas That Must Answer</th>
+            <th scope="col">Use It For</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row"><code class="inline-code">ONE</code></th>
+            <td data-label="Replicas That Must Answer">Any one replica</td>
+            <td data-label="Use It For">Fast reads and writes where a stale answer is acceptable</td>
+          </tr>
+          <tr>
+            <th scope="row"><code class="inline-code">QUORUM</code></th>
+            <td data-label="Replicas That Must Answer">A majority of all replicas across every datacenter</td>
+            <td data-label="Use It For">Strong overlap in a single-region cluster</td>
+          </tr>
+          <tr>
+            <th scope="row"><code class="inline-code">LOCAL_QUORUM</code></th>
+            <td data-label="Replicas That Must Answer">A majority in the coordinator's own datacenter</td>
+            <td data-label="Use It For">The usual multi-region choice: overlap within a region with no cross-region wait on the request path</td>
+          </tr>
+          <tr>
+            <th scope="row"><code class="inline-code">EACH_QUORUM</code></th>
+            <td data-label="Replicas That Must Answer">A majority in every datacenter</td>
+            <td data-label="Use It For">Writes that must be durable in all regions, at the price of failing when any region is unreachable</td>
+          </tr>
+          <tr>
+            <th scope="row"><code class="inline-code">ALL</code></th>
+            <td data-label="Replicas That Must Answer">Every replica</td>
+            <td data-label="Use It For">Rarely: one unavailable node fails the request</td>
+          </tr>
+          <tr>
+            <th scope="row"><code class="inline-code">ANY</code> (writes only)</th>
+            <td data-label="Replicas That Must Answer">One replica, or a stored hint if none is reachable</td>
+            <td data-label="Use It For">Maximum write availability. The write may be unreadable until the hint is delivered</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        <code class="inline-code">LOCAL_QUORUM</code> deserves a second look. Within one region, reads and writes overlap. Between regions they do not: a write acknowledged in one region may not be visible to a <code class="inline-code">LOCAL_QUORUM</code> read in another for a moment. It is a deliberate choice of latency over cross-region consistency, and the right one for most user-facing traffic.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Three Repair Mechanisms, in Order of Reliability</h4>
+      <ul class="list-disc pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]">Hinted handoff.</strong> When a replica is down, the coordinator stores the write as a hint and replays it when the replica returns. Cassandra keeps hints for three hours of downtime by default. After that the node has simply missed those writes.</li>
+        <li><strong class="text-[var(--foreground)]">Read repair.</strong> A read that notices replicas disagreeing writes the newest value back. It only fixes data that someone reads.</li>
+        <li><strong class="text-[var(--foreground)]">Anti-entropy repair.</strong> Replicas build Merkle trees over their data, compare them, and exchange only the ranges that differ. Cassandra's documentation calls the first two best-effort. This scheduled repair is the mechanism that guarantees convergence, and it has to be run on a schedule.</li>
+      </ul>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Why a Skipped Repair Brings Deleted Data Back</h4>
+      <p>
+        A delete in Cassandra writes a tombstone. Tombstones are removed after the table's <code class="inline-code">gc_grace_seconds</code>, ten days by default. Suppose a replica was down when the delete happened and stayed away longer than the hint window, and no repair ran within those ten days. The other replicas drop the tombstone. The returning replica still holds the original row, and nothing remains to say it was deleted. Read repair then copies it back to everyone. The Cassandra documentation names these <strong class="text-[var(--foreground)]">zombies</strong>. The operational rule that follows: every node must complete a repair within <code class="inline-code">gc_grace_seconds</code>, and a node that has been down longer than that is rebuilt, never rejoined.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">When You Need a Real Decision</h4>
+      <p>
+        Quorum reads and writes cannot implement "insert this username only if it is free". Two clients can both read "free" and both write. For those operations Cassandra offers <strong class="text-[var(--foreground)]">lightweight transactions</strong> (<code class="inline-code">INSERT ... IF NOT EXISTS</code>, <code class="inline-code">UPDATE ... IF</code>), which run a Paxos round among the replicas and are linearizable. They take several network round trips, so they cost a multiple of a normal write. Use them for the few operations that need them and keep the rest on plain quorums. This is the same split as in the multi-region section: a consensus path for rules that depend on everyone, and a cheap path for the rest.
+      </p>
+      <p>
+        The DynamoDB service made the opposite choice at the storage layer. According to its 2022 USENIX paper, each partition's replicas elect a leader with Multi-Paxos and the leader orders all writes, which is how the service offers strongly consistent reads and conditional writes without client-side conflict handling. It shares a name and a key-value model with the 2007 Dynamo paper and little of its replication design. Mixing the two up is a common interview slip.
+      </p>
+    </div>
+  </section>
+
   <!-- SECTION 4: 20% CODING BLOCK -->
   <section class="space-y-5 pt-4 border-t border-[var(--border)]">
     <div class="measure space-y-2">
-      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~10 Minutes</p>
-      <h3 class="section-heading font-bold">4. Binary Search Mastery #3: Monotonic Answer Space (<code class="inline-code">Koko Eating Bananas</code>, LC #875)</h3>
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~12 Minutes</p>
+      <h3 class="section-heading font-bold">8. Binary Search Mastery #3: Monotonic Answer Space (<code class="inline-code">Koko Eating Bananas</code>, LC #875)</h3>
       <p class="text-[var(--muted-foreground)]">
         One of the biggest Staff-level coding breakthroughs is realizing that <strong class="text-[var(--foreground)]">Binary Search does not require a sorted input array—it works on ANY monotonic feasibility predicate <code class="inline-code">can_finish(x)</code> over an integer answer range <code class="inline-code">[lo .. hi]</code>!</strong>
       </p>
       <p class="text-[var(--muted-foreground)]">
         In <strong class="text-[var(--foreground)]">Koko Eating Bananas (LC #875)</strong>—and identically in real capacity problems like <em>"minimum worker concurrency needed to drain N queues within H hours"</em> or <em>"minimum ship capacity to move packages in D days"</em> (LC #1011)—if eating speed <code class="inline-code">k</code> finishes all piles within <code class="inline-code">h</code> hours, then every speed <code class="inline-code">&gt; k</code> ALSO succeeds. That gives a crisp <code class="inline-code">[False, False, ..., False, True, True, ...]</code> feasibility step function! Binary-search the first <code class="inline-code">True</code> across <code class="inline-code">[1 .. max(piles)]</code> using integer ceiling division <code class="inline-code">(p + k - 1) // k</code> (zero floating-point precision risk!).
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">The recipe has three parts, and each is where solutions go wrong.</strong> First, the <strong class="text-[var(--foreground)]">bounds</strong>: <code class="inline-code">lo</code> must be a value that could be the answer and <code class="inline-code">hi</code> one that is certain to work. Here <code class="inline-code">lo = 1</code> (a speed of zero divides by zero) and <code class="inline-code">hi = max(piles)</code>, since one pile an hour is the fastest useful speed when <code class="inline-code">h >= len(piles)</code>. For ship capacity (LC #1011) the bounds change to <code class="inline-code">max(weights)</code>, because a ship must at least carry the heaviest package, and <code class="inline-code">sum(weights)</code>. Second, the <strong class="text-[var(--foreground)]">predicate</strong> must be monotonic, and you should say why in one sentence before coding. Third, the <strong class="text-[var(--foreground)]">cost</strong>: the search adds only a logarithmic factor, here about 30 checks for piles up to a billion, so the total is O(n log M).
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        The same shape solves "split an array into k parts minimizing the largest sum" (LC #410) and many capacity-planning questions. When the wording is "minimize the maximum" or "maximize the minimum", try this pattern before dynamic programming.
       </p>
     </div>
 
@@ -450,12 +638,14 @@ export function mergeLwwDocuments(local: LwwDocument, remote: LwwDocument): LwwD
 
   <!-- SECTION 5: RAPID RETENTION CHECK -->
   <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
-    <h3 class="section-heading font-bold">5. 3-Minute Rapid Retention Check</h3>
+    <h3 class="section-heading font-bold">9. 3-Minute Rapid Retention Check</h3>
     <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Why does row-level Last-Write-Wins cause silent data loss in offline field apps, and what replaces it?</strong> Two devices editing different columns offline overwrite the entire row, wiping out the slightly older edit; field-level LWW-Element-Map with per-field HLC timestamps (or server-authoritative delta patches) merges disjoint field updates cleanly.</li>
       <li><strong class="text-[var(--foreground)]">When should an engineering team pick PowerSync over Automerge CRDTs?</strong> Pick PowerSync for relational B2B/SaaS offline apps needing local SQLite queries, strict server-side RBAC, and Postgres single-source-of-truth invariants; pick Automerge for collaborative rich-text or nested document workspaces.</li>
       <li><strong class="text-[var(--foreground)]">Name two reasons a Dynamo cluster configured with <code class="inline-code">N = 3, W = 2, R = 2</code> can still return stale data.</strong> (1) Sloppy quorums writing to non-home standby nodes during a network partition break <code class="inline-code">W &cap; R</code> overlap; (2) partially failed writes left unrolled on 1 replica or nodes restored from stale snapshots break the fresh-replica invariant.</li>
       <li><strong class="text-[var(--foreground)]">In LC #875, why use <code class="inline-code">(p + speed - 1) // speed</code> instead of <code class="inline-code">math.ceil(p / speed)</code>?</strong> Pure integer arithmetic avoids IEEE-754 floating-point precision loss on giant numbers (e.g., <code class="inline-code">10^18</code> in Big Tech scale variants) and executes faster.</li>
+      <li><strong class="text-[var(--foreground)]">Two regions each accept a signup for the same username. Why can no CRDT fix this, and what does?</strong> Uniqueness depends on what every other writer is doing, so two locally valid writes cannot both be honoured by any merge. It needs one decision point: a home region for the record, a leader, or a consensus round such as a Cassandra lightweight transaction.</li>
+      <li><strong class="text-[var(--foreground)]">A Cassandra node returns after two weeks offline and deleted rows reappear. What happened?</strong> The delete's tombstones passed <code class="inline-code">gc_grace_seconds</code> (ten days by default) and were removed while the node was away, beyond the three-hour hint window and with no repair. Its old rows then looked like the newest data. Nodes down longer than the grace period must be rebuilt.</li>
     </ol>
   </section>
 
