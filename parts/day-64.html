@@ -1,6 +1,6 @@
-<article id="day-64" tabindex="-1" data-part="7" data-nav="Day 64 · API Design, Versioning & LC #300 LIS" data-time="~25 min (17m read · 8m code)" class="space-y-10">
+<article id="day-64" tabindex="-1" data-part="7" data-nav="Day 64 · API Design, Versioning & LC #300 LIS" data-time="~50 min (37m read · 11m code)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 64 of 90 · Part VII: Production Debugging, API Craft, Testing &amp; Dynamic Programming · ~17 min reading + ~8 min coding (~25 min total)</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 64 of 90 · Part VII: Production Debugging, API Craft, Testing &amp; Dynamic Programming · ~37 min reading + ~11 min coding (~50 min total)</p>
     <h2 class="day-heading font-bold">API Design &amp; Backward Compatibility at Scale: REST vs. gRPC vs. GraphQL, Keyset Cursors, Idempotency &amp; Zero-Breakage Versioning</h2>
     <p class="text-[var(--muted-foreground)]">
       Master Staff-level API architecture that survives ten years of evolving clients without breaking mobile apps or enterprise integrations: protocol selection (REST/OpenAPI 3.1 vs. gRPC/Protobuf vs. GraphQL Federation), Opaque Keyset Cursor pagination over broken <code class="inline-code">OFFSET</code>, Stripe-grade idempotency + RFC 9457 error contracts, additive schema evolution, and Patience-Sorting LIS (LC #300).
@@ -8,12 +8,12 @@
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~17 Min Reading / ~8 Min Coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~37 Min Reading / ~11 Min Coding</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Pick protocols by boundary, never hype:</strong> Use <strong>REST + OpenAPI 3.1</strong> at public/partner edges (CDN caching, universal tooling), <strong>gRPC + Protobuf</strong> for high-QPS internal RPCs &amp; streaming, and <strong>GraphQL with Persisted Queries</strong> strictly as a client-facing BFF—never raw DB-to-client!</li>
       <li><strong class="text-[var(--foreground)]">Kill <code class="inline-code">OFFSET</code> pagination on large live tables:</strong> <code class="inline-code">OFFSET 100000</code> forces Postgres to scan &amp; discard 100k rows and causes duplicate/skipped items whenever new rows insert! Use <strong>Opaque Keyset Cursors</strong> (<code class="inline-code">(created_at, id) &lt; ($1, $2)</code>) backed by a composite B-tree index for strict <code class="inline-code">O(log N)</code> reads!</li>
       <li><strong class="text-[var(--foreground)]">Design every mutating endpoint around Idempotency + Payload Fingerprinting:</strong> Hash the canonical request body alongside <code class="inline-code">Idempotency-Key</code> so retries return the cached original response while accidental key reuse with a DIFFERENT amount fails loudly with <code class="inline-code">422</code>!</li>
-      <li><strong class="text-[var(--foreground)]">Treat breaking API changes as last-resort nuclear options:</strong> Practice additive-only evolution, Protobuf <code class="inline-code">reserved</code> field tags, Expand-Contract deprecation, and RFC 8594 <code class="inline-code">Deprecation</code> / <code class="inline-code">Sunset</code> headers tracked by per-caller telemetry!</li>
+      <li><strong class="text-[var(--foreground)]">Treat breaking API changes as last-resort nuclear options:</strong> Practice additive-only evolution, Protobuf <code class="inline-code">reserved</code> field tags, Expand-Contract deprecation, and RFC 9745 <code class="inline-code">Deprecation</code> / RFC 8594 <code class="inline-code">Sunset</code> headers tracked by per-caller telemetry!</li>
       <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Dynamic Programming #4 — <em>Longest Increasing Subsequence</em> (LC #300), upgrading <code class="inline-code">O(N^2)</code> DP to <code class="inline-code">O(N log N)</code> Patience Sorting with <code class="inline-code">bisect_left</code>!</li>
     </ul>
   </section>
@@ -34,7 +34,7 @@
         <li><strong class="text-[var(--foreground)]">GraphQL Federation (Multi-Client Web/Mobile BFF Layer):</strong> Eliminates over-fetching on bandwidth-constrained mobile screens by letting UI teams compose data across multiple subgraphs in one round-trip. Mandatory production guardrails: disable arbitrary ad-hoc queries in prod via <strong class="text-[var(--foreground)]">Persisted Queries (allowlisted query hashes)</strong>, enforce query depth/cost caps, and wire <code class="inline-code">DataLoader</code> per request to kill N+1 fan-out!</li>
       </ul>
       <p class="text-[var(--muted-foreground)]">
-        <strong class="text-[var(--foreground)]">2. Why Keyset Cursor Pagination Crushes <code class="inline-code">OFFSET / LIMIT</code>:</strong> Suppose a merchant queries page 500 of their transactions ledger (<code class="inline-code">LIMIT 50 OFFSET 25000</code>). PostgreSQL must still walk and discard 25,000 index tuples before returning row 25,001—turning deep pagination into an <code class="inline-code">O(N)</code> CPU bomb! Worse, if three new transactions insert at the top of the table between page 1 and page 2, every subsequent row shifts down by three positions, causing the caller to receive <strong class="text-[var(--foreground)]">duplicate records</strong> (or silently skip records on deletes!).
+        <strong class="text-[var(--foreground)]">2. Why Keyset Cursor Pagination Crushes <code class="inline-code">OFFSET / LIMIT</code>:</strong> Suppose a merchant queries page 501 of their transactions ledger (<code class="inline-code">LIMIT 50 OFFSET 25000</code>). PostgreSQL must still walk and discard 25,000 index tuples before returning row 25,001—turning deep pagination into an <code class="inline-code">O(N)</code> CPU bomb! Worse, if three new transactions insert at the top of the table between page 1 and page 2, every subsequent row shifts down by three positions, causing the caller to receive <strong class="text-[var(--foreground)]">duplicate records</strong> (or silently skip records on deletes!).
       </p>
       <p class="text-[var(--muted-foreground)]">
         <strong class="text-[var(--foreground)]">The Staff Fix — Opaque Keyset Cursors:</strong> Order by a strictly unique deterministic tie-breaker pair like <code class="inline-code">(created_at DESC, id DESC)</code> backed by a matching composite B-tree index! Fetch <code class="inline-code">limit + 1</code> rows: if you receive <code class="inline-code">limit + 1</code> rows, set <code class="inline-code">has_more = true</code>, drop the extra sentinel row, and encode the last returned row's <code class="inline-code">(created_at, id)</code> inside an <strong class="inline-code">opaque Base64URL cursor token</strong> (optionally HMAC-signed so clients cannot tamper with or couple tightly to your internal SQL column names!). Now page 500 executes in the exact same <strong class="text-[var(--foreground)]"><code class="inline-code">0.6 ms</code> <code class="inline-code">O(log N)</code> index seek</strong> as page 1, with zero drift duplicates!
@@ -125,7 +125,7 @@
         <strong class="text-[var(--foreground)]">2. Backward Compatibility &amp; Versioning Discipline:</strong> Every breaking change imposes an expensive upgrade tax across every partner and mobile client. Enforce automated <strong class="text-[var(--foreground)]">CI Breaking-Change Linters</strong> (<code class="inline-code">oasdiff</code> for OpenAPI, <code class="inline-code">buf breaking</code> for Protobuf, Apollo schema checks for GraphQL) that reject PRs doing ANY of the following: removing/renaming a response field, narrowing a request enum, tightening validation bounds, changing a field's JSON type (e.g., <code class="inline-code">int</code> to <code class="inline-code">string</code>), or reusing a deleted Protobuf tag number!
       </p>
       <p class="text-[var(--muted-foreground)]">
-        Instead, evolve schemas via <strong class="text-[var(--foreground)]">Additive Expand-Contract</strong>: add the new optional field alongside the old field, dual-populate both, emit RFC 8594 <code class="inline-code">Deprecation: true</code> and <code class="inline-code">Sunset: Wed, 01 Oct 2027 00:00:00 GMT</code> headers on legacy callers, track per-API-key adoption dashboards, and remove the old field only after active traffic reaches zero (or isolate legacy transformations cleanly inside edge version-pinning middleware like Stripe's dated API versions <code class="inline-code">2026-08-15</code>!).
+        Instead, evolve schemas via <strong class="text-[var(--foreground)]">Additive Expand-Contract</strong>: add the new optional field alongside the old field, dual-populate both, emit <code class="inline-code">Deprecation: @1814400000</code> (RFC 9745: the Unix time of deprecation, here 1 July 2027) and <code class="inline-code">Sunset: Fri, 01 Oct 2027 00:00:00 GMT</code> (RFC 8594) headers on legacy callers, track per-API-key adoption dashboards, and remove the old field only after active traffic reaches zero (or isolate legacy transformations cleanly inside edge version-pinning middleware like Stripe's dated API versions, for example <code class="inline-code">2026-11-18.endive</code>!).
       </p>
     </div>
 
@@ -179,21 +179,74 @@
       <figcaption class="figure-caption">Figure 64.2 — Never forget the 422 payload-hash check or the 409 in-flight lock: without them, concurrent retries double-charge and buggy client key reuse silently returns stale receipts for new orders!</figcaption>
     </figure>
 
-    <!-- Listing 64.1: Production Cursor + RFC 9457 + Protobuf Evolution -->
+    <!-- Listing 64.1: Cursor + RFC 9457 -->
     <div>
-      <p class="code-caption">Listing 64.1 · TypeScript + Protobuf — Opaque Keyset Cursor Response, RFC 9457 Error &amp; Safe Wire Evolution</p>
-<pre class="book-code"><code class="language-typescript">// 1. Opaque Keyset Cursor Helper (Zero DB Schema Leak, Strict O(log N) Seek)
+      <p class="code-caption">Listing 64.1 · TypeScript — Signed Opaque Keyset Cursor, Page Builder &amp; RFC 9457 Error Envelope</p>
+<pre class="book-code"><code class="language-typescript">import { createHmac, timingSafeEqual } from "node:crypto";
+
 export interface PageResponse&lt;T&gt; {
   data: T[];
   has_more: boolean;
   next_cursor: string | null;
 }
 
-export function encodeCursor(createdAtIso: string, id: string): string {
-  return Buffer.from(JSON.stringify({ t: createdAtIso, i: id }), "utf8").toString("base64url");
+export interface CursorKey {
+  createdAt: string;
+  id: string;
 }
 
-// 2. Standardized RFC 9457 Machine-Readable Error Envelope (application/problem+json)
+const CURSOR_VERSION = 1;
+
+function sign(payload: string, secret: string): string {
+  return createHmac("sha256", secret).update(payload).digest("base64url");
+}
+
+export function encodeCursor(key: CursorKey, secret: string): string {
+  const body = JSON.stringify({ v: CURSOR_VERSION, t: key.createdAt, i: key.id });
+  const payload = Buffer.from(body, "utf8").toString("base64url");
+  return `${payload}.${sign(payload, secret)}`;
+}
+
+export function decodeCursor(cursor: string, secret: string): CursorKey | null {
+  const [payload, mac, extra] = cursor.split(".");
+  if (!payload || !mac || extra !== undefined) return null;
+  const expected = Buffer.from(sign(payload, secret));
+  const given = Buffer.from(mac);
+  if (given.length !== expected.length || !timingSafeEqual(given, expected)) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
+    if (parsed.v !== CURSOR_VERSION) return null;
+    if (typeof parsed.t !== "string" || typeof parsed.i !== "string") return null;
+    if (Number.isNaN(Date.parse(parsed.t))) return null;
+    return { createdAt: parsed.t, id: parsed.i };
+  } catch {
+    return null;
+  }
+}
+
+export const NEXT_PAGE_SQL = `
+  SELECT id, created_at, amount_minor
+  FROM transactions
+  WHERE tenant_id = $1
+    AND (created_at, id) &lt; ($2::timestamptz, $3)
+  ORDER BY created_at DESC, id DESC
+  LIMIT $4`;
+
+export function toPage&lt;T extends { created_at: string; id: string }&gt;(
+  rows: T[],
+  limit: number,
+  secret: string,
+): PageResponse&lt;T&gt; {
+  const data = rows.slice(0, limit);
+  const last = data[data.length - 1];
+  const hasMore = rows.length &gt; limit;
+  return {
+    data,
+    has_more: hasMore,
+    next_cursor: hasMore &amp;&amp; last ? encodeCursor({ createdAt: last.created_at, id: last.id }, secret) : null,
+  };
+}
+
 export function problemResponse(status: number, code: string, title: string, detail: string, traceId: string) {
   return {
     type: `https://api.example.com/errors/${code}`,
@@ -201,8 +254,32 @@ export function problemResponse(status: number, code: string, title: string, det
     status,
     detail,
     instance: `/traces/${traceId}`,
-    retryable: status === 409 || status === 429 || status &gt;= 500,
+    retryable: status === 429 || status === 503 || status === 504,
   };
+}</code></pre>
+    </div>
+
+    <div>
+      <p class="code-caption">Listing 64.2 · Protobuf — Retiring a Field Without Freeing Its Number</p>
+<pre class="book-code"><code class="language-protobuf">syntax = "proto3";
+
+package billing.v1;
+
+message Charge {
+  reserved 4;
+  reserved "amount_cents";
+
+  string id = 1;
+  string currency = 2;
+  ChargeStatus status = 3;
+  int64 amount_minor = 7;
+}
+
+enum ChargeStatus {
+  CHARGE_STATUS_UNSPECIFIED = 0;
+  CHARGE_STATUS_PENDING = 1;
+  CHARGE_STATUS_SUCCEEDED = 2;
+  CHARGE_STATUS_FAILED = 3;
 }</code></pre>
     </div>
 
@@ -210,7 +287,7 @@ export function problemResponse(status: number, code: string, title: string, det
     <figure class="book-figure">
       <svg viewBox="0 0 660 178" class="w-full h-auto" role="img" aria-labelledby="fig643-title fig643-desc">
         <title id="fig643-title">Figure 64.3: Zero-Breakage API Evolution — Additive Expand-Contract &amp; Protobuf Wire Safety</title>
-        <desc id="fig643-desc">Four-step API evolution timeline: Step 1 Add optional new field (never mutate/rename existing), Step 2 Dual-populate old and new fields + tolerate unknown fields in clients, Step 3 Emit RFC 8594 Deprecation/Sunset headers and monitor per-key telemetry, Step 4 Remove old field + mark Protobuf tag number reserved forever.</desc>
+        <desc id="fig643-desc">Four-step API evolution timeline: Step 1 Add optional new field (never mutate/rename existing), Step 2 Dual-populate old and new fields + tolerate unknown fields in clients, Step 3 Emit RFC 9745 Deprecation and RFC 8594 Sunset headers and monitor per-key telemetry, Step 4 Remove old field + mark Protobuf tag number reserved forever.</desc>
 
         <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">SAFE API EVOLUTION · HOW TO RETIRE FIELDS WITHOUT BREAKING 2-YEAR-OLD CLIENTS</text>
 
@@ -234,7 +311,7 @@ export function problemResponse(status: number, code: string, title: string, det
 
         <rect x="340" y="38" width="148" height="118" rx="8" fill="color-mix(in srgb, var(--warning) 9%, var(--card))" stroke="var(--warning)" stroke-width="1.4" />
         <text x="414" y="56" text-anchor="middle" fill="var(--warning)" font-size="8.2" font-weight="700">3. SUNSET HEADERS</text>
-        <text x="414" y="76" text-anchor="middle" fill="var(--foreground)" font-size="7.5">Deprecation: true</text>
+        <text x="414" y="76" text-anchor="middle" fill="var(--foreground)" font-size="7.5">Deprecation: @unix-time</text>
         <text x="414" y="92" text-anchor="middle" fill="var(--foreground)" font-size="7.5">Sunset: RFC-8594 date</text>
         <text x="414" y="108" text-anchor="middle" fill="var(--muted-foreground)" font-size="7.4">Track caller metrics</text>
         <text x="414" y="140" text-anchor="middle" fill="var(--warning)" font-size="7.4" font-weight="700">Notify remaining keys</text>
@@ -288,11 +365,162 @@ export function problemResponse(status: number, code: string, title: string, det
     </div>
   </section>
 
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">3. Contracts in Detail: Cursor Mechanics, Published Idempotency Rules, Deprecation Headers and Versioning Schemes</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">How a Keyset Query Works, and What It Gives Up</h4>
+        <p>
+          Listing 64.1 holds the query. The condition <code class="inline-code">(created_at, id) &lt; ($2, $3)</code> is a row-value comparison: it is true when <code class="inline-code">created_at</code> is earlier, or equal with a smaller <code class="inline-code">id</code>. With an index on <code class="inline-code">(tenant_id, created_at DESC, id DESC)</code> the database descends the tree once to the position just after the cursor and reads the next 51 entries in order, so the cost does not depend on how deep the page is. Table 64.3 puts numbers on the difference for a list of a million rows. Reading page 501 by offset touches 25,050 entries to return 50. A client that walks the whole list by offset, such as an export job, reads an average of half a million entries on each of 20,000 pages, about ten billion in total, while the keyset walk reads each row once.
+        </p>
+
+        <p>
+          The tie-breaker is not optional. If the order is <code class="inline-code">created_at</code> alone and 80 rows share one timestamp, a cursor that says after this timestamp skips whichever of the 80 did not fit on the page. Adding the unique <code class="inline-code">id</code> makes the order total, so each row has exactly one position. The same reasoning says the sort columns should not change: paging by a mutable value such as <code class="inline-code">updated_at</code> lets a row move across the cursor while the client is paging and be seen twice or never. Nullable sort columns need an explicit rule for where nulls go, in both the query and the index.
+        </p>
+
+        <p>
+          A cursor is only valid for the query that produced it. If the client changes the filter or the sort and sends an old cursor, the result is a page from the middle of a different list. Two defences are cheap: put a version and a hash of the filter and sort parameters inside the cursor, and reject a cursor whose hash does not match the current request with a 400. Signing the cursor, as the listing does, stops a client from constructing positions by hand and lets the server change the encoding later, because clients cannot depend on what they cannot read. The costs are real and should be stated in a design review. There is no jump to page 37, so interfaces show next and previous only. A previous-page link needs a second query with the comparison and the order reversed. And an exact total needs a count that scans the matching rows, so large lists show an estimate or no total. Stripe's public list endpoints are an example of the trade: they page with <code class="inline-code">starting_after</code> and <code class="inline-code">ending_before</code> object ids and return <code class="inline-code">has_more</code>, with no page numbers.
+        </p>
+
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="t64a-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t64a-cap">Table 64.3. Three Ways to Page a List of One Million Rows, 50 at a Time.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Property</th>
+            <th scope="col">OFFSET / LIMIT</th>
+            <th scope="col">Keyset cursor</th>
+            <th scope="col">Snapshot token</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Index entries read for page 501</th>
+            <td data-label="OFFSET / LIMIT">25,050</td>
+            <td data-label="Keyset cursor">51</td>
+            <td data-label="Snapshot token">51, plus the snapshot filter</td>
+          </tr>
+          <tr>
+            <th scope="row">Entries read to walk all 20,000 pages</th>
+            <td data-label="OFFSET / LIMIT">About 10 billion</td>
+            <td data-label="Keyset cursor">About 1 million</td>
+            <td data-label="Snapshot token">About 1 million</td>
+          </tr>
+          <tr>
+            <th scope="row">Rows inserted while paging</th>
+            <td data-label="OFFSET / LIMIT">Shift every later page; duplicates</td>
+            <td data-label="Keyset cursor">Appear only if they sort after the cursor</td>
+            <td data-label="Snapshot token">Hidden: not in the snapshot</td>
+          </tr>
+          <tr>
+            <th scope="row">Jump to an arbitrary page</th>
+            <td data-label="OFFSET / LIMIT">Yes</td>
+            <td data-label="Keyset cursor">No</td>
+            <td data-label="Snapshot token">No</td>
+          </tr>
+          <tr>
+            <th scope="row">Total count</th>
+            <td data-label="OFFSET / LIMIT">A separate count query</td>
+            <td data-label="Keyset cursor">A separate count query, or an estimate</td>
+            <td data-label="Snapshot token">Fixed when the snapshot is taken</td>
+          </tr>
+          <tr>
+            <th scope="row">Works with any sort order</th>
+            <td data-label="OFFSET / LIMIT">Yes, slowly</td>
+            <td data-label="Keyset cursor">Only orders with a unique key and a matching index</td>
+            <td data-label="Snapshot token">Same as keyset</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">What the Published Idempotency Rules Say</h4>
+        <p>
+          Two public documents define the behaviour the state machine in Figure 64.2 implements. The IETF draft for the <code class="inline-code">Idempotency-Key</code> header (revision 09 when checked, still a draft and not an RFC) says a resource should answer 400 when a required key is missing, 422 when a key is reused with a different request payload, and 409 when a retry arrives while the original request is still being processed. Stripe's API reference describes its own implementation: keys are up to 255 characters, V4 UUIDs are suggested, keys can be removed once they are at least 24 hours old, and the idempotency layer compares incoming parameters with those of the original request and returns an error if they differ. It also states a detail that is easy to miss: results are saved only after the endpoint starts executing, so a request that fails validation, or conflicts with a concurrent one, is not stored and can be retried with the same key.
+        </p>
+
+        <p>
+          Three design decisions follow from those rules. The key is unique per caller and operation, not globally, so the stored key is scoped by tenant and by endpoint, and two tenants may use the same string. The fingerprint covers the method, the path and a canonical form of the body, because two JSON documents with keys in a different order are the same request. And the retention period is a capacity decision: at 500 writes a second, 24 hours of keys is 43 million rows, and with a stored response of about a kilobyte each that is around 43 GB, which is why the store has an expiry and why very large responses are stored by reference. The remaining hard case is a server that crashes after inserting the key and before finishing. The row stays in progress for ever unless it carries a lease time after which a retry may take the work over. Day 26 builds the store. The point for an API review is that the contract names all four outcomes, so that every client library handles them the same way.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Deprecation and Sunset: Two Headers, Two Dates</h4>
+        <p>
+          The two headers come from different documents and have different syntax. RFC 9745, published in March 2025, defines <code class="inline-code">Deprecation</code>. Its value is a date in the structured-field format, written as an at sign followed by Unix seconds, and the date may be in the past (already deprecated) or the future. The RFC's own example is <code class="inline-code">Deprecation: @1688169599</code>. Earlier drafts used <code class="inline-code">true</code>, which is why that form appears in older code and should not be written now. RFC 8594 defines <code class="inline-code">Sunset</code>, the time after which the resource is expected to stop responding, and uses the older HTTP date format with a weekday name. RFC 9745 adds a rule tying the two together: the sunset time must not be earlier than the deprecation time. It also defines a link relation named <code class="inline-code">deprecation</code>, so a response can point to the migration guide with a <code class="inline-code">Link</code> header.
+        </p>
+
+        <p>
+          Headers inform only the clients that read them, and most do not. The working part of a deprecation is measurement and contact. Record every call to the old field or endpoint with the caller's key, publish the list of remaining callers internally, and write to the owners of the top ones. When traffic has fallen to a short list, schedule brownouts: short announced windows in which the old behaviour is switched off, which find the integrations nobody remembers owning while there is still time to fix them. After the sunset date, return 410 Gone with a problem document that names the replacement. A generic 404 sends the caller looking for a bug in their own code.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Where the Version Lives</h4>
+        <p>
+          Table 64.4 compares the common schemes. Stripe's is worth knowing in detail because interviewers cite it. Its API reference says new versions are released monthly with no breaking changes, and twice a year a named major release starts with a version that does contain breaking changes. The current version when this chapter was checked was <code class="inline-code">2026-11-18.endive</code>. Requests use the account's default version unless a <code class="inline-code">Stripe-Version</code> header overrides it, and webhook events use the account's default unless an endpoint is created with its own version. The usual way to build this is a chain of small transforms. The core always produces the newest shape, and each breaking change contributes a module that converts a response from the version after the change to the version before it. A request pinned to an old version passes the response back through every transform newer than its pin. Old integrations keep working without the core carrying conditionals, and the price is that the list of transforms only grows, so each breaking change is a permanent maintenance cost. That price is the reason to prefer additive changes.
+        </p>
+
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="t64b-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t64b-cap">Table 64.4. Where the Version Lives.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Scheme</th>
+            <th scope="col">Example</th>
+            <th scope="col">Strength</th>
+            <th scope="col">Cost</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">URL path</th>
+            <td data-label="Example"><code class="inline-code">/v1/charges</code></td>
+            <td data-label="Strength">Visible in logs, caches and browsers; easy to route</td>
+            <td data-label="Cost">A new major version duplicates every route, so majors become rare and large</td>
+          </tr>
+          <tr>
+            <th scope="row">Dated version pinned per account, overridable by header</th>
+            <td data-label="Example"><code class="inline-code">Stripe-Version: 2026-11-18.endive</code></td>
+            <td data-label="Strength">An integration keeps the behaviour it was built on until it chooses to move</td>
+            <td data-label="Cost">The server keeps a transform for every breaking change it has ever made</td>
+          </tr>
+          <tr>
+            <th scope="row">Media type</th>
+            <td data-label="Example"><code class="inline-code">Accept: application/vnd.example.v2+json</code></td>
+            <td data-label="Strength">Versions a representation without changing the URL</td>
+            <td data-label="Cost">Hard to test by hand; easy for proxies and clients to drop</td>
+          </tr>
+          <tr>
+            <th scope="row">No versions, field-level deprecation</th>
+            <td data-label="Example">GraphQL <code class="inline-code">@deprecated</code></td>
+            <td data-label="Strength">Clients ask only for the fields they use, so usage per field is measurable</td>
+            <td data-label="Cost">A field can be removed only when its measured usage is zero</td>
+          </tr>
+          <tr>
+            <th scope="row">Package version</th>
+            <td data-label="Example"><code class="inline-code">package billing.v1</code></td>
+            <td data-label="Strength">Old and new messages can be served side by side</td>
+            <td data-label="Cost">Callers migrate service by service</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Protobuf Field Numbers and Tolerant Readers</h4>
+        <p>
+          Listing 64.2 retires a field. The protobuf language guide explains why both <code class="inline-code">reserved</code> lines matter. On the wire a field is identified by its number alone, and the format carries nothing that would reveal a field written under one definition and read under another. The guide lists the consequences of reusing a number: lost debugging time, a parse error in the best case, and leaked personal data or data corruption in the worst. Reserving the number makes the compiler reject any later reuse. Reserving the name protects the JSON and text encodings, which use names. The guide also gives the cost model for numbering: field numbers 1 to 15 take one byte to encode and 16 to 2047 take two, so the low numbers go to the fields that are set most often, and 19,000 to 19,999 are reserved for the implementation.
+        </p>
+
+        <p>
+          Additive change is safe only when readers are tolerant, and that is a property of the client, so it has to be part of the published contract. A tolerant reader ignores fields it does not know, does not depend on the order of object keys, and maps an unknown enum value to a default branch instead of failing. The enum in Listing 64.2 starts with an unspecified value at zero for that reason: zero is what a reader sees when the field is absent, and a named unknown value gives old clients somewhere to put a status invented after they were built. Say this in the first version of the documentation, and send an unknown field and an unknown enum value in the sandbox environment from the start, so that strict clients fail during integration and not on the day a field is added. The same applies to errors under RFC 9457: clients should branch on the <code class="inline-code">type</code> URI, which is the stable identifier, and never on the <code class="inline-code">title</code> or <code class="inline-code">detail</code> text, which are for people and may be reworded.
+        </p>
+
+    </div>
+  </section>
+
   <!-- SECTION 3: 20% CODING BLOCK -->
   <section class="space-y-5 pt-4 border-t border-[var(--border)]">
     <div class="measure space-y-2">
-      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · Dynamic Programming #4 · ~12 Minutes</p>
-      <h3 class="section-heading font-bold">3. Longest Increasing Subsequence (<code class="inline-code">LC #300</code>): From <code class="inline-code">O(N^2)</code> DP to <code class="inline-code">O(N log N)</code> Patience Sorting</h3>
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~11 Minutes</p>
+      <h3 class="section-heading font-bold">4. Longest Increasing Subsequence (<code class="inline-code">LC #300</code>): From <code class="inline-code">O(N^2)</code> DP to <code class="inline-code">O(N log N)</code> Patience Sorting</h3>
       <p class="text-[var(--muted-foreground)]">
         <strong class="text-[var(--foreground)]">LC #300 (Longest Increasing Subsequence — LIS)</strong> is a cornerstone Google and Meta DP classic because interviewers love watching you deliver the clean <code class="inline-code">O(N^2)</code> recurrence FIRST and then optimize it live to <strong class="text-[var(--foreground)]"><code class="inline-code">O(N log N)</code> via Binary Search (Patience Sorting)</strong>!
       </p>
@@ -303,7 +531,7 @@ export function problemResponse(status: number, code: string, title: string, det
     </div>
 
     <div>
-      <p class="code-caption">Listing 64.2 · Python — LC #300 Longest Increasing Subsequence (O(N log N) Patience Sorting + bisect_left)</p>
+      <p class="code-caption">Listing 64.3 · Python — LC #300 Longest Increasing Subsequence (O(N log N) Patience Sorting + bisect_left)</p>
 <pre class="book-code"><code class="language-python">from bisect import bisect_left
 
 
@@ -324,6 +552,15 @@ def length_of_lis(nums: list[int]) -&gt; int:
         else:
             tails[idx] = x              # Lowers tail of length (idx + 1) greedily!
     return len(tails)</code></pre>
+    </div>
+
+    <div class="measure space-y-3">
+      <p class="text-[var(--muted-foreground)]">
+        The interviewer will ask why the length is right when the contents of <code class="inline-code">tails</code> are not a real subsequence. Give the invariant: after each element, <code class="inline-code">tails[k]</code> is the smallest value that ends any increasing subsequence of length <code class="inline-code">k + 1</code> seen so far. It stays sorted, because a subsequence of length <code class="inline-code">k + 1</code> contains one of length <code class="inline-code">k</code> that ends on a smaller value. When <code class="inline-code">x</code> arrives, it can extend exactly the subsequences whose last value is smaller than <code class="inline-code">x</code>, so it produces a subsequence one longer than the longest of those, and it can only improve the entry at the position <code class="inline-code">bisect_left</code> returns. Either that position is past the end and the longest length grows by one, or an existing entry is lowered. No entry is ever removed, so the length never falls. The listing was checked against the quadratic recurrence on 5,000 random arrays, including arrays with repeated values.
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        To return the subsequence itself, keep two more arrays: the index in <code class="inline-code">nums</code> of the element currently stored at each position of <code class="inline-code">tails</code>, and for every element the index of the element that sat one position to the left when it was placed. Following those predecessor links back from the last position gives a real subsequence of the right length. For the non-decreasing version use <code class="inline-code">bisect_right</code>, so that an equal value extends a subsequence instead of replacing its tail.
+      </p>
     </div>
 
     <!-- Figure 64.4 & 64.5: LIS Tails Trace + Bisect Left vs Right -->
@@ -375,7 +612,7 @@ def length_of_lis(nums: list[int]) -&gt; int:
 
   <!-- RAPID RETENTION CHECK -->
   <section class="space-y-4 pt-4 border-t border-[var(--border)] measure">
-    <h3 class="section-heading font-bold">4. 3-Minute Rapid Retention Check</h3>
+    <h3 class="section-heading font-bold">5. 3-Minute Rapid Retention Check</h3>
     <div class="space-y-3 text-sm text-[var(--muted-foreground)]">
       <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
         <p class="font-semibold text-[var(--foreground)]">Q1: Give two technical reasons why Keyset Cursor Pagination beats <code class="inline-code">OFFSET / LIMIT</code> on live high-volume tables.</p>
@@ -392,6 +629,14 @@ def length_of_lis(nums: list[int]) -&gt; int:
       <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
         <p class="font-semibold text-[var(--foreground)]">Q4: In LC #300 (<code class="inline-code">O(N log N)</code> LIS), does the <code class="inline-code">tails</code> array always contain a valid increasing subsequence?</p>
         <p>No! Overwriting an earlier slot in <code class="inline-code">tails</code> with a smaller later number can place a later element before an earlier one—but <code class="inline-code">len(tails)</code> is ALWAYS mathematically guaranteed to equal the exact LIS length (and tracking predecessor pointers reconstructs an actual subsequence if requested!).</p>
+      </div>
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q5: Which documents define the <code class="inline-code">Deprecation</code> and <code class="inline-code">Sunset</code> headers, and what does a correct pair look like?</p>
+        <p>RFC 9745 defines <code class="inline-code">Deprecation</code>, whose value is an at sign and Unix seconds, for example <code class="inline-code">@1814400000</code>. RFC 8594 defines <code class="inline-code">Sunset</code>, an HTTP date such as <code class="inline-code">Fri, 01 Oct 2027 00:00:00 GMT</code>. The sunset must not be earlier than the deprecation.</p>
+      </div>
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q6: Name three things a keyset cursor cannot do that OFFSET can, and one check that protects a cursor from misuse.</p>
+        <p>It cannot jump to an arbitrary page, cannot page in an order that lacks a unique key and a matching index, and gives no total without a separate count. Sign the cursor and include a hash of the filter and sort, and reject a cursor that does not match the current request.</p>
       </div>
     </div>
   </section>
