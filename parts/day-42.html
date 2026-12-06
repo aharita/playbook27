@@ -1,6 +1,6 @@
-<article id="day-42" tabindex="-1" data-part="5" data-nav="Day 42 · AI #2: Multi-Tenant LLM Gateway" data-time="~40 min (20m read · 20m code)" class="space-y-10">
+<article id="day-42" tabindex="-1" data-part="5" data-nav="Day 42 · AI #2: Multi-Tenant LLM Gateway" data-time="~50 min (30m read · 20m code)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 42 of 90 · Part V: AI/ML Infrastructure &amp; Graphs · ~20 min reading + ~20 min coding (~40 min total)</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 42 of 90 · Part V: AI/ML Infrastructure &amp; Graphs · ~30 min reading + ~20 min coding (~50 min total)</p>
     <h2 class="day-heading font-bold">AI Blueprint #2: Multi-Tenant LLM Gateway &amp; Token Rate Limiter (Streaming SSE, Semantic Caching, Multi-Provider Failover &amp; Chargeback)</h2>
     <p class="text-[var(--muted-foreground)]">
       Master the core AI platform engineering round across Fortune 500s and AI labs: building a sub-10ms overhead LLM proxy handling 100K+ concurrent SSE streams, two-phase token-budget reservation/settlement, tenant-safe semantic caching, prefix-affinity multi-provider failover without thrashing KV caches, and Graph Cloning + Multi-Source BFS (LC #133 &amp; LC #994).
@@ -8,11 +8,11 @@
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~20 Min Reading / ~20 Min Coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~30 Min Reading / ~20 Min Coding</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Requests-Per-Minute (RPM) rate limits are meaningless for LLMs:</strong> One 100-token classify call costs $0.0001 while one 150K-token reasoning request costs $2.50 (25,000&times; variance!); gate every call with <strong class="text-[var(--foreground)]">Two-Phase Token Reservation &amp; Settlement</strong> (reserve estimated worst-case tokens upfront, then refund unused output tokens atomically on stream close!).</li>
       <li><strong class="text-[var(--foreground)]">Stream SSE with zero-copy backpressure &amp; abort propagation:</strong> Proxy upstream chunks immediately without buffering full JSON bodies; crucially, propagate downstream client TCP disconnects to upstream <code class="inline-code">AbortController</code> immediately so abandoned browser tabs don't keep burning $15/1M output tokens!</li>
-      <li><strong class="text-[var(--foreground)]">Prefix-Affinity Routing protects 75–90% Prompt Cache discounts:</strong> Naive round-robin load balancing across two API accounts or providers destroys KV prefix caches! Route sticky by <code class="inline-code">hash(tenant_id, system_prompt_hash)</code> and fail over strictly <em>before</em> Byte #1 arrives (on HTTP 429/529 or TTFT &gt; 2.5s)!</li>
+      <li><strong class="text-[var(--foreground)]">Prefix-Affinity Routing protects 75–90% Prompt Cache discounts:</strong> Naive round-robin load balancing across two API accounts or providers pays for every cache write twice and lets low-volume prefixes expire between requests. Route sticky by <code class="inline-code">hash(tenant_id, system_prompt_hash)</code> and fail over strictly <em>before</em> Byte #1 arrives (on HTTP 429/529 or TTFT &gt; 2.5s)!</li>
       <li><strong class="text-[var(--foreground)]">Scope Semantic Caching strictly by tenant + eligibility policy:</strong> Never share a global semantic cache across customers or enable it on personalized RAG/tool-use prompts—restrict semantic hits (&ge; 0.96 cosine + exact model/temperature match) strictly to static FAQ/classification routes!</li>
       <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Graph Mastery #2 — Deep Graph Copying with Cycle Memoization (<em>Clone Graph</em>, LC #133) and Simultaneous Wave Propagation (<em>Rotting Oranges</em>, LC #994).</li>
     </ul>
@@ -25,8 +25,8 @@
       "Design an Enterprise Multi-Tenant LLM Gateway (like Cloudflare AI Gateway, OpenRouter, or an internal Big Tech GenAI Proxy)" tests whether you can bridge classic high-concurrency networking with <strong class="text-[var(--foreground)]">streaming token economics, variable multi-second request lifetimes, and FinOps chargeback governance</strong>. Standard NGINX/Envoy gateways assume stateless 50 ms REST calls with uniform cost per request; LLM traffic breaks every single assumption:
     </p>
     <ul class="list-disc pl-5 space-y-1.5">
-      <li><strong class="text-[var(--foreground)]">Scale &amp; Connection Concurrency Math:</strong> Assume <strong>5,000 QPS peak LLM calls</strong> across 2,000 internal apps/tenants. Unlike a 20 ms REST endpoint (which holds only 100 concurrent sockets at 5K QPS), an average reasoning/streaming LLM call stays open for <strong>12 seconds</strong> (60s at p99!). By Little's Law (<code class="inline-code">L = &lambda; &times; W</code>), 5,000 QPS &times; 12s = <strong>60,000–120,000 simultaneously open long-lived HTTP/2 &amp; SSE connections!</strong> Thread-per-request servers (legacy Gunicorn/Tomcat) collapse instantly; build the proxy data plane in async event-driven <strong>Rust (Tokio/Pingora) or Go</strong> adding <strong>&lt; 8 ms p99 proxy overhead</strong>!</li>
-      <li><strong class="text-[var(--foreground)]">Asymmetric Token Economics (Input vs. Cached vs. Output):</strong> Modern frontier pricing charges roughly <strong>5&times; more per output token than input token</strong> (e.g., $3/1M input vs. $15/1M output) and gives <strong>75–90% discounts on cached input prefixes</strong> ($0.30/1M cached)! Therefore, a flat token counter misprices spend by 50&times;—your rate limiter and FinOps ledger MUST account in <strong class="text-[var(--foreground)]">micro-dollars (integer 1/1,000,000 USD)</strong> weighted by <code class="inline-code">(uncached_in, cached_in, out_tokens)</code> per model!</li>
+      <li><strong class="text-[var(--foreground)]">Scale &amp; Connection Concurrency Math:</strong> Assume <strong>5,000 QPS peak LLM calls</strong> across 2,000 internal apps/tenants. Unlike a 20 ms REST endpoint (which holds only 100 concurrent sockets at 5K QPS), an average reasoning/streaming LLM call stays open for <strong>12 seconds</strong> (60s at p99!). By Little's Law (<code class="inline-code">L = &lambda; &times; W</code>), 5,000 QPS &times; 12s = <strong>60,000 simultaneously open long-lived HTTP/2 &amp; SSE connections on average</strong> (provision about 2&times; that, ~120,000, for bursts and the 60 s tail). Thread-per-request servers (legacy Gunicorn/Tomcat) collapse instantly; build the proxy data plane in async event-driven <strong>Rust (Tokio/Pingora) or Go</strong> adding <strong>&lt; 8 ms p99 proxy overhead</strong>!</li>
+      <li><strong class="text-[var(--foreground)]">Asymmetric Token Economics (Input vs. Cached vs. Output):</strong> Modern frontier pricing charges roughly <strong>5&times; more per output token than input token</strong> (the worked example uses round illustrative prices of $3/1M input, $15/1M output and $0.30/1M cached; list prices differ by model and change, so take the ratios, not the dollars) and gives <strong>75–90% discounts on cached input prefixes</strong>. Therefore, a flat token counter misprices spend by 50&times;—your rate limiter and FinOps ledger MUST account in <strong class="text-[var(--foreground)]">micro-dollars (integer 1/1,000,000 USD)</strong> weighted by <code class="inline-code">(uncached_in, cached_in, out_tokens)</code> per model!</li>
       <li><strong class="text-[var(--foreground)]">Hard Multi-Tenant Isolation &amp; Governance SLAs:</strong> Enforce per-tenant RPM, TPM, concurrent-stream caps, and hard daily/monthly dollar spend kill-switches (preventing a runaway agent <code class="inline-code">while(true)</code> bug from burning $250K overnight!), plus PII redaction hooks (Day 47) and unified OpenAI-compatible schema translation across Anthropic, OpenAI, Google Gemini, and self-hosted vLLM endpoints!</li>
     </ul>
   </section>
@@ -128,7 +128,7 @@
     <figure class="book-figure">
       <svg viewBox="0 0 660 190" class="w-full h-auto" role="img" aria-labelledby="fig422-title fig422-desc">
         <title id="fig422-title">Figure 42.2: Two-Phase Token &amp; Micro-Dollar Reservation Preventing Concurrent LLM Budget Overdrafts</title>
-        <desc id="fig422-desc">Three-step horizontal flow. Step 1 (Pre-Flight Reserve): Estimate prompt (8K tokens) + max_tokens (4K) = worst-case $0.084 -&gt; atomically deduct from tenant Valkey balance BEFORE calling LLM (blocks concurrent 200-request stampedes!). Step 2 (Zero-Buffer SSE Stream): Upstream emits 600 actual output tokens with 6K cached prompt hit = true cost $0.017. Step 3 (Finally True-Up Settlement): Atomically refund +$0.067 unused reserve back to Valkey and emit exact billing event to ClickHouse.</desc>
+        <desc id="fig422-desc">Three-step horizontal flow. Step 1 (Pre-Flight Reserve): Estimate prompt (8K tokens) + max_tokens (4K) = worst-case $0.084 -&gt; atomically deduct from tenant Valkey balance BEFORE calling LLM (blocks concurrent 200-request stampedes!). Step 2 (Zero-Buffer SSE Stream): Upstream emits 600 actual output tokens with 6K cached prompt hit = true cost $0.0168. Step 3 (Finally True-Up Settlement): Atomically refund +$0.0672 unused reserve back to Valkey and emit exact billing event to ClickHouse.</desc>
 
         <rect x="10" y="22" width="194" height="146" rx="8" fill="color-mix(in srgb, var(--warning) 10%, var(--card))" stroke="var(--warning)" stroke-width="1.5" />
         <text x="107" y="42" text-anchor="middle" fill="var(--warning)" font-size="9.4" font-weight="700">1. PRE-FLIGHT RESERVE</text>
@@ -145,7 +145,7 @@
         <text x="330" y="42" text-anchor="middle" fill="var(--primary)" font-size="9.4" font-weight="700">2. ZERO-BUFFER SSE</text>
         <text x="330" y="64" text-anchor="middle" fill="var(--foreground)" font-size="8.2">Upstream actual usage:</text>
         <text x="330" y="81" text-anchor="middle" fill="var(--foreground)" font-size="8.1" font-family="monospace">in: 2K | cache: 6K | out: 600</text>
-        <text x="330" y="101" text-anchor="middle" fill="var(--primary)" font-size="9" font-weight="700" font-family="monospace">Actual: 17,000 &mu;USD</text>
+        <text x="330" y="101" text-anchor="middle" fill="var(--primary)" font-size="9" font-weight="700" font-family="monospace">Actual: 16,800 &mu;USD</text>
         <text x="330" y="125" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">Client closes tab early?</text>
         <text x="330" y="140" text-anchor="middle" fill="var(--success)" font-size="8" font-weight="700">Abort upstream immediately!</text>
 
@@ -154,7 +154,7 @@
         <rect x="456" y="22" width="194" height="146" rx="8" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" stroke-width="1.6" />
         <text x="553" y="42" text-anchor="middle" fill="var(--success)" font-size="9.4" font-weight="700">3. FINALLY SETTLEMENT</text>
         <text x="553" y="64" text-anchor="middle" fill="var(--foreground)" font-size="8.2">True-up unused reserve:</text>
-        <text x="553" y="82" text-anchor="middle" fill="var(--success)" font-size="9" font-weight="700" font-family="monospace">Refund: +67,000 &mu;USD</text>
+        <text x="553" y="82" text-anchor="middle" fill="var(--success)" font-size="9" font-weight="700" font-family="monospace">Refund: +67,200 &mu;USD</text>
         <text x="553" y="104" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">&bull; Decr active_streams</text>
         <text x="553" y="119" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">&bull; Emit Kafka Billing Event</text>
         <text x="553" y="134" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">&bull; 90s lease TTL recovers</text>
@@ -206,7 +206,7 @@
       </p>
       <ul class="list-disc pl-5 space-y-2">
         <li><strong class="text-[var(--foreground)]">Semantic Cache Hygiene (Figure 42.3):</strong> An exact SHA-256 cache on <code class="inline-code">(tenant_id, model, temperature=0, canonical_messages)</code> is 100% safe and cuts repeated CI/eval/support queries to 3 ms at $0 cost. By contrast, a <em>Semantic Vector Cache</em> (matching <em>"How do I reset my password?"</em> to <em>"Forgot login credentials"</em> at cosine &ge; 0.96) is extraordinarily dangerous if turned on globally: (1) Cross-tenant hits leak confidential data; (2) Subtle numeric differences (<em>"Refund order #1042"</em> vs. <em>"Refund order #1043"</em> have cosine similarity 0.992!) return completely wrong answers! Therefore, make semantic caching <strong>opt-in per route</strong>, strictly partitioned by <code class="inline-code">tenant_id + policy_version</code>, and disabled automatically whenever tool-calling, RAG user context, or <code class="inline-code">temperature &gt; 0.1</code> is present!</li>
-        <li><strong class="text-[var(--foreground)]">Prefix-Affinity Routing &amp; Pre-Byte-1 Failover (Figure 42.4):</strong> Suppose your enterprise holds both AWS Bedrock (Claude) and Anthropic Direct API—or Azure OpenAI East + West regions. Never spray requests round-robin across both endpoints! Each upstream caches KV tensors for your 8,000-token system prompt locally (Day 3); splitting traffic 50/50 cuts cache hit rate in half! Instead, use <strong class="inline-code">consistent-hash prefix affinity</strong> (<code class="inline-code">hash(tenant_id, first_2k_chars)</code>) to pin a workload to its primary endpoint. If Primary returns HTTP <code class="inline-code">429/503/529</code> OR fails to yield Token #1 within a calibrated TTFT hedge budget (e.g., 2.5s), transparently retry on Secondary <em>before any SSE bytes leave the gateway</em>! Once Byte #1 has already streamed to the client, NEVER retry transparently (which would splice two different sentences together!)—instead emit a structured SSE <code class="inline-code">event: error</code> frame so the client SDK handles clean recovery.</li>
+        <li><strong class="text-[var(--foreground)]">Prefix-Affinity Routing &amp; Pre-Byte-1 Failover (Figure 42.4):</strong> Suppose your enterprise holds both AWS Bedrock (Claude) and Anthropic Direct API—or Azure OpenAI East + West regions. Never spray requests round-robin across both endpoints! Each upstream caches KV tensors for your 8,000-token system prompt locally (Day 3); splitting traffic 50/50 doubles your cache writes and halves each endpoint's request rate per prefix, so low-volume per-tenant and per-conversation prefixes fall out of the cache lifetime and miss far more often. Instead, use <strong class="inline-code">consistent-hash prefix affinity</strong> (<code class="inline-code">hash(tenant_id, first_2k_chars)</code>) to pin a workload to its primary endpoint. If Primary returns HTTP <code class="inline-code">429/503/529</code> OR fails to yield Token #1 within a calibrated TTFT hedge budget (e.g., 2.5s), transparently retry on Secondary <em>before any SSE bytes leave the gateway</em>! Once Byte #1 has already streamed to the client, NEVER retry transparently (which would splice two different sentences together!)—instead emit a structured SSE <code class="inline-code">event: error</code> frame so the client SDK handles clean recovery.</li>
       </ul>
     </div>
 
@@ -336,6 +336,7 @@
 ) {
   const estPromptTokens = Math.ceil(req.serializedBytes / 3.5);
   const maxOut = Math.min(req.maxTokens ?? 4096, 16384);
+  const upstreamReq = { ...req, maxTokens: maxOut };
   const reserveMicroUsd = deps.quota.estimateMaxMicroUsd(req.model, estPromptTokens, maxOut);
 
   // Phase 1: Atomic Valkey Lua reservation (TPM + daily $ kill-switch + active streams)
@@ -345,7 +346,7 @@
   }
 
   let sentFirstByte = false;
-  let actualUsage = { uncachedIn: estPromptTokens, cachedIn: 0, out: 0 };
+  let actualUsage = { uncachedIn: 0, cachedIn: 0, out: 0 };
   const upstreamAbort = new AbortController();
   clientSignal.addEventListener("abort", () =&gt; upstreamAbort.abort(), { once: true });
 
@@ -356,7 +357,7 @@
 
     for (const ep of endpoints) {
       try {
-        stream = await ep.openStreamWithTtftTimeout(req, { ttftMs: 2500, signal: upstreamAbort.signal });
+        stream = await ep.openStreamWithTtftTimeout(upstreamReq, { ttftMs: 2500, signal: upstreamAbort.signal });
         break;
       } catch (err) {
         deps.router.recordPreFlightFailure(ep.id, err);
@@ -364,7 +365,10 @@
       }
     }
 
-    for await (const ev of stream!) {
+    if (!stream) throw new HttpError(503, "No upstream endpoint available");
+    actualUsage.uncachedIn = estPromptTokens;
+
+    for await (const ev of stream) {
       if (ev.deltaText) {
         sentFirstByte = true;
         actualUsage.out += ev.approxDeltaTokens;
@@ -389,11 +393,112 @@
     </div>
   </section>
 
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">3. Cache Affinity in Numbers, Reservation Sizing and Failure Semantics</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">What Prefix Affinity Actually Saves</h4>
+        <p>
+          The argument for sticky routing is easy to overstate, so make it with the provider's own rules. On the Claude API a cache entry lives 5 minutes by default and is refreshed at no cost each time it is read; a 1-hour lifetime is available at a higher write price. Writing a 5-minute entry costs 1.25 times the base input price, a 1-hour entry 2 times, and a read about a tenth of it. Caches are isolated per organization, so two accounts never share an entry. Two things follow. A prefix that is requested many times a minute stays warm on every endpoint it touches, and round-robin costs it only one extra write per endpoint. A prefix that is requested rarely is where routing decides the bill.
+        </p>
+
+        <p>
+          Take a tenant whose system prompt is requested on average once every 2 minutes, with arrivals at random. On one endpoint the chance that the gap between two requests exceeds the 5-minute lifetime is <code class="inline-code">e^(-5/2)</code>, about 8%, so roughly 92% of requests read the cache. Split the same traffic evenly across two endpoints and each sees a request every 4 minutes: the chance of a gap over 5 minutes is <code class="inline-code">e^(-5/4)</code>, about 29%, so the read rate falls to about 71% and nearly a third of requests pay the write premium on the full prefix. That is the case affinity exists for: many tenants, each with its own moderately used prefix. The routing key should therefore be the cached prefix itself (its hash), not the tenant alone, and failover should accept one cold write on the backup instead of spreading load permanently.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">How Much to Reserve</h4>
+        <p>
+          A reservation that is too large is its own outage. If every request reserves 4,096 output tokens and the typical answer is 600, the ledger holds almost seven times the money that will be spent, and a tenant with 100 concurrent streams is refused at a fraction of its real budget. A reservation that is too small lets a stampede overdraw. Three rules keep both failures bounded. Reserve by route, using a high percentile of that route's recent output length and not the global maximum. Send the same ceiling upstream as <code class="inline-code">max_tokens</code>, which Listing 42.1 does by forwarding the clamped request, so the reservation is a true upper bound and not a guess. And state the residual risk as a number: the worst overdraft is the number of concurrent streams times the gap between the ceiling and the reservation, which is zero when the two are equal.
+        </p>
+
+        <p>
+          The prompt side is an estimate until the provider reports usage. Bytes divided by 3.5 is fast and can be wrong by tens of percent for code, non-Latin scripts and tool definitions; images and documents are counted by rules of their own. Estimate on the high side, because the true-up refunds the difference within seconds, and record estimate against actual per model so that the factor can be corrected. A request that fails before any stream opens has consumed nothing, which is why the listing starts usage at zero and adds the prompt estimate only once a stream exists.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">A Streaming Proxy Is Not a Request Proxy</h4>
+        <p>
+          Four behaviours separate a correct streaming gateway from a reverse proxy with a long timeout. <strong class="text-[var(--foreground)]">No buffering:</strong> response buffering is disabled at every hop, or tokens arrive in bursts and time to first token is meaningless. <strong class="text-[var(--foreground)]">Keep-alives:</strong> a model that thinks for 40 seconds sends nothing, and load balancers close idle connections, so the gateway emits comment frames on a timer. <strong class="text-[var(--foreground)]">Backpressure:</strong> if the client reads slowly, the gateway must stop reading from upstream at a bounded buffer and, past a limit, abort; the provider keeps generating and billing whether or not anyone is reading. <strong class="text-[var(--foreground)]">Abort accounting:</strong> when the client disconnects, the upstream call is cancelled, the final usage frame never arrives, and the settlement uses the tokens counted from the deltas seen so far, which is why the listing keeps a running count.
+        </p>
+
+        <p>
+          Table 42.3 lists what happens at each failure point. The rule behind it is that a retry is allowed only while it is invisible. Before the first token the client has seen nothing, so trying the next endpoint is safe. After the first token, a silent retry would produce a second, different answer spliced onto the first, so the gateway reports the break and stops. The last row is the one people forget: a gateway that crashes holds reservations that nobody will settle, so every reservation carries an expiry and a sweeper settles expired ones at the reserved amount or at the last recorded progress.
+        </p>
+
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="t42a-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t42a-cap">Table 42.3. What the Gateway Does at Each Point of Failure.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Failure Point</th>
+            <th scope="col">Is the Tenant Charged?</th>
+            <th scope="col">Retry?</th>
+            <th scope="col">What the Client Sees</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Quota reservation refused</th>
+            <td data-label="Is the Tenant Charged?">No</td>
+            <td data-label="Retry?">No; the client backs off</td>
+            <td data-label="What the Client Sees"><code class="inline-code">429</code> with a retry-after hint</td>
+          </tr>
+          <tr>
+            <th scope="row">Every endpoint fails before a stream opens</th>
+            <td data-label="Is the Tenant Charged?">No; the whole reservation is refunded</td>
+            <td data-label="Retry?">The gateway already tried the chain</td>
+            <td data-label="What the Client Sees">The upstream error, or 503</td>
+          </tr>
+          <tr>
+            <th scope="row">No first token within the timeout</th>
+            <td data-label="Is the Tenant Charged?">No for that endpoint; the next endpoint is tried</td>
+            <td data-label="Retry?">Yes, once per endpoint in the chain</td>
+            <td data-label="What the Client Sees">Nothing yet; a slower first token</td>
+          </tr>
+          <tr>
+            <th scope="row">Upstream breaks after the first token</th>
+            <td data-label="Is the Tenant Charged?">Yes, for the prompt and the tokens already streamed</td>
+            <td data-label="Retry?">Never by the gateway</td>
+            <td data-label="What the Client Sees">An error event; the application decides whether to ask again</td>
+          </tr>
+          <tr>
+            <th scope="row">Client disconnects mid-stream</th>
+            <td data-label="Is the Tenant Charged?">Yes, up to the abort</td>
+            <td data-label="Retry?">No</td>
+            <td data-label="What the Client Sees">Nothing; the upstream call is aborted</td>
+          </tr>
+          <tr>
+            <th scope="row">Gateway process dies mid-stream</th>
+            <td data-label="Is the Tenant Charged?">Settled by a sweeper when the reservation expires</td>
+            <td data-label="Retry?">No</td>
+            <td data-label="What the Client Sees">A dropped connection</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Sharing One Upstream Limit Fairly</h4>
+        <p>
+          Per-tenant quotas protect the budget; they do not decide who gets through when the provider's own rate limit is the bottleneck. With a hard partition, each tenant owns a slice of the upstream tokens per minute and idle slices are wasted. With one shared pool, the largest tenant takes everything. The usual answer is in between: a guaranteed share per tenant plus a common pool that idle capacity flows into, drained by weight, and two classes of traffic. Interactive requests are admitted or rejected at once, because a queued chat request is a broken product. Batch requests wait in a queue with a deadline, since for them a delay is better than an error. When the provider returns 429 despite all this, lower the gateway's own estimate of the limit and recover it gradually, as a concurrency limiter would.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Chargeback You Can Defend</h4>
+        <p>
+          The in-memory counters enforce; they are not the bill. Every settled request produces an event with tenant, route, model, the three token counts and the price version used, written to the log and aggregated in the analytics store. Once a month the totals are compared with the provider's invoice, by model and by day. A small difference is expected (estimates on aborted streams, rounding); a growing one means a price table is out of date or a request path bypasses the gateway. Keep the price table versioned and dated so that a past month can be recomputed with the prices that applied then.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Keys and Logs</h4>
+        <p>
+          Applications hold virtual keys that only the gateway accepts; the provider credentials exist in one place, are rotated there, and never appear in an application's configuration. Prompts and completions are the most sensitive data the gateway touches, so the default log record holds metadata only (sizes, timings, token counts, hashes), with full bodies kept by per-tenant opt-in, for a short period, after redaction. An exact-match cache stores completions, so it inherits the same rules: it is partitioned by tenant, it expires, and it is purged when a tenant asks for deletion.
+        </p>
+
+    </div>
+  </section>
+
   <!-- SECTION 3: 20% CODING BLOCK -->
   <section class="space-y-5 pt-4 border-t border-[var(--border)]">
     <div class="measure space-y-2">
       <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~20 Minutes</p>
-      <h3 class="section-heading font-bold">3. Graph Mastery #2: Cycle-Safe Cloning &amp; Multi-Source BFS (<code class="inline-code">Clone Graph</code> LC #133 &amp; <code class="inline-code">Rotting Oranges</code> LC #994)</h3>
+      <h3 class="section-heading font-bold">4. Graph Mastery #2: Cycle-Safe Cloning &amp; Multi-Source BFS (<code class="inline-code">Clone Graph</code> LC #133 &amp; <code class="inline-code">Rotting Oranges</code> LC #994)</h3>
       <p class="text-[var(--muted-foreground)]">
         Two quintessential graph primitives dominate Meta, Google, and Amazon coding loops: <strong class="text-[var(--foreground)]">LC #133 (Clone Graph)</strong> tests whether you prevent infinite recursion on undirected cycles by caching <code class="inline-code">old_to_new[node] = copy</code> <em>before</em> recursing into <code class="inline-code">node.neighbors</code>; and <strong class="text-[var(--foreground)]">LC #994 (Rotting Oranges)</strong> introduces <strong class="text-[var(--foreground)]">Multi-Source Simultaneous BFS</strong>!
       </p>
@@ -525,12 +630,14 @@ def oranges_rotting(grid: list[list[int]]) -&gt; int:
 
   <!-- SECTION 4: RAPID RETENTION CHECK -->
   <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
-    <h3 class="section-heading font-bold">4. 3-Minute Rapid Retention Check</h3>
+    <h3 class="section-heading font-bold">5. 3-Minute Rapid Retention Check</h3>
     <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Why does deducting LLM tokens purely after stream completion allow massive budget overdrafts?</strong> Hundreds of concurrent requests can inspect remaining balance before Stream #1 finishes; Two-Phase Reservation deducts worst-case micro-dollars atomically pre-flight and refunds unused output tokens cleanly in <code class="inline-code">finally</code>.</li>
-      <li><strong class="text-[var(--foreground)]">Why should a multi-provider LLM router use prefix-sticky routing instead of naive round-robin?</strong> Round-robin splits identical system prompts across upstream endpoints and destroys 75–90% prompt-cache KV hits; sticky prefix hashing maximizes cache hit rate while failing over only on pre-byte-1 errors (429/529/TTFT timeout).</li>
+      <li><strong class="text-[var(--foreground)]">Why should a multi-provider LLM router use prefix-sticky routing instead of naive round-robin?</strong> Round-robin splits identical system prompts across upstream endpoints, so every prefix is written to each cache and low-volume prefixes expire between requests; sticky prefix hashing maximizes cache hit rate while failing over only on pre-byte-1 errors (429/529/TTFT timeout).</li>
       <li><strong class="text-[var(--foreground)]">Why must you NEVER transparently retry an SSE stream after Token #1 has flushed to the client?</strong> Retrying mid-stream would splice two incoherent generations together; emit a structured SSE error frame and let the client retry cleanly from scratch.</li>
       <li><strong class="text-[var(--foreground)]">In LC #994 (Rotting Oranges), why does checking <code class="inline-code">while q and fresh &gt; 0</code> prevent an off-by-one bug?</strong> Once the last fresh orange rots, it sits in <code class="inline-code">q</code>—stopping immediately when <code class="inline-code">fresh == 0</code> avoids incrementing <code class="inline-code">minutes</code> for one redundant empty final wave!</li>
+      <li><strong class="text-[var(--foreground)]">A prefix is requested about once every 2 minutes. What does splitting its traffic across two endpoints do to a 5-minute prompt cache?</strong> On one endpoint about 8% of gaps exceed 5 minutes; on two endpoints each sees a request every 4 minutes and about 29% do, so far more requests pay for a cache write. Busy prefixes stay warm either way; routing by prefix matters for the long tail.</li>
+      <li><strong class="text-[var(--foreground)]">Why must the gateway forward the same output ceiling upstream that it used for the reservation?</strong> Otherwise the reservation is not an upper bound: the model can generate past it and a burst of concurrent requests overdraws the budget by the difference.</li>
     </ol>
   </section>
 
