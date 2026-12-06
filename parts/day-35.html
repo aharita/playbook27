@@ -1,6 +1,6 @@
-<article id="day-35" tabindex="-1" data-part="4" data-nav="Day 35 · Blueprint #5: Real-Time Analytics & Top-K" data-time="~35 min (23m read · 12m code)" class="space-y-10">
+<article id="day-35" tabindex="-1" data-part="4" data-nav="Day 35 · Blueprint #5: Real-Time Analytics & Top-K" data-time="~55 min (43m read · 13m code)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 35 of 90 · Part IV: Classic Scale Architectures &amp; Trees · ~23 min reading + ~12 min coding (~35 min total)</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 35 of 90 · Part IV: Classic Scale Architectures &amp; Trees · ~43 min reading + ~13 min coding (~55 min total)</p>
     <h2 class="day-heading font-bold">Blueprint #5: Real-Time Analytics &amp; Top-K Heavy Hitters (Count-Min Sketch, HyperLogLog, ClickHouse/Pinot &amp; Watermarks)</h2>
     <p class="text-[var(--muted-foreground)]">
       Master Google, Meta, and Uber's signature streaming-metrics design round: ingesting 1M+ click, view, or surge events/sec, replacing multi-terabyte exact hash maps with kilobyte-sized Count-Min Sketches and HyperLogLog registers, pairing Flink two-stage pre-aggregation with ClickHouse/Pinot OLAP, handling late mobile events via watermarks, and nailing BST invariants.
@@ -8,7 +8,7 @@
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~23 Min Reading / ~12 Min Coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~43 Min Reading / ~13 Min Coding</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Exact counting dies at internet cardinality:</strong> Tracking exact frequency and unique viewers across 100M video IDs &times; 500M users per rolling hour demands terabytes of RAM and melts state checkpoints; probabilistic sketches compress that footprint by 10,000&times; with mathematically bounded error (&lt; 1%).</li>
       <li><strong class="text-[var(--foreground)]">Match the sketch to the question:</strong> Use <strong class="text-[var(--foreground)]">Count-Min Sketch (CMS)</strong> + Min-Heap (or HeavyKeeper) for <em>Top-K frequency / DDoS / trending hashtags</em>; use <strong class="text-[var(--foreground)]">HyperLogLog (HLL)</strong> for <em>distinct cardinality</em> (unique viewers per video/geo cell); use <strong class="text-[var(--foreground)]">Roaring Bitmaps / Theta Sketches</strong> when stakeholders demand set intersections (cohort retention).</li>
@@ -27,7 +27,7 @@
     <ul class="list-disc pl-5 space-y-1.5">
       <li><strong class="text-[var(--foreground)]">Scale Assumptions:</strong> <strong>1,000,000 raw events/sec average</strong> (3,000,000/sec peak during live sports or viral drops = ~86B events/day). Each raw event averages 250 bytes (<code class="inline-code">event_id, entity_id, user_id, region, h3_cell, event_ts</code>), yielding <strong>250 MB/sec avg (~750 MB/sec peak, ~21.6 TB/day uncompressed; ~4 TB/day ZSTD-compressed)</strong> across Kafka.</li>
       <li><strong class="text-[var(--foreground)]">Core Query SLAs:</strong> (1) <strong>Top-100 Heavy Hitters</strong> globally and per country over rolling 5-minute, 1-hour, and 24-hour windows with <strong>&lt; 5 seconds data freshness</strong> and <strong>&lt; 50 ms dashboard read p99</strong>; (2) <strong>Exact-ish Unique Viewers (UV)</strong> per entity or H3 geo-cell within <strong>&plusmn;1% error</strong>; (3) Ad-hoc multi-dimensional OLAP slice-and-dice (filter by country + device + app version) in <strong>&lt; 500 ms p99</strong>.</li>
-      <li><strong class="text-[var(--foreground)]">The Exact-HashMap Memory Cliff:</strong> Suppose 50M distinct entities receive clicks from 500M distinct users in a 24-hour window. Storing an exact <code class="inline-code">Map&lt;entity_id, Set&lt;user_id&gt;&gt;</code> in JVM/Flink RocksDB state for just 20 billion unique pairs at ~40 bytes/entry requires <strong>800 GB to 1.6 TB of hot stateful RAM/SSD</strong>—and snapshotting that state every 60 seconds saturates network NICs! By contrast, a <strong>12 KB HyperLogLog register</strong> tracks up to 10<sup>9</sup> unique users at 0.81% error, and a <strong>128 KB Count-Min Sketch</strong> tracks the entire global Top-K heavy-hitter frequency distribution in L2 CPU cache!</li>
+      <li><strong class="text-[var(--foreground)]">The Exact-HashMap Memory Cliff:</strong> Suppose 50M distinct entities receive clicks from 500M distinct users in a 24-hour window. Storing an exact <code class="inline-code">Map&lt;entity_id, Set&lt;user_id&gt;&gt;</code> in JVM/Flink RocksDB state for just 20 billion unique pairs at ~40 bytes/entry requires <strong>800 GB to 1.6 TB of hot stateful RAM/SSD</strong>—and snapshotting that state every 60 seconds saturates network NICs! By contrast, one <strong>12 KB HyperLogLog</strong> per entity estimates up to 10<sup>9</sup> unique users at 0.81% standard error (50M dense sketches would still be 600 GB, so long-tail entities stay in an exact or sparse form until they grow, and only hot entities pay the full 12 KB), and a <strong>128 KB Count-Min Sketch</strong> tracks the entire global Top-K heavy-hitter frequency distribution in L2 CPU cache!</li>
       <li><strong class="text-[var(--foreground)]">Lambda vs. Kappa (2026 Verdict):</strong> Never pitch legacy dual-codebase Lambda (Hadoop MapReduce batch + Storm speed layer) unless forced by strict ad-billing SOX audits! In 2026, default to a <strong class="text-[var(--foreground)]">Unified Streaming-to-Columnar Architecture (Kappa + ClickHouse/Pinot)</strong>: Kafka feeds one streaming pipeline for low-latency sketch/top-K views AND lands raw Parquet/Iceberg files onto S3 for cheap historical replay or exact billing reconciliation.</li>
     </ul>
   </section>
@@ -65,9 +65,9 @@
       <!-- Top Speed Path: Flink + Valkey -->
       <rect x="282" y="14" width="186" height="98" rx="8" fill="color-mix(in srgb, var(--primary) 10%, var(--card))" stroke="var(--primary)" stroke-width="1.5" />
       <text x="375" y="34" text-anchor="middle" fill="var(--primary)" font-size="9.8" font-weight="700">SPEED PATH · APACHE FLINK</text>
-      <text x="375" y="51" text-anchor="middle" fill="var(--foreground)" font-size="8.5">Stage 1: Local 5s Pre-Aggregate</text>
+      <text x="375" y="51" text-anchor="middle" fill="var(--foreground)" font-size="8.5">Stage 1: Local 1s Pre-Aggregate</text>
       <text x="375" y="66" text-anchor="middle" fill="var(--foreground)" font-size="8.5">Stage 2: Count-Min Sketch + Heap</text>
-      <text x="375" y="81" text-anchor="middle" fill="var(--foreground)" font-size="8.5">Event-Time Watermarks (5s lag)</text>
+      <text x="375" y="81" text-anchor="middle" fill="var(--foreground)" font-size="8.5">Event-Time Watermarks (10s lag)</text>
       <text x="375" y="98" text-anchor="middle" fill="var(--success)" font-size="8.4" font-weight="700">Sub-5s Global Top-K Freshness</text>
 
       <rect x="496" y="14" width="154" height="98" rx="8" fill="color-mix(in srgb, var(--success) 10%, var(--card))" stroke="var(--success)" stroke-width="1.5" />
@@ -193,7 +193,7 @@
         Count-Min Sketch answers <em>"How many total clicks did video X get?"</em>—not <em>"How many <strong>unique</strong> users watched video X?"</em> If a single bot refreshes a video 10,000 times, CMS reports 10,000, whereas unique-viewer cardinality must report <strong>1</strong>.
       </p>
       <p>
-        <strong class="text-[var(--foreground)]">HyperLogLog (Flajolet et al. / Google HyperLogLog++)</strong> solves exact distinct cardinality using a brilliant coin-flip intuition: if you hash every <code class="inline-code">user_id</code> uniformly into a 64-bit random bitstring and observe a hash starting with <code class="inline-code">k</code> leading zeros (probability <code class="inline-code">1 / 2^k</code>), you have likely seen roughly <code class="inline-code">2^k</code> distinct users! Because a single lucky coin flip (say, 20 zeros on user #3) would create massive variance, HLL splits the 64-bit hash into two parts: the first <code class="inline-code">p = 14</code> bits route the user into one of <code class="inline-code">m = 2^14 = 16,384</code> independent register buckets, and each 6-bit register stores strictly the <em>maximum</em> count of leading zeros + 1 (<code class="inline-code">rho</code>) seen in the remaining 50 bits. To read the estimate, take the <strong class="text-[var(--foreground)]">Harmonic Mean</strong> across all 16,384 registers (which suppresses extreme lucky outliers!). Total storage: <code class="inline-code">16,384 &times; 6 bits = 12 KB</code>—yielding standard error <code class="inline-code">1.04 / sqrt(16,384) = 0.81%</code> across 1 billion+ unique IDs! Even better, merging Monday's HLL with Tuesday's HLL to compute 2-day deduplicated unique reach is a single vectorized SIMD loop: <code class="inline-code">merged[j] = max(hll_mon[j], hll_tue[j])</code>!
+        <strong class="text-[var(--foreground)]">HyperLogLog (Flajolet et al. / Google HyperLogLog++)</strong> estimates distinct cardinality using a coin-flip intuition: if you hash every <code class="inline-code">user_id</code> uniformly into a 64-bit random bitstring and observe a hash starting with <code class="inline-code">k</code> leading zeros (probability <code class="inline-code">1 / 2^k</code>), you have likely seen roughly <code class="inline-code">2^k</code> distinct users! Because a single lucky coin flip (say, 20 zeros on user #3) would create massive variance, HLL splits the 64-bit hash into two parts: the first <code class="inline-code">p = 14</code> bits route the user into one of <code class="inline-code">m = 2^14 = 16,384</code> independent register buckets, and each 6-bit register stores strictly the <em>maximum</em> count of leading zeros + 1 (<code class="inline-code">rho</code>) seen in the remaining 50 bits. To read the estimate, take the <strong class="text-[var(--foreground)]">Harmonic Mean</strong> across all 16,384 registers (which suppresses extreme lucky outliers!). Total storage: <code class="inline-code">16,384 &times; 6 bits = 12 KB</code>—yielding standard error <code class="inline-code">1.04 / sqrt(16,384) = 0.81%</code> across 1 billion+ unique IDs! Even better, merging Monday's HLL with Tuesday's HLL to compute 2-day deduplicated unique reach is a single vectorized SIMD loop: <code class="inline-code">merged[j] = max(hll_mon[j], hll_tue[j])</code>!
       </p>
     </div>
 
@@ -241,13 +241,13 @@
         <text x="552" y="153" text-anchor="middle" fill="var(--foreground)" font-size="8.4">Harmonic Mean &rArr; Global UVs</text>
         <text x="552" y="169" text-anchor="middle" fill="var(--muted-foreground)" font-size="8">Sparse encoding when &lt; 10K UVs</text>
       </svg>
-      <figcaption><strong>Figure 35.3.</strong> ClickHouse's <code class="inline-code">uniqCombined64</code> automatically upgrades through three storage tiers per key: tiny sorted array (exact for &lt; 100 items) &rarr; hash table (exact up to ~10K) &rarr; HyperLogLog (12 KB beyond 10K)!</figcaption>
+      <figcaption><strong>Figure 35.3.</strong> ClickHouse's <code class="inline-code">uniqCombined64</code> keeps a small set exactly and switches to a HyperLogLog only when the set grows. At its default precision of 17 that HyperLogLog is 96 KiB (2<sup>17</sup> registers of 6 bits); <code class="inline-code">uniqCombined64(14)</code> gives the 12 KB sketch drawn here.</figcaption>
     </figure>
 
     <!-- Table 35.1 -->
     <div tabindex="0" role="region" aria-labelledby="t351-cap" class="table-wrapper">
       <table class="book-table">
-        <caption id="t351-cap">Table 35.1. Sketch &amp; Exact Data Structure Selection Matrix (Per 100M-Event Window).</caption>
+        <caption id="t351-cap">Table 35.1. Sketch &amp; Exact Data Structure Selection Matrix (24-Hour Window, ~86B Events, 20B Distinct Pairs).</caption>
         <thead>
           <tr>
             <th scope="col">Data Structure</th>
@@ -374,7 +374,7 @@
         <tbody>
           <tr>
             <th scope="row">ClickHouse (<code class="inline-code">AggregatingMergeTree</code>)</th>
-            <td data-label="Support">Columnar SIMD + native HLL (<code class="inline-code">uniqCombined64</code>), CMS, H3 geo &amp; materialized views</td>
+            <td data-label="Support">Columnar SIMD + native HLL (<code class="inline-code">uniqCombined64</code>), Top-K (<code class="inline-code">topK</code>, Filtered Space-Saving), H3 geo &amp; materialized views</td>
             <td data-label="Concurrency">Blazing 10M+ rows/s ingest; hundreds of QPS heavy analytical queries</td>
             <td data-label="Failure">Tiny per-row inserts trigger <code class="inline-code">Too many parts</code> crash &rarr; always micro-batch 10K+ rows/insert!</td>
           </tr>
@@ -396,18 +396,18 @@
 
     <!-- Listing 35.1 -->
     <div>
-      <p class="code-caption">Listing 35.1 · sql/clickhouse_rollup.sql &amp; src/sketch/cms.ts — ClickHouse Incremental HLL/Top-K Materialized View + Conservative-Update Count-Min Sketch</p>
-<pre class="book-code"><code class="language-sql">-- ClickHouse 2026: Incremental 1-minute rollup storing mergeable HLL + weighted Top-K states!
+      <p class="code-caption">Listing 35.1 · sql/clickhouse_rollup.sql — ClickHouse Incremental HLL Materialized View</p>
+<pre class="book-code"><code class="language-sql">-- ClickHouse 2026: Incremental 1-minute rollup storing mergeable HLL states
 CREATE TABLE video_metrics_1m (
   bucket_1m     DateTime,
   country       LowCardinality(String),
   video_id      UInt64,
   total_views   SimpleAggregateFunction(sum, UInt64),
-  unique_users  AggregateFunction(uniqCombined64, UInt64)   -- Auto Array -&gt; Hash -&gt; 12KB HLL!
+  unique_users  AggregateFunction(uniqCombined64, UInt64)   -- exact while small, then HLL (96 KiB at default precision 17)
 ) ENGINE = AggregatingMergeTree()
 PARTITION BY toYYYYMMDD(bucket_1m)
 ORDER BY (country, bucket_1m, video_id)
-TTL bucket_1m + INTERVAL 90 DAY;
+TTL bucket_1m + INTERVAL 30 DAY;
 
 CREATE MATERIALIZED VIEW mv_video_metrics_1m TO video_metrics_1m AS
 SELECT
@@ -441,16 +441,125 @@ LIMIT 100;</code></pre>
     </div>
   </section>
 
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">3. Sizing the Sketches, Choosing a Top-K Algorithm, and Keeping Windows Correct</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">What the Count-Min Error Bound Means in Events</h4>
+        <p>
+          The Count-Min guarantee is stated against the whole stream, not against the key you ask about: with width <code class="inline-code">w = ceil(e / epsilon)</code> and depth <code class="inline-code">d = ceil(ln(1 / delta))</code>, an estimate exceeds the true count by at most <code class="inline-code">epsilon &times; N</code> with probability <code class="inline-code">1 - delta</code>, where <code class="inline-code">N</code> is the sum of all increments in the sketch. Put numbers on it. At 1M events/sec a one-minute sketch holds <code class="inline-code">N = 60M</code>, so the 760 KB sketch from earlier (<code class="inline-code">epsilon = 0.0001</code>) can overstate any key by up to 6,000 events. A video with 2M views in that minute is off by at most 0.3%. A video with 3,000 views can be reported as 9,000. Put a full day into the same sketch and <code class="inline-code">N</code> becomes 86.4B, the error becomes 8.64M events, and every key below roughly 100M daily views is noise.
+        </p>
+
+        <p>
+          Three consequences follow. <strong class="text-[var(--foreground)]">First</strong>, a Count-Min Sketch is a heavy-hitter tool: it is accurate for keys that hold a visible fraction of the stream and says nothing useful about the long tail. <strong class="text-[var(--foreground)]">Second</strong>, the window length is part of the sizing: keep one sketch per minute and merge the minutes you need, so each sketch has a small <code class="inline-code">N</code>, and remember that a merged hour has an hour's <code class="inline-code">N</code> and an hour's error. <strong class="text-[var(--foreground)]">Third</strong>, check the counter width: 32-bit cells overflow at 4.29B, which a per-minute sketch never reaches and a daily one can, so long windows use 64-bit cells and double the memory. The 128 KB sketch quoted in the framing is 32,768 four-byte counters; as 4 rows of 8,192 that is <code class="inline-code">epsilon = e / 8,192</code>, about 0.033% of the stream, with a 1.8% chance (<code class="inline-code">e^-4</code>) of exceeding it on any one query.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">What the HyperLogLog Error Means, and What It Cannot Answer</h4>
+        <p>
+          The 0.81% figure is one standard deviation, not a ceiling. For a video with 1M true unique viewers, about two thirds of estimates land within &plusmn;8,100 and about 95% within &plusmn;16,000. Redis documents exactly this sketch: up to 12 KB per key and a 0.81% standard error, with a smaller sparse encoding while a key has seen few elements. More registers buy accuracy slowly, because the error falls with the square root: ClickHouse's default precision of 17 uses eight times the memory (96 KiB) for a standard error near 0.29%. Choose the precision from the decision the number feeds. A trending chart does not change at 0.8%; an advertiser invoice does, and belongs on the exact path.
+        </p>
+
+        <p>
+          HyperLogLog is idempotent, so a duplicate delivery of the same event changes nothing, and unions are free: the merged registers are exactly the sketch you would have built from the combined stream. Intersections are the trap. "How many users watched both A and B" by inclusion-exclusion is <code class="inline-code">|A| + |B| - |A &cup; B|</code>, and each term carries an error proportional to its own size. If both videos have 10M viewers and the true overlap is 100,000, a 0.81% error on a 20M union is about 160,000, which is larger than the answer. Overlap and set-difference questions need a sketch built for set operations, such as a Theta sketch (ClickHouse <code class="inline-code">uniqTheta</code>, Apache DataSketches in Pinot and Druid), or exact bitmaps over dictionary-encoded user IDs when the population is small enough.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Count-Min Plus Heap, Space-Saving, or HeavyKeeper</h4>
+        <p>
+          The Count-Min Sketch with a heap is the answer most candidates give, and it is one of three. <strong class="text-[var(--foreground)]">Space-Saving</strong> keeps exactly <code class="inline-code">k</code> counters, each holding a key, a count and an error. A key already in the table is incremented. A new key replaces the entry with the smallest count and inherits that count plus one, recording the inherited amount as its possible error. The guarantees are simple to state: every key with more than <code class="inline-code">N / k</code> occurrences is in the table, and no count is overstated by more than <code class="inline-code">N / k</code>. With <code class="inline-code">k = 10,000</code> and the same 60M-event minute, the error bound is 6,000, the same as the 760 KB Count-Min Sketch, in a few hundred kilobytes, and the structure stores the keys itself, so there is no separate heap to keep consistent. ClickHouse's <code class="inline-code">topK</code> implements a Filtered Space-Saving variant and merges per-shard states with a parallel reduce-and-combine step.
+        </p>
+
+        <p>
+          <strong class="text-[var(--foreground)]">HeavyKeeper</strong> is what Redis ships as its Top-K type: a hashed table of fingerprints with counts, plus a min-heap of the current top keys. A colliding small flow decays the stored counter with a probability that shrinks as the counter grows, so large flows are barely disturbed and small flows rarely displace them. Choose by what you need afterwards. If you must answer point queries for arbitrary keys ("how many views does this specific video have"), keep a Count-Min Sketch, because Space-Saving and HeavyKeeper only know about the keys they currently hold. If you only need the leaderboard, Space-Saving is smaller and simpler to explain.
+        </p>
+
+        <p>
+          Whichever you choose, <strong class="text-[var(--foreground)]">per-shard Top-K lists do not merge into a correct global Top-K</strong>. A video that is eleventh on every one of 64 shards appears in no shard's top ten and can still be first overall. There are three sound designs: merge the mergeable summaries (Count-Min cells by sum, Space-Saving tables by a combine step) and extract the Top-K once from the merged result; have every shard send a much deeper list with counts, such as its top 1,000 for a global top 100, and accept a stated risk; or partition so that each key's whole count lives on one shard, which makes list merging exact. The two-stage salted design does the last of these: the second stage is keyed by the entity without the salt, so it sees each video's full total.
+        </p>
+
+    </div>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Windows, Watermarks and Late Data</h4>
+        <p>
+          A window type is a decision about state. Table 35.3 lists the four you are likely to be asked about. The expensive one is the sliding window: in Flink, an event in a one-hour window that slides every 10 seconds is assigned to 360 windows, so a naive implementation does 360 updates per event. The ring of one-minute sketches described earlier is the standard fix, usually called panes: aggregate once into the small tumbling bucket, then build each sliding result by merging panes. The trade is resolution: a ring of one-minute panes cannot produce a window that ends on an arbitrary second, only one that ends on a pane boundary plus a partial pane.
+        </p>
+
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="t35a-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t35a-cap">Table 35.3. Window Types and What Each Costs in State.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Window</th>
+            <th scope="col">Definition</th>
+            <th scope="col">State Per Key</th>
+            <th scope="col">Typical Use</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Tumbling</th>
+            <td data-label="Definition">Fixed, non-overlapping buckets such as [12:00, 12:01)</td>
+            <td data-label="State Per Key">One aggregate per open bucket</td>
+            <td data-label="Typical Use">Per-minute rollups that larger windows are merged from</td>
+          </tr>
+          <tr>
+            <th scope="row">Sliding (hopping)</th>
+            <td data-label="Definition">Fixed length, advanced by a smaller step, such as 1 hour every 10 seconds</td>
+            <td data-label="State Per Key">One aggregate per overlapping window (360 here) unless built from panes</td>
+            <td data-label="Typical Use">Rolling leaderboards and rate alerts</td>
+          </tr>
+          <tr>
+            <th scope="row">Session</th>
+            <td data-label="Definition">Closes after a gap with no events from the key</td>
+            <td data-label="State Per Key">One open session per active key, merged when a late event bridges two</td>
+            <td data-label="Typical Use">Watch sessions, visits, funnels</td>
+          </tr>
+          <tr>
+            <th scope="row">Decayed (no window)</th>
+            <td data-label="Definition">Every count is multiplied by a factor on a timer</td>
+            <td data-label="State Per Key">One counter per key</td>
+            <td data-label="Typical Use">Trending by momentum, where old activity should fade and not drop off a cliff</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+        <p>
+          A watermark is the operator's claim that no event older than a given event time is still coming. Two details decide whether it works in production. <strong class="text-[var(--foreground)]">First</strong>, an operator reading several Kafka partitions takes the minimum watermark across them, so one partition with no traffic stops the clock for the whole job and no window ever closes; sources are marked idle after a timeout so that the others can advance. <strong class="text-[var(--foreground)]">Second</strong>, the defaults are strict: in Flink the allowed lateness is 0, and an element that arrives after the watermark has passed the end of its window is dropped unless you route it to a side output. Silent drops are the usual cause of a stream total that is slightly lower than the batch total, so count the late events in a metric even if you discard them.
+        </p>
+
+        <p>
+          Freshness and completeness pull in opposite directions, and triggers are how you get both. The window fires early on a timer (every second for the leaderboard), fires again when the watermark passes its end, and fires once more for each late element inside the allowed lateness. Every firing after the first is a correction, so the sink has to be told which kind of update it is receiving. If the table adds what it is given, emit the difference since the last firing. If the table replaces by key, emit the full new value with the window as part of the key. Sending full values to an additive table double counts, and it is the most common bug in this design. Sketch columns are more forgiving than sums here: re-sending a HyperLogLog state merges to the same registers, while re-sending a count adds it again.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Duplicates, and Which Numbers Are Allowed to Be Approximate</h4>
+        <p>
+          Kafka consumers and HTTP collectors both redeliver, so the same view event can arrive twice. Unique counts are unaffected. Sums and Count-Min cells are not. The stream path has two defenses: checkpointed state with a transactional sink, so that a restart replays input without publishing twice, and de-duplication on a client-generated <code class="inline-code">event_id</code> held in keyed state with a time-to-live a little longer than the retry horizon. The time-to-live matters: without it, the set of seen IDs is the unbounded exact structure the sketches were introduced to avoid.
+        </p>
+
+        <p>
+          State the accuracy of each number before the interviewer asks. Trending boards and live counters are approximate and seconds old. Dashboards that slice by country and hour are approximate for uniques and exact for sums once late data has settled. Anything that moves money (advertiser billing, creator payouts) is computed by a batch job over the immutable raw events in object storage, de-duplicated by <code class="inline-code">event_id</code>, and is hours old. Then connect the paths: a scheduled reconciliation compares the stream's hourly totals with the batch totals and alerts when they differ by more than the sketch error can explain. That check is what catches a dropped partition, a double-counting sink or a clock-skewed client, none of which appear as errors anywhere else.
+        </p>
+
+        <p>
+          One implementation detail of Listing 35.1 is worth saying aloud. A ClickHouse materialized view runs on each inserted block, not on the table as a whole, so it writes partial aggregate states for the same minute many times, and background merges combine them later. Until a merge happens, several rows exist for one key. That is why the query groups again and uses the <code class="inline-code">-Merge</code> combinator, and why reading the state column without it returns wrong results.
+        </p>
+
+    </div>
+  </section>
+
   <!-- SECTION 3: 20% CODING BLOCK -->
   <section class="space-y-5 pt-4 border-t border-[var(--border)]">
     <div class="measure space-y-2">
-      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~12 Minutes</p>
-      <h3 class="section-heading font-bold">3. Trees Mastery #5: BST Global Bounds &amp; Iterative In-Order (<code class="inline-code">Validate BST</code> LC #98 &amp; <code class="inline-code">Kth Smallest</code> LC #230)</h3>
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~13 Minutes</p>
+      <h3 class="section-heading font-bold">4. Trees Mastery #5: BST Global Bounds &amp; Iterative In-Order (<code class="inline-code">Validate BST</code> LC #98 &amp; <code class="inline-code">Kth Smallest</code> LC #230)</h3>
       <p class="text-[var(--muted-foreground)]">
         <strong class="text-[var(--foreground)]">Validate Binary Search Tree (LC #98)</strong> catches more experienced engineers than almost any medium tree question because of one seductive bug: checking only <code class="inline-code">node.left.val &lt; node.val &lt; node.right.val</code> locally! That local check misses a deep descendant violating an ancestor's boundary (e.g., a node <code class="inline-code">4</code> tucked inside the left child of Root <code class="inline-code">5</code>'s right child <code class="inline-code">7</code>: <code class="inline-code">4 &lt; 7</code> locally, yet <code class="inline-code">4 &lt; 5</code> breaks the entire BST invariant!).
       </p>
       <p class="text-[var(--muted-foreground)]">
         Pass strict open interval bounds <code class="inline-code">(lo, hi)</code> top-down (initially <code class="inline-code">(-inf, +inf)</code>): going left tightens <code class="inline-code">hi = node.val</code>; going right tightens <code class="inline-code">lo = node.val</code>. For <strong class="text-[var(--foreground)]">Kth Smallest in a BST (LC #230)</strong>, exploit the golden BST identity: <em>in-order traversal (<code class="inline-code">Left &rarr; Node &rarr; Right</code>) yields values in strictly ascending sorted order</em>. Using an explicit iterative stack avoids materializing all <code class="inline-code">n</code> nodes and terminates immediately at the <code class="inline-code">k</code>-th popped node in <code class="inline-code">O(h + k)</code> time!
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        Two details decide whether the LC #98 answer is accepted. Ask what the tree does with duplicates: the usual definition is strict, so equal values fail on either side, and the bounds are compared with <code class="inline-code">&lt;=</code> and <code class="inline-code">&gt;=</code>. And start the bounds as <code class="inline-code">None</code> or infinity, not as the smallest and largest 32-bit integers, because a node is allowed to hold exactly those values. For LC #230, the iterative version costs <code class="inline-code">O(h + k)</code> per call. When the tree changes often and the query is frequent, store the size of each subtree in its node and maintain it on insert and delete: the k-th smallest is then found by comparing <code class="inline-code">k</code> with the left subtree's size at each step, in <code class="inline-code">O(h)</code>, which is how order-statistic trees work.
       </p>
     </div>
 
@@ -553,12 +662,14 @@ def kth_smallest(root: Optional[TreeNode], k: int) -&gt; int:
 
   <!-- SECTION 4: RAPID RETENTION CHECK -->
   <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
-    <h3 class="section-heading font-bold">4. 3-Minute Rapid Retention Check</h3>
+    <h3 class="section-heading font-bold">5. 3-Minute Rapid Retention Check</h3>
     <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Why does Count-Min Sketch return <code class="inline-code">min()</code> across its <code class="inline-code">d</code> hashed cells, and why must you pair it with a Min-Heap for Top-K?</strong> Hash collisions can only increase cell counters (never decrease them), so the minimum cell has the least collision error; because CMS hashes keys one-way and cannot iterate them, a size-K Min-Heap tracks the actual winning heavy-hitter IDs in <code class="inline-code">O(log K)</code>.</li>
       <li><strong class="text-[var(--foreground)]">How can two ClickHouse or Flink shards combine their HyperLogLog unique-viewer estimates without shuffling raw <code class="inline-code">user_id</code> sets?</strong> Take the element-wise <code class="inline-code">MAX</code> across their 16,384 corresponding 6-bit registers (12 KB each)—identical users hash to the exact same bucket and leading-zero count, giving lossless distributed deduplication!</li>
       <li><strong class="text-[var(--foreground)]">How do you prevent a viral livestream from melting a single Flink partition during real-time aggregation?</strong> Apply two-stage salted pre-aggregation (e.g., <code class="inline-code">(video_id, salt % 64)</code> or local 1–5s tumbling mini-batches) so Stage 1 collapses 1M raw events/sec into 64 compact delta messages/sec before Stage 2 sums the global total.</li>
       <li><strong class="text-[var(--foreground)]">Why does checking <code class="inline-code">left.val &lt; node.val &lt; right.val</code> fail on LC #98 (Validate BST)?</strong> A right-child's left descendant can be smaller than its immediate parent yet still violate an upper ancestor's lower bound; propagating strict open <code class="inline-code">(lo, hi)</code> intervals top-down enforces the global BST invariant in one <code class="inline-code">O(n)</code> pass.</li>
+      <li><strong class="text-[var(--foreground)]">A Count-Min Sketch is sized for epsilon = 0.0001. How wrong can one key's count be in a one-minute window at 1M events/sec, and in a 24-hour window?</strong> The bound is epsilon times the total in the sketch: 6,000 events for the minute (60M events) and 8.64M for the day (86.4B events). The sketch is accurate only for keys that hold a visible share of the stream, so keep one sketch per minute and merge the ones you need.</li>
+      <li><strong class="text-[var(--foreground)]">Why can't the global Top-10 be built by merging each shard's Top-10 list?</strong> A key can sit just below the cut on every shard and still be first overall. Merge the mergeable summaries and extract the Top-K once, send much deeper per-shard lists with counts, or partition so that each key's full count is on one shard.</li>
     </ol>
   </section>
 

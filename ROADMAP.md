@@ -1,8 +1,8 @@
 # Playbook27 — Complete 90-Day Curriculum Map
 
 **Live eBook:** https://aharita.github.io/playbook27/  
-**Edition Status:** Complete `90/90` chapters (`~245,267` pure prose words · `6,037` code lines · `450` custom inline SVGs) · Synced `2026-12-05`  
-**Realistic Pacing:** The target is **`~50–70 min`** of active study a day (reading + 5 diagrams + coding block). Chapters currently run **`25–65 min`** (median `35 min`), and **`34/90`** are at the target; the rest are being deepened part by part. Full calibration mocks (Days 87–89) take **`3–4 hours`** if run live under onsite timers.  
+**Edition Status:** Complete `90/90` chapters (`~247,385` pure prose words · `6,037` code lines · `450` custom inline SVGs) · Synced `2026-12-05`  
+**Realistic Pacing:** The target is **`~50–70 min`** of active study a day (reading + 5 diagrams + coding block). Chapters currently run **`25–65 min`** (median `35 min`), and **`35/90`** are at the target; the rest are being deepened part by part. Full calibration mocks (Days 87–89) take **`3–4 hours`** if run live under onsite timers.  
 **Market Pulse & Weekly Refresh:** See [MARKET_PULSE.md](./MARKET_PULSE.md) and [WEEKLY_REFRESH.md](./WEEKLY_REFRESH.md).
 
 ---
@@ -82,7 +82,7 @@
 - [x] **[Day 32](https://aharita.github.io/playbook27/day-32.html):** Blueprint #2: Global Social News Feed (Hybrid Fan-Out, Celebrity Pull & Two-Stage Ranking) — *Coding: LC #543 Diameter of Binary Tree & LC #110 Balanced Tree* `(~50 min (35m read · 15m code))`
 - [x] **[Day 33](https://aharita.github.io/playbook27/day-33.html):** Blueprint #3: Distributed Job Scheduler & Durable Cron (Delay Queues, Leases & Zombie Reapers) — *Coding: LC #102 Binary Tree Level Order Traversal & LC #199 Right Side View* `(~50 min (23m read · 27m code))`
 - [x] **[Day 34](https://aharita.github.io/playbook27/day-34.html):** Blueprint #4: Multi-Region Payment Ledger & Settlement Engine (Double-Entry ACID, Split-Plane Ledgers, Reconciliation & PCI) — *Coding: LC #235 LCA of BST & LC #236 LCA of Binary Tree* `(~50 min (26m read · 25m code))`
-- [x] **[Day 35](https://aharita.github.io/playbook27/day-35.html):** Blueprint #5: Real-Time Analytics & Top-K Heavy Hitters (Count-Min Sketch, HyperLogLog, ClickHouse/Pinot & Watermarks) — *Coding: LC #98 Validate Binary Search Tree & LC #230 Kth Smallest in BST* `(~35 min (23m read · 12m code))`
+- [x] **[Day 35](https://aharita.github.io/playbook27/day-35.html):** Blueprint #5: Real-Time Analytics & Top-K Heavy Hitters (Count-Min Sketch, HyperLogLog, ClickHouse/Pinot & Watermarks) — *Coding: LC #98 Validate Binary Search Tree & LC #230 Kth Smallest in BST* `(~55 min (43m read · 13m code))`
 - [x] **[Day 36](https://aharita.github.io/playbook27/day-36.html):** Blueprint #6: Real-Time Collaborative Editing & Presence (WebSockets, Sticky Gateways, CRDT/OT Sync & Heartbeat Storms) — *Coding: LC #105 Construct Binary Tree from Preorder & Inorder* `(~35 min (19m read · 16m code))`
 - [x] **[Day 37](https://aharita.github.io/playbook27/day-37.html):** Blueprint #7: Global Notification & Push Fan-Out Platform (Priority Lanes, Provider Rate Limits, Quiet Hours & Deduplication) — *Coding: LC #124 Binary Tree Maximum Path Sum* `(~35 min (22m read · 13m code))`
 - [x] **[Day 38](https://aharita.github.io/playbook27/day-38.html):** Blueprint #8: Geospatial Dispatch & Proximity Matching (Uber H3 Hexagons, Geohash, PostGIS & Moving-Object Updates) — *Coding: LC #297 Serialize and Deserialize Binary Tree* `(~35 min (20m read · 15m code))`
