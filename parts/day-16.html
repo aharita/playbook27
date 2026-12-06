@@ -1,6 +1,6 @@
-<article id="day-16" tabindex="-1" data-part="2" data-nav="Day 16 · Hot Keys, Singleflight &amp; Stampedes" data-time="~35 min (20m read · 15m code)" class="space-y-10">
+<article id="day-16" tabindex="-1" data-part="2" data-nav="Day 16 · Hot Keys, Singleflight &amp; Stampedes" data-time="~50 min (36m read · 16m code)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 16 of 90 · Part II: Storage, Replication, Sharding &amp; Systems · ~20 min reading + ~15 min coding (~35 min total)</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 16 of 90 · Part II: Storage, Replication, Sharding &amp; Systems · ~36 min reading + ~16 min coding (~50 min total)</p>
     <h2 class="day-heading font-bold">Defeating Hot Keys &amp; Cache Stampedes: Write Salting, Singleflight, XFetch &amp; Valkey/Vitess Patterns</h2>
     <p class="text-[var(--muted-foreground)]">
       Solve the #1 real-world killer of sharded databases and Redis/Valkey clusters: access skew and thundering-herd cache expirations. Master Singleflight coalescing, Probabilistic Early Expiration (XFetch), write salting, Vitess hot-row protection, and timestamp upper-bound binary search.
@@ -8,7 +8,7 @@
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~20 Min Reading / ~15 Min Coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~36 Min Reading / ~16 Min Coding</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Adding more shards never fixes a single hot key:</strong> A viral celebrity post, global feature flag, or flash-sale SKU hashes to ONE shard or Redis slot—saturating that node while 99% of your fleet sits idle.</li>
       <li><strong class="text-[var(--foreground)]">Separate Hot Reads from Hot Writes:</strong> Absorb hot reads with short-TTL local L1 memory caches + replicated read-through Valkey/Redis; split hot writes across <em>N</em> salted keys (<code class="inline-code">sku#0..sku#9</code>) and aggregate asynchronously.</li>
@@ -25,7 +25,7 @@
       Yesterday you spread data cleanly across 64 shards using consistent hashing and virtual nodes. Now imagine it is 9:00 AM on Monday: either a celebrity posts a viral link, a flash sale opens on a single concert ticket SKU, or one massive enterprise tenant kicks off 50,000 barcode scans all updating the exact same lot record. Every single one of those requests carries the <strong class="text-[var(--foreground)]">exact same partition key</strong>, so your hash function faithfully routes 100% of the storm onto <strong class="text-[var(--foreground)]">one single physical database partition or Redis/Valkey shard</strong>.
     </p>
     <p>
-      In Amazon DynamoDB, a single partition enforces a hard ceiling of <strong>3,000 Read Capacity Units (RCUs)</strong> or <strong>1,000 Write Capacity Units (WCUs)</strong> per second; even with DynamoDB Adaptive Capacity, a single hot item cannot exceed one partition's physical limit. In Redis/Valkey Cluster, one single-threaded primary core saturates around ~80,000–120,000 ops/sec—once one slot hits 100% CPU, every <em>other</em> unrelated key living on that same shard starts timing out too, triggering retries that widen the blast radius across the whole cluster.
+      In Amazon DynamoDB, a single partition enforces a hard ceiling of <strong>3,000 Read Capacity Units (RCUs)</strong> or <strong>1,000 Write Capacity Units (WCUs)</strong> per second; even with DynamoDB Adaptive Capacity, a single hot item cannot exceed one partition's physical limit. In Redis/Valkey Cluster, every command for a shard runs on one thread. A single core handles on the order of 100,000 simple operations a second, and although newer releases move network I/O onto extra threads (the Valkey 8 team reports over a million requests a second per node that way), command execution for a shard is still serial—once that thread hits 100% CPU, every <em>other</em> unrelated key living on that same shard starts timing out too, triggering retries that widen the blast radius across the whole cluster.
     </p>
     <p>
       In Big Tech system-design interviews, always split your hot-key defense into two distinct tracks immediately: <strong class="text-[var(--foreground)]">Hot Reads</strong> (solved via multi-tier caching, key replication, and coalescing) vs. <strong class="text-[var(--foreground)]">Hot Writes</strong> (solved via write salting, write coalescing/batching, and Vitess hot-row queuing).
@@ -292,9 +292,110 @@ export class StampedeSafeCache {
     </div>
   </section>
 
+  <!-- SECTION: CACHE CORRECTNESS -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">3. Keeping the Cache Correct: The Invalidation Race and How to Close It</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Stampede defences keep the database alive. They do nothing for the other cache question interviewers ask: <strong class="text-[var(--foreground)]">can this cache serve a wrong value, and for how long?</strong> With plain cache-aside the answer is yes, and the sequence is worth being able to draw.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">The Race</h4>
+      <ol class="list-decimal pl-5 space-y-2">
+        <li>Reader R misses the cache and reads the row from the database. It gets version 1.</li>
+        <li>Writer W updates the row to version 2 and commits.</li>
+        <li>W deletes the cache key. The key is already absent, so nothing happens.</li>
+        <li>R, delayed by a pause or a slow network, now writes version 1 into the cache.</li>
+      </ol>
+      <p>
+        The cache holds version 1 until the TTL expires, while the database holds version 2. The window is small, and at thousands of requests a second small windows are hit daily. A hot key makes it worse, because there is always a reader in flight.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Rules That Shrink the Window</h4>
+      <ul class="list-disc pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]">Write the database first, then delete the cache key.</strong> The reverse order invites a reader to refill the old value in between, and that stale entry is not removed by anything.</li>
+        <li><strong class="text-[var(--foreground)]">Delete, do not update.</strong> If two writers each set the cache after their own commit, the sets can land in the opposite order to the commits, and the cache keeps the older value. A delete has no such ordering problem and can be retried safely.</li>
+        <li><strong class="text-[var(--foreground)]">Always set a TTL.</strong> It is the backstop that bounds every bug in this list. The TTL you choose is your worst-case staleness, so state it as a number.</li>
+        <li><strong class="text-[var(--foreground)]">Do not lose the delete.</strong> If the process crashes after the commit and before the delete, the entry is stale for a full TTL. Send invalidations from the database's change stream (CDC), or from an outbox row written in the same transaction (Day 25), so that every committed change produces an invalidation.</li>
+      </ul>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Closing It Completely: Leases and Versions</h4>
+      <p>
+        Facebook's memcache paper describes the standard fix, the <strong class="text-[var(--foreground)]">lease</strong>. On a miss the cache hands the reader a token for that key. A delete invalidates any outstanding token. When the reader comes back to set the value, the cache accepts the write only if the token is still valid. In the race above, step 3 invalidates R's token and step 4 is refused. The same token also solves the stampede: the cache gives a lease to one reader at a time and tells the others to retry shortly, so only one of them queries the database.
+      </p>
+      <p>
+        Redis has no built-in lease, and the equivalent is a <strong class="text-[var(--foreground)]">versioned set</strong>. Store the row's version, or its commit LSN, next to the value, and write through a small script that replaces the entry only when the incoming version is higher. An old value can then never overwrite a newer one, whatever order the writes arrive in.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Decide What the Cache Is Allowed to Be Wrong About</h4>
+      <p>
+        Not every read deserves this machinery. A product description can be thirty seconds stale and nobody is harmed. A permission check, an account balance or a remaining-stock figure used to decide a purchase should not come from a cache that can be stale, or should be re-checked against the database at the moment of the decision. The strongest answer sorts reads into those two groups before choosing any pattern. A user's own writes are a special case of the first group: they expect to see their change at once, and the read-your-writes techniques from Day 13 apply to caches too, by bypassing the cache for that user for a short window after their write.
+      </p>
+    </div>
+  </section>
+
+  <!-- SECTION: CACHE CAPACITY -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">4. Cache Capacity: Hit-Ratio Arithmetic, Eviction and Cold Starts</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Small Changes in Hit Ratio Are Large Changes in Database Load</h4>
+      <p>
+        A service takes 50,000 reads a second with a 99% hit ratio. The database sees 1%, which is 500 queries a second. If the hit ratio slips to 98%, the database sees 1,000. <strong class="text-[var(--foreground)]">One point of hit ratio doubled the database load.</strong> At 95% it is 2,500, five times the original. This is why the miss ratio is the number to watch and alert on, and why a database sized for the cached workload cannot survive without the cache. At that point the cache is no longer an optimization. It is a dependency whose failure takes the system down, and it needs the same redundancy and the same load-shedding plan (Day 7) as the database.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">What Happens When Memory Fills</h4>
+      <p>
+        Redis and Valkey decide this with <code class="inline-code">maxmemory-policy</code>, and the default surprises people: <code class="inline-code">noeviction</code> keeps every key and returns errors on writes once memory is full. A cache needs an eviction policy.
+      </p>
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="tbl-16-evict" class="table-wrapper">
+      <table class="book-table">
+        <caption id="tbl-16-evict">Table 16.2. Eviction policies for a Redis or Valkey cache.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Policy</th>
+            <th scope="col">Evicts</th>
+            <th scope="col">Fits</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row"><code class="inline-code">noeviction</code> (default)</th>
+            <td data-label="Evicts">Nothing; writes fail when memory is full</td>
+            <td data-label="Fits">Data that must not be dropped, such as queues or session stores used as a database</td>
+          </tr>
+          <tr>
+            <th scope="row"><code class="inline-code">allkeys-lru</code></th>
+            <td data-label="Evicts">The keys used least recently, across all keys</td>
+            <td data-label="Fits">The general cache. Redis's own documentation recommends it when you have no reason to prefer another</td>
+          </tr>
+          <tr>
+            <th scope="row"><code class="inline-code">allkeys-lfu</code></th>
+            <td data-label="Evicts">The keys used least often</td>
+            <td data-label="Fits">Stable popularity, where a burst of one-off reads should not push out long-term hot keys</td>
+          </tr>
+          <tr>
+            <th scope="row"><code class="inline-code">volatile-lru</code> / <code class="inline-code">volatile-ttl</code></th>
+            <td data-label="Evicts">Only keys that have an expiry</td>
+            <td data-label="Fits">One instance holding both cache entries and durable keys. With no expiring keys it behaves like <code class="inline-code">noeviction</code></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        Both LRU and LFU are approximations here. The server samples a handful of keys and evicts the best candidate among them, which costs almost no memory and comes close to the exact result. Frequent evictions are a signal in their own right: the working set no longer fits, and the hit ratio is about to fall.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Big Values Are Hot Keys in Disguise</h4>
+      <p>
+        Because commands for a shard run one at a time, one slow command delays everything queued behind it. Reading a 5 MB serialized object, or deleting a set with a million members, can stall a shard for milliseconds. Keep values small, split large collections into pages, and avoid commands that walk a whole large structure in production.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">The Cold Start</h4>
+      <p>
+        A restarted cache node is empty. Every request misses, and the database receives the full uncached load: the avalanche in Table 16.3, caused by a deploy instead of a TTL. Three measures help. Run replicas, so a failed primary is replaced by a warm copy. Bring an empty node into rotation gradually, with a small share of traffic at first. And limit how many concurrent cache-fill queries the application may send to the database, so that a cold cache produces slow responses for some users and not an outage for all of them.
+      </p>
+    </div>
+  </section>
+
   <!-- SECTION 3 -->
   <section class="space-y-4">
-    <h3 class="section-heading font-bold">3. Defeating Hot Writes: Write Salting, Vitess <code class="inline-code">hot_row_protection</code> &amp; L1 Caches</h3>
+    <h3 class="section-heading font-bold">5. Defeating Hot Writes: Write Salting, Vitess <code class="inline-code">hot_row_protection</code> &amp; L1 Caches</h3>
     <div class="measure space-y-3 text-[var(--muted-foreground)]">
       <p>
         Caching solves hot <em>reads</em>, but what if 15,000 concurrent users try to <em>increment</em> the same viral post like-counter, decrement the same flash-sale SKU inventory, or append metrics to the same tenant partition every second? Every write demands an exclusive row lock or hits DynamoDB's 1,000 WCU single-partition wall!
@@ -304,7 +405,7 @@ export class StampedeSafeCache {
       </p>
       <ul class="list-disc pl-5 space-y-2">
         <li><strong class="text-[var(--foreground)]">Write Salting (Split Keys Across <em>K</em> Sub-Partitions):</strong> Append a random integer suffix <code class="inline-code">#0 .. #9</code> (only for detected hot keys—keep a small hot-key registry so normal keys stay unsalted!) to turn 1 hot key receiving 10,000 writes/sec into 10 shards receiving 1,000 writes/sec each. Readers either scatter-sum all 10 salted shards in parallel (fine for <em>K</em>=10) or read a pre-aggregated materialized total updated every 500ms by a stream consumer (DynamoDB Streams / Kafka).</li>
-        <li><strong class="text-[var(--foreground)]">Vitess <code class="inline-code">hot_row_protection</code> (Transaction Queuing):</strong> In relational MySQL/Postgres, 500 concurrent <code class="inline-code">UPDATE inventory SET qty = qty - 1 WHERE sku = 'VIP'</code> queries exhaust all database worker connections waiting on the same row lock, starving every unrelated query on the box. Vitess's <code class="inline-code">vttablet</code> proxy intercepts concurrent updates targeting the exact same primary key and serializes them cleanly inside an application-level FIFO queue—keeping DB thread pools calm while processing row updates back-to-back!</li>
+        <li><strong class="text-[var(--foreground)]">Vitess <code class="inline-code">hot_row_protection</code> (Transaction Queuing):</strong> In MySQL, 500 concurrent <code class="inline-code">UPDATE inventory SET qty = qty - 1 WHERE sku = 'VIP'</code> queries exhaust all database worker connections waiting on the same row lock, starving every unrelated query on the box. Vitess's <code class="inline-code">vttablet</code> proxy (started with <code class="inline-code">--enable-hot-row-protection</code>) queues transactions that target the same row and lets only a few through to MySQL at a time, five by default, so one hot row can no longer occupy every slot in the transaction pool. Per-row and global queue limits make excess requests fail fast instead of piling up.</li>
         <li><strong class="text-[var(--foreground)]">In-Process L1 Micro-Cache (1–5s TTL) for Ultra-Hot Reads:</strong> When a single key receives 200,000 reads/sec, even one Redis shard saturates network NIC bandwidth. Adding a tiny 2-second bounded LRU cache directly inside each API pod's RAM absorbs 99.9% of read traffic at 100 nanoseconds with zero network hops—trading at most 2 seconds of staleness for virtually infinite read scalability.</li>
       </ul>
     </div>
@@ -363,7 +464,7 @@ export class StampedeSafeCache {
 
     <div tabindex="0" role="region" aria-labelledby="t162-cap" class="table-wrapper">
       <table class="book-table">
-        <caption id="t162-cap">Table 16.2. Hot-Key &amp; Cache Failure Mitigation Playbook (Staff/EM Quick Reference).</caption>
+        <caption id="t162-cap">Table 16.3. Hot-Key &amp; Cache Failure Mitigation Playbook (Staff/EM Quick Reference).</caption>
         <thead>
           <tr>
             <th scope="col">Failure Pattern</th>
@@ -397,16 +498,55 @@ export class StampedeSafeCache {
     </div>
   </section>
 
+  <!-- SECTION: HOT KEYS IN PRACTICE -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">6. Finding Hot Keys, and Three Hot-Write Designs Worth Knowing in Detail</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">You Cannot Fix a Hot Key You Cannot See</h4>
+      <p>
+        Average CPU across a cluster hides a hot key completely. Three sources reveal it. <strong class="text-[var(--foreground)]">Per-shard metrics</strong>: one node at high CPU while its neighbours idle is the signature of access skew. <strong class="text-[var(--foreground)]">Sampling in the application</strong>: log the key for one request in a thousand and count, which costs almost nothing and names the key. <strong class="text-[var(--foreground)]">The cache server itself</strong>: <code class="inline-code">redis-cli --hotkeys</code> reports the most frequently used keys when an LFU policy is active, and recent Redis releases add a <code class="inline-code">HOTKEYS</code> command family for the same purpose. Build the detection before the incident, because a response that begins with finding the key is a slow one.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Server-Assisted Client Caching</h4>
+      <p>
+        The L1 micro-cache above trades a few seconds of staleness for speed. Redis and Valkey can remove most of that staleness with <strong class="text-[var(--foreground)]">client-side caching</strong>, which their documentation calls tracking. In the default mode the server remembers which keys each client has read and sends that client an invalidation message when one of them changes. A broadcast mode sends invalidations by key prefix instead, which costs the server no per-client memory and delivers more messages. Either way the application keeps values in its own memory, reads them with no network hop, and drops them when told to. Keep a short TTL as well, since a dropped connection can lose an invalidation.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Design 1: A Counter Nobody Needs to Be Exact</h4>
+      <p>
+        Likes, views and similar counters do not need one database write per event. Each application process adds to a counter in memory and flushes the sum once a second as a single <code class="inline-code">UPDATE ... SET n = n + 37</code>. Ten thousand increments a second become one write per process. A crash loses at most a second of counts from one process, which is acceptable for a like counter and is exactly why Table 16.1 forbids the pattern for money. The read side shows the stored total, and the user's own action is reflected locally at once so that the interface feels immediate.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Design 2: Inventory That Must Never Oversell</h4>
+      <p>
+        Here every decrement matters and the limit is hard. Four techniques, in increasing order of scale:
+      </p>
+      <ul class="list-disc pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]">One conditional statement.</strong> <code class="inline-code">UPDATE inventory SET qty = qty - 1 WHERE sku = $1 AND qty > 0</code>, then check the number of rows affected. The check and the change are one atomic step, and the row lock is held for microseconds. Reading the quantity first and writing afterwards is the classic bug, since two buyers both read 1.</li>
+        <li><strong class="text-[var(--foreground)]">Keep the transaction short.</strong> The lock lasts until commit. Never hold it across a call to a payment provider. Reserve the unit, commit, take payment, and release the reservation on failure or after a timeout.</li>
+        <li><strong class="text-[var(--foreground)]">An in-memory gate in front.</strong> For a flash sale, hold the remaining count in Redis and decrement it atomically. Only requests that win a unit continue to the database, so the database sees at most as many writes as there are units and the rest are refused in memory.</li>
+        <li><strong class="text-[var(--foreground)]">Pre-allocated buckets.</strong> Split 10,000 units into ten buckets of 1,000 on different keys or shards and send each buyer to one bucket. It is write salting with a guarantee, and the same right-to-write partitioning as Day 14. A background job moves stock from quiet buckets to busy ones.</li>
+      </ul>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Design 3: When Demand Exceeds Any Design, Queue It</h4>
+      <p>
+        If two million people want two thousand tickets at 9:00, no storage trick makes that a normal workload. The fix moves to admission. A waiting room hands each visitor a position and admits them at the rate the purchase path can serve. Visitors see honest progress instead of errors, the backend runs at a steady, tested load, and fairness becomes a product decision instead of a race between retry loops. Vitess's hot-row protection is the same idea applied inside the database tier: a bounded queue in front of a contended resource, with a limit that fails fast when the queue is full.
+      </p>
+    </div>
+  </section>
+
   <!-- SECTION 4: 20% CODING BLOCK -->
   <section class="space-y-5 pt-4 border-t border-[var(--border)]">
     <div class="measure space-y-2">
-      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~15 Minutes</p>
-      <h3 class="section-heading font-bold">4. Binary Search Mastery #5: Timestamp Upper-Bound (<code class="inline-code">Time Based Key-Value Store</code>, LC #981)</h3>
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~16 Minutes</p>
+      <h3 class="section-heading font-bold">7. Binary Search Mastery #5: Timestamp Upper-Bound (<code class="inline-code">Time Based Key-Value Store</code>, LC #981)</h3>
       <p class="text-[var(--muted-foreground)]">
         <strong class="text-[var(--foreground)]">Time Based Key-Value Store (LC #981)</strong> is both a classic Meta/Stripe practical design prompt and an exact mirror of how MVCC versioned databases (Day 11) and LSM-Tree time-travel reads work! Because <code class="inline-code">set(key, value, timestamp)</code> guarantees timestamps arrive strictly increasing per key, appending <code class="inline-code">(timestamp, value)</code> to a list per key gives <code class="inline-code">O(1)</code> writes and maintains a naturally sorted array for free.
       </p>
       <p class="text-[var(--muted-foreground)]">
         On <code class="inline-code">get(key, timestamp)</code>, we want the <strong class="text-[var(--foreground)]">rightmost entry with <code class="inline-code">ts &le; timestamp</code></strong> (or <code class="inline-code">""</code> if all entries are newer). Maintain <code class="inline-code">ans = ""</code> and run clean closed-interval binary search: whenever <code class="inline-code">arr[mid][0] &le; timestamp</code>, record <code class="inline-code">ans = arr[mid][1]</code> and push <code class="inline-code">lo = mid + 1</code> to see if an even fresher valid version exists; otherwise shrink <code class="inline-code">hi = mid - 1</code>.
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">This is a floor query</strong>: the largest stored timestamp that does not exceed the target. Its mirror image, the smallest timestamp at or above the target, is a ceiling query, and the two cover most "nearest version" questions. With the standard library the floor is <code class="inline-code">bisect_right(times, t) - 1</code>, where a result of <code class="inline-code">-1</code> means every version is newer. Know both forms. Some interviewers ask you to write the loop, and others want to see that you would not hand-write it in production.
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        Expect two follow-ups. <strong class="text-[var(--foreground)]">How does memory grow?</strong> Without bound, one entry per write, so a real store compacts: it keeps recent versions and drops those older than a retention horizon, the same job vacuum and LSM compaction do (Day 11). <strong class="text-[var(--foreground)]">What if two writes share a timestamp?</strong> The problem statement rules it out. A real system breaks the tie with a sequence number or a node ID, which is the hybrid logical clock of Day 14.
       </p>
     </div>
 
@@ -484,12 +624,14 @@ class TimeMap:
 
   <!-- SECTION 5: RAPID RETENTION CHECK -->
   <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
-    <h3 class="section-heading font-bold">5. 3-Minute Rapid Retention Check</h3>
+    <h3 class="section-heading font-bold">8. 3-Minute Rapid Retention Check</h3>
     <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Why isn't process-local Singleflight enough by itself on an 80-pod Kubernetes deployment?</strong> Singleflight only collapses concurrent misses inside each individual pod, so an expired hot key still fires up to 80 simultaneous DB queries; pair it with XFetch probabilistic early refresh or a short Redis refresh lease lock.</li>
       <li><strong class="text-[var(--foreground)]">How does XFetch differ from a simple fixed-window background cron job for keeping hot keys warm?</strong> Cron jobs refresh cold keys wastefully and require maintaining a static list of keys; XFetch automatically refreshes <em>only</em> actively requested keys right before expiry, scaling lead time proportionally to their measured DB compute cost (<code class="inline-code">deltaMs</code>).</li>
       <li><strong class="text-[var(--foreground)]">What is the difference between a Cache Stampede, a Cache Avalanche, and Cache Penetration?</strong> Stampede = 1 hot key expires under high concurrency; Avalanche = thousands of keys expire together (or Redis fails); Penetration = queries for non-existent keys bypass the cache straight into the DB.</li>
       <li><strong class="text-[var(--foreground)]">In LC #981, what breaks if <code class="inline-code">set()</code> timestamps are NOT guaranteed to arrive strictly increasing?</strong> Simple <code class="inline-code">O(1)</code> list append breaks sorted order, invalidating binary search; you must switch to a balanced BST / skip list (or sorted insertion) at <code class="inline-code">O(log k)</code> write cost.</li>
+      <li><strong class="text-[var(--foreground)]">Describe the cache-aside race that leaves a stale value in the cache, and one mechanism that closes it.</strong> A reader misses and loads the old row; a writer commits and deletes the key; the delayed reader then writes the old value back. A lease token that the delete invalidates, or a versioned set that refuses an older version, makes that late write fail. A TTL bounds the damage either way.</li>
+      <li><strong class="text-[var(--foreground)]">A cache's hit ratio drops from 99% to 97%. What happens to database load?</strong> It triples. The database serves the misses, and the miss ratio went from 1% to 3%. Alert on miss ratio, and treat a database that cannot run without its cache as depending on it.</li>
     </ol>
   </section>
 
