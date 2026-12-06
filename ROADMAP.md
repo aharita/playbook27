@@ -1,8 +1,8 @@
 # Playbook27 — Complete 90-Day Curriculum Map
 
 **Live eBook:** https://aharita.github.io/playbook27/  
-**Edition Status:** Complete `90/90` chapters (`~214,441` pure prose words · `5,971` code lines · `450` custom inline SVGs) · Synced `2026-12-05`  
-**Realistic Pacing:** The target is **`~50–70 min`** of active study a day (reading + 5 diagrams + coding block). Chapters currently run **`25–65 min`** (median `30 min`), and **`19/90`** are at the target; the rest are being deepened part by part. Full calibration mocks (Days 87–89) take **`3–4 hours`** if run live under onsite timers.  
+**Edition Status:** Complete `90/90` chapters (`~216,667` pure prose words · `5,973` code lines · `450` custom inline SVGs) · Synced `2026-12-05`  
+**Realistic Pacing:** The target is **`~50–70 min`** of active study a day (reading + 5 diagrams + coding block). Chapters currently run **`25–65 min`** (median `30 min`), and **`20/90`** are at the target; the rest are being deepened part by part. Full calibration mocks (Days 87–89) take **`3–4 hours`** if run live under onsite timers.  
 **Market Pulse & Weekly Refresh:** See [MARKET_PULSE.md](./MARKET_PULSE.md) and [WEEKLY_REFRESH.md](./WEEKLY_REFRESH.md).
 
 ---
@@ -52,7 +52,7 @@
 - [x] **[Day 12](https://aharita.github.io/playbook27/day-12.html):** Low-Level Systems Fluency: CPU Caches, False Sharing, Memory Layout, Lock-Free Rings & io_uring — *Coding: LC #33 Search in Rotated Sorted Array* `(~50 min (37m read · 13m code))`
 - [x] **[Day 13](https://aharita.github.io/playbook27/day-13.html):** Single-Leader Replication, WAL & Logical Streams, Lag Anomalies & Failover Hazards — *Coding: LC #153 Find Minimum in Rotated Sorted Array* `(~55 min (45m read · 12m code))`
 - [x] **[Day 14](https://aharita.github.io/playbook27/day-14.html):** Multi-Leader & Offline-First Sync (CRDTs vs. PowerSync/Electric) & Dynamo Quorums (W + R > N) — *Coding: LC #875 Koko Eating Bananas* `(~55 min (41m read · 12m code))`
-- [x] **[Day 15](https://aharita.github.io/playbook27/day-15.html):** Elastic Sharding, Consistent Hashing With Bounded Loads, Resharding & Secondary Indexes — *Coding: LC #74 Search a 2D Matrix* `(~35 min (21m read · 14m code))`
+- [x] **[Day 15](https://aharita.github.io/playbook27/day-15.html):** Elastic Sharding, Consistent Hashing With Bounded Loads, Resharding & Secondary Indexes — *Coding: LC #74 Search a 2D Matrix* `(~50 min (37m read · 15m code))`
 - [x] **[Day 16](https://aharita.github.io/playbook27/day-16.html):** Defeating Hot Keys & Cache Stampedes: Write Salting, Singleflight, XFetch & Valkey/Vitess Patterns — *Coding: LC #981 Time Based Key-Value Store* `(~35 min (20m read · 15m code))`
 - [x] **[Day 17](https://aharita.github.io/playbook27/day-17.html):** Hybrid Search at Scale: BM25 + Dense Vectors, Reciprocal Rank Fusion (RRF) & Permissioned ACLs — *Coding: LC #4 Median of Two Sorted Arrays* `(~30 min (17m read · 13m code))`
 - [x] **[Day 18](https://aharita.github.io/playbook27/day-18.html):** Multi-Region Active-Active Failover, AWS Cell-Based Architecture & Blast-Radius Isolation — *Coding: LC #239 Sliding Window Maximum* `(~30 min (20m read · 9m code))`

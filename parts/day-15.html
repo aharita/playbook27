@@ -1,6 +1,6 @@
-<article id="day-15" tabindex="-1" data-part="2" data-nav="Day 15 · Sharding, Consistent Hashing &amp; GSIs" data-time="~35 min (21m read · 14m code)" class="space-y-10">
+<article id="day-15" tabindex="-1" data-part="2" data-nav="Day 15 · Sharding, Consistent Hashing &amp; GSIs" data-time="~50 min (37m read · 15m code)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 15 of 90 · Part II: Storage, Replication, Sharding &amp; Systems · ~21 min reading + ~14 min coding (~35 min total)</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 15 of 90 · Part II: Storage, Replication, Sharding &amp; Systems · ~37 min reading + ~15 min coding (~50 min total)</p>
     <h2 class="day-heading font-bold">Elastic Sharding, Consistent Hashing With Bounded Loads, Resharding &amp; Secondary Indexes</h2>
     <p class="text-[var(--muted-foreground)]">
       Break past the single-primary write ceiling (updated for <em>DDIA 2nd Ed., 2026</em>): master key-range vs. hash sharding, Google's Consistent Hashing with Bounded Loads, Local vs. Global Secondary Indexes, zero-downtime Vitess/CockroachDB online shard splits, and virtual-1D 2D-matrix binary search.
@@ -8,12 +8,12 @@
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~21 Min Reading / ~14 Min Coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~37 Min Reading / ~15 Min Coding</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Never shard prematurely—exhaust vertical scaling, read replicas &amp; query tuning first:</strong> Sharding breaks cross-shard SQL joins, foreign keys, and single-node ACID transactions; adopt it strictly when single-primary write IOPS or working-set RAM truly saturates.</li>
       <li><strong class="text-[var(--foreground)]">Range sharding preserves scans; Hash sharding spreads writes:</strong> Time-ordered range shards melt the rightmost shard under insert bursts; hash shards destroy range queries unless you use a compound key <code class="inline-code">(tenant_id, timestamp)</code>.</li>
       <li><strong class="text-[var(--foreground)]">Virtual Nodes solve data skew; Bounded Loads solve access skew:</strong> Standard consistent hashing moves only <code class="inline-code">1/N</code> keys on node changes, while adding a <code class="inline-code">1.25&times;</code> load ceiling prevents one viral key from crashing its owning node.</li>
-      <li><strong class="text-[var(--foreground)]">Local vs. Global Secondary Indexes trade read fan-out against write consistency:</strong> Local indexes require scatter-gather across every shard (tail-latency amplification); Global indexes give 1-hop reads but update asynchronously.</li>
+      <li><strong class="text-[var(--foreground)]">Local vs. Global Secondary Indexes trade read fan-out against write consistency:</strong> Local indexes require scatter-gather across every shard (tail-latency amplification); Global indexes give 1-hop reads but make every write touch a second shard, either synchronously (slower writes) or asynchronously (stale reads).</li>
       <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Virtual 1D coordinate mapping (<em>Search a 2D Matrix</em>, LC #74) in <code class="inline-code">O(log(m &times; n))</code> time.</li>
     </ul>
   </section>
@@ -38,7 +38,7 @@
   <figure class="book-figure">
     <svg viewBox="0 0 660 208" class="w-full h-auto" role="img" aria-labelledby="fig151-title fig151-desc">
       <title id="fig151-title">Figure 15.1: Key-Range Hotspot vs. Hash Distribution vs. Compound (Tenant, Time) Sharding</title>
-      <desc id="fig151-desc">Three vertical panels. Left (Pure Timestamp Range): Shards Jan-Feb and Mar-Apr sit at 2% CPU while Today's Shard melts at 100% CPU hotspot. Middle (Pure Hash of Row ID): Writes spread cleanly at 33% CPU across all 3 shards, but querying 'last 7 days for Org #42' must scatter-gather every shard. Right (Compound Key hash(org_id) + sort(ts)): Org #42 lives sorted by timestamp on Shard 2, giving even cross-tenant write spread AND fast 1-shard range scans + local ACID.</desc>
+      <desc id="fig151-desc">Three vertical panels. Left (Pure Timestamp Range): Shard 1 (Jan–Apr) sits at 2% CPU and Shard 2 (May–Aug) at 4% CPU while Today's Shard melts at 100% CPU hotspot. Middle (Pure Hash of Row ID): Writes spread cleanly at 33% CPU across all 3 shards, but querying 'last 7 days for Org #42' must scatter-gather every shard. Right (Compound Key hash(org_id) + sort(ts)): Org #42 lives sorted by timestamp on Shard 2, giving even cross-tenant write spread AND fast 1-shard range scans + local ACID.</desc>
 
       <!-- Panel 1 -->
       <rect x="12" y="14" width="204" height="182" rx="8" fill="color-mix(in srgb, var(--error) 8%, var(--card))" stroke="var(--error)" stroke-width="1.4" />
@@ -115,9 +115,42 @@
     </div>
   </section>
 
+  <!-- SECTION: WHAT SHARDING TAKES AWAY -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">2. What Sharding Takes Away, and What to Try First</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        "Do not shard early" is easy to say. A strong answer names what is lost, because that list is the cost side of the decision and it is what the team will live with for years.
+      </p>
+      <ul class="list-disc pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]">Transactions across shards.</strong> A single-node <code class="inline-code">BEGIN ... COMMIT</code> that touches two customers now spans two machines. It needs two-phase commit or a saga (Day 24), and both are slower and harder to reason about.</li>
+        <li><strong class="text-[var(--foreground)]">Joins and foreign keys across shards.</strong> The database can no longer check that a referenced row exists on another machine. Joins across shards are run by a router that pulls rows from each side, or by the application.</li>
+        <li><strong class="text-[var(--foreground)]">Global uniqueness.</strong> A unique index is enforced per shard. "One account per email" across all shards needs its own lookup table or a global index.</li>
+        <li><strong class="text-[var(--foreground)]">Ordered auto-increment IDs.</strong> Each shard has its own counter, so IDs collide unless they are generated differently (covered below).</li>
+        <li><strong class="text-[var(--foreground)]">Simple operations.</strong> A schema change is now N schema changes that can partly fail. A backup is N backups that do not represent the same instant. A consistent analytical query across everything needs a separate warehouse.</li>
+      </ul>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Partitioning Is Not Sharding</h4>
+      <p>
+        The two words are often used loosely, and the difference matters for the "what first" answer. <strong class="text-[var(--foreground)]">Table partitioning</strong> splits one table into pieces <strong class="text-[var(--foreground)]">inside one database server</strong>. Postgres declarative partitioning by month, for example, lets you drop a whole month instantly instead of deleting rows, keeps each index small enough to stay in memory, and lets the planner skip partitions a query cannot match. It does nothing for the write ceiling of the machine, because every piece still shares one WAL, one buffer pool and one primary. <strong class="text-[var(--foreground)]">Sharding</strong> puts the pieces on different servers, which is what raises the ceiling and brings the list above.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">The Ladder Before Sharding</h4>
+      <ol class="list-decimal pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]">Fix the queries.</strong> Missing or wrong indexes and N+1 patterns are the usual reason a database looks full.</li>
+        <li><strong class="text-[var(--foreground)]">Pool connections and add read replicas</strong> for read load (Day 13).</li>
+        <li><strong class="text-[var(--foreground)]">Scale up.</strong> A large modern instance holds terabytes of data in memory-speed storage. It is usually cheaper than the engineering time sharding consumes.</li>
+        <li><strong class="text-[var(--foreground)]">Partition and archive.</strong> Move cold data out of the hot tables, or out of the database.</li>
+        <li><strong class="text-[var(--foreground)]">Split by function.</strong> Move a whole domain, such as audit logs or analytics events, to its own database. Each move removes load and needs no shard key.</li>
+        <li><strong class="text-[var(--foreground)]">Shard</strong>, when one table's writes or working set still exceed one machine.</li>
+      </ol>
+      <p>
+        Give the trigger as a measurement: sustained primary CPU or I/O saturation from writes after tuning, a working set larger than the largest practical memory size, or a maintenance operation, such as a restore or a major-version upgrade, that no longer fits its window. A restore that takes ten hours is a sharding argument on its own, because smaller shards recover faster and a failure affects fewer customers.
+      </p>
+    </div>
+  </section>
+
   <!-- SECTION 2 -->
   <section class="space-y-4">
-    <h3 class="section-heading font-bold">2. Consistent Hashing, Virtual Nodes &amp; Google's Bounded-Load Safety Valve</h3>
+    <h3 class="section-heading font-bold">3. Consistent Hashing, Virtual Nodes &amp; Google's Bounded-Load Safety Valve</h3>
     <div class="measure space-y-3 text-[var(--muted-foreground)]">
       <p>
         Suppose you route keys across <code class="inline-code">N = 4</code> cache or shard nodes using naive modulo hashing: <code class="inline-code">node = hash(key) % 4</code>. What happens the moment you scale up to <code class="inline-code">N = 5</code> nodes (or 1 node crashes leaving <code class="inline-code">N = 3</code>)? Almost <strong class="text-[var(--foreground)]">75–80% of all keys change owners simultaneously</strong>, causing a catastrophic cache miss storm or terabyte data rebalance across the entire fleet!
@@ -129,7 +162,7 @@
         Two real-world production upgrades turn textbook consistent hashing into Big Tech infrastructure:
       </p>
       <ol class="list-decimal pl-5 space-y-2">
-        <li><strong class="text-[var(--foreground)]">Virtual Nodes (Vnodes — Fixes Data Skew):</strong> Placing only 1 token per physical server on a ring creates wild imbalance (one unlucky node can own 45% of the ring!). Assign every physical machine <strong>100–200 virtual tokens</strong> (<code class="inline-code">"node-a#0" .. "node-a#149"</code>) scattered randomly around the circle. Standard deviation drops below ~5%, and larger hardware instances can simply claim 2&times; more vnodes proportionally!</li>
+        <li><strong class="text-[var(--foreground)]">Virtual Nodes (Vnodes — Fixes Data Skew):</strong> Placing only 1 token per physical server on a ring creates wild imbalance (one unlucky node can own 45% of the ring!). Assign every physical machine <strong>100–200 virtual tokens</strong> (<code class="inline-code">"node-a#0" .. "node-a#149"</code>) scattered randomly around the circle. The standard deviation of per-node load drops to roughly 5–10% of the mean (it shrinks as about 1/&radic;vnodes), and larger hardware instances can simply claim 2&times; more vnodes proportionally!</li>
         <li><strong class="text-[var(--foreground)]">Consistent Hashing With Bounded Loads (Google / Vimeo — Fixes Access Skew):</strong> Vnodes distribute <em>keys</em> evenly, NOT <em>traffic</em>. If one viral celebrity key or global config key receives 50% of all requests, vnodes still send 100% of that load onto whichever single server owns that arc—crashing it, which cascades the viral key onto the next clockwise server until every server dies like dominoes! Google's 2017 paper solved this cleanly: compute each server's load cap as <code class="inline-code">cap = ceil(1.25 &times; total_in_flight / num_servers)</code>. Walk clockwise from <code class="inline-code">hash(key)</code> and pick the <strong class="text-[var(--foreground)]">first node currently below <code class="inline-code">cap</code></strong>—automatically spilling excess viral traffic safely onto the next ring neighbor while preserving high cache locality!</li>
       </ol>
     </div>
@@ -257,26 +290,97 @@ export class BoundedConsistentHashRing {
   }
 
   releaseNode(nodeId: string): void {
-    this.load.set(nodeId, Math.max(0, (this.load.get(nodeId) ?? 1) - 1));
-    this.totalLoad = Math.max(0, this.totalLoad - 1);
+    const current = this.load.get(nodeId);
+    if (!current) return;
+    this.load.set(nodeId, current - 1);
+    this.totalLoad--;
   }
 }</code></pre>
     </div>
   </section>
 
+  <!-- SECTION: ROUTING AND REBALANCING -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">4. Routing and Rebalancing: Who Knows Where a Key Lives</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        The ring in Listing 15.1 answers "which node owns this key" for caches and load balancers, where a node holds no state that cannot be refetched. A database has to move the data when ownership changes, so most sharded databases use a simpler and more controllable scheme.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Fixed Logical Shards: The Workhorse</h4>
+      <p>
+        Choose a large number of <strong class="text-[var(--foreground)]">logical shards</strong> once, for example 1,024 or 4,096, and never change it. A key's logical shard is <code class="inline-code">hash(key) % 4096</code>, forever. A small <strong class="text-[var(--foreground)]">directory</strong> maps each logical shard to the physical server that currently holds it. Start with all 4,096 on four servers. To add a fifth, move some logical shards to it and update their directory entries. No key is ever rehashed, and the unit of movement is a whole logical shard that can be copied, verified and switched on its own.
+      </p>
+      <p>
+        This is the model behind hash-distributed tables in Citus and behind most in-house sharding layers. Its one hard rule: pick a count far above the number of servers you will ever run, because it is the only thing that cannot be changed later.
+      </p>
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="tbl-15-rebalance" class="table-wrapper">
+      <table class="book-table">
+        <caption id="tbl-15-rebalance">Table 15.2. Three ways to rebalance when nodes are added.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Strategy</th>
+            <th scope="col">How Boundaries Are Chosen</th>
+            <th scope="col">Strength</th>
+            <th scope="col">Weakness</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Fixed logical shards + directory</th>
+            <td data-label="How Boundaries Are Chosen">Hash space cut into a fixed number of pieces at creation</td>
+            <td data-label="Strength">Predictable; moves whole units; easy to operate and to pin a tenant</td>
+            <td data-label="Weakness">The count is fixed for life; a hot logical shard cannot be split</td>
+          </tr>
+          <tr>
+            <th scope="row">Dynamic range splitting</th>
+            <td data-label="How Boundaries Are Chosen">A range splits when it passes a size or load threshold (about 512 MiB by default in CockroachDB)</td>
+            <td data-label="Strength">Adapts to data size and to hot ranges automatically</td>
+            <td data-label="Weakness">Needs a consensus-backed metadata layer; an empty database starts as one range unless pre-split</td>
+          </tr>
+          <tr>
+            <th scope="row">Consistent hashing ring</th>
+            <td data-label="How Boundaries Are Chosen">Random tokens per node on a ring</td>
+            <td data-label="Strength">No directory; nodes can join and leave freely</td>
+            <td data-label="Weakness">Boundaries are random, so load is uneven and a hot arc cannot be handed to a chosen node</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Three Places to Put the Routing Decision</h4>
+      <ul class="list-disc pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]">A routing proxy.</strong> Applications connect to a stateless tier that speaks the database protocol, reads the directory, and forwards each query. VTGate in Vitess works this way, and so does the coordinator node in Citus, which consults its metadata tables and sends a query to one worker or fans it out to several. Applications stay simple. The proxy adds a network hop and must itself be scaled.</li>
+        <li><strong class="text-[var(--foreground)]">A shard-aware client.</strong> The driver holds the directory and connects directly to the right node. One hop fewer, and every language's driver must implement the logic and handle a stale directory.</li>
+        <li><strong class="text-[var(--foreground)]">Any node forwards.</strong> A client asks any node, and that node forwards or redirects. Cassandra coordinators and Redis Cluster's <code class="inline-code">MOVED</code> replies follow this model.</li>
+      </ul>
+      <p>
+        All three share one failure mode: <strong class="text-[var(--foreground)]">a stale map</strong>. During a move, some router still believes the old owner holds a shard. The safe protocol makes the old owner <strong class="text-[var(--foreground)]">refuse</strong> requests for a shard it has given up and reply with the new location, so a stale router is corrected instead of reading or writing in the wrong place. Routing that fails closed is the property to state aloud.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Reading the Bounded-Load Formula</h4>
+      <p>
+        The 1.25 in the listing is a tuning parameter, not a constant of the algorithm. The Google paper sets each server's capacity to the average load times <code class="inline-code">(1 + ε)</code>. A small ε, such as 0.1, gives very even load and sends many requests past their preferred node, which hurts cache hit rates. A large ε, such as 1, keeps almost every request on its preferred node and allows a server to carry double the average. Values around 0.25 are a common middle. The paper's authors report that an engineer at Vimeo implemented it in HAProxy shortly after publication, which is why it is available as a standard load-balancing option today.
+      </p>
+      <p>
+        Two alternatives are worth knowing by name. <strong class="text-[var(--foreground)]">Rendezvous hashing</strong> scores every node for a key with <code class="inline-code">hash(key, node)</code> and picks the highest score. It needs no ring and no virtual nodes and spreads keys evenly, at the cost of one hash per node per lookup. <strong class="text-[var(--foreground)]">Jump consistent hash</strong> computes a bucket number in a few lines with no memory at all, and only supports adding or removing the last bucket, which fits numbered shards and does not fit arbitrary node failures.
+      </p>
+    </div>
+  </section>
+
   <!-- SECTION 3 -->
   <section class="space-y-4">
-    <h3 class="section-heading font-bold">3. Secondary Indexes on Sharded Data &amp; Zero-Downtime Elastic Resharding</h3>
+    <h3 class="section-heading font-bold">5. Secondary Indexes on Sharded Data &amp; Zero-Downtime Elastic Resharding</h3>
     <div class="measure space-y-3 text-[var(--muted-foreground)]">
       <p>
         Primary-key lookups on a sharded database are fast—hash the key, go straight to Shard 4. The hard architectural question is: <strong class="text-[var(--foreground)]">how do you query by a non-shard-key column</strong> (e.g., orders sharded by <code class="inline-code">order_id</code>, queried by <code class="inline-code">WHERE status = 'FAILED'</code> or <code class="inline-code">WHERE email = 'a@b.com'</code>)? There are only two patterns in distributed databases:
       </p>
       <ul class="list-disc pl-5 space-y-2">
         <li><strong class="text-[var(--foreground)]">Local Secondary Index (Document-Partitioned):</strong> Each shard maintains its own local index covering strictly the rows stored on that shard. Writes stay fast and atomic on a single shard, but reads must <strong class="text-[var(--foreground)]">scatter-gather across ALL shards in parallel</strong> and merge results. Because p99 latency of a fan-out query equals the <em>slowest</em> shard (tail-latency amplification!), scatter-gather breaks down past 30–50 shards.</li>
-        <li><strong class="text-[var(--foreground)]">Global Secondary Index — GSI (Term-Partitioned):</strong> Build a separate index sharded by the <em>indexed value itself</em> (e.g., <code class="inline-code">hash(email)</code> routes all lookups for <code class="inline-code">'a@b.com'</code> straight to one single index shard!). Reads become blazing 1-hop lookups, but a single base-table write may need to update 3 different GSI shards—which is why DynamoDB GSIs and Vitess lookup Vindexes update <strong class="text-[var(--foreground)]">asynchronously</strong> (eventually consistent) to avoid slow cross-shard 2-Phase Commit locks.</li>
+        <li><strong class="text-[var(--foreground)]">Global Secondary Index — GSI (Term-Partitioned):</strong> Build a separate index sharded by the <em>indexed value itself</em> (e.g., <code class="inline-code">hash(email)</code> routes all lookups for <code class="inline-code">'a@b.com'</code> straight to one single index shard!). Reads become blazing 1-hop lookups, but a single base-table write may need to update 3 different GSI shards—which is why DynamoDB GSIs update <strong class="text-[var(--foreground)]">asynchronously</strong> (eventually consistent), while Vitess keeps its Lookup Vindexes in step synchronously with an ordered-commit protocol (<code class="inline-code">consistent_lookup</code>) that avoids the cost of cross-shard 2-Phase Commit.</li>
       </ul>
       <p>
-        <strong class="text-[var(--foreground)]">Elastic Online Resharding (Vitess / CockroachDB / Spanner):</strong> What happens when Shard 2 grows from 200 GB to 2 TB and needs to split into Shards 2A and 2B without taking the business offline? Modern engines run a 4-stage <strong class="text-[var(--foreground)]">VReplication / Range-Split workflow</strong> (Figure 15.4): snapshot-copy key halves to new nodes while streaming live WAL/CDC changes to keep both halves caught up, run background checksum verification (<code class="inline-code">VDiff</code>) to prove 100% row parity, briefly pause writes (~20–100ms), drain the final WAL tail, and atomically flip the routing directory!
+        <strong class="text-[var(--foreground)]">Elastic Online Resharding (Vitess):</strong> What happens when Shard 2 grows from 200 GB to 2 TB and needs to split into Shards 2A and 2B without taking the business offline? Vitess runs a 4-stage <strong class="text-[var(--foreground)]">VReplication Reshard workflow</strong> (Figure 15.4): snapshot-copy key halves to new nodes while streaming live WAL/CDC changes to keep both halves caught up, run background checksum verification (<code class="inline-code">VDiff</code>) to prove 100% row parity, briefly pause writes (~20–100ms), drain the final WAL tail, and atomically flip the routing directory! CockroachDB and Spanner avoid most of this work: a range split there is an in-place metadata change agreed through the range's consensus group, and replicas are moved between machines afterwards, in the background.
       </p>
     </div>
 
@@ -334,7 +438,7 @@ export class BoundedConsistentHashRing {
         <text x="495" y="135" text-anchor="middle" fill="var(--foreground)" font-size="9.5">1 single hop (8ms!) &rarr; returns matching IDs</text>
 
         <text x="495" y="166" text-anchor="middle" fill="var(--warning)" font-size="9.5" font-weight="700">Trade-off: Async cross-shard index lag</text>
-        <text x="495" y="182" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">(DynamoDB GSI, Vitess Lookup Vindex)</text>
+        <text x="495" y="182" text-anchor="middle" fill="var(--muted-foreground)" font-size="9">(DynamoDB GSI; Vitess Lookup Vindex is sync)</text>
       </svg>
       <figcaption><strong>Figure 15.3.</strong> At 100 shards, if each shard has a 1% chance of a slow GC pause, a Local Index scatter-gather query has a <strong>63% chance</strong> (<code class="inline-code">1 - 0.99<sup>100</sup></code>) of suffering a slow p99 stall on every single request!</figcaption>
     </figure>
@@ -342,7 +446,7 @@ export class BoundedConsistentHashRing {
     <!-- Figure 15.4: Zero-Downtime Online Resharding -->
     <figure class="book-figure">
       <svg viewBox="0 0 660 156" class="w-full h-auto" role="img" aria-labelledby="fig154-title fig154-desc">
-        <title id="fig154-title">Figure 15.4: Zero-Downtime Online Shard Split (Vitess VReplication / CockroachDB)</title>
+        <title id="fig154-title">Figure 15.4: Zero-Downtime Online Shard Split (Vitess VReplication)</title>
         <desc id="fig154-desc">Four-step horizontal online resharding flow. Step 1: Copy Snapshot of Shard [0..80] into new Shards [0..40] and [40..80] while live traffic stays on old shard. Step 2: Stream live CDC/WAL delta tail until replication lag drops under 50ms. Step 3: Run VDiff row-checksum parity verification. Step 4: Pause writes ~20ms, drain final delta, atomically swap routing map to new shards, retire old shard.</desc>
 
         <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">ZERO-DOWNTIME ELASTIC RESHARDING (SPLITTING SHARD [0..80] &rarr; [0..40] + [40..80])</text>
@@ -385,7 +489,7 @@ export class BoundedConsistentHashRing {
 
     <div tabindex="0" role="region" aria-labelledby="t152-cap" class="table-wrapper">
       <table class="book-table">
-        <caption id="t152-cap">Table 15.2. How Major Distributed Databases Handle Sharding &amp; Secondary Indexes.</caption>
+        <caption id="t152-cap">Table 15.3. How Major Distributed Databases Handle Sharding &amp; Secondary Indexes.</caption>
         <thead>
           <tr>
             <th scope="col">Database</th>
@@ -398,13 +502,13 @@ export class BoundedConsistentHashRing {
           <tr>
             <th scope="row">Vitess (MySQL)</th>
             <td data-label="Sharding">Hash / custom Vindex via VTGate proxy</td>
-            <td data-label="Indexes">Local shard indexes + async Lookup Vindexes (GSI)</td>
+            <td data-label="Indexes">Local shard indexes + Lookup Vindexes (global, maintained synchronously by VTGate)</td>
             <td data-label="Rebalance">Online VReplication splits + VDiff</td>
           </tr>
           <tr>
             <th scope="row">CockroachDB / Spanner</th>
-            <td data-label="Sharding">Ordered Key-Range Raft groups (64–512 MB ranges)</td>
-            <td data-label="Indexes">Global secondary indexes updated synchronously via 2PC/Raft</td>
+            <td data-label="Sharding">Ordered key-range consensus groups (Raft in CockroachDB, ranges of about 512 MiB; Paxos in Spanner)</td>
+            <td data-label="Indexes">Global secondary indexes updated synchronously via 2PC across Raft or Paxos groups</td>
             <td data-label="Rebalance">Fully automatic range splitting &amp; load-based lease moves</td>
           </tr>
           <tr>
@@ -418,16 +522,60 @@ export class BoundedConsistentHashRing {
     </div>
   </section>
 
+  <!-- SECTION: LIVING WITH SHARDS -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">6. Living With Shards: Co-Location, IDs, Whales and Schema Changes</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <p>
+        The shard key decides which problems you will have. Four design habits remove most of them.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Co-Locate What Is Queried Together</h4>
+      <p>
+        If <code class="inline-code">orders</code>, <code class="inline-code">order_items</code> and <code class="inline-code">payments</code> are all distributed by <code class="inline-code">org_id</code>, every row for one organization lives on the same shard. Joins between them run locally, a transaction for one organization is a normal single-node transaction, and foreign keys between them can still be enforced. Citus calls this <strong class="text-[var(--foreground)]">co-location</strong>, and it is the reason the tenant key is repeated in every table of a multi-tenant schema, including tables where it looks redundant.
+      </p>
+      <p>
+        Small shared tables, such as countries, plans or feature definitions, do not fit this model, because every shard needs them. They become <strong class="text-[var(--foreground)]">reference tables</strong>: a full copy on every node, so that joins against them stay local. They suit data that is small and rarely written, since each write goes to every node.
+      </p>
+      <p>
+        For a product with many small tenants there is a lighter option. Citus 12 added <strong class="text-[var(--foreground)]">schema-based sharding</strong>: each tenant gets its own schema, and a schema is the unit that is placed and moved. The application needs no shard key in its queries. The limit is that a single tenant cannot be larger than one node.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Generate IDs Without a Shared Counter</h4>
+      <ul class="list-disc pl-5 space-y-2">
+        <li><strong class="text-[var(--foreground)]">Time-ordered 64-bit IDs.</strong> The Snowflake layout packs a millisecond timestamp, a machine number and a per-millisecond sequence into one integer. IDs are unique without coordination, roughly sorted by time, and fit a <code class="inline-code">bigint</code>. The machine number must be assigned uniquely, and a clock that steps backward must make the generator wait.</li>
+        <li><strong class="text-[var(--foreground)]">UUIDv7.</strong> A 128-bit value with a timestamp prefix. No machine number to manage, generated by any client, and its time ordering keeps B-tree inserts close together (Day 11). Twice the size of a <code class="inline-code">bigint</code> in every index.</li>
+        <li><strong class="text-[var(--foreground)]">The shard inside the ID.</strong> Some systems embed the logical shard number in the ID itself. Any service that holds an ID can then route to the right shard without a lookup, which removes the need for a global index on the primary key.</li>
+      </ul>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Plan for the Whale</h4>
+      <p>
+        Tenant sizes follow a power law. Sooner or later one customer is larger than a whole shard's fair share. The directory model makes the fix a data change: move that tenant's logical shard to a dedicated server. When the tenant outgrows one server too, it needs a second-level key, such as <code class="inline-code">(org_id, bucket)</code>, for its largest tables only. Build two things before the whale arrives: per-tenant metrics for rows, queries and storage, and a tested procedure to move one tenant. Finding out which tenant is hot during an incident, without those metrics, is slow.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Cross-Shard Work That Remains</h4>
+      <p>
+        Some queries will always cross shards: admin search, global reports, and lookups by a column that is not the shard key. Each has a standard home. Search goes to a search index fed by change data capture. Reports go to a warehouse. Lookups by another column use a global index. Vitess's consistent lookup vindex is a useful worked example: its documentation describes keeping the index consistent through careful locking and an ordered sequence of commits across separate connections, without two-phase commit, and it lists a limitation that follows from the design, namely that one transaction cannot insert a row and then update or delete that same lookup value.
+      </p>
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Schema Changes on a Hundred Databases</h4>
+      <p>
+        A migration now runs once per shard and can succeed on 97 and fail on 3. The application must therefore work with both the old and the new schema for the whole rollout, which is the expand-and-contract pattern: add the new column everywhere, deploy code that writes both, backfill, switch reads, and only then remove the old column. Run the change on one shard first, then a few, then the rest, the same staged rollout used for code (Day 9), and keep a record of which shard is at which version.
+      </p>
+    </div>
+  </section>
+
   <!-- SECTION 4: 20% CODING BLOCK -->
   <section class="space-y-5 pt-4 border-t border-[var(--border)]">
     <div class="measure space-y-2">
-      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~14 Minutes</p>
-      <h3 class="section-heading font-bold">4. Binary Search Mastery #4: Virtual 1D Coordinate Mapping (<code class="inline-code">Search a 2D Matrix</code>, LC #74)</h3>
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~15 Minutes</p>
+      <h3 class="section-heading font-bold">7. Binary Search Mastery #4: Virtual 1D Coordinate Mapping (<code class="inline-code">Search a 2D Matrix</code>, LC #74)</h3>
       <p class="text-[var(--muted-foreground)]">
         In <strong class="text-[var(--foreground)]">Search a 2D Matrix (LC #74)</strong>, each row is sorted ascending AND the first integer of every row is strictly greater than the last integer of the previous row. Instead of writing two clunky nested binary searches (one for rows, one for columns), notice that flattening the rows end-to-end produces <strong class="text-[var(--foreground)]">one single sorted 1D array of length <code class="inline-code">m &times; n</code>!</strong>
       </p>
       <p class="text-[var(--muted-foreground)]">
         Without allocating a single extra byte of memory, map any virtual 1D index <code class="inline-code">mid &isin; [0 .. m*n - 1]</code> directly back to its 2D coordinates using <code class="inline-code">row, col = divmod(mid, cols)</code> (that is, <code class="inline-code">row = mid // cols</code> and <code class="inline-code">col = mid % cols</code>—never divide by <code class="inline-code">rows</code>!). This achieves optimal <strong class="text-[var(--foreground)]"><code class="inline-code">O(log(m &times; n))</code> time and <code class="inline-code">O(1)</code> space</strong> in 12 clean lines.
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">Know the two-step version as well.</strong> Some interviewers ask for it directly, and it is the one that still works when rows have different lengths. First binary-search the rows for the last row whose first element is at most the target. Then binary-search inside that row. The cost is O(log m + log n), which equals O(log(m × n)), so neither version is faster. The flattened version has less code and fewer boundary cases, which is the reason to prefer it under time pressure.
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        One caution about the product <code class="inline-code">rows * cols</code>: in Python it cannot overflow. In Java, C++ or Go, state the type you would use for it, because a matrix with more than about two billion cells overflows a 32-bit integer. Mentioning it takes five seconds and shows that you check boundaries by habit.
       </p>
     </div>
 
@@ -465,7 +613,7 @@ export class BoundedConsistentHashRing {
     <figure class="book-figure">
       <svg viewBox="0 0 660 192" class="w-full h-auto" role="img" aria-labelledby="fig155-title fig155-desc">
         <title id="fig155-title">Figure 15.5: Virtual 1D Coordinate Mapping for Search a 2D Matrix (LC #74, target = 3)</title>
-        <desc id="fig155-desc">Left side displays a 3x4 sorted matrix [[1,3,5,7],[10,11,16,20],[23,30,34,60]] annotated with virtual 1D indices 0..11. Right side traces the 3 binary search probes: Probe 1 mid=5 -&gt; divmod(5,4)=(1,1) val=11 &gt; 3 -&gt; hi=4; Probe 2 mid=2 -&gt; (0,2) val=5 &gt; 3 -&gt; hi=1; Probe 3 mid=0 -&gt; (0,0) val=1 &lt; 3 -&gt; lo=1; Probe 4 mid=1 -&gt; (0,1) val=3 == target -&gt; True!</desc>
+        <desc id="fig155-desc">Left side displays a 3x4 sorted matrix [[1,3,5,7],[10,11,16,20],[23,30,34,60]] annotated with virtual 1D indices 0..11. Right side traces the 4 binary search probes: Probe 1 mid=5 -&gt; divmod(5,4)=(1,1) val=11 &gt; 3 -&gt; hi=4; Probe 2 mid=2 -&gt; (0,2) val=5 &gt; 3 -&gt; hi=1; Probe 3 mid=0 -&gt; (0,0) val=1 &lt; 3 -&gt; lo=1; Probe 4 mid=1 -&gt; (0,1) val=3 == target -&gt; True!</desc>
 
         <text x="14" y="18" fill="var(--foreground)" font-size="11" font-weight="700">LC #74 VIRTUAL 1D MAPPING · rows = 3, cols = 4 &rarr; (r, c) = divmod(mid, 4)</text>
 
@@ -527,12 +675,14 @@ export class BoundedConsistentHashRing {
 
   <!-- SECTION 5: RAPID RETENTION CHECK -->
   <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
-    <h3 class="section-heading font-bold">5. 3-Minute Rapid Retention Check</h3>
+    <h3 class="section-heading font-bold">8. 3-Minute Rapid Retention Check</h3>
     <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Why does sharding an event table purely by <code class="inline-code">created_at</code> collapse at scale, and what compound key fixes it?</strong> All live inserts hammer the newest time shard while historical shards sit idle; sharding by <code class="inline-code">(org_id, created_at)</code> or <code class="inline-code">(device_id, created_at)</code> spreads writes horizontally while preserving fast single-shard time-range queries.</li>
       <li><strong class="text-[var(--foreground)]">What problem does Consistent Hashing with Bounded Loads solve that Virtual Nodes alone cannot?</strong> Virtual nodes eliminate <em>data skew</em> (key counts), not <em>access skew</em>; a single viral hot key still melts whichever node owns its vnode unless Bounded Loads (<code class="inline-code">1.25&times;</code> cap) spills overflow traffic clockwise to the next neighbor.</li>
       <li><strong class="text-[var(--foreground)]">Why are DynamoDB Global Secondary Indexes (GSIs) updated asynchronously instead of synchronously?</strong> A single base-table write may update multiple GSI partitions on different physical machines; enforcing synchronous cross-shard 2PC would destroy write latency and availability whenever any GSI node hiccups.</li>
       <li><strong class="text-[var(--foreground)]">In LC #74, what classic bug happens if you compute <code class="inline-code">divmod(mid, rows)</code> instead of <code class="inline-code">divmod(mid, cols)</code>?</strong> Every non-square matrix maps out-of-bounds or scrambles row boundaries because each row contains <code class="inline-code">cols</code> elements, not <code class="inline-code">rows</code>!</li>
+      <li><strong class="text-[var(--foreground)]">What is the difference between partitioning a table and sharding it, and which one raises the write ceiling?</strong> Partitioning splits a table into pieces inside one server: it helps data lifecycle, index size and query pruning, and every piece still shares one primary and one WAL. Sharding places pieces on different servers, which raises the write ceiling and costs cross-shard transactions, joins and global uniqueness.</li>
+      <li><strong class="text-[var(--foreground)]">Why do most sharded databases use a fixed number of logical shards with a directory instead of a consistent-hash ring?</strong> A key's logical shard never changes, so nothing is rehashed. Rebalancing moves whole logical shards that can be copied and verified one at a time, and a hot tenant can be pinned to a chosen server. A ring's random boundaries allow none of that control.</li>
     </ol>
   </section>
 
