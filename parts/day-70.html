@@ -1,6 +1,6 @@
-<article id="day-70" tabindex="-1" data-part="7" data-nav="Day 70 · Part VII Synthesis & Burst Balloons DP" data-time="~25 min (17m read · 8m code)" class="space-y-10">
+<article id="day-70" tabindex="-1" data-part="7" data-nav="Day 70 · Part VII Synthesis & Burst Balloons DP" data-time="~60 min (46m read · 13m code)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 70 of 90 · Part VII Synthesis: Production Debugging, Reliability &amp; Dynamic Programming · ~17 min reading + ~8 min coding (~25 min total)</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 70 of 90 · Part VII Synthesis: Production Debugging, Reliability &amp; Dynamic Programming · ~46 min reading + ~13 min coding (~60 min total)</p>
     <h2 class="day-heading font-bold">Part VII Synthesis: The 3 AM War-Room Triage Tree &amp; Complete 1D / 2D / Interval Dynamic Programming Cheat Sheet</h2>
     <p class="text-[var(--muted-foreground)]">
       Synthesize Days 61–69 into two career-defining reference playbooks: (1) the unified 3 AM Incident Commander Triage Tree &amp; Reliability Defense-in-Depth checklist spanning CPU, memory, pools, traces, APIs, testing, chaos, supply chain, and PWAs; and (2) the Complete Dynamic Programming Pattern Router crowned by the classic Hard Interval DP capstone (LC #312 Burst Balloons).
@@ -8,11 +8,11 @@
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · Part VII Capstone (~17 Min Reading / ~8 Min Coding)</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · Part VII Capstone (~46 Min Reading / ~13 Min Coding)</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Mitigate customer pain FIRST; hunt the root cause SECOND:</strong> At 3 AM, rollback bad deploys, toggle kill-switch flags, shed load, or run Zonal Shift in the first 5 minutes—never let customers bleed for 45 minutes while engineers debate a heap dump!</li>
       <li><strong class="text-[var(--foreground)]">Every Sev-1 alert maps cleanly to one of 5 telemetry branches:</strong> (1) Deploy/Flag Diff, (2) On-CPU / CFS Throttling, (3) Memory / Pool / Eviction Cascade, (4) Distributed Trace / Retry / 5s DNS Stall, or (5) Zonal / Third-Party Gray Failure!</li>
-      <li><strong class="text-[var(--foreground)]">Reliability is engineered BEFORE 3 AM via Defense-in-Depth:</strong> Testing Trophy + Pact contracts + Chaos Game Days + SLSA v1.2 zero-trust CI + Additive API versioning prevent 80% of incidents from ever reaching production!</li>
+      <li><strong class="text-[var(--foreground)]">Reliability is engineered BEFORE 3 AM via Defense-in-Depth:</strong> Testing Trophy + Pact contracts + Chaos Game Days + SLSA v1.2 zero-trust CI + Additive API versioning stop most change-caused incidents before they reach production!</li>
       <li><strong class="text-[var(--foreground)]">Every Dynamic Programming interview question belongs to 1 of 7 archetypes:</strong> Linear Rolling, Unbounded/0-1 Knapsack, Prefix/LIS, 2D Grid, Two-Sequence Matrix, Finite State Machine, and Interval DP!</li>
       <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Part VII Capstone — Reverse-Thinking Interval DP (<em>Burst Balloons</em>, LC #312) in <code class="inline-code">O(N^3)</code> time!</li>
     </ul>
@@ -29,7 +29,7 @@
         Burn this <strong class="text-[var(--foreground)]">First-5-Minutes Commander Protocol</strong> into muscle memory:
       </p>
       <ol class="list-decimal pl-5 space-y-2 text-[var(--muted-foreground)]">
-        <li><strong class="text-[var(--foreground)]">Minute 0–1 (Stabilize Command &amp; Check Recent Changes):</strong> Declare one Incident Commander (IC), one Communications Lead (status page + exec updates every 15 minutes), and one Technical Lead. First question ALWAYS: <em>"What deployed, toggled a feature flag, or rotated a secret/cert in the last 60 minutes?"</em> Over 65% of Sev-1 incidents correlate directly with a recent change—roll back FIRST and inspect diffs afterward!</li>
+        <li><strong class="text-[var(--foreground)]">Minute 0–1 (Stabilize Command &amp; Check Recent Changes):</strong> Declare one Incident Commander (IC), one Communications Lead (status page + exec updates every 15 minutes), and one Technical Lead. First question ALWAYS: <em>"What deployed, toggled a feature flag, or rotated a secret/cert in the last 60 minutes?"</em> Google's SRE book reports that roughly 70% of outages are due to changes in a live system, so roll back FIRST and inspect diffs afterward!</li>
         <li><strong class="text-[var(--foreground)]">Minute 1–3 (Classify the Blast Signature via Golden Signals):</strong>
           <br />&bull; <em>Single AZ elevated 5xx/latency?</em> Execute Zonal Shift immediately!
           <br />&bull; <em>CPU &gt;80% OR <code class="inline-code">nr_throttled &gt; 5%</code>?</em> Pull eBPF diff flamegraph + check CFS limits!
@@ -44,7 +44,7 @@
     <figure class="book-figure">
       <svg viewBox="0 0 660 228" class="w-full h-auto" role="img" aria-labelledby="fig701-title fig701-desc">
         <title id="fig701-title">Figure 70.1: Master 3 AM Sev-1 War-Room Triage Tree (First 5 Minutes)</title>
-        <desc id="fig701-desc">Decision tree starting from Sev-1 Alert -&gt; Step 0 Check Recent Deploy/Flag (Rollback Immediately!) -&gt; Four parallel diagnostic tracks: Track A Single-AZ Gray Failure (Zonal Shift), Track B On-CPU/CFS Throttling (Diff Flamegraph), Track C Memory/PgBouncer/Redis Cascade (Check cl_waiting &amp; idle-in-tx, shed load), Track D Multi-Hop Trace/DNS/Retry (OTel waterfall, Retry Budget, NodeLocal DNS).</desc>
+        <desc id="fig701-desc">Decision tree starting from Sev-1 Alert -&gt; Step 0 Check Recent Deploy/Flag (Rollback Immediately!) -&gt; Four parallel diagnostic tracks: Track A CPU / p99 Spike and CFS Throttling (Diff Flamegraph), Track B Memory/PgBouncer/Redis Cascade (Check cl_waiting &amp; idle-in-tx, shed load), Track C Multi-Hop Trace/DNS/Retry (OTel waterfall, Retry Budget, NodeLocal DNS), Track D Single-AZ / Third-Party Gray Failure (Zonal Shift).</desc>
 
         <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">3 AM WAR-ROOM TRIAGE TREE · MITIGATE IN 5 MINUTES, ROOT-CAUSE SAFELY AFTERWARD</text>
 
@@ -135,9 +135,168 @@
   </section>
 
   <!-- SECTION 2 -->
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">2. Running the Incident: Roles, Severity, Mitigation Choices and the Post-Mortem</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Who Does What, and Why the Roles Are Separate</h4>
+        <p>
+          The triage tree tells you where to look. It does not tell you how a group of people works on one problem without getting in each other's way, and that is what an operational interview probes. Google's SRE book describes four roles. The incident commander holds the high-level state of the incident, assigns responsibilities, and by default holds every role that has not been delegated. The operations lead applies the tools, and the book is specific on one point: the operations team should be the only group modifying the system during an incident. The communications role is the public face, sending periodic updates to the responders and to stakeholders. A planning role supports operations with the longer-term matters: filing bugs, arranging handoffs, and tracking how the system has been changed from its normal state so that it can be put back afterwards.
+        </p>
+
+        <p>
+          PagerDuty's published response guide divides the work a little differently, with an incident commander, a deputy, a scribe, subject matter experts, and customer and internal liaisons, and it says the structure should scale with the size of the incident. The names matter less than three properties that both descriptions share. One person decides. One group changes production, so that two engineers do not apply opposite fixes at the same minute. And someone other than the people debugging writes down what was done and when, because the timeline is the raw material of the post-mortem and nobody remembers it accurately afterwards. In a small incident one person holds several roles, and should say out loud which ones.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">When to Declare, and at What Severity</h4>
+        <p>
+          The SRE book's advice is to declare early: it is better to declare an incident, find a simple fix and close it than to start the process hours into a growing problem. It gives three conditions, any one of which makes an event an incident: a second team is needed to fix it, the outage is visible to customers, or the problem is unsolved after an hour of concentrated analysis. On severity, PagerDuty's guide gives a rule that removes an argument from the first minutes: if you are unsure which level applies, treat the incident as the higher one, and review the level in the post-mortem. The time to debate definitions is before or after an incident, not during one.
+        </p>
+
+        <p>
+          The reason to prepare is measurable. The same book says that recording best practices in a playbook ahead of time produces roughly a 3x improvement in time to repair compared with improvising. And the reason the first question is about recent changes is the figure quoted earlier, roughly 70% of outages being due to changes in a live system. The book's troubleshooting chapter puts the same idea as a heuristic, asking what touched the system last: a working system tends to keep working until something acts on it, such as a configuration change or a shift in the load it serves. A shift in load is the case a deploy log will not show, which is why the triage tree continues past its first gate.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Why Five Minutes Matters: the Budget Arithmetic</h4>
+        <p>
+          A 30-day month has 43,200 minutes. An availability objective of 99.9% allows 0.1% of them to fail, which is 43.2 minutes. At 99.95% the allowance is 21.6 minutes, and at 99.99% it is 4.3 minutes. A single incident that is fully down for 45 minutes therefore spends the whole monthly budget of a 99.9% service, and an incident mitigated in 5 minutes spends about a ninth of it. The time is the sum of three parts: detecting the problem, getting a responder to it, and mitigating. Most of the improvement available is usually in the first and the last.
+        </p>
+
+        <p>
+          Detection is where burn rate comes in. Burn rate is how fast the budget is being spent compared with the rate that would use it up exactly at the end of the window. The SRE Workbook's recommended table pages when 2% of a 30-day budget is consumed in one hour, which is a burn rate of 14.4, because one hour is 1/720 of the window and 0.02 × 720 = 14.4. It also pages at 5% in six hours, a burn rate of 6, and opens a ticket at 10% in three days, a burn rate of 1. For a 99.9% objective a burn rate of 14.4 is an error ratio of 1.44%, a level that a threshold on raw error counts tends either to miss or to fire on constantly.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Choosing the Mitigation</h4>
+        <p>
+          Mitigating before diagnosing is the right order, and the SRE book states the priority as stopping the bleeding, restoring service and preserving the evidence for finding the cause. That last clause is the constraint on the first two. Before restarting a process that is leaking memory, take the heap snapshot or at least save the metrics and logs, because the restart removes them. Before rolling back, note the exact version and flag state. Table 70.2 lists the common mitigations with the condition under which each works and the way each fails.
+        </p>
+
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="t70a-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t70a-cap">Table 70.2. Choosing a Mitigation: What Each One Fixes and What It Can Break.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Mitigation</th>
+            <th scope="col">Works when</th>
+            <th scope="col">Typical time</th>
+            <th scope="col">What can go wrong</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Roll back the deploy</th>
+            <td data-label="Works when">The symptom began with a release and the old version can still read the data</td>
+            <td data-label="Typical time">Minutes</td>
+            <td data-label="What can go wrong">The new version already wrote rows, cache entries or queue messages the old one cannot parse; a migration has dropped something the old code needs</td>
+          </tr>
+          <tr>
+            <th scope="row">Turn the flag off</th>
+            <td data-label="Works when">The change shipped behind a flag</td>
+            <td data-label="Typical time">Seconds</td>
+            <td data-label="What can go wrong">The flag guards only part of the change; clients cache the old flag value</td>
+          </tr>
+          <tr>
+            <th scope="row">Shift traffic away from a zone or region</th>
+            <td data-label="Works when">The errors are concentrated in one location</td>
+            <td data-label="Typical time">Minutes</td>
+            <td data-label="What can go wrong">The remaining zones lack headroom (Day 66); long-lived connections stay where they are</td>
+          </tr>
+          <tr>
+            <th scope="row">Shed load or tighten rate limits</th>
+            <td data-label="Works when">Demand exceeds capacity and some requests matter less than others</td>
+            <td data-label="Typical time">Seconds to minutes</td>
+            <td data-label="What can go wrong">The wrong tier is shed; clients retry harder (Day 63)</td>
+          </tr>
+          <tr>
+            <th scope="row">Scale out</th>
+            <td data-label="Works when">The service is CPU-bound and its dependencies have spare capacity</td>
+            <td data-label="Typical time">Minutes</td>
+            <td data-label="What can go wrong">More instances open more database connections and make a pool exhaustion worse (Day 62)</td>
+          </tr>
+          <tr>
+            <th scope="row">Restart</th>
+            <td data-label="Works when">State has leaked: memory, file descriptors, a stuck pool</td>
+            <td data-label="Typical time">Minutes</td>
+            <td data-label="What can go wrong">The evidence is destroyed; a restart storm empties every cache at once</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+        <p>
+          The rollback row deserves the most thought, because a rollback is assumed to be safe and is not always. Code can be rolled back. Data written by the new code cannot be unwritten. If version 2 wrote a new enum value, a new message format onto a queue, or a cache entry with a changed shape, version 1 will meet that data after the rollback and may fail on it. This is the operational reason for the additive rules of Day 64 and for the expand and contract pattern in schema changes: add the new column, deploy code that writes both, move the readers, and only then remove the old column in a later release. Each step can be rolled back on its own. A release that changes the schema and the code that depends on it in one step has no safe rollback, and an incident commander should know that before the release, not find it out during the incident.
+        </p>
+
+        <p>
+          Rolling forward, meaning shipping a fix instead of reverting, is appropriate when the rollback is unsafe for the reason above or when the fix is a one-line configuration change that goes through the same pipeline quickly. It is the wrong choice when it is chosen because the cause is interesting. A fix written under pressure skips review and tests at the moment when the system is least able to absorb a second mistake.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Communication During the Incident</h4>
+        <p>
+          A status update has a fixed shape, and using it saves the commander from composing prose under stress: what users are experiencing, what is known about the cause, what is being done now, and when the next update will come. The last item is the one that stops executives and support staff from interrupting the responders to ask. The SRE book also recommends a recognised place where the incident is run and a live incident document that anyone can read, and it insists that command is handed off explicitly, with the incoming commander acknowledging it, so that there is never a moment when two people or nobody believe they are in charge. Updates state facts and confidence separately. Saying that the cause is not known yet and that the last deploy has been rolled back as a precaution is a good update. A confident guess that is retracted an hour later is not.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">The Post-Mortem: Triggers, Causes and Actions</h4>
+        <p>
+          The SRE book lists common triggers for writing a post-mortem: user-visible downtime or degradation beyond a threshold, data loss of any kind, on-call intervention such as a rollback or rerouting of traffic, a resolution time above a threshold, and a monitoring failure, which usually means the incident was found by a person. It adds that the criteria should be defined before an incident happens. It describes blamelessness as identifying the contributing causes without indicting any individual or team. The practical reason is information. People who expect to be blamed report less, and the next incident is then investigated with a worse record.
+        </p>
+
+        <p>
+          Contributing causes is a deliberate plural. A serious incident almost always needs several things to be true at once: a change that was wrong, a test that did not cover it, a rollout that reached every zone before anyone looked, an alert that fired late, and a dependency without a timeout. A document that stops at the first of these and names it the root cause produces one action. A document that asks at each layer why the defence there did not hold produces a list, and the items furthest from the original mistake are usually the most valuable, since they also catch the next, different mistake. Table 70.3 shows how weak actions are rewritten.
+        </p>
+
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="t70b-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t70b-cap">Table 70.3. Rewriting Weak Post-Mortem Actions Into Ones That Can Be Verified.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Weak action</th>
+            <th scope="col">Why it fails</th>
+            <th scope="col">Stronger action</th>
+            <th scope="col">How you know it is done</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Be more careful with migrations</th>
+            <td data-label="Why it fails">It depends on memory and attention at the worst moment</td>
+            <td data-label="Stronger action">A CI check rejects a migration that drops or renames a column still read by the deployed version</td>
+            <td data-label="How you know it is done">The check fails on a test migration</td>
+          </tr>
+          <tr>
+            <th scope="row">Improve monitoring</th>
+            <td data-label="Why it fails">No one can tell when it is finished</td>
+            <td data-label="Stronger action">Page on a burn rate of 14.4 over one hour for the checkout SLO</td>
+            <td data-label="How you know it is done">A fault injected in staging pages within the window</td>
+          </tr>
+          <tr>
+            <th scope="row">Add retries</th>
+            <td data-label="Why it fails">It can turn a slow dependency into an outage</td>
+            <td data-label="Stronger action">Add a retry budget (Day 63) and a deadline passed down the call chain</td>
+            <td data-label="How you know it is done">A load test with the dependency slowed shows bounded traffic</td>
+          </tr>
+          <tr>
+            <th scope="row">Document the runbook</th>
+            <td data-label="Why it fails">A document that is never exercised goes stale</td>
+            <td data-label="Stronger action">Rehearse the runbook in the next game day with someone who did not write it</td>
+            <td data-label="How you know it is done">The rehearsal's time to mitigate is recorded</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Telling an Incident Story in an Interview</h4>
+        <p>
+          Operational interviews often open with a request to describe an incident you led. A strong answer follows the order of this section. State the impact in numbers: which users, what they saw, for how long. Say how it was detected and how long detection took. Describe the decision to mitigate and what you chose not to do, since the alternatives you rejected show judgement more clearly than the action you took. Give the contributing causes as a short list. End with the structural actions and with evidence that they worked, such as a later event of the same kind that was caught by the new check. Describe your own role precisely, and say we for the team's work. Interviewers at manager level listen for whether you ran the incident or only attended it.
+        </p>
+
+    </div>
+  </section>
+
   <section class="space-y-6 pt-4 border-t border-[var(--border)]">
     <div class="measure space-y-4">
-      <h3 class="section-heading font-bold">2. The Complete Dynamic Programming Pattern Router (Days 61–70)</h3>
+      <h3 class="section-heading font-bold">3. The Complete Dynamic Programming Pattern Router (Days 61–70)</h3>
       <p class="text-[var(--muted-foreground)]">
         Over the past ten days you solved the entire core Big Tech Dynamic Programming syllabus—spanning 1D linear DP, circular reduction, unbounded and 0/1 knapsack, prefix-split reachability, Patience-Sorting LIS, 2D grids, two-sequence alignment, finite state machines, and today's Interval DP! In a real interview, recognize DP within 30 seconds by checking two properties: <strong class="text-[var(--foreground)]">Optimal Substructure</strong> (the optimal answer builds from optimal smaller subproblems) and <strong class="text-[var(--foreground)]">Overlapping Subproblems</strong> (naive recursion recomputes the exact same state exponentially).
       </p>
@@ -149,7 +308,7 @@
     <!-- Figure 70.2: The 7-Archetype DP Pattern Router -->
     <figure class="book-figure">
       <svg viewBox="0 0 660 220" class="w-full h-auto" role="img" aria-labelledby="fig702-title fig702-desc">
-        <title id="fig702-title">Figure 70.2: The 20-Second Dynamic Programming Pattern Router (7 Core Archetypes)</title>
+        <title id="fig702-title">Figure 70.2: The 20-Second Dynamic Programming Pattern Router (7 Archetypes on 6 Cards)</title>
         <desc id="fig702-desc">Visual decision grid mapping prompt clues directly to the 7 DP archetypes: Linear/Circular (LC 70/198/213), Knapsack Forward vs Reverse (LC 322 vs 416), Prefix/LIS (LC 139/300), 2D Grid (LC 62), Two-Sequence String Matrix (LC 1143/72), Finite State Machine (LC 309), and Interval Split-on-k DP (LC 312).</desc>
 
         <text x="14" y="20" fill="var(--foreground)" font-size="10.2" font-weight="700">20-SECOND DP PATTERN ROUTER · MAP THE PROMPT CLUE TO THE EXACT RECURRENCE</text>
@@ -195,10 +354,10 @@
       <figcaption class="figure-caption">Figure 70.2 — Whenever a DP problem has N &le; 300–500 and involves removing, merging, or parenthesizing elements in a contiguous range, think Interval DP immediately!</figcaption>
     </figure>
 
-    <!-- Table 70.2: Complete Part VII Algorithmic Reference Matrix -->
+    <!-- Table 70.4: Complete Part VII Algorithmic Reference Matrix -->
     <div tabindex="0" role="region" aria-labelledby="tbl702-cap" class="table-wrapper">
       <table class="book-table">
-        <caption id="tbl702-cap" class="text-left text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)] pb-2">Table 70.2 · Complete Part VII Coding Reference Matrix (Days 61–70)</caption>
+        <caption id="tbl702-cap" class="text-left text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)] pb-2">Table 70.4 · Complete Part VII Coding Reference Matrix (Days 61–70)</caption>
         <thead>
           <tr>
             <th scope="col">Day &amp; Problem</th>
@@ -267,11 +426,110 @@
     </div>
   </section>
 
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">4. Deriving a DP From First Principles, and What Interval DP Adds</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Five Decisions, in Order</h4>
+        <p>
+          A pattern router helps you recognise a problem you have seen. A derivation helps with one you have not. Every solution in Days 61 to 70 is the result of the same five decisions. First, the state: the smallest description of a subproblem from which its answer can be computed without knowing how you got there. Second, the choice: the last decision made in an optimal solution to that state, which splits it into smaller states. Third, the base cases: the states with no choice left. Fourth, the order: any order in which every state is computed after the states it reads. Fifth, where the answer is, which is not always the last cell. If you say these five aloud before writing code, the interviewer can follow and correct you at the cheapest moment.
+        </p>
+
+        <p>
+          The cost follows from the first two decisions without further thought: time is the number of states multiplied by the number of choices per state, and space is the number of states you must keep at once. Table 70.5 applies this to the families of this part. It is also the quickest check on a proposed state. If the constraints allow N up to 100,000, a state with two indices is too large, and you need either one index or a different idea.
+        </p>
+
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="t70c-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t70c-cap">Table 70.5. Deriving the Cost of a DP From Its States and Choices.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Family</th>
+            <th scope="col">State</th>
+            <th scope="col">Number of states</th>
+            <th scope="col">Choices per state</th>
+            <th scope="col">Time</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Linear (LC #198)</th>
+            <td data-label="State">Best answer for the first i items</td>
+            <td data-label="Number of states">N</td>
+            <td data-label="Choices per state">2</td>
+            <td data-label="Time"><code class="inline-code">O(N)</code></td>
+          </tr>
+          <tr>
+            <th scope="row">Unbounded knapsack (LC #322)</th>
+            <td data-label="State">Best answer for amount a</td>
+            <td data-label="Number of states">A</td>
+            <td data-label="Choices per state">C coins</td>
+            <td data-label="Time"><code class="inline-code">O(A*C)</code></td>
+          </tr>
+          <tr>
+            <th scope="row">0/1 knapsack (LC #416)</th>
+            <td data-label="State">Whether sum s is reachable using the first i items</td>
+            <td data-label="Number of states">N*T, stored as T</td>
+            <td data-label="Choices per state">2</td>
+            <td data-label="Time"><code class="inline-code">O(N*T)</code></td>
+          </tr>
+          <tr>
+            <th scope="row">Two sequences (LC #72)</th>
+            <td data-label="State">Best answer for prefixes i and j</td>
+            <td data-label="Number of states">M*N</td>
+            <td data-label="Choices per state">3</td>
+            <td data-label="Time"><code class="inline-code">O(M*N)</code></td>
+          </tr>
+          <tr>
+            <th scope="row">State machine (LC #309)</th>
+            <td data-label="State">Best answer on day i in mode m</td>
+            <td data-label="Number of states">3*N</td>
+            <td data-label="Choices per state">At most 2</td>
+            <td data-label="Time"><code class="inline-code">O(N)</code></td>
+          </tr>
+          <tr>
+            <th scope="row">Interval (LC #312)</th>
+            <td data-label="State">Best answer for the open interval (l, r)</td>
+            <td data-label="Number of states">About N^2 / 2</td>
+            <td data-label="Choices per state">Up to N split points</td>
+            <td data-label="Time"><code class="inline-code">O(N^3)</code></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">When the State Is Wrong</h4>
+        <p>
+          The usual sign of a wrong state is that the transition needs information the state does not carry. In the stock problem with a cooldown (Day 68) the profit on day i is not enough, because the next move depends on whether you hold a share and whether you sold yesterday, so the mode joins the state. In Burst Balloons the natural state, the set of balloons remaining, carries everything and has 2^N values. Thinking about the first balloon to burst does not reduce it, because the two sides then become neighbours and can no longer be solved separately. Thinking about the last balloon does, because everything else in the interval is gone by then and the two sides never met. Choosing the last decision instead of the first is the standard repair when subproblems interfere with each other.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">What Is Particular to Interval DP</h4>
+        <p>
+          An interval DP has a state with two ends and a choice of a split point between them, so it has about N^2 / 2 states and up to N choices each. The exact count for Burst Balloons is the number of triples l &lt; k &lt; r in the padded array, which is the number of ways to choose 3 positions from N + 2. For N = 300 that is 4,545,100 inner steps, which the listing completes in a fraction of a second in CPython when measured. For N = 500 it is about 21 million. The same count explains the usual constraint on these problems: an input size of a few hundred is a strong hint that a cubic algorithm is intended.
+        </p>
+
+        <p>
+          The order of evaluation is the part that goes wrong. The cell for (l, r) reads (l, k) and (k, r), which are both shorter intervals, so computing by increasing length is always valid. Two plain nested loops with l ascending are not, because (k, r) has a larger left end than (l, r) and has not been filled yet. Run on the example [3, 1, 5, 8], that version returns 63 instead of 167, and it raises no error. Iterating l downwards with r upwards is also correct, since every (k, r) with k greater than l is then already complete. Top-down memoisation avoids the question entirely, at the price of function-call overhead and a recursion depth of up to N.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">The Same Recurrence Under Other Names</h4>
+        <p>
+          Burst Balloons is matrix chain multiplication with the maximum taken instead of the minimum. Treat the padded array as the dimensions of a chain of matrices, so that matrix i has a[i] rows and a[i+1] columns. Multiplying the product for (l, k) by the product for (k, r) costs a[l] * a[k] * a[r] scalar multiplications, which is exactly the coin term, and the last multiplication performed corresponds to the last balloon burst. A check on 500 random arrays confirms the two recurrences give the same values. Minimum Score Triangulation of a Polygon (LC #1039) is the same recurrence with a minimum. Minimum Cost to Cut a Stick (LC #1547) adds the two ends of the stick to the sorted cut positions and charges the length of the piece, c[r] - c[l], for the cut made first. Longest Palindromic Subsequence (LC #516) is an interval DP with a constant number of choices, so it is quadratic.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Why Greedy Does Not Work Here</h4>
+        <p>
+          A tempting shortcut is to burst the smallest balloon first, so that large values stay to multiply each other. On [1, 1, 2] it collects 1 + 2 + 2 = 5, and the optimum is 6: burst the middle 1 first for 1 * 1 * 2 = 2, then the remaining 1 for 2, then the 2. When a greedy rule comes to mind in an interview, spend one minute on three-element inputs before trusting it. A counterexample that small is easy to find by hand and is a better use of the minute than an argument about why the rule might hold.
+        </p>
+
+    </div>
+  </section>
+
   <!-- SECTION 3: 20% CODING BLOCK -->
   <section class="space-y-5 pt-4 border-t border-[var(--border)]">
     <div class="measure space-y-2">
-      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · Part VII Hard Capstone · ~12 Minutes</p>
-      <h3 class="section-heading font-bold">3. Interval DP Capstone: Reverse-Thinking <code class="inline-code">Burst Balloons</code> (LC #312)</h3>
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~13 Minutes</p>
+      <h3 class="section-heading font-bold">5. Interval DP Capstone: Reverse-Thinking <code class="inline-code">Burst Balloons</code> (LC #312)</h3>
       <p class="text-[var(--muted-foreground)]">
         <strong class="text-[var(--foreground)]">LC #312 (Burst Balloons)</strong> is the ultimate test of Interval DP elegance! Given balloons <code class="inline-code">nums</code>, bursting balloon <code class="inline-code">i</code> earns <code class="inline-code">nums[left] * nums[i] * nums[right]</code> coins (where out-of-bounds boundaries act as <code class="inline-code">1</code>) and removes balloon <code class="inline-code">i</code> so <code class="inline-code">left</code> and <code class="inline-code">right</code> become adjacent. Maximize total coins!
       </p>
@@ -312,6 +570,15 @@
             dp[l][r] = best
 
     return dp[0][n - 1]</code></pre>
+    </div>
+
+    <div class="measure space-y-3">
+      <p class="text-[var(--muted-foreground)]">
+        Read the finished table for the example before reading the figures. With the padded array [1, 3, 1, 5, 8, 1], the intervals of length 2 hold one balloon each: dp[0][2] = 1 * 3 * 1 = 3, dp[1][3] = 3 * 1 * 5 = 15, dp[2][4] = 1 * 5 * 8 = 40 and dp[3][5] = 5 * 8 * 1 = 40. Length 3 gives 30, 135 and 48, length 4 gives 159 twice, and the full interval dp[0][5] is 167. Each value used only shorter intervals, which is the whole argument for the loop order.
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        To recover the order of bursts and not only the total, store the best <code class="inline-code">k</code> for each interval beside its value. Then walk the intervals recursively from (0, n - 1): solve (l, k), solve (k, r), and emit k after both, because k is the last to go. For the example this prints the balloons 1, 5, 3, 8, earning 15, 120, 24 and 8, which sum to 167. A simulation of the recovered order agreed with the table's value on 500 random arrays. The filter that removes zero-valued balloons in the first line of the listing is safe because a zero can always be burst first for no coins and no loss, and it shortens the array the cubic loop runs over.
+      </p>
     </div>
 
     <!-- Figure 70.3, 70.4 & 70.5: Interval Independence Proof + Iteration Order + Trace on [3, 1, 5, 8] -->
@@ -372,7 +639,7 @@
 
   <!-- RAPID RETENTION CHECK -->
   <section class="space-y-4 pt-4 border-t border-[var(--border)] measure">
-    <h3 class="section-heading font-bold">4. 3-Minute Rapid Retention Check</h3>
+    <h3 class="section-heading font-bold">6. 3-Minute Rapid Retention Check</h3>
     <div class="space-y-3 text-sm text-[var(--muted-foreground)]">
       <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
         <p class="font-semibold text-[var(--foreground)]">Q1: What is ALWAYS Gate 0 in the first 60 seconds of a 3 AM Sev-1 war room?</p>
@@ -389,6 +656,14 @@
       <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
         <p class="font-semibold text-[var(--foreground)]">Q4: In LC #312 (Burst Balloons), why must we pick which balloon bursts LAST inside <code class="inline-code">(l, r)</code> and sweep outer by interval <code class="inline-code">length</code>?</p>
         <p>Picking the LAST balloon <code class="inline-code">k</code> keeps <code class="inline-code">(l, k)</code> and <code class="inline-code">(k, r)</code> strictly independent until <code class="inline-code">k</code> bursts against fixed boundary walls <code class="inline-code">a[l]</code> and <code class="inline-code">a[r]</code>; sweeping outer by increasing <code class="inline-code">length = r - l</code> guarantees both shorter sub-intervals are computed before <code class="inline-code">dp[l][r]</code> reads them!</p>
+      </div>
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q5: A release changed a column and the code that reads it in one step, and errors began five minutes later. Why might a rollback not fix it, and what makes the next release safe to roll back?</p>
+        <p class="text-[var(--muted-foreground)]">The old code may meet rows, cache entries or queued messages that the new code already wrote, and may no longer find the column it expects. Expand and contract fixes this: add the new column, write both, move the readers, and drop the old column in a later release, so each step can be reverted by itself.</p>
+      </div>
+      <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
+        <p class="font-semibold text-[var(--foreground)]">Q6: An interval DP returns 63 on an input whose answer is 167 and raises no error. What is the likely bug, and what are the two correct loop orders?</p>
+        <p class="text-[var(--muted-foreground)]">The cells are being filled before the shorter intervals they read, typically with the left end ascending in the outer loop. Fill by increasing interval length, or iterate the left end downwards with the right end upwards.</p>
       </div>
     </div>
   </section>
