@@ -1,8 +1,8 @@
 # Playbook27 — Complete 90-Day Curriculum Map
 
 **Live eBook:** https://aharita.github.io/playbook27/  
-**Edition Status:** Complete `90/90` chapters (`~353,630` pure prose words · `6,501` code lines · `450` custom inline SVGs) · Synced `2026-12-05`  
-**Realistic Pacing:** The target is **`~50–70 min`** of active study a day (reading + 5 diagrams + coding block). Chapters currently run **`30–65 min`** (median `50 min`), and **`86/90`** are at the target; the rest are being deepened part by part. Full calibration mocks (Days 87–89) take **`3–4 hours`** if run live under onsite timers.  
+**Edition Status:** Complete `90/90` chapters (`~355,975` pure prose words · `6,505` code lines · `450` custom inline SVGs) · Synced `2026-12-05`  
+**Realistic Pacing:** The target is **`~50–70 min`** of active study a day (reading + 5 diagrams + coding block). Chapters currently run **`30–65 min`** (median `50 min`), and **`87/90`** are at the target; the rest are being deepened part by part. Full calibration mocks (Days 87–89) take **`3–4 hours`** if run live under onsite timers.  
 **Market Pulse & Weekly Refresh:** See [MARKET_PULSE.md](./MARKET_PULSE.md) and [WEEKLY_REFRESH.md](./WEEKLY_REFRESH.md).
 
 ---
@@ -162,4 +162,4 @@
 - [x] **[Day 87](https://aharita.github.io/playbook27/day-87.html):** Full Simulated Calibration Mock #1 — Meta M1/M2 & E6 Loop `(~40 min guide · 3–4h live mock)`
 - [x] **[Day 88](https://aharita.github.io/playbook27/day-88.html):** Full Simulated Calibration Mock #2 — Google L6/L7 EM Loop `(~30 min guide · 3–4h live mock)`
 - [x] **[Day 89](https://aharita.github.io/playbook27/day-89.html):** Full Simulated Calibration Mock #3 — Amazon SDM / Anthropic / Stripe Loop `(~45 min guide · 3–4h live mock)`
-- [x] **[Day 90](https://aharita.github.io/playbook27/day-90.html):** Playbook27 Final Readiness Audit, 7-Day Taper & Post-Offer 90-Day Launch `(~35 min (21m read · 14m code))`
+- [x] **[Day 90](https://aharita.github.io/playbook27/day-90.html):** Playbook27 Final Readiness Audit, 7-Day Taper & Post-Offer 90-Day Launch `(~50 min (38m read · 14m code))`
