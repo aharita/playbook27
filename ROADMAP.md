@@ -1,8 +1,8 @@
 # Playbook27 — Complete 90-Day Curriculum Map
 
 **Live eBook:** https://aharita.github.io/playbook27/  
-**Edition Status:** Complete `90/90` chapters (`~342,335` pure prose words · `6,501` code lines · `450` custom inline SVGs) · Synced `2026-12-05`  
-**Realistic Pacing:** The target is **`~50–70 min`** of active study a day (reading + 5 diagrams + coding block). Chapters currently run **`25–65 min`** (median `50 min`), and **`81/90`** are at the target; the rest are being deepened part by part. Full calibration mocks (Days 87–89) take **`3–4 hours`** if run live under onsite timers.  
+**Edition Status:** Complete `90/90` chapters (`~344,809` pure prose words · `6,501` code lines · `450` custom inline SVGs) · Synced `2026-12-05`  
+**Realistic Pacing:** The target is **`~50–70 min`** of active study a day (reading + 5 diagrams + coding block). Chapters currently run **`25–65 min`** (median `50 min`), and **`82/90`** are at the target; the rest are being deepened part by part. Full calibration mocks (Days 87–89) take **`3–4 hours`** if run live under onsite timers.  
 **Market Pulse & Weekly Refresh:** See [MARKET_PULSE.md](./MARKET_PULSE.md) and [WEEKLY_REFRESH.md](./WEEKLY_REFRESH.md).
 
 ---
@@ -154,7 +154,7 @@
 ## Part IX · Executive Stories, Hiring Loops, Negotiation & Full Mocks (Days 81–90)
 
 - [x] **[Day 81](https://aharita.github.io/playbook27/day-81.html):** Executive Story Bank Part 1: Crafting 4 M1/M2 & L6/L7 S-C-A-R-R Stories (Ambiguity, Deadlines, Sev-1 Incident & 10x Scale) — *Coding: Timed Drill #1 (Arrays + Sliding Window)* `(~55 min (42m read · 14m code))`
-- [x] **[Day 82](https://aharita.github.io/playbook27/day-82.html):** Executive Story Bank Part 2: Crafting 4 People & Org S-C-A-R-R Stories (Conflict, Coaching/PIP, Raising the Bar & Org Transformation) — *Coding: Timed Drill #2 (Binary Search + Monotonic Stack)* `(~25 min (17m read · 8m code))`
+- [x] **[Day 82](https://aharita.github.io/playbook27/day-82.html):** Executive Story Bank Part 2: Crafting 4 People & Org S-C-A-R-R Stories (Conflict, Coaching/PIP, Raising the Bar & Org Transformation) — *Coding: Timed Drill #2 (Binary Search + Monotonic Stack)* `(~50 min (38m read · 14m code))`
 - [x] **[Day 83](https://aharita.github.io/playbook27/day-83.html):** Executive Story Bank Part 3: Final 4 Differentiator Stories (Real Failure, FinOps ROI, AI Governance & Sunsetting) + Complete 16-LP Matrix — *Coding: Timed Drill #3 (Trees + Graphs)* `(~25 min (16m read · 9m code))`
 - [x] **[Day 84](https://aharita.github.io/playbook27/day-84.html):** Designing AI-Era Hiring Loops, Calibration Rubrics, Work-Sample Assessments & Closing Senior / Staff Talent — *Coding: Timed Drill #4 (Heaps + Intervals)* `(~25 min (17m read · 8m code))`
 - [x] **[Day 85](https://aharita.github.io/playbook27/day-85.html):** Dual-Track Positioning (M1/M2 EM & L6/L7 Staff IC), Executive Resume Architecture & High-Signal Portfolio Framing — *Coding: Timed Drill #5 (Stateful Design + Concurrency)* `(~30 min (16m read · 14m code))`
