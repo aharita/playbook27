@@ -1,6 +1,6 @@
-<article id="day-43" tabindex="-1" data-part="5" data-nav="Day 43 · AI #3: Durable Agent Orchestrator" data-time="~35 min (20m read · 15m code)" class="space-y-10">
+<article id="day-43" tabindex="-1" data-part="5" data-nav="Day 43 · AI #3: Durable Agent Orchestrator" data-time="~50 min (32m read · 16m code)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 43 of 90 · Part V: AI/ML Infrastructure &amp; Graphs · ~20 min reading + ~15 min coding (~35 min total)</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 43 of 90 · Part V: AI/ML Infrastructure &amp; Graphs · ~32 min reading + ~16 min coding (~50 min total)</p>
     <h2 class="day-heading font-bold">AI Blueprint #3: Durable Multi-Step AI Agent Orchestrator (Temporal State Machines, Firecracker Sandboxes, HITL &amp; Checkpoints)</h2>
     <p class="text-[var(--muted-foreground)]">
       Master Anthropic, OpenAI, Cognition, and Stripe's flagship 2026–2027 agentic infrastructure round: turning fragile multi-minute <code class="inline-code">while(true)</code> loops into crash-proof Temporal workflows, isolating untrusted agent-generated code inside 150 ms Firecracker/E2B microVMs with S3 memory-snapshot pause/resume, zero-compute human-in-the-loop approval signals, and Kahn's Topological Sort (LC #207 &amp; LC #210).
@@ -8,7 +8,7 @@
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~20 Min Reading / ~15 Min Coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~32 Min Reading / ~16 Min Coding</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Never run long-lived agents inside a raw HTTP request or in-memory loop:</strong> A 15-step coding or finance agent spans minutes to days across flaky LLM APIs and rolling Kubernetes deploys; wrap every LLM step and tool call as a durable <strong class="text-[var(--foreground)]">Temporal Activity</strong> so pod crashes replay Steps 1–6 deterministically from event history in 5 ms and resume cleanly at Step 7!</li>
       <li><strong class="text-[var(--foreground)]">Plain Docker (<code class="inline-code">runc</code>) is NOT a security boundary for agent-generated code:</strong> Shared host Linux kernels allow trivial container escapes and noisy-neighbor fork bombs; run untrusted agent code strictly inside <strong class="text-[var(--foreground)]">Firecracker microVMs (e.g., E2B)</strong> (~150 ms boot, dedicated guest kernel, strict egress allowlists, S3 pause/resume memory snapshots)!</li>
@@ -92,7 +92,7 @@
       <line x1="328" y1="98" x2="357" y2="102" stroke="var(--success)" stroke-width="1.6" marker-end="url(#arr431)" />
       <line x1="328" y1="142" x2="357" y2="168" stroke="var(--error)" stroke-width="1.5" marker-end="url(#arr431)" />
     </svg>
-    <figcaption><strong>Figure 43.1.</strong> Notice the critical Temporal scaling detail at the bottom: never dump 5 MB terminal logs or scraped HTML directly into Temporal's event history (hits the 50 MB history cap!)—write large tool payloads to S3 and pass strictly compact S3 pointers + summaries between workflow steps!</figcaption>
+    <figcaption><strong>Figure 43.1.</strong> Notice the critical Temporal scaling detail at the bottom: never dump 5 MB terminal logs or scraped HTML directly into Temporal's event history (Temporal limits the size of a single payload, and the whole history is capped at 50 MB or 51,200 events!)—write large tool payloads to S3 and pass strictly compact S3 pointers + summaries between workflow steps!</figcaption>
   </figure>
 
   <!-- SECTION 2 -->
@@ -172,7 +172,7 @@
             <td data-label="Verdict">Good for pure Python/Node scripts; syscall overhead slows builds</td>
           </tr>
           <tr>
-            <th scope="row">Firecracker microVM (E2B / Modal)</th>
+            <th scope="row">Firecracker microVM (E2B; built at AWS for Lambda and Fargate)</th>
             <td data-label="Boot"><strong>~150 ms</strong> (50ms snap)</td>
             <td data-label="Security"><strong>HARDWARE KVM</strong> — dedicated guest kernel + virtual NIC</td>
             <td data-label="Verdict"><strong>2026 Gold Standard</strong> — full Linux/Docker-in-VM + S3 pause/resume!</td>
@@ -193,8 +193,8 @@
         Combine two modern patterns to nail both <strong class="text-[var(--foreground)]">FinOps</strong> and <strong class="text-[var(--foreground)]">Enterprise Security</strong> (Figures 43.3 &amp; 43.4):
       </p>
       <ul class="list-disc pl-5 space-y-2">
-        <li><strong class="text-[var(--foreground)]">MicroVM Snapshot Pause/Resume (Figure 43.3):</strong> Suppose a coding agent spends 3 minutes installing <code class="inline-code">npm</code> packages, compiling a Rust binary, and opening a draft PR—then pauses 14 hours waiting for a Staff engineer's review comment. Rather than paying for an idle VM all night OR losing all compiled artifacts by destroying the box, Firecracker freezes vCPU registers, writes dirty RAM pages + copy-on-write rootfs diff to S3 (<code class="inline-code">snap_step14.zst</code>), and frees the host slot in ~200 ms! When the reviewer replies via webhook the next morning, Firecracker hydrates the exact running memory state on <em>any</em> host in ~150 ms!</li>
-        <li><strong class="text-[var(--foreground)]">Deterministic Risk-Tiered HITL &amp; Anti-Loop Circuit Breakers (Figure 43.4):</strong> Classify every registered tool into three mandatory risk tiers enforced outside the prompt: <code class="inline-code">Tier 0 (Read-Only)</code> executes automatically; <code class="inline-code">Tier 1 (Reversible Sandbox/Draft)</code> executes automatically inside the microVM with audit logging; <code class="inline-code">Tier 2 (Irreversible Prod/Money/External Send)</code> pauses the Temporal workflow, emits a structured Slack/UI Approval Card showing the exact diff/SQL/amount, and resumes <em>only</em> upon receiving a cryptographically authenticated <code class="inline-code">humanApproval</code> Signal! Simultaneously, hash every <code class="inline-code">(tool_name, normalized_args, error_signature)</code> tuple: if the agent triggers the exact same failing tool call 3 times consecutively, trip a <strong class="text-[var(--foreground)]">Doom-Loop Circuit Breaker</strong> immediately—injecting a reflection hint once, then escalating cleanly to a human instead of burning $50 repeating the same syntax error 40 times!</li>
+        <li><strong class="text-[var(--foreground)]">MicroVM Snapshot Pause/Resume (Figure 43.3):</strong> Suppose a coding agent spends 3 minutes installing <code class="inline-code">npm</code> packages, compiling a Rust binary, and opening a draft PR—then pauses 14 hours waiting for a Staff engineer's review comment. Rather than paying for an idle VM all night OR losing all compiled artifacts by destroying the box, Firecracker freezes vCPU registers, pauses the vCPUs in milliseconds and writes guest memory and the copy-on-write rootfs diff to local NVMe; the platform then uploads them to S3 (<code class="inline-code">snap_step14.zst</code>), which takes seconds per gigabyte, and frees the host slot. When the reviewer replies via webhook the next morning, any host can fetch the snapshot and resume the exact running state: about a second or more when the files must be downloaded first, and ~150 ms when they are already on local disk, because Firecracker maps the memory file and loads pages on demand.</li>
+        <li><strong class="text-[var(--foreground)]">Deterministic Risk-Tiered HITL &amp; Anti-Loop Circuit Breakers (Figure 43.4):</strong> Classify every registered tool into three mandatory risk tiers enforced outside the prompt: <code class="inline-code">Tier 0 (Read-Only)</code> executes automatically; <code class="inline-code">Tier 1 (Reversible Sandbox/Draft)</code> executes automatically inside the microVM with audit logging; <code class="inline-code">Tier 2 (Irreversible Prod/Money/External Send)</code> pauses the Temporal workflow, emits a structured Slack/UI Approval Card showing the exact diff/SQL/amount, and resumes <em>only</em> upon receiving a cryptographically authenticated <code class="inline-code">humanApproval</code> Signal! Simultaneously, hash every <code class="inline-code">(tool_name, normalized_args, error_signature)</code> tuple: if the agent triggers the exact same failing tool call 3 times in a row, trip a <strong class="text-[var(--foreground)]">Doom-Loop Circuit Breaker</strong> immediately—injecting a reflection hint once, then escalating cleanly to a human instead of burning $50 repeating the same syntax error 40 times!</li>
       </ul>
     </div>
 
@@ -202,7 +202,7 @@
     <figure class="book-figure">
       <svg viewBox="0 0 660 182" class="w-full h-auto" role="img" aria-labelledby="fig433-title fig433-desc">
         <title id="fig433-title">Figure 43.3: Firecracker / E2B MicroVM Memory &amp; Disk Snapshot Pause/Resume Across Multi-Hour HITL Waits</title>
-        <desc id="fig433-desc">Four-stage sandbox lifecycle: (1) Warm Clone from base template in 150ms -&gt; (2) Active Agent Execution installs deps &amp; builds code inside KVM boundary with egress allowlist -&gt; (3) HITL Gate / 2m Idle triggers Firecracker Pause dumping RAM + CoW disk diff to S3 ($0/hr compute!) -&gt; (4) Human Signal 14h later restores exact memory/filesystem state on any worker host in ~150ms without rebuilding!</desc>
+        <desc id="fig433-desc">Four-stage sandbox lifecycle: (1) Warm Clone from base template in 150ms -&gt; (2) Active Agent Execution installs deps &amp; builds code inside KVM boundary with egress allowlist -&gt; (3) HITL Gate / 2m Idle triggers Firecracker Pause dumping RAM + CoW disk diff to S3 ($0/hr compute!) -&gt; (4) Human Signal 14h later restores exact memory/filesystem state on any worker host without rebuilding (~150ms once the snapshot is on local disk)!</desc>
 
         <rect x="10" y="26" width="144" height="122" rx="7" fill="color-mix(in srgb, var(--primary) 10%, var(--card))" stroke="var(--primary)" stroke-width="1.4" />
         <text x="82" y="47" text-anchor="middle" fill="var(--primary)" font-size="9" font-weight="700">1. WARM CLONE</text>
@@ -284,7 +284,7 @@
         <tbody>
           <tr>
             <th scope="row">History Payload Bloat</th>
-            <td data-label="Blast Radius">5 MB verbose <code class="inline-code">pytest</code> output crashes Temporal 50 MB history limit</td>
+            <td data-label="Blast Radius">5 MB verbose <code class="inline-code">pytest</code> output is rejected by Temporal's per-payload size limit, and smaller outputs accumulate toward the 50 MB / 51,200-event history cap</td>
             <td data-label="Fix">Truncate tool output to 4 KB head/tail for LLM + spill full log to S3 URI</td>
           </tr>
           <tr>
@@ -294,8 +294,8 @@
           </tr>
           <tr>
             <th scope="row">Non-Deterministic Replay Bug</th>
-            <td data-label="Blast Radius">Calling <code class="inline-code">Math.random()</code> or <code class="inline-code">Date.now()</code> directly in workflow breaks replay!</td>
-            <td data-label="Fix">Use Temporal deterministic <code class="inline-code">workflow.now()</code> / seeded RNG and isolate ALL I/O inside Activities</td>
+            <td data-label="Blast Radius">Reading the clock, generating random values or doing I/O directly in workflow code breaks replay in the Go, Java and Python SDKs (the TypeScript SDK runs workflows in an isolate where <code class="inline-code">Date</code> and <code class="inline-code">Math.random()</code> are already deterministic)</td>
+            <td data-label="Fix">Use the SDK's workflow clock and random source (<code class="inline-code">workflow.Now(ctx)</code> in Go, <code class="inline-code">workflow.now()</code> in Python) and isolate ALL I/O inside Activities</td>
           </tr>
         </tbody>
       </table>
@@ -304,7 +304,7 @@
     <!-- Listing 43.1 -->
     <div>
       <p class="code-caption">Listing 43.1 · src/agent/durable-workflow.ts — Temporal Durable Agent Workflow With Doom-Loop Guard, MicroVM Pause &amp; HITL Signal (TypeScript)</p>
-<pre class="book-code"><code class="language-typescript">import { proxyActivities, defineSignal, setHandler, condition, workflowInfo } from "@temporalio/workflow";
+<pre class="book-code"><code class="language-typescript">import { proxyActivities, defineSignal, setHandler, condition, workflowInfo, CancellationScope } from "@temporalio/workflow";
 
 const humanApprovalSignal = defineSignal&lt;[{ approved: boolean; comment?: string }]&gt;("humanApproval");
 const acts = proxyActivities&lt;AgentActivities&gt;({
@@ -351,31 +351,129 @@ export async function autonomousAgentWorkflow(task: AgentTask): Promise&lt;Agent
       messages.push({ role: "tool", s3Uri: obs.s3LogUri, compactSummary: obs.summary });
 
       // 4. Doom-Loop Circuit Breaker: stop repeating identical failing calls!
-      if (obs.errorSig) {
-        const key = `${plan.tool.name}:${obs.errorSig}`;
+      if (!obs.errorSig) {
+        errorCounts.clear();
+      } else {
+        const key = `${plan.tool.name}:${plan.tool.argsHash}:${obs.errorSig}`;
         const hits = (errorCounts.get(key) ?? 0) + 1;
+        errorCounts.clear();
         errorCounts.set(key, hits);
         if (hits &gt;= 3) return { status: "HALTED_DOOM_LOOP", lastError: obs.errorSig };
       }
     }
     return { status: "MAX_STEPS_EXCEEDED" };
   } finally {
-    if (sandboxId) await acts.destroySandbox(sandboxId);
+    await CancellationScope.nonCancellable(async () =&gt; {
+      if (sandboxId) await acts.destroySandbox(sandboxId);
+      if (snapshotUri) await acts.deleteSnapshot(snapshotUri);
+    });
   }
 }</code></pre>
+    </div>
+  </section>
+
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">3. Activities, History Budgets, Snapshots and Approvals in Detail</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">What a Step Costs in History</h4>
+        <p>
+          Durable execution is not free: every step is recorded, and the record has a ceiling. Temporal limits one workflow execution to 51,200 events or 50 MB of history and starts warning at 10,240 events or 10 MB. An activity contributes three events (scheduled, started, completed) and each time the workflow code runs to decide the next action adds three more. One agent step in the listing is a planning activity and a tool activity, so about a dozen events. A 40-step task is roughly 500 events, far inside the limit. A 1,000-iteration autonomous run is about 12,000 events and is already past the warning line, which is the arithmetic behind Continue-As-New: at a chosen step count the workflow ends and starts a fresh execution with a compact summary and pointers to stored state as its input.
+        </p>
+
+        <p>
+          The byte budget fails sooner than the event budget if tool output goes into history. A 4 KB summary per step is 160 KB over 40 steps. Raw build logs at a few megabytes each would exhaust 50 MB in a dozen steps, and a single oversized payload is refused outright. The rule is the one in the figure: results larger than a few kilobytes go to object storage, and the workflow carries the reference and a short summary. This also keeps replay fast, since a worker that takes over a workflow reads the whole history first.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Timeouts and Retries Are the Reliability Design</h4>
+        <p>
+          The listing sets one timeout for every activity, which is fine for a sketch and wrong for production, because an LLM call, a file read and a 20-minute build fail in different ways. Table 43.3 separates the four timeouts. Two points are worth saying aloud. First, a long activity must heartbeat: without it, a worker that dies at minute 2 of a 20-minute build is detected only at minute 20. The heartbeat can carry progress, so the retry resumes from the last recorded point and not from the start. Second, a retry policy needs a list of errors that are not retried. A rate-limit response or a timeout should be retried with backoff. A validation error, a refused permission or a malformed tool call will fail the same way every time, and retrying it four times only delays the moment the agent sees the error and can correct itself.
+        </p>
+
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="t43a-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t43a-cap">Table 43.3. The Four Activity Timeouts and What Each One Protects in an Agent.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Timeout</th>
+            <th scope="col">What It Bounds</th>
+            <th scope="col">Agent Example</th>
+            <th scope="col">If You Omit It</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Start-to-close</th>
+            <td data-label="What It Bounds">One attempt, from the moment a worker starts it</td>
+            <td data-label="Agent Example">An LLM call that should answer within 2 minutes</td>
+            <td data-label="If You Omit It">A hung attempt is never retried</td>
+          </tr>
+          <tr>
+            <th scope="row">Schedule-to-close</th>
+            <td data-label="What It Bounds">All attempts together, including retries and waits</td>
+            <td data-label="Agent Example">A tool call that must finish within 15 minutes or the step fails</td>
+            <td data-label="If You Omit It">Retries continue long after the result is useful</td>
+          </tr>
+          <tr>
+            <th scope="row">Schedule-to-start</th>
+            <td data-label="What It Bounds">Time waiting in the task queue for a worker</td>
+            <td data-label="Agent Example">Detecting that the sandbox worker pool is saturated</td>
+            <td data-label="If You Omit It">Queue build-up is invisible to the workflow</td>
+          </tr>
+          <tr>
+            <th scope="row">Heartbeat</th>
+            <td data-label="What It Bounds">Silence from a running activity</td>
+            <td data-label="Agent Example">A 20-minute build that reports progress every 30 seconds</td>
+            <td data-label="If You Omit It">A dead worker is noticed only when start-to-close expires</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+        <p>
+          Activities run at least once, so anything with an external effect needs the idempotency key the listing passes (<code class="inline-code">workflow_id:tool:step</code>). The planning call is the interesting case. It is not deterministic, and it does not need to be: its result is recorded when it completes, and replay reads the recorded plan and never asks the model again. If the worker dies before the result is recorded, the model is asked again and may answer differently, which is harmless because nothing acted on the first answer. That is the precise form of the claim that replay costs nothing.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">What a Memory Snapshot Really Involves</h4>
+        <p>
+          Pausing a microVM is quick; moving its memory is not. A 4 GB memory file takes about 3 seconds to upload on a 10 Gbps link and over 30 seconds on 1 Gbps, before compression. Three documented properties of Firecracker snapshots shape the design. Loading maps the memory file and reads pages on demand, which is why a resume is fast, and it means the file must remain available for as long as the resumed VM lives; a host that fetches it lazily from remote storage pays for that on every first touch of a page. Network connectivity is not guaranteed to survive a resume, so the agent's tools must tolerate dropped connections and re-establish them. And two VMs resumed from the same snapshot start with identical state, including random-number state and any identifiers held in memory, so a clone must be reseeded before it generates keys or tokens. Incremental (diff) snapshots exist but are documented as a developer preview, so do not build the cost model on them.
+        </p>
+
+        <p>
+          Often the cheaper answer is not to snapshot memory at all. If the agent's valuable state is the repository, the installed dependencies and the build cache, a filesystem snapshot preserves it, and processes are restarted on resume. That costs a few seconds of warm-up and avoids multi-gigabyte memory files. Keep memory snapshots for the cases that need them: a debugger session, a running server under test, a notebook kernel. On cost, 45,000 paused sandboxes at 4 GB is 180 TB; in object storage at roughly two cents per GB-month that is a few thousand dollars a month, against the hundreds of thousands for keeping the same memory resident.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">An Approval Must Bind to an Action</h4>
+        <p>
+          The approval gate has a time-of-check problem if it approves "the next step". Hours pass between the request and the click, and the reviewer must be approving exactly what will run. So the request shown to the reviewer contains the tool name and the full arguments, the workflow stores a hash of them, the signal carries that hash, and the workflow proceeds only if the hash matches the pending action. An approval for anything else is ignored. The same record gives the audit trail: who approved, what they were shown, and when. Four further rules complete the gate: the default on timeout is denial, the requester cannot approve their own action, a duplicate signal has no additional effect, and the risk tier is assigned by the tool registry in code, never by the model's own description of what it is about to do.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">The Sandbox Holds No Secrets</h4>
+        <p>
+          Assume the code inside the sandbox is hostile, because a prompt injection in a README can make it so. The sandbox therefore receives no long-lived credentials. Outbound traffic goes through an egress proxy with an allowlist, and the proxy attaches a short-lived, narrowly scoped token to permitted requests, so the token never exists inside the VM. The cloud metadata address is blocked at the virtual network interface. CPU, memory, process count and disk are capped, since a fork bomb or a filled disk is the cheapest attack. Each VM serves one task for one tenant and is destroyed afterwards, never returned to a pool. Cleanup runs even when the workflow is cancelled, which is why the listing wraps it in a non-cancellable scope: in the TypeScript SDK an activity scheduled from a cancelled scope fails immediately, and the microVM would otherwise leak.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Changing Workflow Code While Agents Are Running</h4>
+        <p>
+          Workflows that wait days for approval will be replayed by a newer version of your code. If the new code issues different commands for the same history, replay fails. Two practices make deploys safe. Guard behavioural changes with the SDK's versioning call, so executions that started on the old path stay on it. And keep a set of recorded histories from production and replay them against every build in CI; a determinism error then appears as a failed test and not as thousands of stuck workflows. Scale the worker fleet on schedule-to-start latency, the time tasks wait for a worker, since CPU on workers that mostly wait on activities says little.
+        </p>
+
     </div>
   </section>
 
   <!-- SECTION 3: 20% CODING BLOCK -->
   <section class="space-y-5 pt-4 border-t border-[var(--border)]">
     <div class="measure space-y-2">
-      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~15 Minutes</p>
-      <h3 class="section-heading font-bold">3. Graph Mastery #3: DAG Dependency Ordering &amp; Cycle Detection (<code class="inline-code">Course Schedule I &amp; II</code> LC #207 &amp; LC #210)</h3>
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~16 Minutes</p>
+      <h3 class="section-heading font-bold">4. Graph Mastery #3: DAG Dependency Ordering &amp; Cycle Detection (<code class="inline-code">Course Schedule I &amp; II</code> LC #207 &amp; LC #210)</h3>
       <p class="text-[var(--muted-foreground)]">
         Multi-step agent DAGs, build systems (Bazel/Makefile), and database migration planners all share one foundational algorithm: <strong class="text-[var(--foreground)]">Kahn's BFS Topological Sort</strong>—the exact engine behind <strong class="text-[var(--foreground)]">Course Schedule (LC #207)</strong> and <strong class="text-[var(--foreground)]">Course Schedule II (LC #210)</strong>!
       </p>
       <p class="text-[var(--muted-foreground)]">
         Watch edge direction carefully (the #1 interview fumble!): pair <code class="inline-code">[course, prereq]</code> means <code class="inline-code">prereq &rarr; course</code>, so increment <code class="inline-code">in_degree[course] += 1</code> and store <code class="inline-code">adj[prereq].append(course)</code>. Seed a queue with every node having <code class="inline-code">in_degree == 0</code> (no unmet prerequisites!). Pop a ready node, append it to <code class="inline-code">order</code>, decrement each dependent neighbor's <code class="inline-code">in_degree</code>, and push any neighbor whose <code class="inline-code">in_degree</code> hits <code class="inline-code">0</code>. When the queue empties: if <code class="inline-code">len(order) == num_courses</code>, you found a valid topological schedule; if <code class="inline-code">len(order) &lt; num_courses</code>, the unvisited nodes are mathematically guaranteed to contain a <strong class="text-[var(--foreground)]">directed cycle</strong>!
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        Be ready for two variants. If the interviewer wants the cycle itself and not only its existence, Kahn's algorithm cannot print it; use depth-first search with three colours (unvisited, on the current path, finished) and, on meeting a node that is on the current path, read the cycle from the path. If they ask for the order in which courses can be taken in parallel, process the queue one level at a time: each level is a set of courses with no remaining prerequisites, and the number of levels is the minimum number of terms.
       </p>
     </div>
 
@@ -470,12 +568,14 @@ def can_finish(num_courses: int, prerequisites: list[list[int]]) -&gt; bool:
 
   <!-- SECTION 4: RAPID RETENTION CHECK -->
   <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
-    <h3 class="section-heading font-bold">4. 3-Minute Rapid Retention Check</h3>
+    <h3 class="section-heading font-bold">5. 3-Minute Rapid Retention Check</h3>
     <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Why does Temporal Durable Execution beat an in-memory Python loop for 25-step autonomous agents?</strong> Each LLM and tool step persists into an append-only event log; on pod crash, another worker deterministically replays completed steps in 5 ms at $0 LLM cost without duplicating non-idempotent side-effects!</li>
       <li><strong class="text-[var(--foreground)]">Why should agent-generated code run in Firecracker microVMs (e.g., E2B) instead of standard Docker (<code class="inline-code">runc</code>) containers?</strong> Docker shares the host Linux kernel (exposing container-escape CVEs); Firecracker boots a dedicated hardware-isolated KVM guest kernel in ~150 ms AND supports S3 memory/disk snapshot pause-and-resume for $0 idle waits!</li>
       <li><strong class="text-[var(--foreground)]">Why must Tier-2 Human-in-the-Loop approvals live in deterministic orchestration code instead of the LLM system prompt?</strong> Indirect prompt injection embedded in external emails, issues, or web pages can override prompt instructions, whereas a deterministic Temporal Signal gate physically halts execution outside the model's control!</li>
       <li><strong class="text-[var(--foreground)]">In Kahn's BFS Topological Sort (LC #207 / #210), how do you detect a directed cycle in O(1) after the queue empties?</strong> Simply check <code class="inline-code">len(order) == num_courses</code>—every node trapped in a cycle retains <code class="inline-code">in_degree &ge; 1</code> forever and can never enter the queue!</li>
+      <li><strong class="text-[var(--foreground)]">Roughly how many history events does one agent step add, and when does that force Continue-As-New?</strong> About a dozen: three per activity and three per workflow task, with a planning and a tool activity per step. Forty steps is about 500 events; a thousand iterations passes the 10,240-event warning, so long-running agents restart with a compact summary well before the 51,200-event cap.</li>
+      <li><strong class="text-[var(--foreground)]">Why must a human approval carry a hash of the tool call it approves?</strong> Hours can pass between request and click. Binding the approval to the exact tool and arguments means a changed or different pending action is not executed on an old approval, and it records precisely what the reviewer was shown.</li>
     </ol>
   </section>
 
