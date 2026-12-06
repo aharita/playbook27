@@ -1,7 +1,7 @@
 # Playbook27 — Complete 90-Day Curriculum Map
 
 **Live eBook:** https://aharita.github.io/playbook27/  
-**Edition Status:** Complete `90/90` chapters (`~229,430` pure prose words · `5,974` code lines · `450` custom inline SVGs) · Synced `2026-12-05`  
+**Edition Status:** Complete `90/90` chapters (`~230,239` pure prose words · `5,974` code lines · `450` custom inline SVGs) · Synced `2026-12-05`  
 **Realistic Pacing:** The target is **`~50–70 min`** of active study a day (reading + 5 diagrams + coding block). Chapters currently run **`25–65 min`** (median `35 min`), and **`26/90`** are at the target; the rest are being deepened part by part. Full calibration mocks (Days 87–89) take **`3–4 hours`** if run live under onsite timers.  
 **Market Pulse & Weekly Refresh:** See [MARKET_PULSE.md](./MARKET_PULSE.md) and [WEEKLY_REFRESH.md](./WEEKLY_REFRESH.md).
 
@@ -65,7 +65,7 @@
 
 - [x] **[Day 21](https://aharita.github.io/playbook27/day-21.html):** ACID Isolation Levels Deep Dive: Read Committed, Snapshot Isolation (MVCC), Phantom Reads & Write Skew — *Coding: LC #146 LRU Cache* `(~60 min (33m read · 25m code))`
 - [x] **[Day 22](https://aharita.github.io/playbook27/day-22.html):** Concurrency Control: Pessimistic Locks, Optimistic CAS, Materializing Conflicts & Deadlock Prevention — *Coding: LC #460 LFU Cache* `(~60 min (23m read · 37m code))`
-- [x] **[Day 23](https://aharita.github.io/playbook27/day-23.html):** Distributed Consensus (Raft & Paxos), Linearizability vs. Serializability, Leader Leases & Fencing Tokens — *Coding: LC #1146 Snapshot Array* `(~50 min (29m read · 21m code))`
+- [x] **[Day 23](https://aharita.github.io/playbook27/day-23.html):** Distributed Consensus (Raft & Paxos), Linearizability vs. Serializability, Leader Leases & Fencing Tokens — *Coding: LC #1146 Snapshot Array* `(~60 min (38m read · 21m code))`
 - [x] **[Day 24](https://aharita.github.io/playbook27/day-24.html):** Distributed Transactions: Two-Phase Commit (2PC) Failure Modes vs. Saga Orchestration & Temporal — *Coding: LC #208 Implement Trie (Prefix Tree)* `(~65 min (29m read · 36m code))`
 - [x] **[Day 25](https://aharita.github.io/playbook27/day-25.html):** Event-Driven Reliability: The Transactional Outbox Pattern, Debezium CDC & Solving Dual-Write Corruption — *Coding: LC #211 Design Add and Search Words Data Structure* `(~45 min (18m read · 27m code))`
 - [x] **[Day 26](https://aharita.github.io/playbook27/day-26.html):** Exactly-Once Semantics Myth: Atomic Idempotency Keys, Double-Entry Ledgers & Webhook Deduplication — *Coding: LC #380 Insert Delete GetRandom O(1)* `(~40 min (20m read · 20m code))`
