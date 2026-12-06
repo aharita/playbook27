@@ -1,6 +1,6 @@
-<article id="day-57" tabindex="-1" data-part="6" data-nav="Day 57 · Stripe Practical #2: Multi-File Bug Squash" data-time="~30 min (20m read · 10m code)" class="space-y-10">
+<article id="day-57" tabindex="-1" data-part="6" data-nav="Day 57 · Stripe Practical #2: Multi-File Bug Squash" data-time="~50 min (35m read · 13m code)" class="space-y-10">
   <header class="space-y-3 measure">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 57 of 90 · Part VI: Brownfield Reviews, Concurrency &amp; Intervals/Heaps · ~20 min reading + ~10 min coding (~30 min total)</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Day 57 of 90 · Part VI: Brownfield Reviews, Concurrency &amp; Intervals/Heaps · ~35 min reading + ~13 min coding (~50 min total)</p>
     <h2 class="day-heading font-bold">Stripe-Style Practical Coding #2: Bug Squash in an Unfamiliar Multi-File Repo (Reproduce &rarr; Bisect &rarr; Minimal Fix &rarr; Regression Test)</h2>
     <p class="text-[var(--muted-foreground)]">
       Master Stripe, Meta, and Anthropic's signature real-world brownfield debugging interview: navigating an unfamiliar 30-file codebase without panicking, replacing shotgun edits with binary-search hypothesis bisection, shipping minimal surgical patches with hermetic regression tests, and solving Reorganize String (LC #767).
@@ -8,11 +8,11 @@
   </header>
 
   <section class="nutshell-box measure space-y-2.5">
-    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~20 Min Reading / ~10 Min Coding</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">In a Nutshell · ~35 Min Reading / ~13 Min Coding</p>
     <ul class="list-disc pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Never edit a single line before reproducing the bug deterministically:</strong> Your first 5 minutes in any unfamiliar repository belong strictly to running the existing test suite, isolating the failing test (<code class="inline-code">pytest -k</code> / <code class="inline-code">jest -t</code>), or writing a minimal 10-line reproduction script that fails red on demand!</li>
       <li><strong class="text-[var(--foreground)]">Binary-search the call pipeline instead of reading 30 files top-to-bottom:</strong> You do not have time to understand the whole repo! Place one log/debugger probe at the exact <em>midpoint</em> between ingress and failure output—if data is already corrupted at midpoint, discard the entire second half of the codebase immediately!</li>
-      <li><strong class="text-[var(--foreground)]">Surgical fixes beat heroic rewrites every time:</strong> Stripe's Bug Squash rubric actively penalizes wide speculative refactors that risk hidden regressions; ship the smallest verifiable fix, prove it turns your red regression test green without breaking existing suites, and <em>then</em> articulate the deeper structural improvement!</li>
+      <li><strong class="text-[var(--foreground)]">Surgical fixes beat heroic rewrites every time:</strong> Candidates report that this round penalizes wide speculative refactors that risk hidden regressions; ship the smallest verifiable fix, prove it turns your red regression test green without breaking existing suites, and <em>then</em> articulate the deeper structural improvement!</li>
       <li><strong class="text-[var(--foreground)]">Think aloud scientifically (Hypothesis &rarr; Experiment &rarr; Observation):</strong> Silent debugging fails collaborative rounds even when you eventually find the bug; narrate every hypothesis explicitly before opening each file!</li>
       <li><strong class="text-[var(--foreground)]">Today's 20% Coding Block:</strong> Heaps Mastery #5 — <em>Reorganize String</em> (LC #767) using a Max-Heap + 1-step <code class="inline-code">prev</code> cooldown slot (plus instant pigeonhole check <code class="inline-code">max_freq &gt; (n + 1) // 2</code>!).</li>
     </ul>
@@ -22,7 +22,7 @@
   <section class="measure space-y-4 text-[var(--muted-foreground)]">
     <h3 class="section-heading font-bold text-[var(--foreground)]">1. The Scientific Bug-Squash Loop (Reproduce &rarr; Bisect &rarr; Surgical Patch &rarr; Harden)</h3>
     <p>
-      In Stripe's iconic <strong>Bug Squash</strong> round—and in Meta's AI-assisted multi-file brownfield debugging assessments—you clone a real open-source or simulated 20–50 file repository (for example, an HTTP client library, a Markdown parser, a billing webhook engine, or a task queue) accompanied by a real user bug ticket. You have 45–60 minutes, full access to terminal tools and language documentation, and a live interviewer observing your exact diagnostic workflow.
+      In the debugging round that candidates at Stripe call <strong>Bug Squash</strong>, and in the multi-file brownfield debugging exercises reported at Meta, you clone a real open-source or simulated 20–50 file repository (for example, an HTTP client library, a Markdown parser, a billing webhook engine, or a task queue) accompanied by a real user bug ticket. You have 45–60 minutes, full access to terminal tools and language documentation, and a live interviewer observing your exact diagnostic workflow.
     </p>
     <p>
       What separates a flustered candidate who burns 40 minutes bouncing randomly between files from a calm Staff engineer who nails two bugs with 10 minutes to spare? Treating debugging strictly as <strong class="text-[var(--foreground)]">binary search over state transitions</strong> rather than linear code reading (Figure 57.1):
@@ -87,7 +87,7 @@
       <ul class="list-disc pl-5 space-y-2">
         <li><strong class="text-[var(--foreground)]">Archetype 1 — Shared Mutable Reference Aliasing Across Modules:</strong> Module A caches a default config dictionary (or Python mutable default argument <code class="inline-code">def build(headers={})</code>!) and returns the raw reference directly to Module B. Module B runs <code class="inline-code">cfg["currency"] = "EUR"</code> for Tenant #2, silently poisoning the cached default object for Tenant #1 on every subsequent request! Fix: freeze cached immutable configs (<code class="inline-code">dataclasses(frozen=True)</code> / <code class="inline-code">MappingProxyType</code> / <code class="inline-code">Object.freeze</code>) or return defensive shallow/deep copies at the module boundary!</li>
         <li><strong class="text-[var(--foreground)]">Archetype 2 — Non-Unique Keyset Pagination Cursor Drops:</strong> A paginator orders rows by <code class="inline-code">ORDER BY created_at DESC LIMIT 20</code> and fetches Page 2 via <code class="inline-code">WHERE created_at &lt; :cursor_ts</code>. When 3 invoices share the exact same millisecond timestamp at the page boundary, Page 2 skips 2 invoices permanently! Fix: always pair timestamps with a strictly unique tie-breaker (<code class="inline-code">ORDER BY created_at DESC, id DESC</code> and tuple comparison <code class="inline-code">(created_at, id) &lt; (:ts, :id)</code>)!</li>
-        <li><strong class="text-[var(--foreground)]">Archetype 3 — Timezone-Naive vs. DST-Boundary Off-by-One:</strong> Adding <code class="inline-code">timedelta(days=1)</code> or <code class="inline-code">86_400_000 ms</code> to a local midnight timestamp skips or repeats an hour across Spring/Fall Daylight Saving transitions—causing billing cycle invoices to double-fire or miss March/November renewal dates! Always store UTC instants internally and apply IANA zone arithmetic strictly at calendar boundaries!</li>
+        <li><strong class="text-[var(--foreground)]">Archetype 3 — Timezone-Naive vs. DST-Boundary Off-by-One:</strong> Adding <code class="inline-code">86_400_000 ms</code> to the instant of a local midnight lands at 01:00 or 23:00 local time across the spring and autumn Daylight Saving transitions, and a zone-aware <code class="inline-code">timedelta(days=1)</code> in Python keeps midnight but spans 23 or 25 real hours—causing billing cycle invoices to double-fire or miss March/November renewal dates! Always store UTC instants internally and apply IANA zone arithmetic strictly at calendar boundaries!</li>
         <li><strong class="text-[var(--foreground)]">Archetype 4 — Silent Exception Swallowing &amp; Stale Middleware Precedence:</strong> A broad <code class="inline-code">except Exception: return None</code> hides a real typo or serialization failure three layers deep, surfacing downstream as a bizarre <code class="inline-code">AttributeError</code> or empty 200 list; narrow catches strictly to expected error classes and inspect stack frames with <code class="inline-code">pytest --tb=short -vv</code>!</li>
       </ul>
     </div>
@@ -273,16 +273,160 @@ def test_same_millisecond_boundary_never_drops_invoices():
     </div>
   </section>
 
+  <section class="space-y-4">
+    <h3 class="section-heading font-bold">3. Debugging as Measurement: Bisection, Flaky Evidence and the Four Bugs in Detail</h3>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Three Search Spaces, One Method</h4>
+        <p>
+          Bisection works on anything ordered where a test separates the good side from the bad. Table 57.3 lists three such spaces, and choosing among them is the first decision of the round. If the ticket says the export worked last month, history is the cheapest search. The Git documentation gives the contract for <code class="inline-code">git bisect run</code>: the script exits 0 when the commit is good, any code from 1 to 127 except 125 when it is bad, and 125 when the commit cannot be tested, which tells Git to skip it. That third code matters in practice, because some commits in a range of a thousand will not build. If nobody knows a good version, search the call chain. If the input is a 5 MB file, cut it down first, since everything after that runs faster and the smaller input often names the bug by itself.
+        </p>
+
+        <p>
+          Each probe should be chosen so that either answer removes half the candidates. A print statement at the place you already suspect confirms or denies one hypothesis. A probe at the midpoint is worth one bit whichever way it comes out. This is also what to say aloud: the question the probe answers, and what you will discard on each outcome.
+        </p>
+
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="t57a-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t57a-cap">Table 57.3. Three Things You Can Bisect, and What Each Needs.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Search space</th>
+            <th scope="col">Precondition</th>
+            <th scope="col">Steps</th>
+            <th scope="col">Tool</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">The call chain (which stage corrupts the data)</th>
+            <td data-label="Precondition">A value you can inspect between stages</td>
+            <td data-label="Steps">log₂ of the stage count: 3 probes for 6 to 8 stages</td>
+            <td data-label="Tool">An assertion or print at the midpoint</td>
+          </tr>
+          <tr>
+            <th scope="row">History (which commit introduced it)</th>
+            <td data-label="Precondition">A known good commit and a test that gives one verdict per commit</td>
+            <td data-label="Steps">log₂ of the commit count: 10 for 1,000</td>
+            <td data-label="Tool"><code class="inline-code">git bisect run</code></td>
+          </tr>
+          <tr>
+            <th scope="row">The input (which part of a large input triggers it)</th>
+            <td data-label="Precondition">A failing input that can be cut and still be valid</td>
+            <td data-label="Steps">About log₂ of the input size when one element is to blame</td>
+            <td data-label="Tool">Halve the input by hand, or a property-testing library's shrinker</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
+      <h4 class="font-bold text-[var(--foreground)] text-lg">When the Test Does Not Fail Every Time</h4>
+        <p>
+          Bisection assumes a verdict can be trusted, and an intermittent bug breaks that in one direction only. A failure is proof the bug is present. A pass is weak evidence that it is absent. If the bug shows up in one run in five, a commit that contains it passes a single run 80% of the time, and one wrong good verdict sends the search into the half that does not contain the cause. The number of clean runs needed before calling a commit good follows from the failure rate <code class="inline-code">p</code>: the chance of n passes in a row on a bad commit is <code class="inline-code">(1 − p)ⁿ</code>. For that to fall under 5%, a bug that fails half the time needs 5 runs, one in five needs 14, and one in twenty needs 59. Put the loop inside the bisect script, so each step runs the test that many times and reports bad on the first failure.
+        </p>
+
+        <p>
+          It is usually cheaper to remove the randomness than to out-vote it. Fix the random seed, replace the clock with a fixed one, run the workers on one thread, and pin the order of anything iterated from a set or a hash map. A test that fails every time under a fixed seed is the regression test you will commit. The word hermetic in Listing 57.1 means exactly this: no clock, no network, no shared state, so the same input gives the same verdict on any machine.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Aliasing: Why the Second Tenant Sees the First One's Data</h4>
+        <p>
+          Python's FAQ states the rule behind the mutable-default form of this bug: default values are created exactly once, when the function is defined, so a dictionary used as a default is shared by every call. The cached-config form is the same fault without the syntax. A function returns a reference to an object it also keeps, and the caller cannot tell that writing to it changes the next caller's view. Three fixes exist, and they differ in cost. A copy on every read is safe and pays for the copy on every request, and a shallow copy still shares nested lists and dictionaries. A frozen object makes the write fail loudly at the line that attempts it, which turns silent corruption into a stack trace pointing at the bug. A read-only view such as <code class="inline-code">MappingProxyType</code> is free to create but protects only the top level. For the regression test, call the function for tenant A, change the result, then call it for tenant B and assert that B is clean. A test with one tenant can never fail.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Keyset Pagination: the Condition, the Index and the Portability Catch</h4>
+        <p>
+          The fix in Listing 57.1 rests on one requirement: the sort order must be total. If two rows can compare equal, the database may return them in either order and a cursor cannot say which of them the reader has already seen. Adding the primary key as the last sort column makes every row distinct. The comparison then has to be on the pair, and the SQL form is the row-value comparison <code class="inline-code">(created_at, id) < (:ts, :id)</code> with an index on the same two columns in the same order, so the database can seek to the cursor position.
+        </p>
+
+        <p>
+          Two catches follow. Row-value comparison is standard SQL, but not every database supports it, and where it is missing the condition is written out as <code class="inline-code">created_at < :ts OR (created_at = :ts AND id < :id)</code>. A reviewer should check that the expanded form still uses the index. The pair comparison also works only when both columns sort in the same direction, and a newest-first list with ascending ids needs the expanded form too. Against offset pagination, keyset has one more property worth stating: rows inserted while the reader pages cannot shift later pages, because the cursor names a position in the order and not a count of rows to skip.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Dates: Two Meanings of One Day Later</h4>
+        <p>
+          Run against the New York time zone for 8 March 2026, the day clocks go forward, the two operations in Archetype 3 give different answers. Adding 86,400,000 milliseconds to the instant of local midnight gives 01:00 on 9 March. Adding <code class="inline-code">timedelta(days=1)</code> to a zone-aware Python datetime gives midnight on 9 March, because Python does that arithmetic on the wall clock, and the two midnights are 23 hours apart. On 1 November the first method gives 23:00 on the same day. Neither is wrong in general. A subscription that renews on the same calendar day wants wall-clock arithmetic in the customer's zone, and a token that expires after 24 hours wants elapsed time. The bug is using one where the product meant the other.
+        </p>
+
+        <p>
+          Local times can also fail to exist or occur twice. 02:30 on 8 March 2026 does not occur in New York, and converting it to UTC and back gives 03:30. 01:30 on 1 November occurs twice, an hour apart, and Python distinguishes the two with the <code class="inline-code">fold</code> attribute. A job scheduled at a local time in either window needs a stated rule. Store the instant in UTC together with the zone name, since an offset such as -05:00 does not say which rules apply next March, and convert at the edge.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Swallowed Exceptions: the Error Moves</h4>
+        <p>
+          A broad catch that returns a default value does not remove a failure. It converts it into a different failure somewhere else, with the original stack trace discarded. The symptom arrives as a missing attribute or an empty list three calls later, in code that is correct. When a trace points at code that looks right, search upstream for a handler that turns errors into <code class="inline-code">None</code>, an empty collection or a default. The fix is to catch only the error the code knows how to handle, and when translating one error into another, chain it with <code class="inline-code">raise ... from err</code> so the original trace survives.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Sizing the Patch</h4>
+        <p>
+          Table 57.4 places the possible fixes for the cursor bug. A fix at the cause is the default, and before making it, search for every caller of the function and read how each uses the result. Changing a comparison from the timestamp to the pair changes the shape of the cursor, so every stored or in-flight cursor in the old format has to be handled: accept both for a while, or reject the old one with a clear error. That question is part of the fix, and raising it shows more than the two-line change does.
+        </p>
+
+        <p>
+          The closing summary has four parts, and it takes under a minute. State the cause in one sentence that names the invariant. State why the existing tests passed, which is usually that the fixtures never contained the triggering shape, here two rows with one timestamp. State what the new test covers. Then name one structural change that would have made the bug impossible, and say that it belongs in a separate change.
+        </p>
+
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="t57b-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t57b-cap">Table 57.4. Where a Fix Can Go, and When Each Place Is Right.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Place</th>
+            <th scope="col">Example for the cursor bug</th>
+            <th scope="col">Use it when</th>
+            <th scope="col">Risk</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">At the cause</th>
+            <td data-label="Example for the cursor bug">Compare and order by <code class="inline-code">(created_ms, id)</code></td>
+            <td data-label="Use it when">The violated invariant is clear and local</td>
+            <td data-label="Risk">Callers that depended on the old behaviour; search for them first</td>
+          </tr>
+          <tr>
+            <th scope="row">At the boundary</th>
+            <td data-label="Example for the cursor bug">Reject a cursor that lacks an id</td>
+            <td data-label="Use it when">Bad data arrives from outside and must be refused</td>
+            <td data-label="Risk">Hides nothing, but does not repair rows already affected</td>
+          </tr>
+          <tr>
+            <th scope="row">At the symptom</th>
+            <td data-label="Example for the cursor bug">Fetch one extra page and de-duplicate in the exporter</td>
+            <td data-label="Use it when">Never as the only change</td>
+            <td data-label="Risk">The cause stays, and the next caller meets it again</td>
+          </tr>
+          <tr>
+            <th scope="row">Around it</th>
+            <td data-label="Example for the cursor bug">Rewrite the paginator</td>
+            <td data-label="Use it when">A follow-up change, after the fix and its test are merged</td>
+            <td data-label="Risk">A large diff with no failing test to guide it</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
   <!-- SECTION 3: 20% CODING BLOCK -->
   <section class="space-y-5 pt-4 border-t border-[var(--border)]">
     <div class="measure space-y-2">
-      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~10 Minutes</p>
-      <h3 class="section-heading font-bold">3. Heaps Mastery #5: Alternating Greedy Placement (<code class="inline-code">Reorganize String</code> LC #767)</h3>
+      <p class="text-xs font-semibold uppercase tracking-wider text-[var(--chart-2)]">Today's 20% Coding Block · ~13 Minutes</p>
+      <h3 class="section-heading font-bold">4. Heaps Mastery #5: Alternating Greedy Placement (<code class="inline-code">Reorganize String</code> LC #767)</h3>
       <p class="text-[var(--muted-foreground)]">
         Notice the direct kinship between Day 54's <em>Task Scheduler (LC #621)</em> and <strong class="text-[var(--foreground)]">LC #767 (Reorganize String)</strong>—rearranging characters so no two identical characters sit adjacent is literally Task Scheduler with cooldown <code class="inline-code">n = 1</code> and zero idle slots allowed!
       </p>
       <p class="text-[var(--muted-foreground)]">
         Start with the exact <strong class="text-[var(--foreground)]">Pigeonhole Feasibility Guard</strong>: in a string of length <code class="inline-code">N</code>, there are strictly <code class="inline-code">(N + 1) // 2</code> even-indexed alternating slots—so if any character's frequency exceeds <code class="inline-code">(N + 1) // 2</code> (e.g., <code class="inline-code">"aaab"</code>: 3 &gt; 2), return <code class="inline-code">""</code> immediately in <code class="inline-code">O(1)</code>! Otherwise, build a Max-Heap of <code class="inline-code">(-count, char)</code> and hold strictly ONE cooldown slot <code class="inline-code">prev = (neg_rem, ch)</code> outside the heap while popping the next most-frequent character—pushing <code class="inline-code">prev</code> back right after placing the current character! Total time: <code class="inline-code">O(N log 26) = O(N)</code>!
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">Why the bound is exact.</strong> If the most frequent character appears more than <code class="inline-code">(N + 1) // 2</code> times, two of its copies must be adjacent, since at most that many positions can be pairwise non-adjacent. The other direction needs a construction. Sort the characters by frequency, most frequent first, and write them into the even positions 0, 2, 4 and so on, then continue into the odd positions. A character that stays within one pass occupies positions two apart. A character whose run wraps from the even pass into the odd pass could meet itself only if it filled more than half the string, which the bound forbids. So the bound is both necessary and sufficient, and the fill itself is a second solution in <code class="inline-code">O(N)</code> with no heap.
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">Why the greedy never gets stuck.</strong> The heap version keeps the invariant that the largest remaining count is at most one more than half of what remains. Taking the most frequent available character is the only move that can preserve it when one character dominates, and when none dominates any move does. The single <code class="inline-code">prev</code> slot is what makes the choice legal: the character just placed is out of the heap for exactly one step. If the heap is empty while <code class="inline-code">prev</code> still holds copies, the loop ends with characters unplaced, which the feasibility check at the top has already ruled out.
+      </p>
+      <p class="text-[var(--muted-foreground)]">
+        <strong class="text-[var(--foreground)]">Testing a problem with many right answers.</strong> Do not assert an exact output string, because several arrangements are valid and a correct refactor would fail the test. Assert the properties: the result has the same multiset of characters as the input, no two neighbours are equal, and the result is empty exactly when the bound says it must be. A loop over a few thousand random short strings checking those three properties is ten lines, and it is the same idea as the hermetic regression test in the first half of the chapter.
       </p>
     </div>
 
@@ -350,12 +494,14 @@ def reorganize_string(s: str) -&gt; str:
 
   <!-- SECTION 4: RAPID RETENTION CHECK -->
   <section class="measure space-y-3 pt-4 border-t border-[var(--border)]">
-    <h3 class="section-heading font-bold">4. 3-Minute Rapid Retention Check</h3>
+    <h3 class="section-heading font-bold">5. 3-Minute Rapid Retention Check</h3>
     <ol class="list-decimal pl-5 space-y-2.5 text-sm text-[var(--muted-foreground)]">
       <li><strong class="text-[var(--foreground)]">Why must you write or isolate a fast failing test BEFORE inspecting code in a multi-file Bug Squash?</strong> A 1-second failing test replaces guesswork with a deterministic truth oracle, letting you confirm or eliminate hypotheses across 30+ files via binary bisection in minutes!</li>
       <li><strong class="text-[var(--foreground)]">Why does Stripe penalize a 200-line "cleanup refactor" during a Bug Squash interview even if tests pass?</strong> Broad rewrites introduce hidden regression risk, pollute <code class="inline-code">git blame</code>, and waste time; ship a minimal surgical patch + hermetic regression test first, then discuss structural cleanup separately!</li>
       <li><strong class="text-[var(--foreground)]">Why does <code class="inline-code">WHERE created_at &lt; :cursor_ts</code> silently lose rows on real databases, and what is the 1-line fix?</strong> Multiple rows created in the exact same millisecond share <code class="inline-code">created_at</code> and get skipped across page boundaries; sort and compare by composite tuple <code class="inline-code">(created_at, id) &lt; (:ts, :id)</code>!</li>
       <li><strong class="text-[var(--foreground)]">In LC #767 (Reorganize String), how do you immediately detect impossibility in O(1) after counting frequencies?</strong> Check <code class="inline-code">max(counts.values()) &gt; (len(s) + 1) // 2</code>—there are strictly <code class="inline-code">(n + 1) // 2</code> non-adjacent alternating slots available!</li>
+      <li><strong class="text-[var(--foreground)]">A bug fails one run in five. Why is a single passing run not enough to mark a commit good during bisection, and how many are?</strong> A commit with the bug passes one run 80% of the time, and a wrong good verdict discards the half that holds the cause. Fourteen clean runs bring the chance of that below 5%, since 0.8 to the 14th power is about 0.044. Better still, fix the seed and clock so it fails every time.</li>
+      <li><strong class="text-[var(--foreground)]">What is the difference between adding 86,400,000 ms and adding one calendar day across a clock change?</strong> The first is elapsed time and lands at 01:00 or 23:00 local. The second keeps the local time and spans 23 or 25 hours. Renewals want the calendar day in the customer zone, and expiries want elapsed time.</li>
     </ol>
   </section>
 

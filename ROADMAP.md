@@ -1,8 +1,8 @@
 # Playbook27 — Complete 90-Day Curriculum Map
 
 **Live eBook:** https://aharita.github.io/playbook27/  
-**Edition Status:** Complete `90/90` chapters (`~287,514` pure prose words · `6,367` code lines · `450` custom inline SVGs) · Synced `2026-12-05`  
-**Realistic Pacing:** The target is **`~50–70 min`** of active study a day (reading + 5 diagrams + coding block). Chapters currently run **`25–65 min`** (median `50 min`), and **`56/90`** are at the target; the rest are being deepened part by part. Full calibration mocks (Days 87–89) take **`3–4 hours`** if run live under onsite timers.  
+**Edition Status:** Complete `90/90` chapters (`~289,653` pure prose words · `6,367` code lines · `450` custom inline SVGs) · Synced `2026-12-05`  
+**Realistic Pacing:** The target is **`~50–70 min`** of active study a day (reading + 5 diagrams + coding block). Chapters currently run **`25–65 min`** (median `50 min`), and **`57/90`** are at the target; the rest are being deepened part by part. Full calibration mocks (Days 87–89) take **`3–4 hours`** if run live under onsite timers.  
 **Market Pulse & Weekly Refresh:** See [MARKET_PULSE.md](./MARKET_PULSE.md) and [WEEKLY_REFRESH.md](./WEEKLY_REFRESH.md).
 
 ---
@@ -114,7 +114,7 @@
 - [x] **[Day 54](https://aharita.github.io/playbook27/day-54.html):** Concurrency Deep Dive #1: Threads, Async Event Loops (Node/Python 3.14t), Goroutines & Backpressure Worker Pools — *Coding: LC #621 Task Scheduler* `(~50 min (35m read · 14m code))`
 - [x] **[Day 55](https://aharita.github.io/playbook27/day-55.html):** Concurrency Deep Dive #2: Deadlocks, Livelocks, Priority Inversion, Reader-Writer Locks & Thread-Safe Rate Limiters — *Coding: LC #23 Merge K Sorted Lists* `(~50 min (36m read · 12m code))`
 - [x] **[Day 56](https://aharita.github.io/playbook27/day-56.html):** Stripe-Style Practical Coding #1: Multi-Stage Protocol Parsers, FX Conversion Graphs & Deterministic State Machines — *Coding: LC #973 K Closest Points to Origin* `(~50 min (33m read · 15m code))`
-- [x] **[Day 57](https://aharita.github.io/playbook27/day-57.html):** Stripe-Style Practical Coding #2: Bug Squash in an Unfamiliar Multi-File Repo (Reproduce → Bisect → Minimal Fix → Regression Test) — *Coding: LC #767 Reorganize String* `(~30 min (20m read · 10m code))`
+- [x] **[Day 57](https://aharita.github.io/playbook27/day-57.html):** Stripe-Style Practical Coding #2: Bug Squash in an Unfamiliar Multi-File Repo (Reproduce → Bisect → Minimal Fix → Regression Test) — *Coding: LC #767 Reorganize String* `(~50 min (35m read · 13m code))`
 - [x] **[Day 58](https://aharita.github.io/playbook27/day-58.html):** Brownfield AI Pair-Programming Mastery: Multi-File Refactoring, Invariant Checking & Prompting Without Losing Architectural Control — *Coding: LC #502 IPO (Two-Heap Greedy)* `(~25 min (17m read · 8m code))`
 - [x] **[Day 59](https://aharita.github.io/playbook27/day-59.html):** High-Leverage Refactoring & Strangler Patterns in Code: Feature Flags, Scientist-Style Dual-Run Diffing & Safe Deletion — *Coding: LC #1851 Minimum Interval to Include Each Query* `(~40 min (21m read · 19m code))`
 - [x] **[Day 60](https://aharita.github.io/playbook27/day-60.html):** Part VI Synthesis: The Senior EM Code Review Calibration Rubric & Complete Heap / Interval Decision Matrix — *Coding: LC #218 The Skyline Problem* `(~30 min (21m read · 9m code))`
