@@ -4,7 +4,8 @@ Playbook27 Weekly Maintenance, Quality Audit, Roadmap Sync & Public ATS Market S
 
 Usage:
   python3 scripts/weekly_refresh.py --audit           # Validate all 90 chapters (HTML, SVG, Python AST, zero-PII/CDN)
-  python3 scripts/weekly_refresh.py --sync-roadmap    # Regenerate ROADMAP.md with live URLs & honest study times
+  python3 scripts/weekly_refresh.py --sync-roadmap    # Regenerate ROADMAP.md + TOPIC_MAP.md with live URLs & study times
+  python3 scripts/weekly_refresh.py --sync-topic-map  # Regenerate TOPIC_MAP.md (fast 90-day topic & reverse-concept index)
   python3 scripts/weekly_refresh.py --scrape-market   # Pull live US EM/Staff market pulse from public ATS APIs
 """
 import argparse
@@ -26,6 +27,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PARTS_DIR = os.path.join(REPO, "parts")
 DIST_DIR = os.path.join(REPO, "dist")
 ROADMAP_PATH = os.path.join(REPO, "ROADMAP.md")
+TOPIC_MAP_PATH = os.path.join(REPO, "TOPIC_MAP.md")
 LIVE_BASE = "https://aharita.github.io/playbook27"
 
 PART_META = [
@@ -423,6 +425,149 @@ def sync_roadmap() -> None:
 
     open(ROADMAP_PATH, "w", encoding="utf-8").write("\n".join(lines) + "\n")
     print(f"Synced ROADMAP.md ({len(by_day)}/90 live links + honest computed study times).")
+    sync_topic_map()
+
+
+TOPIC_INDEX_PATTERNS = [
+    ("AI-Native SDD / AGENTS.md / Brownfield AI", r"\bAGENTS\.md\b|\bSPEC\.md\b|Spec-Driven|brownfield AI"),
+    ("Context Engineering & KV-Cache Economics", r"Context Rot|KV-Cache|prompt caching|context assembl"),
+    ("MCP Protocol & Tool Sandboxing", r"\bModel Context Protocol\b|\bMCP\b|Lethal Trifecta|2026-07-28"),
+    ("AI Evals, Judges, CUPED & Experimentation", r"LLM-as-a-Judge|\bCUPED\b|\bSRM\b|sample ratio mismatch|\beval gate"),
+    ("AI FinOps, Inference Serving & Quantization", r"\bPagedAttention\b|\bRadixAttention\b|\bFP8\b|\bNVFP4\b|Tokenomics|\bFinOps\b"),
+    ("RAG, Hybrid Search & Permissioned ACLs", r"\bZanzibar\b|\bOpenFGA\b|\bBM25\b|Reciprocal Rank Fusion|\bRRF\b"),
+    ("Durable Agents, Guardrails & Post-Training", r"durable\b[^.]{0,30}\bagent|Firecracker|\bDPO\b|\bGRPO\b|speculative safety"),
+    ("Storage Engines, MVCC & Online DDL", r"\bLSM-Tree\b|\bMVCC\b|\bAutovacuum\b|pg_repack|lock_timeout|CREATE INDEX CONCURRENTLY"),
+    ("Replication, Sharding, Hot Keys & Geo", r"Consistent Hash|Singleflight|XFetch|Dynamo Quorum|\bCRDT\b|Shuffle Sharding"),
+    ("Transactions, Raft Consensus, Outbox & Ledgers", r"Write Skew|Fencing Token|\bRaft\b|Transactional Outbox|Double-Entry"),
+    ("Kafka, Rate Limiters, IDs & Tail Latency", r"\bKRaft\b|KIP-848|Token Bucket|\bGCRA\b|UUIDv7|Snowflake|Tail at Scale"),
+    ("Classic System Design Blueprints (D31–39)", r"Flash-Sale|News Feed|Job Scheduler|ClickHouse|H3 Hexagon|FastCDC"),
+    ("Concurrency, PR Audits & Stripe Practicals", r"\bSKIP LOCKED\b|Reader-Writer|3\.14t|Bug Squash|Accept-Language"),
+    ("Production Debugging, OTel & Networking", r"Flamegraph|PgBouncer|\bndots\b|\bconntrack\b|\bQUIC\b|\bAnycast\b"),
+    ("API Craft, Testing, Chaos & Offline PWAs", r"\bRFC 9457\b|\bPact\b|Chaos Mesh|Core Web Vitals|\bOPFS\b"),
+    ("Security, Supply Chain, GDPR & SOC 2", r"\bSLSA\b|\bCycloneDX\b|\bSigstore\b|Crypto-Shredding|\bGDPR\b|\bSOC 2\b"),
+    ("EM Ops: Spans, DX Core 4, P&L, PIP & Layoffs", r"DX Core 4|60 / 20 / 20|Hero-Engineer|Skill vs\. Will|\bRIF\b|Task-Relevant Maturity"),
+    ("Stories, Comp, Hiring Loops & Full Mocks", r"\bS-C-A-R-R\b|16 Leadership Principles|Year 3–4|Calibration Mock"),
+    ("2027 Watch: Agent2Agent (A2A) & MCP Tasks/Skills", r"\bA2A\b|Agent2Agent|Agent Card|MCP Skills|tasks extension"),
+    ("2027 Watch: EU AI Act, ISO 42001, Shadow AI & ZDR", r"EU AI Act|ISO ?42001|NIST AI RMF|shadow AI|zero data retention|\bZDR\b"),
+    ("2027 Watch: OTel GenAI Semantic Conventions", r"gen_ai\.|GenAI semantic"),
+    ("2027 Watch: Async/Worktree Agents & Reasoning Budgets", r"\bworktree\b|background agent|thinking token|reasoning_effort|test-time compute"),
+    ("2027 Watch: Junior Ladder, Remote Teams & IDPs", r"career ladder|junior engineer|remote[- ]first|distributed team|proximity bias|Internal Developer Platform|Golden Path"),
+]
+
+
+def _clean_map_text(raw: str) -> str:
+    txt = htmllib.unescape(re.sub(r"<[^>]+>", " ", raw))
+    return re.sub(r"\s+", " ", txt).strip()
+
+
+def _shorten_label(text: str, max_len: int) -> str:
+    text = re.sub(r"^(?:Figure\s+\d+\.\d+\s*[—:\-–.]\s*|Day\s+\d+\s*[—:\-–]\s*)", "", text, flags=re.I).strip()
+    if len(text) <= max_len:
+        return text
+    cut = text[: max_len - 1].rsplit(" ", 1)[0]
+    return (cut if cut else text[: max_len - 1]).rstrip(",;:") + "…"
+
+
+def _extract_day_map_entry(path: str, stats: dict) -> dict:
+    raw = open(path, encoding="utf-8").read()
+    body = re.sub(r"<pre\b[\s\S]*?</pre>|<svg\b[\s\S]*?</svg>", " ", raw)
+
+    # Substantive H3 topics (strip numbering first so retention/reading filter catches all variants)
+    raw_h3 = [_clean_map_text(m.group(1)) for m in re.finditer(r"<h3\b[^>]*>([\s\S]*?)</h3>", body, re.I)]
+    topics = []
+    for h in raw_h3:
+        h = re.sub(r"^\d+\.\s*", "", h)
+        if re.search(r"^(?:Optional Further Reading|(?:Final\s+)?3-Minute Rapid Retention Check\b)", h, re.I):
+            continue
+        topics.append(_shorten_label(h, 24))
+
+    # Code listings from .code-caption, falling back to preceding header bars (Days 86-90)
+    code_labels = []
+    for m in re.finditer(r'<pre\b[^>]*class="[^"]*book-code', raw):
+        ctx = raw[max(0, m.start() - 420) : m.start()]
+        cap = re.findall(r'<p\b[^>]*class="[^"]*code-caption[^"]*"[^>]*>([\s\S]*?)</p>', ctx, re.I)
+        if cap:
+            lbl = _clean_map_text(cap[-1])
+        else:
+            spans = re.findall(r"<span\b[^>]*>([\s\S]*?)</span>", ctx[-320:], re.I)
+            lbl = _clean_map_text(spans[0]) if spans else ""
+        if lbl:
+            lbl = re.sub(r"^Listing\s+\d+\.\d+[a-z]?\s*[·—:\-–]\s*", "", lbl)
+            code_labels.append(_shorten_label(lbl, 28))
+
+    # Concise SVG titles from <svg><title>...</title>, falling back to <figcaption>
+    svgs = []
+    for m in re.finditer(r"<figure\b[\s\S]*?</figure>", raw, re.I):
+        fig = m.group(0)
+        tm = re.search(r"<title\b[^>]*>([\s\S]*?)</title>", fig, re.I)
+        cm = re.search(r"<figcaption\b[^>]*>([\s\S]*?)</figcaption>", fig, re.I)
+        txt = _clean_map_text(tm.group(1)) if tm else (_clean_map_text(cm.group(1)) if cm else "")
+        if txt:
+            svgs.append(_shorten_label(txt, 17))
+
+    return {
+        **stats,
+        "plain": _clean_map_text(raw),
+        "topics": topics,
+        "codes": code_labels,
+        "svgs": svgs,
+    }
+
+
+def sync_topic_map() -> None:
+    files = sorted(glob.glob(os.path.join(PARTS_DIR, "day-*.html")))
+    entries = [_extract_day_map_entry(p, parse_chapter_stats(p)) for p in files]
+    by_day = {e["day"]: e for e in entries}
+    tot_w = sum(e["words"] for e in entries)
+    tot_c = sum(e["code_lines"] for e in entries)
+    tot_svg_cnt = sum(e["svgs"] for e in (parse_chapter_stats(p) for p in files))
+    today = dt.date.today().isoformat()
+
+    lines = [
+        "# Playbook27 — Single-File 90-Day Topic & Concept Map",
+        "",
+        "> Auto-generated from `parts/day-01.html` … `parts/day-90.html` via `python3 scripts/weekly_refresh.py --sync-topic-map` (also runs on `--sync-roadmap`). Read this file first instead of parsing 90 HTML files individually.",
+        "",
+        f"**Edition:** `90/90` chapters · `~{tot_w:,}` prose words · `{tot_c:,}` code lines · `{tot_svg_cnt}` SVGs · Synced `{today}` · [Live eBook]({LIVE_BASE}/)",
+        "",
+        "## 1. Part Overview",
+        "",
+        "| Part | Days | Theme | Chapters | Prose Words |",
+        "| :--- | :--- | :--- | :---: | :---: |",
+    ]
+    for pnum, roman, start, end, theme in PART_META:
+        p_entries = [by_day[d] for d in range(start, end + 1) if d in by_day]
+        pw = sum(e["words"] for e in p_entries)
+        lines.append(f"| **Part {roman}** | D{start:02d}–D{end:02d} | {theme} | {len(p_entries)}/10 | {pw:,} |")
+
+    lines.extend(["", "## 2. Cross-Topic Reverse Index (Coverage & 2027 Watchlist)", "", "| Domain / Signal | Days Found |", "| :--- | :--- |"])
+    for label, pat in TOPIC_INDEX_PATTERNS:
+        rx = re.compile(pat, re.I)
+        hits = [f"D{e['day']:02d}" for e in entries if rx.search(e["plain"])]
+        hit_str = ", ".join(hits) if hits else "— *(0 days — potential 2027 gap)*"
+        lines.append(f"| **{label}** | {hit_str} |")
+
+    lines.extend(["", "## 3. Complete 90-Day Chapter Index (links → `parts/day-NN.html`)"])
+    for pnum, roman, start, end, theme in PART_META:
+        lines.extend(["", f"### Part {roman} · {theme} (Days {start}–{end})"])
+        for d in range(start, end + 1):
+            e = by_day.get(d)
+            if not e:
+                continue
+            short_time = re.sub(r"\s*\([^)]*\)", "", e["time"]).strip()
+            topics_str = "; ".join(e["topics"]) if e["topics"] else "—"
+            code_str = "; ".join(e["codes"]) if e["codes"] else "—"
+            svg_str = "; ".join(e["svgs"]) if e["svgs"] else "—"
+            lines.append(
+                f"- **[Day {d:02d}](./parts/day-{d:02d}.html)** (`{e['words']:,}w` · `{short_time}`): {_shorten_label(e['title'], 58)}  \n"
+                f"  *Topics:* {topics_str}  \n"
+                f"  *Code:* {code_str}  \n"
+                f"  *SVGs:* {svg_str}"
+            )
+
+    content = "\n".join(lines) + "\n"
+    open(TOPIC_MAP_PATH, "w", encoding="utf-8").write(content)
+    print(f"Synced TOPIC_MAP.md ({len(entries)} chapters, {len(lines)} lines, {len(content.encode('utf-8')):,} bytes).")
 
 
 def fetch_json(url: str):
@@ -609,17 +754,20 @@ def scrape_market() -> None:
 def main() -> int:
     ap = argparse.ArgumentParser(description="Playbook27 Weekly Refresh & Audit Tool")
     ap.add_argument("--audit", action="store_true", help="Run full 90-day quality, SVG, AST, and zero-CDN audit")
-    ap.add_argument("--sync-roadmap", action="store_true", help="Regenerate ROADMAP.md with live links & honest study times")
+    ap.add_argument("--sync-roadmap", action="store_true", help="Regenerate ROADMAP.md and TOPIC_MAP.md with live links & study times")
+    ap.add_argument("--sync-topic-map", action="store_true", help="Regenerate TOPIC_MAP.md only (90-day topic & concept index)")
     ap.add_argument("--scrape-market", action="store_true", help="Pull fresh US EM market snapshot from public ATS APIs")
     args = ap.parse_args()
 
-    if not (args.audit or args.sync_roadmap or args.scrape_market):
+    if not (args.audit or args.sync_roadmap or args.sync_topic_map or args.scrape_market):
         ap.print_help()
         return 0
 
     code = 0
     if args.sync_roadmap:
         sync_roadmap()
+    elif args.sync_topic_map:
+        sync_topic_map()
     if args.audit:
         code = run_audit()
     if args.scrape_market:

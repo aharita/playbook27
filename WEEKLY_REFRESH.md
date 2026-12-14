@@ -21,7 +21,7 @@ This document replaces the legacy `PROJECT_CONTEXT_AND_PROMPT.md` as the single 
 ### Where Content Lives (Guides vs. Material)
 
 - **The chapter HTMLs are the only home of study material.** They are what gets built, cached, and read. Facts, numbers, diagrams, and cross-references are written and corrected there.
-- **The Markdown files are guides, not copies.** `WEEKLY_REFRESH.md` holds the rules and lessons below, `MARKET_PULSE.md` holds the refreshed market data and its chapter map, and `ROADMAP.md` is generated from the HTMLs by `--sync-roadmap`. Never edit `ROADMAP.md` by hand; change the chapter or the generator in `scripts/weekly_refresh.py`.
+- **The Markdown files are guides, not copies.** `WEEKLY_REFRESH.md` holds the rules and lessons below, `MARKET_PULSE.md` holds the refreshed market data and its chapter map, and both `ROADMAP.md` and `TOPIC_MAP.md` are generated from the HTMLs by `--sync-roadmap` (or `--sync-topic-map` for `TOPIC_MAP.md` alone). Never edit `ROADMAP.md` or `TOPIC_MAP.md` by hand; change the chapter or the generator in `scripts/weekly_refresh.py`, and read `TOPIC_MAP.md` first as the single-file index before auditing topics across chapters.
 
 ### Lessons From Past Audits (Manual Checks the Gates Cannot Automate)
 
