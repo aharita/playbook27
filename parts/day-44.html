@@ -467,6 +467,14 @@ def estimate_serving_envelope(spec: ModelHardwareSpec, avg_ctx_tokens: int) -&gt
           Admission control protects those numbers. The engine cannot know how long an output will be, so KV memory can run out mid-generation. The vLLM paper describes two ways to recover: swap a sequence's blocks to CPU memory, or drop them and recompute later. Both stall the affected stream, so the better design keeps it rare. Reserve KV blocks for each request's remaining <code class="inline-code">max_tokens</code>, stop admitting when the reservation passes a watermark such as 85%, and return 429 with a retry hint instead of accepting work that will be preempted. A queued request that waits two seconds is better than twenty running requests that all freeze.
         </p>
 
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Test-Time Compute on the GPU Fleet: Long-Deliberation KV-Cache Residency</h4>
+        <p>
+          Reasoning models flip fleet bottlenecks even further toward <strong class="text-[var(--foreground)]">decode memory-bandwidth and KV-cache capacity</strong>. When a single prompt triggers 8,000 to 25,000 hidden thinking tokens before generating the answer, each active sequence occupies gigabytes of KV state for tens of seconds, sharply shrinking maximum concurrent batch size per GPU.
+        </p>
+        <p>
+          At cluster scale, teams absorb test-time compute in three ways: aggressively isolating long-decode reasoning traffic onto dedicated decode pools via prefill/decode disaggregation so short interactive chats never queue behind 45-second deliberations; cutting KV footprint in half with <strong class="text-[var(--foreground)]">FP8/NVFP4 KV-cache quantization</strong>; and self-hosting open-weight distilled reasoning checkpoints (R1-distill / QwQ variants) on reserved GPUs with strict token caps (Day 6).
+        </p>
+
     </div>
   </section>
 

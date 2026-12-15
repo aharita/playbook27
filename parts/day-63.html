@@ -446,6 +446,14 @@ spec:
         <p>Some trace viewers shift such children to fit inside their parents and mark the adjustment. Read it as a display correction, and do not compute network latency from the difference between a client span's end and a server span's start unless you know the skew is smaller than the number you are trying to measure. The safe measurement is the difference of two durations taken on single hosts: client-side duration minus server-side duration is the time spent in the network and in queues between them, whatever the clocks say.
         </p>
 
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Debugging Agentic Waterfalls With <code class="inline-code">gen_ai.*</code> Spans</h4>
+        <p>
+          When debugging multi-step AI workflows, standard HTTP traces blur into opaque wait time unless instrumented with <strong class="text-[var(--foreground)]">OpenTelemetry GenAI Semantic Conventions</strong> (<code class="inline-code">gen_ai.*</code>, introduced on Day 7). A parent <code class="inline-code">invoke_agent</code> span identified by <code class="inline-code">gen_ai.agent.name</code> nests sequential <code class="inline-code">chat</code> spans, embedding lookups, and <code class="inline-code">execute_tool</code> (or MCP) spans on one waterfall.
+        </p>
+        <p>
+          That parent-child hierarchy immediately exposes agentic failure signatures that aggregate metrics hide: repeating <code class="inline-code">execute_tool</code> calls flagging a doom loop, climbing <code class="inline-code">gen_ai.usage.input_tokens</code> per step revealing context bloat, or a single third-party MCP server holding tail latency open—while keeping raw prompt/completion content strictly opt-in for privacy.
+        </p>
+
     </div>
   </section>
 

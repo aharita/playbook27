@@ -460,6 +460,17 @@ export async function autonomousAgentWorkflow(task: AgentTask): Promise&lt;Agent
           Workflows that wait days for approval will be replayed by a newer version of your code. If the new code issues different commands for the same history, replay fails. Two practices make deploys safe. Guard behavioural changes with the SDK's versioning call, so executions that started on the old path stay on it. And keep a set of recorded histories from production and replay them against every build in CI; a determinism error then appears as a failed test and not as thousands of stuck workflows. Scale the worker fleet on schedule-to-start latency, the time tasks wait for a worker, since CPU on workers that mostly wait on activities says little.
         </p>
 
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Multi-Agent Interoperability (A2A) &amp; Cross-Agent Privilege Attenuation</h4>
+        <p>
+          Inside one codebase, Temporal orchestrates local activities and sandboxed MCP tools cleanly. Across team or vendor boundaries—say a coding orchestrator delegating release verification to an independent QA agent running on another cluster—forwarding raw internal prompts or proprietary memory is unacceptable. The Linux Foundation's <strong class="text-[var(--foreground)]">Agent2Agent (A2A) protocol</strong> solves this horizontal handoff: remote agents publish a machine-readable <strong class="text-[var(--foreground)]">Agent Card</strong> advertising capabilities, accepted modalities, and auth schemes, then run opaque asynchronous tasks via streaming or webhook callbacks bridged directly into Temporal signals.
+        </p>
+        <p>
+          The primary security failure in multi-agent graphs is <strong class="text-[var(--foreground)]">chained confused-deputy escalation</strong>. If Supervisor Agent holds broad production write credentials and forwards its caller's ambient OAuth token to Subagent B, a single indirect prompt injection inside Subagent B's context inherits Supervisor's full blast radius.
+        </p>
+        <p>
+          Enforce strict <strong class="text-[var(--foreground)]">privilege attenuation on every delegation hop</strong>: before emitting an A2A request or spawning a child workflow, mint a short-lived, audience-restricted sub-token scoped strictly to the intersection of the human caller's permissions and the delegate task's minimum allowlist, alongside explicit step and spend caps.
+        </p>
+
     </div>
   </section>
 

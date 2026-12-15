@@ -306,6 +306,51 @@ export function estimateCallCostUsd(
       <p>
         Take a coding assistant sold at $40 per seat per month. Suppose an active developer's sessions add up to 2 million input tokens and 60,000 output tokens per working day, or 42 million and 1.26 million over a 21-day month. At frontier rates with no caching, that is 42 × $3 + 1.26 × $15 = $145 per seat, more than three times the price. With 90% of input served from cache it is 4.2 × $3 + 37.8 × $0.30 + $18.90 = $43, which is still a negative margin. Reaching a healthy margin takes all the levers together: routing most turns to a cheaper tier, trimming context, and a usage cap on the plan. This arithmetic is the reason AI products have fair-use limits, and being able to do it on a whiteboard is what "accountable for unit economics" means in an EM interview.
       </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Test-Time Compute Economics: Hidden Thinking Tokens &amp; Adaptive Reasoning Routing</h4>
+      <p>
+        Test-time scaling changed inference P&amp;L in 2026–2027. Reasoning models spend internal <strong class="text-[var(--foreground)]">thinking tokens</strong> planning, verifying, and backtracking before emitting a reply—and providers bill those hidden tokens at expensive output rates. A simple classification or formatting prompt sent with maximum reasoning left on can burn 10× to 100× more output tokens than the user ever sees.
+      </p>
+      <p>
+        Disciplined AI teams therefore separate workloads into <strong class="text-[var(--foreground)]">Use, Maybe, and Avoid</strong> reasoning buckets and run a three-tier adaptive router instead of sending every call to System 2 deliberation. Simple extraction and routing hit fast direct models; ambiguous multi-file debugging uses capped <code class="inline-code">reasoning_effort</code> budgets; only high-leverage planning or mathematical verification unlocks deep reasoning—cutting total inference spend 60%–85% at ~95% baseline quality while pairing multi-minute reasoning jobs with async callbacks rather than open chat sockets.
+      </p>
+    </div>
+
+    <div tabindex="0" role="region" aria-labelledby="t06-ttc-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t06-ttc-cap">Three-Tier Adaptive Test-Time Compute Routing &amp; Reasoning Workload Taxonomy</caption>
+        <thead>
+          <tr>
+            <th scope="col">Routing Tier</th>
+            <th scope="col">Typical Workloads (Use / Maybe / Avoid)</th>
+            <th scope="col">Reasoning Budget</th>
+            <th scope="col">Cost &amp; Latency Impact</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Tier 1 · Fast Direct (System 1)</th>
+            <td data-label="Typical Workloads (Use / Maybe / Avoid)"><em>Avoid reasoning:</em> intent triage, JSON formatting, simple RAG lookups</td>
+            <td data-label="Reasoning Budget">Off / 0 thinking tokens</td>
+            <td data-label="Cost &amp; Latency Impact">Baseline 1× cost; &lt;300ms TTFT</td>
+          </tr>
+          <tr>
+            <th scope="row">Tier 2 · Capped Adaptive</th>
+            <td data-label="Typical Workloads (Use / Maybe / Avoid)"><em>Maybe:</em> multi-turn code edits, PR bug triage, test synthesis</td>
+            <td data-label="Reasoning Budget">Moderate <code class="inline-code">reasoning_effort</code> + hard cap</td>
+            <td data-label="Cost &amp; Latency Impact">~3×–8× tokens; cuts waste vs. max effort</td>
+          </tr>
+          <tr>
+            <th scope="row">Tier 3 · Deep Frontier Reasoning</th>
+            <td data-label="Typical Workloads (Use / Maybe / Avoid)"><em>Use:</em> multi-service RFCs, hard root-cause hunts, invariant proofs</td>
+            <td data-label="Reasoning Budget">High budget + async job / webhook UX</td>
+            <td data-label="Cost &amp; Latency Impact">10×–100× tokens; reserved for ~10%–15% of traffic</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="measure space-y-3 text-[var(--muted-foreground)]">
       <p>
         The metric to bring to a review is therefore <strong class="text-[var(--foreground)]">cost per unit of value</strong>: dollars per reviewed pull request, per resolved ticket, per active seat. Track it weekly, alongside the share of spend by tier. A total bill that rises while cost per unit falls is healthy growth. A total that is flat while cost per unit rises means usage is dropping and something is wasting tokens.
       </p>

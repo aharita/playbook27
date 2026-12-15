@@ -599,6 +599,48 @@ export function createReadSymbolTool(repoRoot: string, maxCalls = 3) {
       <p>
         <strong class="text-[var(--foreground)]">Tool Ergonomics — Why Actionable Errors Cut Agent Retries by 60%.</strong> Poorly designed MCP tools return cryptic failures like <code class="inline-code">Error 400: Invalid input</code>, causing agents to guess wildly for five consecutive turns and burn tokens. Design every tool error as a <strong class="text-[var(--foreground)]">structured self-healing hint</strong>: return <em>what failed</em>, <em>the exact valid bounds/enum</em>, and <em>whether retrying is allowed</em> (e.g., <code class="inline-code">{"error": "radius_lines=250 exceeds maximum 60. Retry with radius_lines between 10 and 60, or pass a narrower line_number."}</code>). And mark security denials (<code class="inline-code">Access denied: .env blocked</code>) as non-retryable so the agent immediately moves on instead of probing ten alternate paths.
       </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">MCP 2026-07-28 Extensions (Tasks &amp; Skills) and the 3-Layer Agent Stack (<code class="inline-code">AGENTS.md</code> + MCP + A2A)</h4>
+      <p>
+        Beyond stateless request/response tools, the <code class="inline-code">2026-07-28</code> MCP specification standardizes three production extensions: <strong class="text-[var(--foreground)]">Tasks</strong> for long-running asynchronous operations (returning a handle that clients poll or await instead of pinning HTTP connections), <strong class="text-[var(--foreground)]">Elicitation</strong> for mid-execution human approvals, and <strong class="text-[var(--foreground)]">Skills</strong> so servers can ship vetted operating procedures alongside raw tool schemas.
+      </p>
+      <p>
+        Across multi-agent enterprise systems, engineers separate three complementary protocol layers rather than overloading MCP with everything: <code class="inline-code">AGENTS.md</code> governs local repo behavior, MCP connects an agent vertically to tools and data sources, and the Linux Foundation's <strong class="text-[var(--foreground)]">Agent2Agent (A2A) Protocol</strong> handles horizontal delegation between autonomous remote peer agents via standardized <strong class="text-[var(--foreground)]">Agent Cards</strong> and opaque async tasks (explored at scale on Day 43).
+      </p>
+    </div>
+
+    <div tabindex="0" role="region" aria-labelledby="t04-stack-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t04-stack-cap">Comparison of the Three 2027 Agent Interoperability Layers: AGENTS.md, MCP, and A2A</caption>
+        <thead>
+          <tr>
+            <th scope="col">Standard</th>
+            <th scope="col">Layer &amp; Scope</th>
+            <th scope="col">Primary Mechanism</th>
+            <th scope="col">Key Security &amp; Ops Boundary</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row"><code class="inline-code">AGENTS.md</code></th>
+            <td data-label="Layer &amp; Scope">Repository / Static</td>
+            <td data-label="Primary Mechanism">Hierarchical Markdown rules, build/test commands &amp; safety bans</td>
+            <td data-label="Key Security &amp; Ops Boundary">Advisory guidance only; must be enforced by CI &amp; branch protections</td>
+          </tr>
+          <tr>
+            <th scope="row">MCP (<code class="inline-code">2026-07-28</code>)</th>
+            <td data-label="Layer &amp; Scope">Vertical / Agent-to-Tool</td>
+            <td data-label="Primary Mechanism">Stateless <code class="inline-code">tools/call</code>, async Tasks extension, Elicitation &amp; MCP Skills</td>
+            <td data-label="Key Security &amp; Ops Boundary">OAuth 2.1 down-scoped tokens, sandboxed execution, canonicalized paths</td>
+          </tr>
+          <tr>
+            <th scope="row">A2A Protocol</th>
+            <td data-label="Layer &amp; Scope">Horizontal / Agent-to-Agent</td>
+            <td data-label="Primary Mechanism"><code class="inline-code">Agent Card</code> capability discovery + opaque async task delegation</td>
+            <td data-label="Key Security &amp; Ops Boundary">Private prompts/memory stay hidden; strict cross-agent token attenuation</td>
+          </tr>
+        </tbody>
+      </table>
     </div>
   </section>
 

@@ -554,6 +554,51 @@ export function verifyGroundedFindings(
     </div>
 
     <div class="measure space-y-3 text-[var(--muted-foreground)] pt-2">
+      <h4 class="font-bold text-base text-[var(--foreground)]">OpenTelemetry GenAI Semantic Conventions (<code class="inline-code">gen_ai.*</code>)</h4>
+      <p>
+        Instrumenting LLM and multi-step agent stacks with ad-hoc log fields locks dashboards to one SDK vendor. Instead, standardize every model, embedding, and tool call around the <strong class="text-[var(--foreground)]">OpenTelemetry GenAI Semantic Conventions</strong> (<code class="inline-code">gen_ai.*</code>), natively supported across Datadog, Grafana Tempo, Honeycomb, and MLflow.
+      </p>
+      <p>
+        Notice OTel's strict privacy-by-default rule: spans record structural metadata, timings, error types, and token counters out of the box, while full prompt and completion text must remain <strong class="text-[var(--foreground)]">opt-in</strong> (off in production unless explicitly enabled with scrubbing). Because <code class="inline-code">gen_ai.*</code> conventions live in the Development stability tier (only core attributes like <code class="inline-code">error.type</code> are Stable), pin telemetry library versions in production.
+      </p>
+    </div>
+
+    <div tabindex="0" role="region" aria-labelledby="t07-genai-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t07-genai-cap">Table 7.3b. Standard OpenTelemetry <code class="inline-code">gen_ai.*</code> Attributes for LLM &amp; Agent Traces.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Attribute / Span</th>
+            <th scope="col">Example Values</th>
+            <th scope="col">What It Solves at 3 AM</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row"><code class="inline-code">gen_ai.operation.name</code></th>
+            <td data-label="Example Values"><code class="inline-code">chat</code>, <code class="inline-code">embeddings</code>, <code class="inline-code">invoke_agent</code>, <code class="inline-code">execute_tool</code></td>
+            <td data-label="What It Solves at 3 AM">Separates LLM latency from RAG retrieval and MCP tool execution in waterfalls</td>
+          </tr>
+          <tr>
+            <th scope="row"><code class="inline-code">gen_ai.provider.name</code></th>
+            <td data-label="Example Values"><code class="inline-code">anthropic</code>, <code class="inline-code">openai</code>, <code class="inline-code">vertex_ai</code>, <code class="inline-code">bedrock</code></td>
+            <td data-label="What It Solves at 3 AM">Correlates error-rate or TTFT spikes to a single upstream vendor region</td>
+          </tr>
+          <tr>
+            <th scope="row"><code class="inline-code">gen_ai.usage.*_tokens</code></th>
+            <td data-label="Example Values"><code class="inline-code">gen_ai.usage.input_tokens</code>, <code class="inline-code">output_tokens</code></td>
+            <td data-label="What It Solves at 3 AM">Cross-vendor cost attribution &amp; spotting runaway agent token loops</td>
+          </tr>
+          <tr>
+            <th scope="row"><code class="inline-code">gen_ai.agent.name</code></th>
+            <td data-label="Example Values"><code class="inline-code">pr-guard-triage</code>, <code class="inline-code">invoice-verifier</code></td>
+            <td data-label="What It Solves at 3 AM">Pinpoints which autonomous sub-agent stalled or triggered infinite retries</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="measure space-y-3 text-[var(--muted-foreground)] pt-2">
       <h4 class="font-bold text-base text-[var(--foreground)]">High-Scale On-Call Hygiene &amp; Structured Incident Command (IC / Comms / Scribe)</h4>
       <p>
         Great alerts are wasted if the moment a Sev-1 page fires at 3 AM, twelve engineers pile into one Slack channel talking over one another while nobody updates enterprise customers or tracks which rollback commands already ran. Google (IMAG), Meta, and Stripe run active high-severity incidents using a strict <strong class="text-[var(--foreground)]">Incident Command System (ICS)</strong> with four decoupled roles:

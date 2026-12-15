@@ -1,34 +1,34 @@
 # Playbook27 — Live Market Pulse & 2026–2027 Interview Loop Matrix
 
-**Last Refreshed:** `2026-12-05`  
+**Last Refreshed:** `2026-12-14`  
 **Refresh Cadence:** Weekly (see [WEEKLY_REFRESH.md](./WEEKLY_REFRESH.md) and `python3 scripts/weekly_refresh.py --scrape-market`)  
 **Scope:** Public, anonymized US Engineering Manager & Staff SWE market benchmarks from live ATS job boards (Greenhouse, Ashby, Lever) and official company career pages.
 
 ---
 
-## 1. Empirical Skill Demand (`n = 195` Live US Engineering-Management Postings Across 44 Companies)
+## 1. Empirical Skill Demand (`n = 177` Live US Engineering-Management Postings Across 41 Companies)
 
 | Requirement / Signal | Postings | Share | Playbook27 Chapters |
 |---|---:|---:|---|
-| **Hiring & talent calibration** | 176 | **90.3%** | Day 84 |
-| **AI / LLM fluency or delivery** | 165 | **84.6%** | Parts I & V (Days 1–9, 41–50) |
-| **Performance mgmt & coaching** | 154 | **79.0%** | Days 71, 74–75, 80, 82 |
-| **System design & architecture** | 135 | **69.2%** | Parts II–V (Days 11–50) |
-| **Hands-on / coding credibility** | 104 | **53.3%** | Part VI + Daily Coding Blocks |
-| **Cross-functional alignment** | 89 | **45.6%** | Days 73, 76–78 |
-| **On-call / incident command** | 82 | **42.1%** | Days 7, 9, 18, 61–63, 66, 70, 89 |
-| **AI tools in engineering workflow** | 72 | **36.9%** | Days 2, 8, 58, 72 |
-| **Compliance / SOC 2** | 59 | **30.3%** | Days 4, 19, 47, 53, 67 |
-| **Payments / FinTech** | 57 | **29.2%** | Days 26, 34, 52, 56, 89 |
-| **Remote-eligible** | 57 | **29.2%** | Days 1, 85–86 |
-| **Python** | 33 | **16.9%** | Universal Coding Track (Days 1–90) |
-| **Go** | 23 | **11.8%** | Part VI Concurrency (Days 54–55) |
-| **TypeScript / React** | 22 / 19 | **11.3% / 9.7%** | Days 14, 24, 68 |
-| **Manages other managers** | 12 | **6.2%** | M2 / Director Track only (Day 71) |
-| **Engineering metrics / DORA** | 3 | **1.5%** | Days 2, 72 |
+| **Hiring & talent calibration** | 164 | **92.7%** | Day 84 |
+| **AI / LLM fluency or delivery** | 149 | **84.2%** | Parts I & V (Days 1–9, 41–50) |
+| **Performance mgmt & coaching** | 139 | **78.5%** | Days 71, 74–75, 80, 82 |
+| **System design & architecture** | 121 | **68.4%** | Parts II–V (Days 11–50) |
+| **Hands-on / coding credibility** | 96 | **54.2%** | Part VI + Daily Coding Blocks |
+| **Cross-functional alignment** | 77 | **43.5%** | Days 73, 76–78 |
+| **On-call / incident command** | 76 | **42.9%** | Days 7, 9, 18, 61–63, 66, 70, 89 |
+| **AI tools in engineering workflow** | 66 | **37.3%** | Days 2, 8, 58, 72 |
+| **Payments / FinTech** | 60 | **33.9%** | Days 26, 34, 52, 56, 89 |
+| **Compliance / SOC 2** | 55 | **31.1%** | Days 4, 19, 47, 53, 67 |
+| **Remote-eligible** | 44 | **24.9%** | Days 1, 71, 85–86 |
+| **Python** | 34 | **19.2%** | Universal Coding Track (Days 1–90) |
+| **Go** | 25 | **14.1%** | Part VI Concurrency (Days 54–55) |
+| **TypeScript / React** | 21 / 14 | **11.9% / 7.9%** | Days 14, 24, 68 |
+| **Manages other managers** | 9 | **5.1%** | M2 / Director Track only (Day 71) |
+| **Engineering metrics / DORA** | 2 | **1.1%** | Days 2, 72 |
 
-- **Modal People-Management Tenure:** `2–3 years` (`64 / 113` postings specifying tenure).
-- **Disclosed US Base Salary Median (`n = 161` postings, base pay only before bonus & equity):** **`$248,000` (low) – `$325,000` (high)**.
+- **Modal People-Management Tenure:** `2–3 years` (`60 / 107` postings specifying tenure).
+- **Disclosed US Base Salary Median (`n = 151` postings, base pay only before bonus & equity):** **`$239,000` (low) – `$325,000` (high)**.
 - **How to read this:** a share is the fraction of postings whose text mentions the signal, after dropping legal, pay and benefits boilerplate. The patterns are `MARKET_SIGNALS` in `scripts/weekly_refresh.py`. A mention is not a hard requirement, so chapters quote these rounded ("about 85%").
 
 ---
@@ -57,5 +57,6 @@ Work mode, AI policy and pay come from official career pages and live postings. 
 
 | Date | What Changed | Playbook27 Chapters Updated |
 |---|---|---|
+| `2026-12-14` | Refreshed live ATS pulse (`n = 177` US EM postings across 41 companies; modal `2–3 yr` tenure; `$239k–$325k` median disclosed US base; 24.9% remote-eligible) and closed all 6 2027 topic-review gaps (`A2A`/MCP `Tasks` & `Skills`, EU AI Act `Art. 50` + `Dec 2, 2027` Annex III / ISO 42001 / `ZDR`, OTel `gen_ai.*`, async `git worktree` coding fleets + merge queues, test-time compute economics, and Part VIII remote / junior-ladder / IDP playbooks). | Days 2, 4, 6, 7, 8, 19, 42, 43, 44, 47, 58, 63, 67, 71, 74, 76, 83, 84 + `TOPIC_MAP.md` + `ROADMAP.md` |
 | `2026-12-05` | Scraper rebuilt and its method pinned (`MARKET_SIGNALS`): dead boards removed, structured pay fields used, non-US and non-software roles excluded. Section 1 re-run on 195 postings; shares are **not comparable** with the `2026-12-02` row (Go was over-counted at 37.4%, managing managers under-counted at 0.6%). Section 2 re-verified on official pages: Amazon and Google publish no AI-in-interview rule, Shopify's "Destination 90", "Craft Assessment" and "30-day loop" could not be confirmed and were removed, Microsoft bands split by level. | Days 1, 86, 89 (numbers now quoted rounded) |
 | `2026-12-02` | Initial baseline from 171 live US EM postings (46 companies) + official career-page audit (Meta CoderPad Mermaid+AI design, Anthropic official no-AI live policy, Shopify Remote-Americas IDE+AI loop, Amazon 5×55m + 2d writing assessment, Microsoft 3d/wk office, Toast strict no-AI rule, US base bands). | Days 1, 8, 86, 87, 89 + `ROADMAP.md` honest study times |

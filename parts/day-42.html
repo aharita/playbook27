@@ -416,6 +416,13 @@
           The prompt side is an estimate until the provider reports usage. Bytes divided by 3.5 is fast and can be wrong by tens of percent for code, non-Latin scripts and tool definitions; images and documents are counted by rules of their own. Estimate on the high side, because the true-up refunds the difference within seconds, and record estimate against actual per model so that the factor can be corrected. A request that fails before any stream opens has consumed nothing, which is why the listing starts usage at zero and adds the prompt estimate only once a stream exists.
         </p>
 
+        <p>
+          <strong class="text-[var(--foreground)]">Reasoning-Token Reserve Caps &amp; Async UX.</strong> For reasoning models that emit hidden thinking tokens billed as output, a single unbudgeted request can generate 20,000+ internal deliberation tokens before emitting a single visible word to the user. Always bind <code class="inline-code">reasoning_effort</code> and explicit output/thinking-token ceilings per tenant tier before pre-reserving funds so two-phase limits cannot overflow while a model deliberates.
+        </p>
+        <p>
+          Likewise, never pin synchronous HTTP or SSE connections for deep research passes exceeding ~30–60 seconds: route high-effort requests onto a background job queue with a status URL, resumable events, or webhook callback (matching the asynchronous workflow pattern on Day 43).
+        </p>
+
       <h4 class="font-bold text-[var(--foreground)] text-lg">A Streaming Proxy Is Not a Request Proxy</h4>
         <p>
           Four behaviours separate a correct streaming gateway from a reverse proxy with a long timeout. <strong class="text-[var(--foreground)]">No buffering:</strong> response buffering is disabled at every hop, or tokens arrive in bursts and time to first token is meaningless. <strong class="text-[var(--foreground)]">Keep-alives:</strong> a model that thinks for 40 seconds sends nothing, and load balancers close idle connections, so the gateway emits comment frames on a timer. <strong class="text-[var(--foreground)]">Backpressure:</strong> if the client reads slowly, the gateway must stop reading from upstream at a bounded buffer and, past a limit, abort; the provider keeps generating and billing whether or not anyone is reading. <strong class="text-[var(--foreground)]">Abort accounting:</strong> when the client disconnects, the upstream call is cancelled, the final usage frame never arrives, and the settlement uses the tokens counted from the deltas seen so far, which is why the listing keeps a running count.
@@ -491,6 +498,14 @@
       <h4 class="font-bold text-[var(--foreground)] text-lg">Keys and Logs</h4>
         <p>
           Applications hold virtual keys that only the gateway accepts; the provider credentials exist in one place, are rotated there, and never appear in an application's configuration. Prompts and completions are the most sensitive data the gateway touches, so the default log record holds metadata only (sizes, timings, token counts, hashes), with full bodies kept by per-tenant opt-in, for a short period, after redaction. An exact-match cache stores completions, so it inherits the same rules: it is partitioned by tenant, it expires, and it is purged when a tenant asks for deletion.
+        </p>
+
+      <h4 class="font-bold text-[var(--foreground)] text-lg">Vendor-Neutral Gateway Tracing With <code class="inline-code">gen_ai.*</code></h4>
+        <p>
+          Because the gateway already sits in front of Anthropic, OpenAI, Vertex, and self-hosted vLLM endpoints, it is the cleanest single place to stamp <strong class="text-[var(--foreground)]">OpenTelemetry GenAI Semantic Conventions</strong> (<code class="inline-code">gen_ai.operation.name</code>, <code class="inline-code">gen_ai.provider.name</code>, <code class="inline-code">gen_ai.usage.input_tokens</code>, <code class="inline-code">gen_ai.usage.output_tokens</code>) plus prompt-cache hit counters onto every span.
+        </p>
+        <p>
+          Emitting standardized <code class="inline-code">gen_ai.*</code> telemetry keeps cost-per-tenant, TTFT, and failover dashboards portable across Grafana Tempo, Datadog, or Honeycomb with zero vendor lock-in while preserving strict opt-in prompt redaction (cross-ref Days 7 and 63).
         </p>
 
     </div>

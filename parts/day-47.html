@@ -459,6 +459,51 @@ export async function guardedLlmCall(
           Compliance needs a record of every decision, and a log of raw prompts would be a new store of the very data the proxy exists to protect. Log what was decided, not what was said: request and tenant IDs, which detectors fired, entity types and counts, the verdict and its score, the classifier and policy versions, and the latency of each tier. When a value must be correlated across requests, such as one leaked key pasted repeatedly, store a keyed hash (an HMAC with a per-tenant secret), which supports equality checks and cannot be reversed or compared across tenants. Sampled raw content for classifier evaluation is a separate store with its own retention and access rules.
         </p>
 
+      <h4 class="font-bold text-[var(--foreground)] text-lg">EU AI Act Deadlines (Art. 50 &amp; Dec 2, 2027 Annex III) and Zero Data Retention (ZDR)</h4>
+        <p>
+          For engineering leads shipping AI into regulated workflows in 2027, compliance is architecture rather than legal paperwork. Under the <strong class="text-[var(--foreground)]">EU AI Act</strong>, general-purpose model rules and <strong class="text-[var(--foreground)]">Article 50</strong> transparency obligations—disclosing AI interactions and embedding machine-readable synthetic-content metadata—are already active as of August 2026. Under the EU's Digital Omnibus schedule, stand-alone <strong class="text-[var(--foreground)]">Annex III high-risk systems</strong> (including recruiting/CV screening, credit scoring, and critical infrastructure) face their hard compliance deadline on <strong class="text-[var(--foreground)]">December 2, 2027</strong>.
+        </p>
+        <p>
+          Meeting Annex III requires building native auditability into the request path early: <strong class="text-[var(--foreground)]">Article 12</strong> mandates automatic event logging (traceable across prompts/hashes, retrieved RAG document IDs, model versions, and confidence scores retained for at least 6 months), <strong class="text-[var(--foreground)]">Article 14</strong> requires human-in-the-loop stop-gates and override UIs rather than silent autonomy, and <strong class="text-[var(--foreground)]">Article 10</strong> demands versioned data-lineage and bias checks in CI.
+        </p>
+        <p>
+          Just as critical is defeating <strong class="text-[var(--foreground)]">Shadow AI</strong>: if engineers paste production stack traces or customer records into unapproved web tools, guardrail architecture is bypassed completely. Eliminate Shadow AI with both carrot and gate—provide fast enterprise gateway endpoints backed by contractual <strong class="text-[var(--foreground)]">Zero Data Retention (ZDR)</strong> (guaranteeing upstream model vendors neither log prompts nor train on traffic) while blocking unapproved consumer LLM domains at egress.
+        </p>
+
+    </div>
+    <div tabindex="0" role="region" aria-labelledby="t47-euai-cap" class="table-wrapper">
+      <table class="book-table">
+        <caption id="t47-euai-cap">EU AI Act &amp; Enterprise ZDR Engineering Controls Reference</caption>
+        <thead>
+          <tr>
+            <th scope="col">Obligation / Control</th>
+            <th scope="col">Milestone</th>
+            <th scope="col">Architectural Requirement</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">EU AI Act Art. 50 Transparency</th>
+            <td data-label="Milestone">Enforceable Aug 2026</td>
+            <td data-label="Architectural Requirement">Explicit AI interaction notice + machine-readable provenance/watermark metadata on generated media/text</td>
+          </tr>
+          <tr>
+            <th scope="row">Annex III Art. 12 Event Logging</th>
+            <td data-label="Milestone">Deadline Dec 2, 2027</td>
+            <td data-label="Architectural Requirement">Immutable 6+ month decision ledger capturing input/HMAC hashes, RAG chunk IDs, scores &amp; model revision</td>
+          </tr>
+          <tr>
+            <th scope="row">Annex III Art. 14 Human Oversight</th>
+            <td data-label="Milestone">Deadline Dec 2, 2027</td>
+            <td data-label="Architectural Requirement">Confidence-threshold stop-gates, reversible actions &amp; operator override dashboards for HR/credit/critical flows</td>
+          </tr>
+          <tr>
+            <th scope="row">Zero Data Retention (ZDR) &amp; Shadow AI</th>
+            <td data-label="Milestone">Day-1 Enterprise Bar</td>
+            <td data-label="Architectural Requirement">Approved gateway on ZDR-pinned upstream endpoints (zero logging/training) + egress block on consumer AI</td>
+          </tr>
+        </tbody>
+      </table>
     </div>
   </section>
 
