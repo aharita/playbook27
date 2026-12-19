@@ -16,7 +16,7 @@ A complete, self-contained **90-day multi-page study eBook** for Engineering Man
 ## Local Development & Weekly Maintenance
 
 ```bash
-npm install                            # Node 22 or newer (CI builds on Node 24)
+npm install                            # Node 22 or newer (CI builds on Node 26 Active LTS)
 npm run build                          # Compiles dist/ + validates all 90 chapters
 npm run dev                            # Serves http://127.0.0.1:8765/ with hot reload
 

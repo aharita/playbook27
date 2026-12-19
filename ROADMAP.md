@@ -1,7 +1,7 @@
 # Playbook27 — Complete 90-Day Curriculum Map
 
 **Live eBook:** https://aharita.github.io/playbook27/  
-**Edition Status:** Complete `90/90` chapters (`~365,420` pure prose words · `6,634` code lines · `450` custom inline SVGs) · Synced `2026-12-14`  
+**Edition Status:** Complete `90/90` chapters (`~365,486` pure prose words · `6,634` code lines · `450` custom inline SVGs) · Synced `2026-12-19`  
 **Realistic Pacing:** All **`90/90`** chapters are complete (`50–68 min` active study guide per day, median `50 min`; **`90/90`** run `50–70 min`). The three full calibration mocks (Days 87–89) pair a concise study guide with **`3–4 hours`** of timed practice using built-in round countdown timers.  
 **Market Pulse & Weekly Refresh:** See [MARKET_PULSE.md](./MARKET_PULSE.md) and [WEEKLY_REFRESH.md](./WEEKLY_REFRESH.md).
 
