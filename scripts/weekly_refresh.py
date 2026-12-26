@@ -366,6 +366,46 @@ def run_audit() -> int:
     return 0
 
 
+FORWARD_DEPLOYED_OVERLAY = [
+    "## Forward Deployed Overlay (What the 90 Days Already Cover, and a Fourteen-Day Plan for the Gaps)",
+    "",
+    "A forward deployed engineer works inside a customer's organization and ships there. Openings rose 4.6× in the year to October 2026, to about 1,500 against about 65,000 in software engineering (Day 1, Table 1.6). This overlay opens that door with chapters you would study anyway. Sources and pay bands are in [MARKET_PULSE.md](./MARKET_PULSE.md), Section 3.",
+    "",
+    "| What the role asks for | Chapters that cover it |",
+    "| :--- | :--- |",
+    "| The case for the role, and how to position for it | Days 1, 85 |",
+    "| Turning an ambiguous request into a spec with acceptance criteria | Days 2, 77 |",
+    "| Building with models: context, tools and MCP, retrieval, agents | Days 3, 4, 41, 43 |",
+    "| Evaluations the customer agrees to as the acceptance test | Days 5, 49 |",
+    "| Guardrails, red-teaming and a safe rollout | Days 9, 47 |",
+    "| The customer's security review: data residency, auth, SOC 2 and ISO evidence | Days 19, 53, 67 |",
+    "| Cost and return of a deployment | Days 6, 73 |",
+    "| Working fast in unfamiliar code with a coding agent | Days 8, 58 |",
+    "| Stories told in the first person, with the customer's reason | Days 81–83 |",
+    "",
+    "**The fourteen-day plan for the gaps.** Eight things are what the role adds and what no chapter teaches: discovery, scoping and pricing, demo craft, the customer's environment, running production with the customer, executive communication, the services-or-product decision, and leading such a team. The plan is a proposal built from the research behind this overlay and has not been tested. The times are estimates and total about 28 hours. Run every day on one case: a real, messy process you know well, with a colleague playing the customer on days 3, 7, 11 and 12. For ten days, merge days 1 and 2, 3 and 4, 6 and 7, 8 and 9.",
+    "",
+    "| Day | Focus | Read | Make | Time |",
+    "| :--- | :--- | :--- | :--- | :--- |",
+    "| 1 | What the role is and is not | The Pragmatic Engineer on forward deployed engineers; OpenAI's own account | A checklist for telling a product-feeding role from a delivery role, and a 90-second answer to \"why this role\" | 1.5 h |",
+    "| 2 | The economics | a16z, *Services-Led Growth* and *The Palantirization of Everything*, read as a pair | A verdict on two target employers: does field work feed the product? | 1.5 h |",
+    "| 3 | Discovery: asking | Peter Cohan, *Doing Discovery* (2022) | Notes from a 45-minute mock discovery call on your case | 2 h |",
+    "| 4 | Discovery: framing | Latent Space on forward deployed practice | A one-page problem statement (baseline, target, owner, decision date) and one decomposition drill spoken aloud | 2 h |",
+    "| 5 | Scoping and contracting | Peter Block, *Flawless Consulting*, 4th ed. (2023), contracting chapters | A two-page scope with evaluation thresholds as acceptance criteria, a list of what is out, and a written reply to a scope-creep request | 2.5 h |",
+    "| 6 | Demo: build | None | A working prototype for that scope, built in one timed session on realistic synthetic data | 3 h |",
+    "| 7 | Demo: deliver | Peter Cohan, *Great Demo!*, 3rd ed. (2023) | A recorded seven-minute demo to a colleague playing a sceptical operations director | 1 h |",
+    "| 8 | Customer environment: identity and network | SCIM (RFC 7643 and 7644); a cloud provider's private connectivity documentation | Single sign-on and provisioning working against a free identity-provider tenant; one deployment diagram in three variants (vendor-hosted, customer network, air-gapped) | 2.5 h |",
+    "| 9 | Customer environment: security review | AICPA Trust Services Criteria; ISO/IEC 42001:2023; your model vendor's data-retention documentation | A completed security questionnaire for the demo: location, retention, training use, sub-processors, deprovisioning, audit logging | 2 h |",
+    "| 10 | Messy data | Palantir's Ontology documentation | An entity model for the case with rules for resolving duplicates; one drill debugging unfamiliar code, reading all of it first | 2 h |",
+    "| 11 | Production with the customer | Days 5 and 49 of this book; Jeff Hiatt, *ADKAR* (2006) | A 30-case golden set labelled with your colleague, agreed pass thresholds, a one-page return model with a measured baseline, an adoption plan for the first 20 users | 2.5 h |",
+    "| 12 | Executive communication | Barbara Minto, *The Pyramid Principle* | A one-page brief with the answer first, a bad-news role-play, and one past project retold customer outcome first with explicit \"I\" lines | 2 h |",
+    "| 13 | Product loop and leading the team | First Round Review on hiring forward deployed engineers | Three field notes written as product requirements (generalize, configure or refuse); a staffing plan for three engagements with five engineers | 2 h |",
+    "| 14 | Capstone | OpenAI's and Anthropic's published interview guidance | A full mock loop with a partner (decomposition, demo, scope defence, values) and a written gap list | 2 h |",
+    "",
+    "**Loop practice.** Reported loops keep a practical coding stage and add a no-code decomposition of a customer problem, work in an unfamiliar codebase, and a take-home build with a recorded walkthrough. A values or hiring-manager round often decides. Practice the decomposition aloud: user, data, constraint and measure of success before any design. Ask the recruiter which rounds apply and whether AI tools are allowed. Round details are candidate reports, mostly from one prep publisher, and no loop for the manager role is documented.",
+]
+
+
 def sync_roadmap() -> None:
     files = sorted(glob.glob(os.path.join(PARTS_DIR, "day-*.html")))
     by_day = {s["day"]: s for s in (parse_chapter_stats(p) for p in files)}
@@ -398,6 +438,11 @@ def sync_roadmap() -> None:
         "- **Active EM Track (Offer-Deciders First):** Start with **Days 1, 2, 8, 51, 58, 71–78, 81–89** (people/leadership, live PR review, AI-enabled rounds, S-C-A-R-R stories, comp negotiation, and mocks), then cover core architecture (**Days 7, 11–16, 21–28, 31–38, 41–47**).",
         "- **Staff / Principal IC Track:** Start with **Days 1–9, 11–30, 31–50, 51–68, 81–89** (storage, consensus, internet/AI-scale blueprints, concurrency, production debugging, and negotiation).",
         "- **Linear 90-Day Mastery Track:** Follow Day 1 → Day 90 sequentially and finish with Day 90's Readiness Audit, 7-Day Cognitive Taper, and First-90-Day Launch Plan.",
+        "- **Forward Deployed Overlay (Third Door):** Read **Days 1 and 85** for the evidence and the positioning, then **Days 2–6, 8, 9, 19, 41, 43, 47, 49, 53, 58, 67, 73, 77, 81–83**, then the fourteen-day plan for the gaps in the overlay section below. The EM / Staff target does not change.",
+        "",
+        "---",
+        "",
+        *FORWARD_DEPLOYED_OVERLAY,
         "",
         "---",
         "",
